@@ -671,14 +671,8 @@ export function probedBlocks(text: string, probes: readonly Probe[]): ProbedRead
   }
   const place = (point: Point): Point => {
     const offset = original(point.offset ?? 0);
-    let low = 0;
-    let high = lineStarts.length - 1;
-    while (low < high) {
-      const mid = (low + high + 1) >>> 1;
-      if (lineStarts[mid] <= offset) low = mid;
-      else high = mid - 1;
-    }
-    return { column: offset - lineStarts[low] + 1, line: low + 1, offset };
+    const line = countBefore(lineStarts, offset, true) - 1;
+    return { column: offset - lineStarts[line] + 1, line: line + 1, offset };
   };
   const visit = (node: Placed) => {
     if (node.position !== undefined) {

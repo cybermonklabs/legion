@@ -11,7 +11,7 @@ import {
   itemWords,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
-import type { NewlineEdit, SourceEdit } from "./textarea-list-edits";
+import { editMade, type NewlineEdit, type SourceEdit } from "./textarea-list-edits";
 import { listNewlineEdit } from "./textarea-list-newline";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { listTabEdit } from "./textarea-list-tab";
@@ -19,13 +19,8 @@ import { listTypingEdit } from "./textarea-list-typing";
 
 /** The helpers that the tests of the list keys and of list typing share. */
 
-/** `text` with a list key's `edit` made to it: its `replacement` in place of `start`..`end`. */
-export function applyEdit(
-  text: string,
-  edit: { readonly start: number; readonly end: number; readonly replacement: string }
-): string {
-  return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
-}
+/** `text` with a list key's `edit` made to it (`editMade`). */
+export const applyEdit = editMade;
 
 /** The engines whose events for `document.execCommand` the stand-in fires
  *  (`standInExecCommand`): Chromium's, which Firefox's match, and WebKit's. */

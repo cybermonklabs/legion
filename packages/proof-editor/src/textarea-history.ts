@@ -155,13 +155,12 @@ interface Held {
   readonly savedForward: boolean;
 }
 
-/** A history as it stood (`TextHistory.mark`), with the text it held then. */
+/** A history as it stood (`TextHistory.mark`): the text it held then, and the way back there. */
 export interface HistoryMark {
-  readonly state: EditorState;
-  readonly endings: readonly Held[];
-  readonly starts: readonly Held[];
-  readonly open: boolean;
   readonly text: string;
+  /** Goes back to the history as it stood at the mark, undo and redo steps included: the inputs
+   *  recorded since leave no step. */
+  restore(): void;
 }
 
 /** One box's undo history, fed each of the box's `input` events. As in a native box, an undo puts
@@ -265,24 +264,20 @@ export class TextHistory {
     this.open = false;
   }
 
-  /** The history as it stands, its text among it, for `restore` to go back to. */
+  /** The history as it stands, its text among it, for the mark's `restore` to go back to. */
   mark(): HistoryMark {
+    const { open, state } = this;
+    const endings = [...this.endings];
+    const starts = [...this.starts];
     return {
-      endings: [...this.endings],
-      open: this.open,
-      starts: [...this.starts],
-      state: this.state,
+      restore: () => {
+        this.state = state;
+        this.endings = [...endings];
+        this.starts = [...starts];
+        this.open = open;
+      },
       text: this.text,
     };
-  }
-
-  /** Goes back to the history as it stood at `mark`, undo and redo steps included: the inputs
-   *  recorded since leave no step. */
-  restore(mark: HistoryMark): void {
-    this.state = mark.state;
-    this.endings = [...mark.endings];
-    this.starts = [...mark.starts];
-    this.open = mark.open;
   }
 
   /** Takes back the last undo step: the text and the selection before the step's first input, in

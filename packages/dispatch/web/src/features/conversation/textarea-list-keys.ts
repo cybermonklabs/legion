@@ -1,5 +1,5 @@
 import { armListTabExit, armsListTabExit, isListTabExit } from "@legion/proof-editor/list-tab-exit";
-import type { TextRange } from "@legion/proof-editor/textarea-history";
+import type { TextRange, TextSnapshot } from "@legion/proof-editor/textarea-history";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -43,11 +43,12 @@ function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean
 /** Makes a list edit of the box's text, `edit.text` for `edit.start`..`edit.end`, as one native
  *  edit (`replaceNatively`), which the box's undo history records as one step of its own: its undo
  *  puts back the selection the box held before the edit, and its redo `selection`, which the edit
- *  leaves. An edit that `finishes` a drop or a composition joins that input's step. The box moves
- *  back to where it scrolled from where `keepScroll`. An edit that changes nothing makes no edit,
- *  so it adds no undo step, and leaves the selection where it was. "tooLong" is an edit that would
- *  pass the box's `maxLength` (`exceedsMaxLength`), and "refused" one the browser could not make,
- *  where the selection goes back where it was; neither changes the text. */
+ *  leaves. An edit that `finishes` a drop or a composition joins that input's step, and one that
+ *  finishes a paste is made in its place (`FinishedInput`). The box moves back to where it
+ *  scrolled from where `keepScroll`. An edit that changes nothing makes no edit, so it adds no
+ *  undo step, and leaves the selection where it was. "tooLong" is an edit that would pass the
+ *  box's `maxLength` (`exceedsMaxLength`), and "refused" one the browser could not make, where the
+ *  selection goes back where it was; neither changes the text. */
 function makeListEdit(
   field: HTMLTextAreaElement,
   edit: SourceEdit,
@@ -153,14 +154,15 @@ function inputWords(event: InputEvent): string | undefined {
 }
 
 /** Words a cancelable input puts in at the caret (`WORDS_INPUTS`): where `listTypingEdit` has an
- *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input. An
- *  edit that adds nothing, as for blanks alone, makes no edit, so it adds no undo step, and the
- *  input is cancelled with the text and the caret as they were. So is an edit past the box's
- *  `maxLength`, as Tab past it is, since the browser's own input would leave the words on the
- *  outer item's line, which Markdown reads as one item. Any other input is the browser's: an
- *  input of another kind, of a composition or over a selection, the `beforeinput` WebKit fires for
- *  an edit of the app's own (`nativeEditOf`), the list's own and an undo the box's history writes
- *  back among them, and any input in a box that takes no typing now. */
+ *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input, as
+ *  one that finishes a paste where the input is one (`FinishedInput`). An edit that adds nothing,
+ *  as for blanks alone, makes no edit, so it adds no undo step, and the input is cancelled with
+ *  the text and the caret as they were. So is an edit past the box's `maxLength`, as Tab past it
+ *  is, since the browser's own input would leave the words on the outer item's line, which
+ *  Markdown reads as one item. Any other input is the browser's: an input of another kind, of a
+ *  composition or over a selection, the `beforeinput` WebKit fires for an edit of the app's own
+ *  (`nativeEditOf`), the list's own and an undo the box's history writes back among them, and any
+ *  input in a box that takes no typing now. */
 function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
   if (nativeEditOf(field) !== undefined || !WORDS_INPUTS.has(event.inputType)) return;
   const { selectionStart, selectionEnd } = field;
@@ -169,7 +171,9 @@ function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
   if (data === undefined) return;
   const edit = listTypingEdit(field.value, selectionStart, data);
   if (edit === undefined) return;
-  if (makeListEdit(field, edit, { end: edit.caret, start: edit.caret }) === "refused") return;
+  const finishes = event.inputType.startsWith("insertFromPaste") ? "paste" : undefined;
+  const caret = { end: edit.caret, start: edit.caret };
+  if (makeListEdit(field, edit, caret, { finishes }) === "refused") return;
   event.preventDefault();
   event.stopPropagation();
 }
@@ -226,28 +230,32 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
  *  edit puts it: after the words, or back at `at` for blanks alone, which the change takes out
  *  again. The change finishes the input that wrote the words (`finishes`), the drop or the
  *  composition, and the box's history keeps it in that input's one step. Where that change would
- *  pass the box's `maxLength`, the words come back out, with the caret at `at`, as typed words
- *  past it are cancelled (`typeWords`), and the input leaves no undo step. Anything else stays as
- *  the browser wrote it: words with no edit, empty ones among them, a box that takes no typing
- *  now, and a text in another shape. */
+ *  pass the box's `maxLength`, the box goes back to `found`, the text and selection a move's
+ *  drag found before it deleted the moved words, where it did so before the drop, or else the
+ *  words come back out, with the caret at `at`, as typed words past it are cancelled
+ *  (`typeWords`); either way the input leaves no undo step. Anything else stays as the browser
+ *  wrote it: words with no edit, empty ones among them, a box that takes no typing now, and a text
+ *  in another shape. Returns whether the box went back. */
 function listWrittenWords(
   field: HTMLTextAreaElement,
   before: string,
   at: number,
   data: string,
-  finishes: FinishedInput
-): void {
-  if (refusesTyping(field)) return;
+  finishes: FinishedInput,
+  found?: TextSnapshot
+): boolean {
+  if (refusesTyping(field)) return false;
   const edit = listTypingEdit(before, at, data);
-  if (edit === undefined) return;
+  if (edit === undefined) return false;
   const written = before.slice(0, at) + writtenPart(field, before, data) + before.slice(at);
-  if (field.value !== written) return;
+  if (field.value !== written) return false;
   const listed = before.slice(0, edit.start) + edit.text + before.slice(edit.end);
   const change = { ...differingRange(written, listed), caret: edit.caret };
   const caret = { end: change.caret, start: change.caret };
-  if (makeListEdit(field, change, caret, { finishes }) === "tooLong") {
-    makeListEdit(field, differingRange(written, before), { end: at, start: at }, { finishes });
-  }
+  if (makeListEdit(field, change, caret, { finishes }) !== "tooLong") return false;
+  const back = found ?? { end: at, start: at, text: before };
+  makeListEdit(field, differingRange(written, back.text), back, { finishes });
+  return true;
 }
 
 /** Puts list typing (`listTypingEdit`) on the box, for every way words go in at its caret, so
@@ -257,22 +265,44 @@ function listWrittenWords(
  *  composition and of a drop are read once the browser has written them (`listWrittenWords`): a
  *  composition's at its end, against the text and collapsed caret it started from, and a drop's
  *  at its `input`, against the text its `beforeinput` found, after any deletion of a move, and the
- *  place the browser put them (`droppedAt`). A composition that starts over a selection is left
- *  to the browser, and so is a composition or a drop the box loses the focus during, or a drop
- *  another input comes between. Returns the step that takes the listeners off. */
+ *  place the browser put them (`droppedAt`). Where list typing takes a move's words back out at
+ *  the box's `maxLength`, the box goes back to the text and selection the drag's deletion found,
+ *  the moved words where they were, whether that deletion came before the drop or after it, so
+ *  the move changes nothing. A composition that starts over a selection is left to the browser,
+ *  and so is a composition or a drop the box loses the focus during, or a drop another input
+ *  comes between. Returns the step that takes the listeners off. */
 export function listenListTyping(field: HTMLTextAreaElement): () => void {
   let composing: { readonly caret: number; readonly value: string } | undefined;
-  let dropping: { readonly data: string; readonly value: string } | undefined;
+  let dropping:
+    | { readonly data: string; readonly dragged: TextSnapshot | undefined; readonly value: string }
+    | undefined;
+  // The box as the drag's deletion of a move found it, and whether list typing took the move's
+  // dropped words back out before that deletion came. Each drag and each drop starts afresh, and
+  // so does any input of neither, but an edit of the app's own.
+  let dragged: TextSnapshot | undefined;
+  let takenBack = false;
+  const forgetMove = () => {
+    dragged = undefined;
+    takenBack = false;
+  };
   const listening = new AbortController();
   const { signal } = listening;
+  field.addEventListener("dragstart", forgetMove, { signal });
+  field.addEventListener("drop", forgetMove, { signal });
   field.addEventListener(
     "beforeinput",
     (event) => {
       dropping = undefined;
       if (event.inputType === "insertFromDrop") {
         const data = inputWords(event);
-        if (data && !leftAlone(event, field)) dropping = { data, value: field.value };
-      } else typeWords(event, field);
+        if (data && !leftAlone(event, field)) dropping = { data, dragged, value: field.value };
+        dragged = undefined;
+      } else if (event.inputType === "deleteByDrag") {
+        dragged = { ...selectionOf(field), text: field.value };
+      } else if (nativeEditOf(field) === undefined) {
+        forgetMove();
+        typeWords(event, field);
+      }
     },
     { signal }
   );
@@ -282,9 +312,20 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
       const drop = dropping;
       dropping = undefined;
       if (!(event instanceof InputEvent)) return;
+      if (event.inputType === "deleteByDrag") {
+        if (takenBack && dragged !== undefined) {
+          const back = dragged;
+          makeListEdit(field, differingRange(field.value, back.text), back, { finishes: "drop" });
+          dragged = undefined;
+        }
+        takenBack = false;
+        return;
+      }
       if (drop === undefined || event.inputType !== "insertFromDrop") return;
       const at = droppedAt(field, drop.value, writtenPart(field, drop.value, drop.data));
-      if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data, "drop");
+      if (at === undefined) return;
+      const back = listWrittenWords(field, drop.value, at, drop.data, "drop", drop.dragged);
+      takenBack = back && drop.dragged === undefined;
     },
     { signal }
   );

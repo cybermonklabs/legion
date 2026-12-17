@@ -11,7 +11,7 @@ import { expect, test } from "bun:test";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
 import { applyEdit, itemRuns } from "./textarea-list-fixture";
-import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
+import { listSelectionTabEdit } from "./textarea-list-tab";
 
 // A selection whose two ends stand at one item's words, one before them on their line and one at
 // their start, is one caret there, as in the editor, so the key leaves both ends past the opening
@@ -69,16 +69,15 @@ for (const [before, from, to, outdent, after, ends, typed] of [
 
 // Two ends at the words below a bare marker, one in their opening delimiters, are one caret for
 // the moves, and the key leaves both where its Tab leaves that caret, past the delimiters. The
-// editor reads the bare marker under `a` as a heading's underline, so the caret's own key judges
-// this row.
+// editor reads the bare marker under `a` as a heading's underline, so this row writes what the key
+// must leave rather than the editor's Markdown.
 test("Shift+Tab maps two ends at the words below a bare marker as the caret there", () => {
   const before = "- a\n  -\n    [x] **q** r";
   const edit = listSelectionTabEdit(before, 16, 17, true);
-  const caret = listTabEdit(before, 16, true);
-  if (edit === undefined || caret === undefined) throw new Error("The key was not taken");
+  if (edit === undefined) throw new Error("The key was not taken");
   const moved = applyEdit(before, edit);
-  expect(moved).toBe(applyEdit(before, caret));
-  expect([edit.map(16), edit.map(17)]).toEqual([caret.map(16), caret.map(16)]);
+  expect(moved).toBe("- a\n-\n  [x] **q** r");
+  expect([edit.map(16), edit.map(17)]).toEqual([14, 14]);
   expect(`${moved.slice(0, edit.map(16))}Z${moved.slice(edit.map(17))}`).toBe(
     "- a\n-\n  [x] **Zq** r"
   );
@@ -173,10 +172,11 @@ for (const [before, from, to, after, typed, items] of [
 }
 
 // Where the inner item's words open with a mark or a link, a selection's start at the outer item's
-// place goes past their opening delimiters, where a word typed over the selection takes the mark
-// or the link, as in the editor, in a quote and in a footnote's definition too; the selection's
-// end stays where it was. `typed` is the text with `Z` typed over the selection the key leaves,
-// and `editor` the editor's Markdown after the same key and `Z` typed over its selection.
+// place goes past their opening delimiters, where the selection's end stands in the mark's words,
+// and a word typed over the selection takes the mark or the link, as in the editor, in a quote and
+// in a footnote's definition too; the selection's end stays where it was. `typed` is the text with
+// `Z` typed over the selection the key leaves, and `editor` the editor's Markdown after the same
+// key and `Z` typed over its selection.
 for (const [before, from, to, after, ends, typed, editor] of [
   ["- - **bb** r", 0, 7, "-\n- **bb** r", [6, 7], "-\n- **Zb** r", "*\n* **Zb** r"],
   ["- - **bb** r", 2, 7, "-\n- **bb** r", [6, 7], "-\n- **Zb** r", "*\n* **Zb** r"],
@@ -211,6 +211,60 @@ for (const [before, from, to, after, ends, typed, editor] of [
     const over = `${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`;
     expect(over).toBe(typed);
     expect(itemRuns(over)).toEqual(itemRuns(editor));
+  });
+}
+
+// A selection whose end reaches the closing delimiters of a mark the item's words open with takes
+// them when a word is typed over it, so the word takes no mark there. Where the key moves the
+// item, the start the moves put at the words stays before that mark's opening delimiters, on a
+// line of two markers and on a marker line, for Tab and Shift+Tab, so the typed word leaves none
+// of them as words. The editor's typed word keeps the mark, which no place of the start gives once
+// typing takes the closing delimiters. An end in the blanks GFM drops before a link's `]` reaches
+// no closing delimiter: the start goes past the `[`, and the typed word is the link's. `typed` is
+// the text with `Z` typed over the selection the key leaves.
+for (const [before, from, to, outdent, after, ends, typed] of [
+  ["- - **bb** r", 0, 10, true, "-\n- **bb** r", [4, 10], "-\n- Z r"],
+  ["- - **bb** r", 0, 12, true, "-\n- **bb** r", [4, 12], "-\n- Z"],
+  ["- - [ll](u) r", 0, 11, true, "-\n- [ll](u) r", [4, 11], "-\n- Z r"],
+  ["> - - *bb* r", 2, 12, true, "> -\n> - *bb* r", [8, 14], "> -\n> - Z"],
+  ["[^1]: - - ~~bb~~ r", 6, 18, true, "[^1]: -\n    - ~~bb~~ r", [14, 22], "[^1]: -\n    - Z"],
+  ["- a\n- **q** r", 4, 11, false, "- a\n  - **q** r", [8, 13], "- a\n  - Z r"],
+  ["- a\n- **q** r", 4, 12, false, "- a\n  - **q** r", [8, 14], "- a\n  - Zr"],
+  ["- a\n- **q** r", 4, 13, false, "- a\n  - **q** r", [8, 15], "- a\n  - Z"],
+  ["- a\n- [l](u) r", 4, 12, false, "- a\n  - [l](u) r", [8, 14], "- a\n  - Z r"],
+  ["- a\n- [l](u) r", 4, 14, false, "- a\n  - [l](u) r", [8, 16], "- a\n  - Z"],
+  ["- a\n- ~~q~~ r", 4, 13, false, "- a\n  - ~~q~~ r", [8, 15], "- a\n  - Z"],
+  ["- a\n- *q* r", 4, 11, false, "- a\n  - *q* r", [8, 13], "- a\n  - Z"],
+  ["- a\n  - **q** r", 4, 15, true, "- a\n- **q** r", [6, 13], "- a\n- Z"],
+  ["- a\n-\n  **q** r", 4, 15, false, "- a\n  - **q** r", [8, 15], "- a\n  - Z"],
+  ["- a\n- [x] **q** r", 4, 17, false, "- a\n  - [x] **q** r", [12, 19], "- a\n  - [x] Z"],
+  ["> - a\n> - **q** r", 6, 17, false, "> - a\n>   - **q** r", [12, 19], "> - a\n>   - Z"],
+  [
+    "- x\n  - [a  \n    ](u)  \n    b",
+    4,
+    23,
+    true,
+    "- x\n- [a  \n  ](u)  \n  b",
+    [6, 19],
+    "- x\n- Z\n  b",
+  ],
+  [
+    "- x\n  - [a  \n    ](u)  \n    b",
+    4,
+    17,
+    true,
+    "- x\n- [a  \n  ](u)  \n  b",
+    [7, 13],
+    "- x\n- [Z](u)  \n  b",
+  ],
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} takes a start past the opening delimiters only of the marks whose closing delimiters the selection's end does not reach: ${JSON.stringify(before)} from ${from} to ${to}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect([edit.map(from), edit.map(to)]).toEqual([...ends]);
+    expect(`${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`).toBe(typed);
   });
 }
 
@@ -257,5 +311,150 @@ for (const [before, from, to, outdent, after, ends, typed] of [
     expect([edit.map(from), edit.map(to)]).toEqual([...ends]);
     const over = `${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`;
     expect(itemRuns(over)).toEqual(itemRuns(typed));
+  });
+}
+
+// In a footnote's definition GFM runs the source of a list's first item on to the next item's
+// words. Two ends before the words of an item after another, one at their start or in their
+// opening delimiters, are one caret there all the same: the key leaves both past the opening
+// delimiters of the marks the words open with, where its Tab leaves that caret and a word typed
+// there takes the mark or the link, as in the editor, wherever the definition stands. A task's
+// box, a nested item and a quote are controls. `typed` is the text with `Z` typed at the caret.
+for (const [before, from, to, outdent, after, caret, typed] of [
+  [
+    "[^1]: - a\n    - **q** r",
+    14,
+    16,
+    false,
+    "[^1]: - a\n      - **q** r",
+    20,
+    "[^1]: - a\n      - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n    - **q** r",
+    10,
+    16,
+    false,
+    "[^1]: - a\n      - **q** r",
+    20,
+    "[^1]: - a\n      - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n    - **q** r",
+    12,
+    16,
+    false,
+    "[^1]: - a\n      - **q** r",
+    20,
+    "[^1]: - a\n      - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n    - **q** r",
+    15,
+    16,
+    false,
+    "[^1]: - a\n      - **q** r",
+    20,
+    "[^1]: - a\n      - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n    - **q** r",
+    14,
+    17,
+    false,
+    "[^1]: - a\n      - **q** r",
+    20,
+    "[^1]: - a\n      - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n    - **q** r",
+    10,
+    17,
+    false,
+    "[^1]: - a\n      - **q** r",
+    20,
+    "[^1]: - a\n      - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n    - *q* r",
+    14,
+    16,
+    false,
+    "[^1]: - a\n      - *q* r",
+    19,
+    "[^1]: - a\n      - *Zq* r",
+  ],
+  [
+    "[^1]: - a\n    - [l](u) r",
+    14,
+    16,
+    false,
+    "[^1]: - a\n      - [l](u) r",
+    19,
+    "[^1]: - a\n      - [Zl](u) r",
+  ],
+  [
+    "> [^1]: - a\n>     - **q** r",
+    16,
+    18,
+    false,
+    "> [^1]: - a\n>       - **q** r",
+    24,
+    "> [^1]: - a\n>       - **Zq** r",
+  ],
+  [
+    "- [^1]: - a\n      - **q** r",
+    16,
+    18,
+    false,
+    "- [^1]: - a\n        - **q** r",
+    24,
+    "- [^1]: - a\n        - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n\n    - **q** r",
+    15,
+    17,
+    false,
+    "[^1]: - a\n\n      - **q** r",
+    21,
+    "[^1]: - a\n\n      - **Zq** r",
+  ],
+  [
+    "[^1]: x\n    - a\n    - **q** r",
+    20,
+    22,
+    false,
+    "[^1]: x\n    - a\n      - **q** r",
+    26,
+    "[^1]: x\n    - a\n      - **Zq** r",
+  ],
+  [
+    "[^1]: - a\n    - [x] **q** r",
+    14,
+    16,
+    false,
+    "[^1]: - a\n      - [x] **q** r",
+    24,
+    "[^1]: - a\n      - [x] **Zq** r",
+  ],
+  [
+    "[^1]: - a\n      - **q** r",
+    16,
+    18,
+    true,
+    "[^1]: - a\n    - **q** r",
+    18,
+    "[^1]: - a\n    - **Zq** r",
+  ],
+  ["> - a\n> - **q** r", 6, 10, false, "> - a\n>   - **q** r", 14, "> - a\n>   - **Zq** r"],
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} leaves two ends before an item's words as the caret past their opening delimiters in a footnote's definition: ${JSON.stringify(before)} from ${from} to ${to}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect([edit.map(from), edit.map(to)]).toEqual([caret, caret]);
+    expect(`${moved.slice(0, caret)}Z${moved.slice(caret)}`).toBe(typed);
   });
 }

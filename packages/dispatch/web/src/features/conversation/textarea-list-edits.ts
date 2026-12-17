@@ -32,6 +32,12 @@ export function changesNothing(edit: ListTabEdit): boolean {
   return edit.start === edit.end && edit.replacement === "";
 }
 
+/** `text` once `edit`, a list key's edit of it, is made: its `replacement` in place of
+ *  `start`..`end`. */
+export function editMade(text: string, edit: ListTabEdit): string {
+  return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+}
+
 /** `text` from `start` to `end`, the whole of it where neither is given, once `edits`, in order of
  *  `start`, apart and inside that span, are made to it. */
 export function editedText(

@@ -30,10 +30,11 @@ export function selectionOf(field: HTMLTextAreaElement): TextRange {
   return direction !== "none" && start < end ? { direction, end, start } : { end, start };
 }
 
-/** An input of the browser's that an edit of the app's own finishes, as list typing's rewrite of
- *  the words a drop or an input method's composition put in does: the box's undo history keeps
- *  the edit in that input's one step (`textarea-history.ts`). */
-export type FinishedInput = "drop" | "composition";
+/** An input of the browser's that an edit of the app's own finishes: list typing's rewrite of the
+ *  words a drop or an input method's composition put in, which the box's undo history keeps in
+ *  that input's one step (`textarea-history.ts`), and list typing's edit in place of a paste it
+ *  cancelled, a step of its own, which a host reports as that paste (`MentionField`). */
+export type FinishedInput = "drop" | "composition" | "paste";
 
 /** One of the app's own native edits of a box (`insertTextCommand`): the selection the box held
  *  before the edit's helper moved the focus or the selection (`found`), the selection the helper
@@ -189,7 +190,8 @@ export function replaceInTextarea(
  * The caret lands after `text`, or the edit settles at `settled`, in its direction, where the
  * caller names that selection: the history records it as the one the edit's redo puts back
  * (`nativeEditOf`). An edit that `finishes` a drop or a composition the box is taking stays in
- * that input's one step. WebKit also fires `beforeinput`; Chromium and Firefox do not fire it for
+ * that input's one step; one that finishes a paste, made in its place, is a step of its own, as
+ * the paste would be. WebKit also fires `beforeinput`; Chromium and Firefox do not fire it for
  * this command.
  *
  * `insertText` holds what it writes to the box's `maxLength` and cuts the rest, where the host's

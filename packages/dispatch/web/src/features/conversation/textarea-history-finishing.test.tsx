@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: a drag and drop, an input method's composition and the browser's events for a native edit have no user-event form, so the rows dispatch the events the browser sends for them.
 import { fireEvent, render } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import { replaceInTextarea, replaceNatively } from "./textarea-edit";
 import {
@@ -9,6 +10,7 @@ import {
   box,
   browserWrite,
   compose,
+  ListDraft,
   Page,
   report,
   selection,
@@ -36,11 +38,12 @@ function insertTextOf(engine: (typeof ENGINES)[number]) {
   };
 }
 
-/** Runs `row` in a box of its own holding the typed `abcd`, with the page given `engine`'s
- *  `insertText` command. */
+/** Runs `row` in the box `page` draws, an empty one of its own by default, holding the focus, with
+ *  the page given `engine`'s `insertText` command. */
 async function withBox(
   engine: (typeof ENGINES)[number],
-  row: (field: HTMLTextAreaElement, user: ReturnType<typeof userEvent.setup>) => Promise<void>
+  row: (field: HTMLTextAreaElement, user: UserEvent) => Promise<void>,
+  page: ReactNode = <Page />
 ): Promise<void> {
   Object.defineProperty(document, "execCommand", {
     configurable: true,
@@ -48,7 +51,7 @@ async function withBox(
   });
   try {
     const user = userEvent.setup();
-    render(<Page />);
+    render(page);
     const field = box();
     await user.click(field);
     await row(field, user);
@@ -68,6 +71,55 @@ function dropAtEnd(field: HTMLTextAreaElement): void {
   report(field, "insertFromDrop");
   field.setSelectionRange(7, 7);
 }
+
+/** Types `ab`, ends its typed run with a caret key, and composes `cd` after it with an input
+ *  method, which user-event has no form for. */
+async function composedAtEnd(field: HTMLTextAreaElement, user: UserEvent): Promise<void> {
+  await user.keyboard("ab{ArrowLeft}{ArrowRight}");
+  fireEvent.compositionStart(field);
+  compose(field, 2, "cd");
+  fireEvent.compositionEnd(field);
+}
+
+/** A move's drop of `Zed` at `at` of the box's text as it stands, which the browser writes there
+ *  and selects. */
+function dropZed(field: HTMLTextAreaElement, at: number): void {
+  const dropped = { bubbles: true, data: "Zed", inputType: "insertFromDrop" };
+  fireEvent(field, new InputEvent("beforeinput", { ...dropped, cancelable: true }));
+  browserWrite(field, `${field.value.slice(0, at)}Zed${field.value.slice(at)}`, at, at + 3);
+  report(field, "insertFromDrop");
+}
+
+/** The drag's deletion of a move of `Zed`, the start of the box's text as it stands. */
+function dragZed(field: HTMLTextAreaElement): void {
+  field.setSelectionRange(0, 3);
+  announce(field, "deleteByDrag");
+  browserWrite(field, field.value.slice(3), 0);
+  report(field, "deleteByDrag");
+}
+
+/** `Zed`, the selected start of `Zed\n- Alpha\n- - Bravox`, moved before the inner marker of its
+ *  line of two markers in each order an engine can make the move's two changes, and the box's
+ *  `maxLength` at which the browser makes both and list typing's rewrite of the dropped words
+ *  would pass it. */
+const MOVES_TO_MARKERS: [string, number, (field: HTMLTextAreaElement) => void][] = [
+  [
+    "its deletion first",
+    22,
+    (field) => {
+      dragZed(field);
+      dropZed(field, "\n- Alpha\n- ".length);
+    },
+  ],
+  [
+    "its insertion first",
+    25,
+    (field) => {
+      dropZed(field, "Zed\n- Alpha\n- ".length);
+      dragZed(field);
+    },
+  ],
+];
 
 for (const engine of ENGINES) {
   // An edit of the app's own made once a drop has settled ends the drop's step. WebKit sends that
@@ -156,11 +208,7 @@ for (const engine of ENGINES) {
   // words, is a change of the composition's: one undo takes back both, and one redo makes both.
   test(`in ${engine}, an edit that finishes a composition is part of the composition's one undo step`, async () => {
     await withBox(engine, async (field, user) => {
-      await user.keyboard("ab{ArrowLeft}{ArrowRight}");
-      // An input method's composition, which user-event has no form for.
-      fireEvent.compositionStart(field);
-      compose(field, 2, "cd");
-      fireEvent.compositionEnd(field);
+      await composedAtEnd(field, user);
       expect(replaceNatively(field, 2, 4, "CD", { end: 4, start: 4 }, "composition")).toBe("made");
       expect(field.value).toBe("abCD");
 
@@ -175,11 +223,7 @@ for (const engine of ENGINES) {
   // composition found it, and no undo step.
   test(`in ${engine}, a composition that an edit of its own takes back out leaves no undo step`, async () => {
     await withBox(engine, async (field, user) => {
-      await user.keyboard("ab{ArrowLeft}{ArrowRight}");
-      // An input method's composition, which user-event has no form for.
-      fireEvent.compositionStart(field);
-      compose(field, 2, "cd");
-      fireEvent.compositionEnd(field);
+      await composedAtEnd(field, user);
       expect(replaceNatively(field, 2, 4, "", { end: 2, start: 2 }, "composition")).toBe("made");
       expect(field.value).toBe("ab");
 
@@ -187,4 +231,45 @@ for (const engine of ENGINES) {
       expect(field.value).toBe("");
     });
   });
+
+  // A move before the inner marker of a line of two markers whose dropped words list typing takes
+  // back out, since its rewrite would pass the box's maxLength, puts the moved words back where
+  // they were, with the selection the drag took them from, in either order of the move's changes:
+  // the move changes nothing and leaves no undo step, so the next undo takes back the typing
+  // before it. With no maxLength, list typing's rewrite puts the words on the outer item's line.
+  for (const [order, maxLength, move] of MOVES_TO_MARKERS) {
+    test(`in ${engine}, a move whose words list typing takes back out at the box's maxLength, ${order}, puts them back where they were`, async () => {
+      await withBox(
+        engine,
+        async (field, user) => {
+          field.setSelectionRange(21, 21);
+          await user.keyboard("x");
+          field.maxLength = maxLength;
+          field.setSelectionRange(0, 3);
+          fireEvent.drop(field);
+          move(field);
+          expect([field.value, ...selection(field)]).toEqual(["Zed\n- Alpha\n- - Bravox", 0, 3]);
+
+          await user.keyboard(UNDO);
+          expect([field.value, ...selection(field)]).toEqual(["Zed\n- Alpha\n- - Bravo", 21, 21]);
+        },
+        <ListDraft initial={"Zed\n- Alpha\n- - Bravo"} />
+      );
+    });
+
+    test(`in ${engine}, a move before the inner marker of a line of two markers, ${order}, puts its words on the outer item's line`, async () => {
+      await withBox(
+        engine,
+        async (field, user) => {
+          field.setSelectionRange(21, 21);
+          await user.keyboard("x");
+          field.setSelectionRange(0, 3);
+          fireEvent.drop(field);
+          move(field);
+          expect(field.value).toBe("\n- Alpha\n- Zed\n  - Bravox");
+        },
+        <ListDraft initial={"Zed\n- Alpha\n- - Bravo"} />
+      );
+    });
+  }
 }

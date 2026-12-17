@@ -79,6 +79,20 @@ function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
   return minimum;
 }
 
+/** `pending`, the input type of the record of a paste's or a drop's `beforeinput`, where the
+ *  native edit running in `node` is list typing's own in place of that paste or finishing that
+ *  drop (`nativeEditOf`'s `finishes`), which reaches the host as that input; undefined for any
+ *  other record or edit. */
+function finishedInputType(
+  node: HTMLTextAreaElement,
+  pending: string | undefined
+): "insertFromPaste" | "insertFromDrop" | undefined {
+  const finishes = nativeEditOf(node)?.finishes;
+  if (finishes === "paste" && pending === "insertFromPaste") return pending;
+  if (finishes === "drop" && pending === "insertFromDrop") return pending;
+  return undefined;
+}
+
 /** An ask's unsent draft that other mounted boxes may show too: its answer
  *  (`inbox/answer-drafts.ts`) or its reply (`inbox/reply-drafts.ts`), by its store and its ask.
  *  Every box that shows one keeps one undo history (`MentionField`'s `sharedDraft`). */
@@ -368,7 +382,19 @@ export function MentionField({
     owedCaret.current = undefined;
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
-    onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
+    // Chromium and Firefox send no `beforeinput` for an edit of the app's own, so a paste's or a
+    // drop's record that no `input` of its own took is still pending here: it is the edit's only
+    // where the edit finishes that paste or drop.
+    const node = element.current;
+    const pasteOrDrop =
+      pending?.inputType === "insertFromPaste" || pending?.inputType === "insertFromDrop";
+    const stale =
+      pasteOrDrop &&
+      node !== null &&
+      nativeEditOf(node) !== undefined &&
+      finishedInputType(node, pending?.inputType) === undefined;
+    const record = stale ? undefined : pending;
+    onChange({ body: value, inputType: record?.inputType, range: record?.range });
     setCaret(selectionStart ?? value.length);
   };
   /** The keys an open picker owns, and the list keys (`textareaListKey`) while the picker is
@@ -402,12 +428,15 @@ export function MentionField({
   // Record the native `beforeinput` type and selection so `mapSpans` can follow cuts, drags,
   // pastes and drops. React's `onBeforeInput` uses `textInput`, which has no input type and does
   // not fire for deletions. List typing reads the event after this listener, and may write a
-  // paste's or a drop's words with its own native edit. Chromium and Firefox fire only `input`
-  // for that edit, so the paste's or the drop's record stays pending until `changed` consumes
-  // it, and `editRange` keeps its range only where the text outside it is unchanged, else reads
-  // the range from the texts before and after. WebKit also fires `beforeinput` for the edit, an
-  // edit of the app's own (`nativeEditOf`): no other runs while a paste's or a drop's record is
-  // pending, and while it runs the record keeps the pending paste's or drop's input type.
+  // paste's or a drop's words with its own native edit, which finishes that input (`finishes`).
+  // Chromium and Firefox fire only `input` for that edit, so the paste's or the drop's record stays
+  // pending until `changed` consumes it, and `editRange` keeps its range only where the text
+  // outside it is unchanged, else reads the range from the texts before and after. WebKit also
+  // fires `beforeinput` for the edit, and the record keeps the paste's or the drop's input type
+  // for it. No other edit of the app's own takes that record, in either engine
+  // (`finishedInputType`): a paste the browser makes no change for, as into a full box, fires no
+  // `input` and leaves its record pending, and the next edit of the app's own, an undo's
+  // write-back among them, is no paste.
   // A paste's own `beforeinput` was cancelled, so the edit's range is one of the text the host
   // holds, and the record takes it. A drop's words are already in the box, so the edit's range
   // is one of the dropped text, which the host has not read: the record takes no range, and
@@ -428,15 +457,12 @@ export function MentionField({
           start = Math.max(0, start - 1);
         if (start === end && input.inputType === "deleteContentForward")
           end = Math.min(node.value.length, end + 1);
-        // A pending paste's or drop's type is kept only while the list's edit runs in its place,
+        // A pending paste's or drop's type is kept only for list typing's own edit in its place,
         // and a drop's record then takes no range.
-        const pending =
-          nativeEditOf(node) !== undefined ? pendingTextEdit.current?.inputType : undefined;
-        const inputType =
-          pending === "insertFromPaste" || pending === "insertFromDrop" ? pending : input.inputType;
+        const kept = finishedInputType(node, pendingTextEdit.current?.inputType);
         pendingTextEdit.current = {
-          inputType,
-          range: pending === "insertFromDrop" ? undefined : { end, start },
+          inputType: kept ?? input.inputType,
+          range: kept === "insertFromDrop" ? undefined : { end, start },
         };
       };
       // The box's history listens in the capture phase, ahead of these. Listeners of one node in

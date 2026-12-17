@@ -3,6 +3,7 @@ import {
   changesNothing,
   composeEdits,
   editedText,
+  editMade,
   joinEdits,
   type ListTabEdit,
   type SourceEdit,
@@ -86,8 +87,9 @@ import { endingParagraph, fits, holdsBlocks, itemAt, itemLines } from "./textare
  *  it (`boxBlocks`), tables included, the reading its read-back reads (`readsBack`), so each item
  *  stands in the item the box puts it in and ends where the box ends it; `tree` is that reading,
  *  where the caller has made it. `ends` are the offsets that stand for the caret, as a selection's
- *  two ends that the moves read as one caret do (`selectionTabEdit`): `map` takes each where it
- *  takes the caret. */
+ *  two ends that the moves read as one caret do (`selectionTabEdit`): where the key puts the caret
+ *  elsewhere than the edit maps it, `map` takes each where it takes the caret, and else each stays
+ *  where the person put it, moved only with the text the key changes. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -172,11 +174,6 @@ function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabE
     replacement,
     start,
   };
-}
-
-/** `text` once `edit`, a key's edit of it, is made. */
-function editMade(text: string, edit: ListTabEdit): string {
-  return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 }
 
 /** `edit`, a key's edit of `text`, with one space after the bare marker or task's box alone that
@@ -431,18 +428,20 @@ export function listSelectionTabEdit(
  *  replacement and position map, so the key makes one native edit, one undo step of the box. Where
  *  the key moves an item, `map` puts an end that stood before its item's words on their line where
  *  the Proof editor's selection stands, which has no place there: the selection's start past the
- *  opening delimiters of the marks the words open with (`afterOpeners`), where a typed word takes
- *  their marks, and its end at their start, before those delimiters, so typing over the selection
- *  keeps the marker and the marks; any other end it keeps. An end at the one place of an empty
- *  item whose marker or task's box ends its line with nothing after it gets a space there and goes
- *  past it, as a caret there does, where the key moves that item (`needsSpaceAt`,
- *  `spaceAfterMarker`). A line that is no list item line, of a heading, a quote, a table or code
- *  inside an item, makes no item touched (`touchesItem`, `blockLines`), so a selection that holds
- *  only such lines is the browser's own. `tree` is the whole of `text` as the box reads it
- *  (`boxBlocks`), as for a caret (`listTabEdit`). Each end comes as the person put it (`ownFrom`,
- *  `ownTo`), which `map` takes, and as the moves read it (`givenFrom`, `givenTo`): an end the
- *  moves read elsewhere goes where the end they read goes, where the key puts that one elsewhere
- *  than it maps it, and else stays where the person put it. */
+ *  opening delimiters of the marks the words open with whose closing delimiters the selection's
+ *  end does not reach (`afterOpeners`), where a typed word takes their marks, and its end at their
+ *  start, before those delimiters, so typing over the selection keeps the marker and the marks,
+ *  and leaves no opening delimiters as words where it takes a mark's closing ones; any other end
+ *  it keeps. An end at the one place of an empty item whose marker or task's box ends its line
+ *  with nothing after it gets a space there and goes past it, as a caret there does, where the key
+ *  moves that item (`needsSpaceAt`, `spaceAfterMarker`). A line that is no list item line, of a
+ *  heading, a quote, a table or code inside an item, makes no item touched (`touchesItem`,
+ *  `blockLines`), so a selection that holds only such lines is the browser's own. `tree` is the
+ *  whole of `text` as the box reads it (`boxBlocks`), as for a caret (`listTabEdit`). Each end
+ *  comes as the person put it (`ownFrom`, `ownTo`), which `map` takes, and as the moves read it
+ *  (`givenFrom`, `givenTo`): an end the moves read elsewhere goes where the end they read goes,
+ *  where the key puts that one elsewhere than it maps it, and else stays where the person put
+ *  it. */
 function selectionTabEdit(
   text: string,
   [ownFrom, givenFrom]: readonly [number, number],
@@ -456,48 +455,14 @@ function selectionTabEdit(
   const items = itemLines(tree);
   const from = toItemWords(text, givenFrom, items, tree);
   const to = toItemWords(text, givenTo, items, tree);
-  /** Where `end`, an end of the selection, stands after `spaced`: where it maps it, but an end at
-   *  the inner marker of a line of two markers, the outer item's place, goes to the inner item's
-   *  words where the key puts that marker at the start of a line of its own, as the Proof editor's
-   *  selection has no place before a marker, and a word typed over the selection would make the
-   *  marker words: past the opening delimiters of the marks the words open with where `opens`, as
-   *  for the selection's start, where a typed word takes their marks (`afterOpeners`), and before
-   *  them for its end. */
-  const landing = (spaced: ListTabEdit, end: number, opens: boolean): number => {
-    const mapped = spaced.map(end);
-    const head = markerAt(text, end);
-    if (head === undefined || /^[ \t>]*$/.test(text.slice(lineStart(text, end), end)))
-      return mapped;
-    const written = editMade(text, spaced);
-    if (!/^[ \t>]*$/.test(written.slice(lineStart(written, mapped), mapped))) return mapped;
-    const words = wordsPlace(text, head, end, itemAt(tree, end));
-    return spaced.map(opens ? afterOpeners(text, wordsAt(tree, words), words) : words);
-  };
-  const placed = (spaced: ListTabEdit): ListTabEdit => {
-    // Ends that both stand at one item's words are one caret there, past the opening delimiters
-    // of the marks the words open with, though one of them already stood at their start.
-    const caret = from === to ? afterOpeners(text, wordsAt(tree, from), from) : undefined;
-    const fromPlace =
-      caret ?? (from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from));
-    const toPlace = caret ?? to;
-    const land = (own: number, given: number, place: number, opens: boolean) =>
-      own !== given && caret === undefined && place === given
-        ? spaced.map(own)
-        : landing(spaced, place, opens);
-    return {
-      ...spaced,
-      map: (position) =>
-        position === ownFrom
-          ? land(ownFrom, givenFrom, fromPlace, true)
-          : position === ownTo
-            ? land(ownTo, givenTo, toPlace, caret !== undefined)
-            : spaced.map(position),
-    };
-  };
+  const fromEnd: SelectionEnd = [ownFrom, givenFrom, from];
+  const toEnd: SelectionEnd = [ownTo, givenTo, to];
   if (from === to) {
     const edit = listTabEdit(text, from, outdent, tree);
     // `listTabEdit` writes the space for the caret the ends become.
-    return edit === undefined || changesNothing(edit) ? edit : placed(edit);
+    return edit === undefined || changesNothing(edit)
+      ? edit
+      : mapSelectionEnds(text, tree, edit, fromEnd, toEnd);
   }
   const edits: SourceEdit[] = [];
   // Each block the moves put in another place, with where it then stands (`readsBack`).
@@ -597,5 +562,76 @@ function selectionTabEdit(
   const checked = checkedTabEdits(text, tree, edits, moved);
   if (checked === undefined) return still;
   const joined = joinEdits(text, checked[0].start, checked[checked.length - 1].end, checked);
-  return placed(spaceRewrittenLines(text, joined, tree));
+  return mapSelectionEnds(text, tree, spaceRewrittenLines(text, joined, tree), fromEnd, toEnd);
+}
+
+/** An end of a selection a key plans for: as the person put it (`own`), as the moves read it
+ *  (`given`, `listSelectionTabEdit`), and as that maps to item words (`words`, `toItemWords`). */
+type SelectionEnd = readonly [own: number, given: number, words: number];
+
+/** `spaced`, a key's edit of `text` for the selection `from`..`to`, with `map` taking each end where
+ *  `selectionTabEdit` says it goes, and any other offset where `spaced` maps it. Two ends at one
+ *  item's words are one caret there, past the opening delimiters of the marks the words open with;
+ *  else the selection's start, where the moves read it before an item's words, goes past the
+ *  opening delimiters of the marks whose closing delimiters the selection's end does not reach,
+ *  and its end to the words' start, and each then lands where `landEnd` puts it. An end the person
+ *  put elsewhere than the moves read it stays where the person put it, moved only with the text
+ *  the key changes, unless the ends are one caret or the end the moves read goes to an item's
+ *  words. */
+function mapSelectionEnds(
+  text: string,
+  tree: readonly Block[],
+  spaced: ListTabEdit,
+  [ownFrom, givenFrom, from]: SelectionEnd,
+  [ownTo, givenTo, to]: SelectionEnd
+): ListTabEdit {
+  // Ends that both stand at one item's words are one caret there, past the opening delimiters
+  // of the marks the words open with, though one of them already stood at their start.
+  const caret = from === to ? afterOpeners(text, wordsAt(tree, from), from) : undefined;
+  const kept = (own: number, given: number, place: number) =>
+    own !== given && caret === undefined && place === given;
+  const toPlace = caret ?? to;
+  // Where the selection's end stands in `text`. A moved start goes into only the marks whose
+  // closing delimiters it does not reach: a word typed over those takes no mark, and a start past
+  // the mark's opening ones would leave them as words.
+  const end = kept(ownTo, givenTo, toPlace) ? ownTo : toPlace;
+  const fromPlace =
+    caret ?? (from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from, end));
+  const land = (own: number, given: number, place: number, until: number | undefined) =>
+    kept(own, given, place) ? spaced.map(own) : landEnd(text, tree, spaced, place, until);
+  return {
+    ...spaced,
+    map: (position) =>
+      position === ownFrom
+        ? land(ownFrom, givenFrom, fromPlace, end)
+        : position === ownTo
+          ? land(ownTo, givenTo, toPlace, caret)
+          : spaced.map(position),
+  };
+}
+
+/** Where `end`, an end of a selection, stands after `spaced`, a key's edit of `text`: where it
+ *  maps it, but an end at the inner marker of a line of two markers, the outer item's place, goes
+ *  to the inner item's words where the key puts that marker at the start of a line of its own, as
+ *  the Proof editor's selection has no place before a marker, and a word typed over the selection
+ *  would make the marker words: where `until` is given, as for the selection's start, past the
+ *  opening delimiters of the marks the words open with whose closing delimiters `until` does not
+ *  reach, where a typed word takes their marks (`afterOpeners`), and else before them, as for its
+ *  end. */
+function landEnd(
+  text: string,
+  tree: readonly Block[],
+  spaced: ListTabEdit,
+  end: number,
+  until: number | undefined
+): number {
+  const mapped = spaced.map(end);
+  const head = markerAt(text, end);
+  if (head === undefined || /^[ \t>]*$/.test(text.slice(lineStart(text, end), end))) return mapped;
+  const written = editMade(text, spaced);
+  if (!/^[ \t>]*$/.test(written.slice(lineStart(written, mapped), mapped))) return mapped;
+  const words = wordsPlace(text, head, end, itemAt(tree, end));
+  return spaced.map(
+    until === undefined ? words : afterOpeners(text, wordsAt(tree, words), words, until)
+  );
 }

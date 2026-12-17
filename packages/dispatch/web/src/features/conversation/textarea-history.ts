@@ -45,7 +45,8 @@
  *   method's composition (`replaceNatively`'s `finishes`), as list typing's rewrite of the words
  *   either put in, is no step of its own: it joins that input's one step. Where it leaves the text
  *   as the drop or the composition found it, as list typing's taking back words past the box's
- *   `maxLength` does, that input leaves no step at all.
+ *   `maxLength` does, with a move's words put back where the drag took them from, that input
+ *   leaves no step at all.
  * - A drop is one undo step, whose undo puts back the selection the box held when the `drop`
  *   came, read in the capture phase before the browser moves the selection to the drop point.
  *   Text moved inside the box is two changes, a drag's deletion and the drop's insertion, which
@@ -226,6 +227,15 @@ interface Drop {
    *  text as they found it, as list typing's taking back words past the box's `maxLength` does,
    *  the box goes back there, and the drop leaves no step. */
   mark?: HistoryMark;
+}
+
+/** Puts `history` back as it stood at `mark` where it holds the text it held then: the changes of
+ *  a drop or a composition since, with an edit of the app's own that finishes either, left the
+ *  text as they found it, and leave no step. Whether it went back. */
+function restoreUnchanged(history: TextHistory, mark: HistoryMark | undefined): boolean {
+  if (mark === undefined || history.text !== mark.text) return false;
+  mark.restore();
+  return true;
 }
 
 /** Scrolls `node` inside itself so its caret - the end its selection moves from - is in view. A
@@ -437,10 +447,8 @@ class BoxHistory {
       { ...after, text },
       { composition: drop.group }
     );
-    if (drop.mark !== undefined && history.text === drop.mark.text) {
-      history.restore(drop.mark);
-      drop.recorded = false;
-    } else if (history.text !== old) drop.recorded = true;
+    if (restoreUnchanged(history, drop.mark)) drop.recorded = false;
+    else if (history.text !== old) drop.recorded = true;
     this.changed = after;
     this.rest = after;
   }
@@ -643,9 +651,7 @@ class BoxHistory {
       { composition: this.composition, time: typedTime(event, key) }
     );
     if (ownStep) history.close();
-    if (finishes && history.text === this.compositionMark?.text) {
-      history.restore(this.compositionMark);
-    }
+    if (finishes) restoreUnchanged(history, this.compositionMark);
     // The box holds what the history now holds, unless the host rewrites it.
     if (text === value) this.agreed = { box: value, history: history.text };
     this.changed = after;

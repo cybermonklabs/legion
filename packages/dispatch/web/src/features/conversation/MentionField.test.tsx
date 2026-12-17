@@ -432,6 +432,40 @@ for (const engine of COMMAND_ENGINES) {
   });
 }
 
+// A paste the browser makes no change for, as into a box at its maxLength, fires no `input` and
+// leaves its record pending. The next edit of the app's own, an Undo's write-back here, reaches
+// the host with the command's own input type in WebKit, which fires its `beforeinput`, and with
+// none in Chromium, which fires none: never as the paste.
+for (const engine of COMMAND_ENGINES) {
+  test(`an Undo after a paste the browser made no change for reaches the host as no paste in ${engine}`, async () => {
+    const changes: MentionFieldChange[] = [];
+    const user = userEvent.setup();
+    const { restore } = renderField(undefined, false, { body: "- One\n- Two", changes });
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const { restore: restoreCommand } = standInExecCommand(field, engine);
+    try {
+      await user.click(field);
+      field.maxLength = "- One\n- Twoc".length;
+      field.setSelectionRange(field.value.length, field.value.length);
+      await user.keyboard("c");
+      expect(field.value).toBe("- One\n- Twoc");
+      const paste = { bubbles: true, cancelable: true, data: "x", inputType: "insertFromPaste" };
+      act(() => {
+        field.dispatchEvent(new InputEvent("beforeinput", paste));
+      });
+      await user.keyboard("{Control>}z{/Control}");
+      expect(field.value).toBe("- One\n- Two");
+      expect(changes.map((change) => change.inputType)).toEqual([
+        "insertText",
+        engine === "WebKit" ? "insertText" : undefined,
+      ]);
+    } finally {
+      restoreCommand();
+      restore();
+    }
+  });
+}
+
 // Words dropped at the start of a line of two markers, in a list a block follows, go on the outer
 // item's line by the list's command, which changes the dropped text before React reads the drop.
 // The drop's change names no range in either engine, so span mapping reads it from the text
