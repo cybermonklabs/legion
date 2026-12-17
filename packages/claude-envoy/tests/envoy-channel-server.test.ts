@@ -4,19 +4,25 @@ import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
-import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  legacyAgentSubject,
+  MOVED_ACCEPTED_SEND_REPLY,
+} from "@legion/contracts"
+import { bearerCredential } from "@legion/envoy-client/bearer"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
+import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { ENVOY_INBOUND_VAR } from "@legion/envoy-client/envoy-settings"
 import { NATS_AUTH_VAR } from "@legion/envoy-client/nats-credential"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import {
   handledAttemptKey,
-  MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -35,7 +41,12 @@ import codexPkg from "../codex/package.json" with { type: "json" }
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
 import type { ChannelTopicSubscription } from "../src/channel-topics"
-import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
+import type { CodexInboxItem } from "../src/codex/codex-inbox"
+import {
+  CODEX_ENVOY_USER_AGENT,
+  codexCardNotifier,
+  codexDispatchClient,
+} from "../src/codex/codex-server"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
@@ -798,6 +809,69 @@ test("a Codex session change returns accepted Sends as cards with one reply each
   await sendsAcrossClear("Codex")
 })
 
+// A Send Dispatch accepted whose relay closed before Claude Code took it is returned with the
+// moved reply and left for Envoy to send again; its Dispatch attempt is spent, so the copy arrives
+// as a card (`acceptUserTurn`). That card names the Send's Dispatch message, read off its
+// delivery, which is what tags the row it becomes on the live view (`./mod.test.ts` and
+// `./agent-stream-control.test.ts` follow it there); it is no person's turn, so it names no
+// `messageId`. A card of any other message names none, and so does a peer's message whose words
+// are that very card.
+test("a returned Send's card names its Dispatch message, and no other card names one", async () => {
+  const { accepts, firstWrite, move, nats, replies, secondWrite, stop, writes } =
+    await paneSendHarness()
+  const recipient = "ses_claude"
+  const send = listenerSend("returned", { messageId: FIRST_SEND, recipient })
+  try {
+    // A peer's card holds the write queue, so the Send is accepted and waits behind it.
+    relayed(nats, 1, deliveryRaw)
+    await waitFor(async () => writes.length === 1, "the peer's card to start writing")
+    relayed(nats, 2, send)
+    await waitFor(async () => accepts.length === 1, "Dispatch to accept the Send")
+    await move("ses_new")
+    expect(await nats.settled("_INBOX.2")).toBe("nak")
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
+
+    firstWrite.resolve()
+    await move(recipient)
+    relayed(nats, 3, send, recipient, 2)
+    await waitFor(async () => writes.length === 2, "the returned Send's card to start writing")
+    secondWrite.resolve()
+    expect(await nats.settled("_INBOX.3")).toBe("done")
+    relayed(
+      nats,
+      4,
+      JSON.stringify({
+        event_id: "evt-copy",
+        dedupe_key: "delivery-copy",
+        source: "agent",
+        source_session: "ses_sender",
+        topic: directSubject,
+        issued_at: 1_760_000_000_000,
+        payload_summary: "a copy of the card",
+        payload: writes[1]?.content,
+      }),
+    )
+    expect(await nats.settled("_INBOX.4")).toBe("done")
+
+    expect(
+      writes.map(({ dispatchMessageId, eventId, messageId }) => [
+        eventId,
+        dispatchMessageId,
+        messageId,
+      ]),
+    ).toEqual([
+      ["evt-42", undefined, undefined],
+      ["evt-returned", FIRST_SEND, undefined],
+      ["evt-copy", undefined, undefined],
+    ])
+    expect(writes[1]?.content).toContain("Run the migration")
+    expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
+  } finally {
+    await stop()
+  }
+})
+
 // A /clear closes the relay while a Send waits on Dispatch's accept: the frame is answered only
 // once Dispatch has the reply that says it moved, after the close. The session's stop begins in
 // between, and the frame still goes back with the class of the switch that closed its relay.
@@ -822,6 +896,196 @@ test("a frame the /clear's close answers late keeps the switch's class, though t
     await stop()
   }
 })
+
+/** A Dispatch message frame to `ses_claude` from `actor`, on `issue` where it has one, holding
+ *  `body`; `cut` says the event carried only that first part of the body. */
+function messageFrame(
+  messageId: string,
+  body: string,
+  actor: { readonly id: string; readonly kind: string; readonly origin?: object },
+  issue: string | null,
+  cut = false,
+): string {
+  return JSON.stringify({
+    event_id: `evt-${messageId}`,
+    source: "dispatch",
+    source_event_id: `src-${messageId}`,
+    ...(actor.kind === "session" && { source_session: actor.id }),
+    topic: directSubject,
+    dedupe_key: `agent.ses_claude.${messageId}:aside`,
+    issued_at: 1_760_000_000_000,
+    payload_summary: body.slice(0, 40),
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: issue,
+        payload: {
+          author: actor,
+          body,
+          ...(cut && { body_truncated: true }),
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          id: messageId,
+          in_reply_to: null,
+          issue_key: issue,
+          target: "session:ses_claude",
+        },
+        type: "message.created",
+      },
+      delivery: { attempt: 1, mode: "aside" },
+    }),
+    trace_id: `trace-${messageId}`,
+  })
+}
+
+/** A Dispatch whose message read answers `stored` as message `id`'s body, edited at `editedAt`
+ *  where that is given, or fails every read. */
+function storedMessages(id: string, stored: string | undefined, editedAt: string | null = null) {
+  const reads: string[] = []
+  const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
+    const url = new URL(input instanceof Request ? input.url : input.toString())
+    reads.push(url.pathname)
+    if (stored === undefined || url.pathname !== `/api/v1/messages/${id}`) {
+      return Response.json({ code: "INTERNAL", error: "down" }, { status: 500 })
+    }
+    return Response.json({
+      message: {
+        author: { id: "alice", kind: "user" },
+        body: stored,
+        broadcast_id: null,
+        created_at: "2026-09-30T00:00:00Z",
+        deleted_at: null,
+        deleted_by: null,
+        deliveries: [],
+        edited_at: editedAt,
+        id,
+        in_reply_to: null,
+        issue_key: null,
+        reply_block: null,
+      },
+      replies: [],
+    })
+  }
+  return {
+    dispatch: async () =>
+      new DispatchClient(
+        "https://dispatch.example",
+        bearerCredential("token"),
+        fetchImpl as typeof fetch,
+      ),
+    fetchImpl: fetchImpl as typeof fetch,
+    reads,
+  }
+}
+
+// Every card that delivers a Dispatch message names that message, whoever wrote it: a person's
+// issue message, another session's message, an issue's own; the live view tags the row the card
+// becomes with it and checks the row's body against its own stored copy.
+test("a card of any Dispatch message names that message, whoever wrote it", async () => {
+  const notifier = new FakeNotifier()
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity("ses_claude", "/tmp"),
+    notifier,
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const frames = [
+    messageFrame(FIRST_SEND, "A person's issue message", { id: "alice", kind: "user" }, "CORE-1"),
+    messageFrame(
+      SECOND_SEND,
+      "Another session's message",
+      { id: "ses_architect", kind: "session", origin: { session_title: "Architect" } },
+      null,
+    ),
+    messageFrame(
+      "33333333-3333-4333-8333-333333333333",
+      "An issue's message",
+      { id: "legion", kind: "system" },
+      "CORE-1",
+    ),
+  ]
+  for (const raw of frames) {
+    expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
+  }
+
+  expect(notifier.notifications.map(({ dispatchMessageId }) => dispatchMessageId)).toEqual([
+    FIRST_SEND,
+    SECOND_SEND,
+    "33333333-3333-4333-8333-333333333333",
+  ])
+})
+
+const WHOLE = "The whole stored body, past the cut."
+const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
+const EDITED_AT = "2026-09-30T01:00:00Z"
+
+/** Each read of a cut card's body: the body Dispatch stores, the time of an edit since, and the
+ *  body and notes the card then holds. An edit's mark is a note of its own, so the body is the
+ *  stored body alone. */
+const CUT_READS = [
+  ["read whole", WHOLE, null, WHOLE, []],
+  ["read whole after an edit", WHOLE, EDITED_AT, WHOLE, [`body_note: edited ${EDITED_AT}`]],
+  ["whose read fails", undefined, null, "The whole", [CUT_NOTE]],
+] as const
+
+// A body longer than its event carries is read whole before the card is written, so the card holds
+// the stored body and the live view places it at the take; a read that fails leaves the card the
+// cut words and the note, and it still names its message.
+test.each(CUT_READS)(
+  "a cut card %s names its message",
+  async (_, stored, editedAt, held, notes) => {
+    const notifier = new FakeNotifier()
+    const dispatch = storedMessages(FIRST_SEND, stored, editedAt)
+    const delivery = createChannelDelivery({
+      dispatch: dispatch.dispatch,
+      identity: new SessionIdentity("ses_claude", "/tmp"),
+      notifier,
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
+
+    expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
+    expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+    const [card] = notifier.notifications
+    expect(card?.dispatchMessageId).toBe(FIRST_SEND)
+    const read = agentStreamCard(card?.content ?? "")
+    expect(read?.message?.body).toBe(held)
+    expect(read?.message?.notes).toEqual(notes)
+  },
+)
+
+// Codex's channel writes each card to the session's inbox (`codexCardNotifier`), naming the
+// message it delivers as the card's tag, and reads a cut body whole through Codex's own Dispatch
+// client first, as Claude Code's does; a read that fails leaves the cut words, still tagged.
+test.each(CUT_READS)(
+  "a cut Codex card %s is tagged in the inbox",
+  async (_, stored, editedAt, held, notes) => {
+    const inbox: CodexInboxItem[] = []
+    const dispatch = storedMessages(FIRST_SEND, stored, editedAt)
+    const delivery = createChannelDelivery({
+      dispatch: async (ms) =>
+        codexDispatchClient(
+          { credential: bearerCredential("token"), enabled: true, url: "https://dispatch.example" },
+          ms,
+          dispatch.fetchImpl,
+        ),
+      identity: new SessionIdentity("ses_claude", "/tmp"),
+      notifier: codexCardNotifier(async (item) => void inbox.push(item)),
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
+
+    expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
+    expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+    const [card] = inbox
+    expect(card?.cardDispatchMessageId).toBe(FIRST_SEND)
+    const read = agentStreamCard(card?.content ?? "")
+    expect(read?.message?.body).toBe(held)
+    expect(read?.message?.notes).toEqual(notes)
+  },
+)
 
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
   const pictures = Promise.withResolvers<void>()
