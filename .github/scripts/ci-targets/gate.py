@@ -17,6 +17,12 @@ decide --event <payload> --state <pr-state.json> --head-runs <file> --out <dir>
 approved --state <pr-state.json> --head-runs <file>
   Prints one JSON object: what ci-approved.yaml does for the pull request's current head.
 
+record --log <file> --run-id <id> --run-attempt <n>
+  Reads one attempt's record from its gate job's log, as GitHub serves it: prints the record, or
+  refuses with UNREAD where the log holds no `gate-record:` line, more than one, one that is not a
+  gate record, or one of another run or attempt (`read_record`). The contract INFRA-7964's
+  ci-gate checker reads by.
+
 A refusal prints an ::error:: line and exits 1.
 """
 
@@ -213,7 +219,7 @@ def decide(args):
     # The record of this attempt that outlives a re-run: GitHub deletes a re-run job's artifacts of
     # the attempt before, and keeps each attempt's job log, so the whole record is this one line,
     # printed before anything here can fail. ci-gate-<attempt> keeps the newest attempt's file.
-    print(f"gate-record: {json.dumps(record, sort_keys=True, separators=(',', ':'))}", file=sys.stderr, flush=True)
+    print(f"{RECORD_PREFIX}{json.dumps(record, sort_keys=True, separators=(',', ':'))}", file=sys.stderr, flush=True)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "gate.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
@@ -279,6 +285,39 @@ def approved(args):
                   gated[0]["id"])
 
 
+RECORD_PREFIX = "gate-record: "
+RECORD_FIELDS = {"decision", "check", "kind", "head", "event_head", "run", "why", "read", "run_id", "run_attempt"}
+
+
+def read_record(text, run_id, run_attempt):
+    """The record of one attempt from its gate job's log text: the one line holding
+    `gate-record: <json>` (a log line may lead with GitHub's timestamp), every field of gate.json,
+    naming that run and attempt. A log with none, more than one, one that is not that JSON, or one
+    of another run or attempt is unread (Refusal, prefixed UNREAD), never a decision."""
+    lines = [line.split(RECORD_PREFIX, 1)[1] for line in text.splitlines() if RECORD_PREFIX in line]
+    if not lines:
+        raise Refusal(f"UNREAD: run {run_id} attempt {run_attempt}: its gate log holds no {RECORD_PREFIX.strip()} line")
+    if len(lines) > 1:
+        raise Refusal(f"UNREAD: run {run_id} attempt {run_attempt}: its gate log holds {len(lines)} "
+                      f"{RECORD_PREFIX.strip()} lines, not one")
+    try:
+        record = json.loads(lines[0])
+    except ValueError as error:
+        raise Refusal(f"UNREAD: run {run_id} attempt {run_attempt}: its {RECORD_PREFIX.strip()} line is no JSON ({error})")
+    if not isinstance(record, dict) or set(record) != RECORD_FIELDS or record.get("decision") not in DECISIONS:
+        raise Refusal(f"UNREAD: run {run_id} attempt {run_attempt}: its {RECORD_PREFIX.strip()} line is no gate record: "
+                      f"{one_line(lines[0])[:200]}")
+    if (str(record["run_id"]), str(record["run_attempt"])) != (str(run_id), str(run_attempt)):
+        raise Refusal(f"UNREAD: run {run_id} attempt {run_attempt}: its {RECORD_PREFIX.strip()} line names run "
+                      f"{record['run_id']} attempt {record['run_attempt']}")
+    return record
+
+
+def record_command(args):
+    print(json.dumps(read_record(Path(args.log).read_text(errors="replace"), args.run_id, args.run_attempt), sort_keys=True))
+
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -292,6 +331,11 @@ def main(argv):
     approver.add_argument("--state", required=True, help="pr-state.sh's pr-state.json")
     approver.add_argument("--head-runs", required=True, help="pr-state.sh's head-runs.json")
     approver.set_defaults(run=approved)
+    reader = commands.add_parser("record")
+    reader.add_argument("--log", required=True, help="one attempt's gate job log, as GitHub serves it")
+    reader.add_argument("--run-id", required=True)
+    reader.add_argument("--run-attempt", required=True)
+    reader.set_defaults(run=record_command)
     args = parser.parse_args(argv)
     try:
         args.run(args)
