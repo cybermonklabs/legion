@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,13 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -58,9 +55,6 @@ import (
 func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
 	if r.supervisor == nil {
 		return errors.New("issue workspace check executor has no claim supervisor")
-	}
-	if payload.Save {
-		return r.saveIssueWorkspace(ctx, row, payload)
 	}
 	if _, ok := r.supervisor.deps.Runtime.(runtime.IssueReleaser); !ok {
 		// A runtime with no shared issue resources has no pod to release, so nothing to read.
@@ -1076,107 +1070,4 @@ func keptNotice(issue string, claims store.ClaimStates, work runtime.WorkspaceWo
 		found = append(found, "Because the read failed, the daemon also reads the workspace again after an hour.")
 	}
 	return strings.Join(found, " ")
-}
-
-// saveIssueWorkspace is the save a move to backlog owes (record.IssueWorkspaceCheck.Save), made
-// while the issue's roles still run, since only a role's shim pushes with its credential. A save
-// that succeeds applies intake.BacklogSaved, which stops the claims and releases the pod; one that
-// fails applies intake.BacklogSaveFailed, which shows why and tells the owner once, and the row
-// runs again at the outbox's retry. A pause that is gone, already saved or of another generation
-// finishes the row without acting.
-func (r *outbox) saveIssueWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if !issue.SavingForBacklog() || issue.Generation != payload.Generation {
-		r.log.Info("outbox backlog save finished without acting: the pause is gone or saved", "row", row.ID, "issue", row.Issue)
-		return nil
-	}
-	saved, failed := r.saveWorkspace(ctx, issue)
-	if failed != nil {
-		failure := readError(failed)
-		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-save-failed:%d:%d", row.ID, r.now().UnixNano()),
-			intake.BacklogSaveFailed{Issue: row.Issue, Generation: payload.Generation, Failure: failure}, r.handlers...); err != nil {
-			return err
-		}
-		return fmt.Errorf("save the work of %s for its backlog: %s", row.Issue, failure)
-	}
-	r.log.Info("outbox: the backlog save pushed each working copy's unsaved work", "issue", row.Issue, "pod", saved.PodUID, "saved", saved.Copies)
-	heads := make([]string, len(saved.Copies))
-	for i, copy := range saved.Copies {
-		heads[i] = copy.Commit
-	}
-	_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-saved:%d", row.ID),
-		intake.BacklogSaved{Issue: row.Issue, Generation: payload.Generation, Heads: heads}, r.handlers...)
-	return err
-}
-
-// saveWorkspace pushes issue's unsaved work through the shim of each of its claims whose process
-// runs, the reviewer's last (saveOrder), until one saves. A runtime whose workspace outlives every stop saves
-// nothing, and so does a runtime that holds no pod for the issue: no disk is left to lose. Where no
-// role process runs in the pod, no shim can push, so the pod's launcher reads the workspace
-// (readIssueWorkspace): a workspace that holds nothing unsaved is saved as it stands, and one that
-// holds work fails the save with what it holds, which a person pushes or a todo's roles save.
-func (r *outbox) saveWorkspace(ctx context.Context, issue record.Issue) (runtime.SavedWork, error) {
-	saver, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceSaver)
-	if !ok {
-		return runtime.SavedWork{}, nil
-	}
-	if pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader); ok {
-		if pod, read := pods.IssuePod(issue.Key); read && pod == "" {
-			return runtime.SavedWork{}, nil
-		}
-	}
-	var published []supervise.Claim
-	for _, m := range r.supervisor.supervised() {
-		published = append(published, m.Published())
-	}
-	tokens := saveOrder(published, issue.Key)
-	if len(tokens) == 0 {
-		work, err := r.readIssueWorkspace(ctx, issue.Key, record.IssueWorkspaceCheck{Launcher: true})
-		if err != nil {
-			return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, and its launcher could not read its workspace: %w", issue.Key, err)
-		}
-		if work.Changed || work.Count > 0 {
-			return runtime.SavedWork{}, fmt.Errorf("no role process runs in the pod of %s, so no shim can push the work its workspace holds (%s); push it, or move %s to todo so its roles run, then to backlog again",
-				issue.Key, declineReason(work), issue.Key)
-		}
-		return runtime.SavedWork{PodUID: work.PodUID}, nil
-	}
-	heads, err := r.trees.MergedHeads(ctx, r.project, issue.Key)
-	if err != nil {
-		return runtime.SavedWork{}, fmt.Errorf("read the merged heads of %s: %w", issue.Key, err)
-	}
-	var failures []string
-	for _, token := range tokens {
-		saved, err := saver.SaveWorkspaceWork(ctx, issue.Key, token, heads)
-		if err == nil {
-			return saved, nil
-		}
-		failures = append(failures, err.Error())
-	}
-	return runtime.SavedWork{}, errors.New(strings.Join(failures, "; "))
-}
-
-// saveOrder is the claims of issue whose process runs, in the order a save asks their shims
-// (saveWorkspace): every process that can write the issue's work, the reviewer's among them, since
-// it writes the issue's workspace and a save through any process pushes every working copy. Token
-// order, but the reviewer's last: an earlier deployment's reviewer may still point at a private
-// clone, so a save through it may push nothing of the issue's own copy.
-func saveOrder(claims []supervise.Claim, issue string) []claim.Token {
-	var tokens, reviewers []claim.Token
-	for _, c := range claims {
-		if c.Issue != issue || c.Locator == nil {
-			continue
-		}
-		if c.Role == claim.RoleReviewer {
-			reviewers = append(reviewers, c.Token)
-		} else {
-			tokens = append(tokens, c.Token)
-		}
-	}
-	slices.Sort(tokens)
-	slices.Sort(reviewers)
-	return append(tokens, reviewers...)
 }

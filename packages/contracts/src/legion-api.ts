@@ -1109,17 +1109,12 @@ const legionClaimLeft = z.object({
   at: timestamp.optional(),
 });
 
-/** `api.BacklogView` — an issue's pause by a move to backlog. `pausedAt` is the move. `savedAt`
- * is when every working copy's unpushed work was on origin, on the branch
- * `legion-saved/<KEY>/<working copy>`, its agents stopped and its pod and slot given back; absent
- * while the save has still to succeed, during which the issue keeps its slot. `saveFailure` is why
- * the last save failed, absent before any failed and once one succeeded. The daemon always writes
- * `pausedAt`; the reader takes every member as optional, since no plugin code reads them
+/** `api.BacklogView` — an issue's pause by a move to backlog. `pausedAt` is the move, which cut the
+ * issue's running turns off, ended its agents' sessions and gave its slot back. The daemon always
+ * writes `pausedAt`; the reader takes it as optional, since no plugin code reads it
  * (LEGION_ANSWER_READS). */
 const legionBacklog = z.object({
   pausedAt: timestamp.optional(),
-  savedAt: timestamp.optional(),
-  saveFailure: z.string().optional(),
 });
 
 /** `api.NoReaderNoticeView` — the record of one notice of a pod that no path could read (the

@@ -198,10 +198,8 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 ## Pause, stop or rerun
 
 - **To pause Legion's work on an issue**, move it to `backlog` from the Dispatch dashboard.
-  Where the issue runs in a Kubernetes pod, Legion first pushes each working copy's unpushed commits and edits to origin, one branch for each working copy that holds any, named `legion-saved/<KEY>/<copy>`; under tmux the working copies stay on the daemon's disk.
-  Then it stops each of the issue's agents once the turn it is in ends and keeps their sessions; once every agent has stopped and a last read of the pod finds nothing that origin does not hold, it releases the pod and gives the issue's slot to the next issue in line.
-  Work that an agent makes after the save, in the turn it is in, is not on origin: the last read finds it and keeps the pod and the slot, and `issues.<KEY>.backlog.saveFailure` names it, until you push it.
-  If the save fails, the issue keeps its slot and its pod, its agents run on, the issue's architect is told, `issues.<KEY>.backlog.saveFailure` in `legion state --json` says why, and Legion tries the save again.
+  It is a stop now: Legion cuts off each of the issue's agents in the turn it is in, keeps their sessions, releases the issue's pod and gives its slot to the next issue in line at once.
+  Nothing is saved first: every turn's end pushes, so only what the cut turn had not pushed yet is lost. Push work you need before the move.
   The pause is of that one issue: a root's pause stops the root's own agents, and its children run on.
   Legion starts none of a paused issue's agents, and writes no status on it, until it comes back.
   Only an issue whose run started pauses: one that holds its slot or has stood in a phase of its run.
@@ -215,10 +213,9 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   An approval that Dispatch carries in your name from an earlier one does not queue it.
   An approval that Legion applies after the issue's status changed again (it reached Legion late, or the operator replayed it) does not queue the issue either: set it to `todo`.
   A paused issue whose pod Legion still keeps comes back at once, on the slot it still holds; one whose pod is gone waits in the admission line among the work that came back.
-  Either way it comes back at the same generation and step, with the same sessions, and each working copy is put back on its saved work, whose branch Legion then deletes.
-  A `todo` before the save succeeded ends the pause at once, since nothing stopped.
+  Either way it comes back at the same generation and step, with the same sessions.
   A stopped root's tree starts over as a new generation, from its architect.
-  [Find the work a pause saved](/legion/legion/troubleshooting/#find-the-work-a-pause-saved) says how to see the saved branches.
+  [What a pause keeps](/legion/legion/troubleshooting/#what-a-pause-keeps) says what a pause keeps.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 

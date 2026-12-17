@@ -23,28 +23,15 @@ func init() {
 	})
 }
 
-// backlogPausedAt is the move to backlog of every pause of these rows, and backlogSavedAt the
-// save of the saved one.
-var (
-	backlogPausedAt = time.Date(2026, 12, 14, 9, 48, 21, 0, time.UTC)
-	backlogSavedAt  = time.Date(2026, 12, 14, 9, 49, 2, 0, time.UTC)
-)
+// backlogPausedAt is the move to backlog of every pause of these rows.
+var backlogPausedAt = time.Date(2026, 12, 14, 9, 48, 21, 0, time.UTC)
 
 func backlogPauseStates(t *testing.T) []State {
 	t.Helper()
-	saved := backlogSavedAt
-	pauses := map[string]*BacklogView{
-		"PAUSE-1": {PausedAt: backlogPausedAt},
-		"PAUSE-2": {PausedAt: backlogPausedAt, SaveFailure: "push refused by origin"},
-		"PAUSE-3": {PausedAt: backlogPausedAt, SavedAt: &saved},
-	}
-	issues := make(map[string]Issue, len(pauses))
-	for key, pause := range pauses {
-		issues[key] = Issue{
-			Key: key, Generation: 1, Phase: phase.Implementing, Status: "backlog", Tree: key,
-			Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}, Backlog: pause,
-		}
-	}
+	issues := map[string]Issue{"PAUSE-1": {
+		Key: "PAUSE-1", Generation: 1, Phase: phase.Implementing, Status: "backlog", Tree: "PAUSE-1",
+		Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}, Backlog: &BacklogView{PausedAt: backlogPausedAt},
+	}}
 	return []State{{
 		Daemon: DaemonInfo{
 			Project:       "pause",
@@ -59,13 +46,12 @@ func backlogPauseStates(t *testing.T) []State {
 	}}
 }
 
-// withBacklog is state with LEGION-207 paused for backlog and saved, written on a copy of its
-// issues, so the state it was given is left as it was.
+// withBacklog is state with LEGION-207 paused for backlog, written on a copy of its issues, so
+// the state it was given is left as it was.
 func withBacklog(state State) State {
 	issues := maps.Clone(state.Issues)
 	issue := issues["LEGION-207"]
-	saved := backlogSavedAt
-	issue.Backlog = &BacklogView{PausedAt: backlogPausedAt, SavedAt: &saved}
+	issue.Backlog = &BacklogView{PausedAt: backlogPausedAt}
 	issues["LEGION-207"] = issue
 	state.Issues = issues
 	return state

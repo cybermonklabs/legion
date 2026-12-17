@@ -90,7 +90,7 @@ func TestAPersonsAnswerOnAPausedRootIsKeptAndTheControllerTold(t *testing.T) {
 				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: status, DispatchStatus: status, Rank: "U",
 				HandedOver: true, LastDispatchSeq: 1}, phase.Implementing)
 			seedTreeLifecycle(t, pool, "LEGION-208")
-			if _, err := pool.Exec(t.Context(), `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = 'LEGION-208'`); err != nil {
+			if _, err := pool.Exec(t.Context(), `update issues set backlog_paused_at = now() where key = 'LEGION-208'`); err != nil {
 				t.Fatal(err)
 			}
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
@@ -123,7 +123,7 @@ func TestAMoveOutOfTheWorkflowEndsAPause(t *testing.T) {
 				Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: record.BacklogStatus,
 				DispatchStatus: record.BacklogStatus, Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 			seedTreeLifecycle(t, pool, "LEGION-208")
-			if _, err := pool.Exec(t.Context(), `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = 'LEGION-209'`); err != nil {
+			if _, err := pool.Exec(t.Context(), `update issues set backlog_paused_at = now() where key = 'LEGION-209'`); err != nil {
 				t.Fatal(err)
 			}
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
@@ -138,16 +138,15 @@ func TestAMoveOutOfTheWorkflowEndsAPause(t *testing.T) {
 }
 
 // A backlog on a paused issue that a todo brought back to wait for its slot pauses it again as it
-// stood: its agents stopped and its work saved at the first pause, so nothing is saved again and
-// no save row is queued, which no running role could make.
-func TestABacklogOfAPauseWaitingForItsSlotKeepsTheSavedPause(t *testing.T) {
+// stood: its agents' sessions ended at the first pause, so nothing is ended or closed again.
+func TestABacklogOfAPauseWaitingForItsSlotKeepsThePause(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "U",
 		HandedOver: true, TakenBack: true, LastDispatchSeq: 1}, phase.Implementing)
 	seedTreeLifecycle(t, pool, "LEGION-208")
-	if _, err := pool.Exec(t.Context(), `update issues set taken_back = true, backlog_paused_at = now() - interval '1 hour', backlog_saved_at = now() - interval '1 hour'
+	if _, err := pool.Exec(t.Context(), `update issues set taken_back = true, backlog_paused_at = now() - interval '1 hour'
 		where key = 'LEGION-208'`); err != nil {
 		t.Fatal(err)
 	}
@@ -157,10 +156,10 @@ func TestABacklogOfAPauseWaitingForItsSlotKeepsTheSavedPause(t *testing.T) {
 		Title: "root", Rank: "U", HandedOver: true})
 
 	got := storedIssue(t, pool, "LEGION-208")
-	if got.Backlog == nil || got.Backlog.SavedAt == nil || !got.Backlog.SavedAt.Equal(*before.Backlog.SavedAt) {
-		t.Fatalf("the pause after a second backlog = %+v, want the saved pause %+v as it stood", got.Backlog, before.Backlog)
+	if got.Backlog == nil || !got.Backlog.At.Equal(before.Backlog.At) {
+		t.Fatalf("the pause after a second backlog = %+v, want the pause %+v as it stood", got.Backlog, before.Backlog)
 	}
-	if saves := outboxStrings(t, pool, "select kind from outbox where issue = $1 and payload->>'save' = 'true'", "LEGION-208"); len(saves) != 0 {
-		t.Fatalf("the second backlog queued the saves %q, want none", saves)
+	if rows := outboxStrings(t, pool, `select kind from outbox where issue = $1 and (kind = 'issue_suspend' or payload->>'op' = 'end_session')`, "LEGION-208"); len(rows) != 0 {
+		t.Fatalf("the second backlog queued %q, want nothing: the first pause ended the sessions", rows)
 	}
 }

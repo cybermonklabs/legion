@@ -517,12 +517,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
-	case intake.BacklogSaved:
-		return e.backlogSaved(ctx, tx, fact)
-	case intake.BacklogSaveFailed:
-		return e.backlogSaveFailed(ctx, tx, fact)
-	case intake.BacklogReleased:
-		return e.backlogReleased(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.WorkerSilent:

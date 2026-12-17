@@ -2232,7 +2232,7 @@ Taken out by its label, once it is `todo` with the label again it waits in the l
 its roles' sessions continue from the session table, and whatever the pod it had was working on went with that pod's disk ([The disk dies with its pod](#the-disk-dies-with-its-pod)), or with the kept volume of the Sandbox that the sweep deleted.
 Taken out by a status, it comes back as any root does after its linger:
 a new generation at `admitted`, its design gate and handoffs cleared (`ClearTreeGeneration`), its architect starting over from the issue's branch.
-A move to `backlog` of such a child whose run started, one that holds its slot or has stood in a phase of its run, pauses it instead ([Find the work a pause saved](https://cybermonklabs.github.io/legion/legion/troubleshooting/#find-the-work-a-pause-saved)).
+A move to `backlog` of such a child whose run started, one that holds its slot or has stood in a phase of its run, pauses it instead ([What a pause keeps](https://cybermonklabs.github.io/legion/legion/troubleshooting/#what-a-pause-keeps)).
 A hand-over fence counts only while the child's record still names the tree the fence was written for, and a hand-over Dispatch refuses permanently drops its fence with its row (`finishRefused`, `internal/daemon/outbox.go`).
 Past that the Sandbox is an orphan, which the sweep deletes, fenced and logged, taking its pod, the disk that pod owns and a kept volume that the Sandbox owns.
 A child re-admitted after its old tree's cleanup took its Sandbox, one that had left the workflow before the close (a parked child the close does not hand over), finds no Sandbox and makes one at its next launch;
@@ -8646,11 +8646,10 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **an update round replaces the pod**, over drift of a kind that breaks, once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound, whatever the read of the issue's workspace finds (`roundKeeps`, below).
   A live pod whose configuration has drifted is never replaced where it is found, because that would end every role's turn in it and delete the disk with everything unpushed on it, and a pod whose drift only drains is not replaced for it at all: it keeps working until one of the other ends here, and the issue's next pod is made from the configuration then: after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens;
 
-- **the issue is stopped**: its close as `done`, or a move to `backlog`, `icebox` or `triage`, runs the durable suspend effect (a `backlog` that pauses the issue runs it only once the pause has saved the issue's work), which sets the Sandbox `Suspended`, waits its pod out and deletes the Sandbox with the role Secrets it owns, one for each role its pod was built with (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed
+- **the issue is stopped**: its close as `done`, or a move to `backlog`, `icebox` or `triage`, runs the durable suspend effect, which sets the Sandbox `Suspended`, waits its pod out and deletes the Sandbox with the role Secrets it owns, one for each role its pod was built with (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed
   issue's Sandbox and the role Secrets it owned`.
   The pod's disk went with the pod before the Sandbox did.
-  A pause saves first, while the issue's roles still run, since only a running role's shim pushes with that role's git credential: each working copy that holds work origin does not hold is pushed to origin as `legion-saved/<KEY>/<copy>` (`workspace.SaveWork`, `internal/workspace/saved.go`).
-  While the save fails, the pod and the issue's slot stay, and the save runs again at the outbox's retry ([Find the work a pause saved](https://cybermonklabs.github.io/legion/legion/troubleshooting/#find-the-work-a-pause-saved));
+  A pause saves nothing first: it cuts the issue's running turns off and ends its agents' sessions, so only what a cut turn had not pushed goes with the pod ([What a pause keeps](https://cybermonklabs.github.io/legion/legion/troubleshooting/#what-a-pause-keeps));
 
 - **the pod is released or closed**: the release of a pod no claim owns, once every claim of the issue has stopped, or the close of the pod of a child that left the workflow while its tree runs on, each after the pod has stood quiet for 10 minutes and a read of the workspace found nothing that no branch or tag on origin holds ([Releasing a pod nothing uses](#releasing-a-pod-nothing-uses)).
   No pod that a live claim of an issue in the workflow holds is released for idle time, and the next start of a claim of the issue brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
@@ -9282,11 +9281,10 @@ An out-of-memory kill that something on the volume causes keeps the volume, so o
 **A person's reset.**
 To give an issue a new volume, move the issue to `backlog`, and then, once `kubectl -n <namespace> get sandboxes -l 'legion.dev/project=<project>,legion.dev/issue=<KEY>'` lists no Sandbox, move it to `todo`.
 A `todo` that comes before the pause's suspension has deleted the Sandbox keeps the Sandbox and its volume.
-The pause first pushes each working copy's unpushed work to origin as `legion-saved/<KEY>/<copy>`, and once every role has stopped, the pod's launcher reads the volume a last time; its suspension then deletes the issue's Sandbox and its claim.
-After the move to `todo`, the issue's next launch makes a new Sandbox, its pod provisions on a new, empty volume, and its launch puts the saved work back before its role starts.
+The pause cuts the issue's running turns off and ends its agents' sessions; its suspension then deletes the issue's Sandbox and its claim.
+After the move to `todo`, the issue's next launch makes a new Sandbox, and its pod provisions on a new, empty volume from the issue's pushed branch.
 A root's pause gives only the root a new volume, so move each issue whose volume you reset.
-Where the volume holds work the pause could not push, as when no role process runs in the pod to push it, or a role made work after the save, `issues.<KEY>.backlog.saveFailure` names it and the Sandbox stays.
-Push that work, or move the issue to `todo` so its roles run and then to `backlog` again; the Sandbox goes once a read of the volume finds nothing that origin does not hold.
+Nothing is saved first: work no role pushed goes with the volume, so push what you need before the move.
 Do not move the issue to `icebox` to force the reset: that suspension saves nothing, so it deletes all the work on the volume that no role pushed, and the issue runs over as a new generation.
 
 Never delete the claim by hand.

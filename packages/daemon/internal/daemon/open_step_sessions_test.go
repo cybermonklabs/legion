@@ -197,24 +197,22 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 	var paused map[claim.Token]string
 	var generation uint64
 	w.point("backlog", "backlog", func() {
-		w.pod.ScriptSavedWork(w.key, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/" + w.key + "/" + strings.ToLower(w.key), Commit: strings.Repeat("a", 40)}})
 		paused = w.sessions()
 		generation = readIssue(t, w.st.Pool(), w.key).Generation
 		movedByPerson(t, w.dispatch.base, w.key, "backlog")
 		var issue *record.Issue
 		if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
 			issue = readIssue(t, w.st.Pool(), w.key)
-			return issue.Backlog != nil && issue.Backlog.SavedAt != nil && !w.anyProcess()
+			return issue.Backlog != nil && !w.anyProcess()
 		}) {
-			t.Fatalf("backlog: within %s of the person's move the daemon records the pause %+v and the claims %v, want a saved pause and no process of %s",
+			t.Fatalf("backlog: within %s of the person's move the daemon records the pause %+v and the claims %v, want a pause and no process of %s",
 				stepRecordsWait, issue.Backlog, w.recordTexts(), w.key)
 		}
 		mark := len(w.rt.Calls())
-		// The slot comes back once the paused issue's pod is gone with nothing unsaved, a step after
-		// the save is recorded and the agents stop, so it is waited for; a slot that never comes back
-		// still fails here.
+		// The slot comes back with the move: a move to backlog saves nothing first. A slot that never
+		// comes back still fails here.
 		if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool { return !slotHeld(t, w.st.Pool(), w.key) }) {
-			t.Fatalf("backlog: %s still holds its admission slot %s after its work was saved", w.key, stepRecordsWait)
+			t.Fatalf("backlog: %s still holds its admission slot %s after the move", w.key, stepRecordsWait)
 		}
 		w.watch(func() {
 			if w.anyProcess() {
@@ -261,9 +259,6 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 			if resumed := resumedSession(lastLaunch(t, w.rt, token)); resumed != paused[token] {
 				t.Fatalf("todo: the daemon started %s on the open step of task %s in session %q, want its session %s", token, task, resumed, paused[token])
 			}
-		}
-		if !lastLaunch(t, w.rt, a).RestoreSavedWork {
-			t.Fatalf("todo: the relaunch of %s does not ask for the work the backlog saved", a)
 		}
 		if got := readIssue(t, w.st.Pool(), w.key).Generation; got != generation {
 			t.Fatalf("todo: %s stands at generation %d, want %d, the generation it was paused at", w.key, got, generation)

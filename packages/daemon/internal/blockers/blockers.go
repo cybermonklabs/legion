@@ -366,10 +366,9 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	rule := facts.Rule.OrMain()
-	// A paused issue's slot is the pause's to govern: it is counted until the close of its pod
-	// finds its work safe (record.Issue.PauseHoldsSlot), and a return from backlog resumes on it,
-	// so the wait-release never takes it. Without this a paused issue with an unfinished Dispatch
-	// blocker would be given a wait and lose its slot before its pod closed.
+	// A paused issue holds no slot: a todo puts it in the line, whose promotion resumes it on the
+	// slot admission gives it (record.LineReturnedFromBacklog), so the wait-release gives it no
+	// wait.
 	if issue.Backlog != nil {
 		return nil
 	}
