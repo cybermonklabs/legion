@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,6 +71,35 @@ func (h Harness) waitGone(ctx context.Context, pid int32) error {
 	})
 }
 
+// startedIndex is the index of the rebuild that backend pid runs on table, from the last start line
+// naming that backend; the line is written before the statement is sent.
+func (h Harness) startedIndex(ctx context.Context, p Process, table string, pid int32) (string, error) {
+	var index string
+	err := h.wait(ctx, fmt.Sprintf("the start line of backend %d", pid), func() (bool, error) {
+		for _, l := range after(p, 0, indexupkeep.LineStarted, table) {
+			if l.Field("backend") == fmt.Sprint(pid) && l.Field("statement") == string(indexupkeep.StatementRebuild) {
+				index = l.Field("index")
+			}
+		}
+		return index != "", nil
+	})
+	return index, err
+}
+
+// holdKey takes the maintenance key on a connection of its own, as another session holding it
+// would, so no server's pass gets past its key check, and returns the function that gives it back
+// and closes the connection.
+func (h Harness) holdKey(ctx context.Context) (func() error, error) {
+	conn, err := pgx.ConnectConfig(ctx, h.DB.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		return nil, err
+	}
+	if _, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_lock($1, 0)`, indexupkeep.KeyNamespace); err != nil {
+		return nil, errors.Join(err, conn.Close(context.Background()))
+	}
+	return func() error { return conn.Close(context.WithoutCancel(ctx)) }, nil
+}
+
 // slowVacuums makes every vacuum a new session of this database starts slow, or fast again, through
 // the database's own defaults: a cycle's cleanup takes tens of seconds on a scratch table, long
 // enough to kill its server, cancel it or restart PostgreSQL under it. A running vacuum keeps the
@@ -132,18 +162,31 @@ func (h Harness) leftovers(ctx context.Context, table string, of []string) ([]In
 	return Leftovers(indexes, of), err
 }
 
-// waitNoLeftover waits for a pass after mark to end with no leftover of of on table, and judges
-// the drops logged after mark for those present at the end, atEnd.
+// waitNoLeftover waits for the leftovers present at the end, atEnd, to be gone from table and for a
+// pass to end after that, so the pass that dropped them has logged each drop, and judges the drops
+// logged after mark for them. Only those are judged, by OID: the pass that drops them may then start
+// the index's rebuild again, whose own _ccnew is the running statement's index, not a leftover of
+// the one that ended.
 func (h Harness) waitNoLeftover(ctx context.Context, p Process, mark int, table string, of []string, atEnd []Index) error {
 	var left []Index
+	gone := -1
 	waitCtx, cancel := bounded(ctx, 2*time.Minute)
 	defer cancel()
 	err := h.wait(waitCtx, "no leftover of "+strings.Join(of, ", "), func() (bool, error) {
-		var err error
-		if left, err = h.leftovers(ctx, table, of); err != nil {
+		now, err := h.leftovers(ctx, table, of)
+		if err != nil {
 			return false, err
 		}
-		return len(left) == 0 && passes(p, mark) >= 1, nil
+		left = slices.DeleteFunc(now, func(x Index) bool {
+			return !slices.ContainsFunc(atEnd, func(e Index) bool { return e.OID == x.OID })
+		})
+		if len(left) > 0 {
+			return false, nil
+		}
+		if gone < 0 {
+			gone = from(p)
+		}
+		return passes(p, gone) >= 1, nil
 	})
 	if judged := judgeLeftoverDropped(atEnd, left, after(p, mark, indexupkeep.LineLeftoverDropped, table)); judged != nil {
 		return errors.Join(judged, err)
