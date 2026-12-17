@@ -536,11 +536,12 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.liveSockets.remove(socket)
-	// A page of another build reads the registry once its socket is in the set, so a pass of the
-	// build watch that runs before then - the roll's last old process leaving, or the build
-	// retiring - cannot pass it by: it is told of the one live build the fleet serves, or closed
-	// unserved where its build is retired. The watch's timer for the retirement closes it later.
-	if build != s.deps.DashboardEntry && namesEntryChunk(build) && s.tellOrRetireOpened(r.Context(), socket) {
+	// A page reads the registry once its socket is in the set, so a pass of the build watch that
+	// runs before then - the roll's last old process leaving, or the build retiring - cannot pass
+	// it by: it is told of the one live build the fleet serves, or closed unserved where its build
+	// is retired, the process's own build as much as another, as the watch's pass would close it.
+	// The watch's timer for the retirement closes it later.
+	if namesEntryChunk(build) && s.tellOrRetireOpened(r.Context(), socket) {
 		return
 	}
 	defer conn.Close()

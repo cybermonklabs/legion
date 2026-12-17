@@ -203,6 +203,21 @@ func TestASocketOpeningAsTheRollEndsIsToldOfTheOneLiveBuild(t *testing.T) {
 	page.updateAvailable(t, "/assets/index-new.js", "the page whose socket joined the set after the roll ended")
 }
 
+// A socket of the build this process serves is retired as it opens too, where the fleet's one live
+// build is another, past the bound - a process left serving a build the registry no longer counts
+// live, or a page whose build the browser rows retire under it (e2e/seed.ts,
+// retireTheServedBuild) - as the build watch would retire it at its next pass.
+func TestASocketOfTheProcesssOwnBuildIsRetiredAsItOpensWhereAnotherBuildIsLive(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{dashboardEntry: "/assets/index-old.js"}, nil)
+	oneSettledBuild(t, rig.database)
+	page := rig.dialBuild(t, "/assets/index-old.js", asUser("alice"))
+	if closed := page.closeError(t); closed.Code != contracts.LiveSocketBuildRetiredClose || closed.Text != liveSocketBuildRetiredReason {
+		t.Fatalf("the socket of the process's own build closed with %d %q, want %d %q", closed.Code, closed.Text,
+			contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+	}
+}
+
 // A pass that finds the fleet's one build not yet past buildRetiredAfter answers how long until
 // it is, and the watch passes again then on the server's clock, with no signal: the retirement of
 // an idle page's build needs no request of the page's and no notification. A pass while two builds
