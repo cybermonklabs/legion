@@ -9,6 +9,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { withBlock } from "../refs/block-reference";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -150,20 +151,12 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
  * approval beside it and, under it, each `plan_task` of the plan with the requirements it serves
  * and the tasks it needs. An issue with no plan document shows the command that makes one.
  */
-// jscpd:ignore-start - the Plan and Verification tabs take the same props from the page's role panel (`RoleDocumentPanel`) and say a missing document in their own words
 export function PlanTab({
   artifact,
   children,
   documentHasWords,
   issueKey,
-}: {
-  artifact: Artifact | undefined;
-  children?: ReactNode;
-  /** Whether the plan document holds words, once its editor says (`onFirstText`). */
-  documentHasWords?: boolean;
-  issueKey: string;
-}): ReactNode {
-  // jscpd:ignore-end
+}: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">

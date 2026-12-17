@@ -17,7 +17,7 @@ import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
-import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -30,6 +30,7 @@ import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -210,12 +211,7 @@ function RoleDocumentPanel({
   onVersionChange,
   tab,
 }: {
-  Tab: (props: {
-    artifact: Artifact | undefined;
-    children?: ReactNode;
-    documentHasWords?: boolean;
-    issueKey: string;
-  }) => ReactNode;
+  Tab: (props: RoleDocumentTabProps) => ReactNode;
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
@@ -321,18 +317,23 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const landing = useItemLanding(route, issue.data);
   // Each tab's first load is recorded here, by today's page and only by it (`lib/first-load.ts`):
   // the record reads its first screen from the active tab panel, which the new outline page does
-  // not draw. The record starts once the issue's read has answered, as the tab is only known then
-  // (a document's address names Spec or Artifacts by the issue's documents); it measures from its
-  // navigation or press all the same, and counts every read since. A change of tab or issue stops
-  // the record before and starts the next; an address replaced on the same tab keeps it.
+  // not draw. Where the load starts is read as the address changes, so a load an address moved to
+  // with no press starts at that change, and the record counts every read since, the issue's own
+  // among them. The record itself starts once the issue's read has answered, as the tab is only
+  // known then (a document's address names Spec or Artifacts by the issue's documents). A change
+  // of tab or issue stops the record before and starts the next; an address replaced on the same
+  // tab keeps it.
   const { pathname } = usePageAddress();
+  const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
+  useEffect(() => {
+    loadTrigger.current = firstLoadTrigger(pathname);
+  }, [pathname]);
   const answered = issue.data !== undefined || issue.isError;
   useEffect(() => {
     if (!answered) return;
-    return startFirstLoad(
-      { issueKey: route.key, kind: "issue", tab: activeTab },
-      firstLoadTrigger(pathname)
-    );
+    const trigger = loadTrigger.current ?? firstLoadTrigger(pathname);
+    loadTrigger.current = undefined;
+    return startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, trigger);
   }, [answered, route.key, activeTab]);
   // Keep the margin's opening reads with the document while this page still waits to mount it:
   // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An

@@ -9,13 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueResultsQuery } from "../../api/queries";
-import type {
-  Artifact,
-  CheckBasis,
-  CheckBlock,
-  CheckResult,
-  ResultCommitStands,
-} from "../../api/types";
+import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
@@ -34,6 +28,7 @@ import {
   NOT_YET_DUE_REASON,
   resultRoleWords,
 } from "../issue-page/check-facts";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -532,20 +527,12 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
  * renders, so this panel owns only what the checks say. An issue with no Verification document
  * shows the command that makes one.
  */
-// jscpd:ignore-start - the Plan and Verification tabs take the same props from the page's role panel (`RoleDocumentPanel`) and say a missing document in their own words
 export function VerificationTab({
   artifact,
   children,
   documentHasWords,
   issueKey,
-}: {
-  artifact: Artifact | undefined;
-  children?: ReactNode;
-  /** Whether the Verification document holds words, once its editor says (`onFirstText`). */
-  documentHasWords?: boolean;
-  issueKey: string;
-}): ReactNode {
-  // jscpd:ignore-end
+}: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
     return (
       <div data-testid="verification-empty">

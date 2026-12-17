@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
@@ -13,6 +13,8 @@ import { api } from "../../api/client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import * as firstLoad from "../../lib/first-load";
 import { PANEL_MARKS } from "../../lib/first-load";
+import { beginRead, endRead } from "../../lib/read-observation";
+import type { FirstLoadRecord } from "../../lib/timing-contract";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -243,7 +245,11 @@ function Navigator({ into }: { into: { current?: NavigateFunction } }) {
   return null;
 }
 
-function renderTab(tab: IssueTab, data: boolean, navigator: { current?: NavigateFunction } = {}) {
+function renderTab(
+  tab: IssueTab | `artifacts/${string}`,
+  data: boolean,
+  navigator: { current?: NavigateFunction } = {}
+) {
   const issue = issueWith(data);
   restore = answerReads(issue, data);
   const runtime = fakeDocumentRuntime({ text: data ? "The document's first words." : "" });
@@ -368,5 +374,79 @@ test("today's page starts the record of each tab's first load, and a replace ont
   } finally {
     view.unmount();
     started.mockRestore();
+  }
+});
+
+// A document's address names Spec or Artifacts by the issue's documents, so the record waits for
+// the issue's read to name the tab: the spec's own address records Spec alone, never Artifacts
+// first and Spec after.
+test("the spec's own document address starts one record, of Spec", async () => {
+  const started = spyOn(firstLoad, "startFirstLoad");
+  const { sync, view } = renderTab(`artifacts/${SPEC.slug}`, true);
+  try {
+    await waitFor(
+      () => {
+        sync();
+        expect(view.container.querySelector<HTMLElement>("#issue-spec-panel")?.hidden).toBe(false);
+        expect(started).toHaveBeenCalled();
+      },
+      { timeout: 10_000 }
+    );
+    expect(started.mock.calls.map(([load]) => load)).toEqual([
+      { issueKey: "CORE-1", kind: "issue", tab: "spec" },
+    ]);
+  } finally {
+    view.unmount();
+    started.mockRestore();
+  }
+});
+
+// Where a load starts is read when the address changes, not when the issue's read answers: a load
+// an address moved to with no press measures from that change, and counts the reads made between
+// the change and the record's start, the issue's own read among them.
+test("a load an address change with no press started measures from the change, and counts the reads made before the issue answered", async () => {
+  const started = spyOn(firstLoad, "startFirstLoad");
+  const marks = spyOn(performance, "mark");
+  const navigator: { current?: NavigateFunction } = {};
+  const { view } = renderTab("spec", true, navigator);
+  // The other issue's read is held, and observed as the client observes it: a body far larger
+  // than every other read of the page together.
+  const held = Promise.withResolvers<void>();
+  const other = { ...issueWith(true), id: "issue-2", key: "CORE-2" } as IssueDetails;
+  (api.getIssue as unknown as Mock<typeof api.getIssue>).mockImplementation(async (key) => {
+    if (key !== "CORE-2") return issueWith(true);
+    const read = beginRead("/api/v1/issues/CORE-2");
+    await held.promise;
+    endRead(read, 4_321_000);
+    return other;
+  });
+  const startOf = (key: string) =>
+    started.mock.calls.find(([load]) => load.kind === "issue" && load.issueKey === key);
+  const recordOf = (key: string) =>
+    marks.mock.calls
+      .map(([name, options]) => (name === "dispatch.first-load" ? options?.detail : undefined))
+      .find((detail) => (detail as FirstLoadRecord | undefined)?.issue_key === key) as
+      | FirstLoadRecord
+      | undefined;
+  try {
+    await waitFor(() => expect(startOf("CORE-1")).toBeDefined());
+    const moved = performance.now();
+    act(() => navigator.current?.("/issues/CORE-2/spec"));
+    const waited = Promise.withResolvers<void>();
+    setTimeout(waited.resolve, 300);
+    await waited.promise;
+    const answered = performance.now();
+    held.resolve();
+    await waitFor(() => expect(recordOf("CORE-2")).toBeDefined(), { timeout: 10_000 });
+    const trigger = startOf("CORE-2")?.[1];
+    expect(trigger?.kind).toBe("push");
+    const at = trigger?.kind === "push" ? trigger.timeStamp : Number.NaN;
+    expect(at).toBeGreaterThanOrEqual(moved);
+    expect(at).toBeLessThan(answered);
+    expect(recordOf("CORE-2")?.json_bytes).toBeGreaterThanOrEqual(4_321_000);
+  } finally {
+    view.unmount();
+    started.mockRestore();
+    marks.mockRestore();
   }
 });
