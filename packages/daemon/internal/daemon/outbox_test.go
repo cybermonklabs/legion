@@ -2488,8 +2488,8 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 					t.Fatalf("open the implementer's resume: %v", err)
 				}
 			}
-			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
-			row.ID = 63
+			row := leasedOutboxRow(t, pool, runner.records,
+				mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 			err := runner.execute(ctx, row)
 			if waits := routineWait(err); waits != tc.wait || (!tc.wait && err != nil) {
 				t.Fatalf("the row's run = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.wait)
@@ -2545,8 +2545,8 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 				string(token), time.Now().Add(-tc.turned-time.Minute), time.Now().Add(-tc.turned)); err != nil {
 				t.Fatalf("record the implementer's resume and its first turn: %v", err)
 			}
-			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
-			row.ID = 64
+			row := leasedOutboxRow(t, pool, runner.records,
+				mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 			err := runner.execute(ctx, row)
 			if waits := routineWait(err); waits != tc.held || (!tc.held && err != nil) {
 				t.Fatalf("the row's run with no holder = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.held)

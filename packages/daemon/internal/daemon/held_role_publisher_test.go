@@ -142,6 +142,11 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("execute role message %d: %v", id, err)
 		}
+		// The runner finishes a row whose run returned nil (settle), and a role message waits while
+		// an older role message of its issue to its role is still in the outbox
+		// (OlderRoleMessageQueued), so the row is finished here as the runner finishes it, or the
+		// next row of the claim would wait on it. A finished row run again finishes nothing.
+		runner.settle(ctx, row, nil)
 	}
 
 	forgot := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator})
