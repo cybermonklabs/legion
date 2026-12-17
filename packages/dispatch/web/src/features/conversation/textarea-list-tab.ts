@@ -419,9 +419,9 @@ export function listSelectionTabEdit(
  *  the text the key writes would read a block outside the items and blocks it moves otherwise, or
  *  would not read those at their new place with their words (`readsBack`), the key changes
  *  nothing, and the text and the selection stay as they were. The disjoint source edits share one
- *  replacement and position map, so the browser owns a single insertText and Undo. Where the key
- *  moves an item, `map` puts an end that stood before its item's words on their line where the
- *  Proof editor's selection stands, which has no place there: the selection's start past the
+ *  replacement and position map, so the key makes one native edit, one undo step of the box. Where
+ *  the key moves an item, `map` puts an end that stood before its item's words on their line where
+ *  the Proof editor's selection stands, which has no place there: the selection's start past the
  *  opening delimiters of the marks the words open with (`afterOpeners`), where a typed word takes
  *  their marks, and its end at their start, before those delimiters, so typing over the selection
  *  keeps the marker and the marks; any other end it keeps. An end at the one place of an empty

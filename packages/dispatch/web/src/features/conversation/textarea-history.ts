@@ -429,12 +429,15 @@ class BoxHistory {
    *  pointer press, a composition, a `beforeinput` or another drop ends the drop before it moves
    *  the selection. An `input` that came with no `beforeinput` ends it once it has changed the
    *  box, whose selection is then the input's: the box holds a text the history has not taken,
-   *  and the drop's step keeps the selection its last input left. */
+   *  and the drop's step keeps the selection its last input left. An edit of the app's own has
+   *  selected the stretch it writes before WebKit sends its `beforeinput`: the drop settled at the
+   *  selection the edit found (`nativeEditOf`). */
   private endDrop(): void {
     if (this.drop?.recorded === true) {
       const { history } = this.model;
       if (this.holds(this.node.value)) {
-        history.select(within(selectionOf(this.node), history.text.length));
+        const settled = nativeEditOf(this.node)?.found ?? selectionOf(this.node);
+        history.select(within(settled, history.text.length));
       }
       history.close();
     }

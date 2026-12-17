@@ -178,7 +178,7 @@ for (const box of boxes) {
       await expect(field).toHaveValue(source);
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(nested);
-      // A rerender after blur must keep the browser's undo in React/assistant-ui's draft.
+      // A rerender after blur must keep the undone text in React/assistant-ui's draft.
       await field.blur();
       await field.focus();
       await expect(field).toHaveValue(nested);

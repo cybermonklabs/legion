@@ -363,9 +363,9 @@ function dragWords(field: HTMLTextAreaElement, start: number, end: number, at: n
 }
 
 // A block whose words were cut and are pasted before the inner marker of a line of two markers,
-// where the list's own command writes them in place of the paste, still comes back: the paste's
-// record names the change the command makes, and a paste is what `mapSpans` puts a held block
-// back for. Chromium's command fires no `beforeinput`, so the record stays the paste's own;
+// where the list's own native edit writes them in place of the paste, still comes back: the
+// paste's record names the change the edit makes, and a paste is what `mapSpans` puts a held
+// block back for. Chromium's command fires no `beforeinput`, so the record stays the paste's own;
 // WebKit's fires one, whose record keeps the paste's input type.
 for (const engine of COMMAND_ENGINES) {
   test(`a block's words cut and pasted before the inner marker of a line of two markers keep the block in ${engine}`, async () => {

@@ -130,10 +130,10 @@ for (const box of [...boxes, "issue page composer"] as const) {
       await field.focus();
       if (!sendsOnEnter(box)) {
         // Shift+Enter is no newline key where Enter adds a line: it adds a plain line, with no
-        // marker. Placing the caret ends the typing before it, so one undo takes back the line
-        // alone.
+        // marker. End, a caret key, ends the typing before it in the box's undo history, so one
+        // undo takes back the line alone.
         await field.pressSequentially(one);
-        await caret(field, one.length);
+        await field.press("End");
         await field.press("Shift+Enter");
         await expect(field).toHaveValue(`${one}\n`);
         await field.press("ControlOrMeta+z");
@@ -160,9 +160,9 @@ for (const box of [...boxes, "issue page composer"] as const) {
       // blank line parts the line from the list.
       await continueList(empty, lifted);
       await continueList(lifted, ended);
-      // The words written there are a paragraph after the list, which keeps its three items. React
-      // writes a controlled box's defaultValue on each change, which ends the browser's run of
-      // typing, so each typed character would be an undo step of its own: one insertText is one.
+      // The words written there are a paragraph after the list, which keeps its three items. One
+      // insertText is one input, so one undo step however long the runner takes between keys,
+      // where the box's history joins typed keys into one step only while they come close together.
       const four = `${ended}Four`;
       await page.keyboard.insertText("Four");
       await expect(field).toHaveValue(four);
@@ -658,8 +658,8 @@ test("comment: Enter at the end of a checked task's words starts an unchecked ta
   await field.press("Enter");
   const split = "- [x] One\n- [ ] \n- [ ] Two";
   await expect(field).toHaveValue(split);
-  // One insertText is one undo step, where React's write of the box's defaultValue would make
-  // each typed character a step of its own.
+  // One insertText is one input, so one undo step however long the runner takes between keys,
+  // where the box's history joins typed keys into one step only while they come close together.
   await page.keyboard.insertText("Zed");
   const typed = "- [x] One\n- [ ] Zed\n- [ ] Two";
   await expect(field).toHaveValue(typed);
