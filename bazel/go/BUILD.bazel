@@ -28,6 +28,13 @@ exports_files(
     ],
 )
 
+# The macros check-image-trigger-paths.test.sh's fixtures link, the file the check reads its
+# context trees from beside bazel/tree-aggregates.sh.
+exports_files(
+    ["defs.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The runner of the public test of a tagged or checked Go wrapper (defs.bzl), in every package
 # that writes one.
 exports_files(
