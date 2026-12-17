@@ -168,7 +168,8 @@ class Refusals(unittest.TestCase):
 class Gate(unittest.TestCase):
     """A pull request's run whose gate (gate.json in its newest ci-gate-<attempt> artifact) decided
     that it tests nothing started no test job, whatever its selection's `started` says: its
-    inventory is empty."""
+    inventory is empty. A record of another run, of another attempt than its artifact, or of a
+    decision no gate writes suppresses no leg: it is unread."""
 
     def gated(self, decision, run_id="7", text=None, attempt=1, manifest=None):
         manifest = manifest or Manifest(started=sorted(ALL), legs=ALL)
@@ -198,16 +199,27 @@ class Gate(unittest.TestCase):
         held = self.gated("held", attempt=10, manifest=self.gated("test", attempt=9))
         self.assertEqual(held.legs()[0], [])
 
-    def test_a_gate_record_of_another_run_no_json_or_none_is_refused(self):
+    def test_a_record_that_is_no_gate_record_of_this_attempt_is_refused(self):
+        # None of these may suppress a leg: each is unread, and the `test` control below owes its legs.
         empty = Manifest(started=sorted(ALL), legs=ALL)
         (empty.dir / "ci-gate-1").mkdir()
-        for manifest, want in ((self.gated("held", run_id="8"), "is no gate record of run 7"),
-                               (self.gated("held", text="{"), "cannot be read as JSON"),
-                               (empty, "holds no gate.json")):
-            with self.subTest(want):
+        for name, manifest, want in (
+                ("another run", self.gated("held", run_id="8"), "is no gate record of run 7"),
+                ("another attempt", self.gated("held", text=json.dumps(
+                    {"run_id": "7", "run_attempt": "1", "decision": "held"}), attempt=2),
+                 "names attempt 1, not the 2 its artifact does"),
+                ("a decision no gate writes", self.gated("tset"), "holds the decision 'tset', which no gate writes"),
+                ("an empty decision", self.gated(""), "holds the decision '', which no gate writes"),
+                ("no decision", self.gated("held", text=json.dumps({"run_id": "7", "run_attempt": "1"})),
+                 "holds the decision None, which no gate writes"),
+                ("no JSON", self.gated("held", text="{"), "cannot be read as JSON"),
+                ("no file", empty, "holds no gate.json")):
+            with self.subTest(name):
                 with self.assertRaises(leg_selection.Unreadable) as raised:
                     manifest.legs()
                 self.assertIn(want, str(raised.exception))
+        # The control: the same shape with a decision the gate writes reads, and `test` owes its legs.
+        self.assertEqual(len(self.gated("test", attempt=2).legs()[0]), 4)
 
 
 def tearDownModule():

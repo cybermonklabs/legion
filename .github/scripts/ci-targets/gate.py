@@ -160,6 +160,23 @@ def live_tests(head_runs):
                   key=lambda run: run["id"], reverse=True)
 
 
+# The decisions of a run whose plain ci-ok can still pass: it tests, or it re-posts the head's
+# standing pass.
+CAN_PASS = ("test", "tested-before")
+
+
+def could_pass(head_runs, state):
+    """The head's other runs that have not ended and whose plain ci-ok could still pass, oldest
+    first: those that decided one of CAN_PASS, and those that have not decided, which decide `test`
+    only while an approving review stands. A run that decided `draft`, `unapproved`, `held`,
+    `stale` or `testing-now` posts no plain pass, so a hold over it needs no failing ci-ok of its
+    own: one would stay the head's verdict after the hold ends, since the next run posts under its
+    own name."""
+    approved = state["review_decision"] == APPROVED
+    return [run["id"] for run in head_runs["runs"] if run["status"] != "completed"
+            and (run["decision"] in CAN_PASS or run["decision"] is None and approved)]
+
+
 def decide_run(kind, event_head, draft, state, head_runs):
     """The gate's decision, (decision, check, head, run, why): the first row of "What a run does"
     in dispatch://INFRA-7964/spec ("The CI gate") that matches, with the approval gate of
@@ -181,7 +198,7 @@ def decide_run(kind, event_head, draft, state, head_runs):
                 f"head exists, {head}, whose own run tests it")
     if HELD_LABEL in state["labels"]:
         passed = standing_pass(head_runs)
-        going = [run["id"] for run in head_runs["runs"] if run["status"] != "completed"]
+        going = could_pass(head_runs, state)
         if passed or going or head_runs.get("unread"):
             held_over = (f"run {passed}'s pass" if passed else f"the pass run {going[0]} could still post" if going
                          else "any pass, which could not be read,")
