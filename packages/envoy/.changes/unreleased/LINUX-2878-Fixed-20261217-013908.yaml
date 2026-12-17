@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  After a database restart or failover, Dispatch no longer loses a short transaction to a
+  transaction timeout that fired in an earlier one, and gives up a read a failover cuts within its
+  bound.
+  - A connection on which PostgreSQL cancelled a statement, at its statement or lock timeout or at
+    a cancel request, in a transaction at least 4 s old, is closed as it returns to its pool.
+    PostgreSQL 18 handles a pending cancel before a pending transaction timeout and keeps the
+    timeout pending, so a statement past both of its bounds, as a cold HNSW insert can be, left
+    its backend to end its session with FATAL 25P04 at its next interrupt, in whatever transaction
+    it served then. Three cold restart and failover runs met that on 17 backends: an upload of
+    37 ms and an edit of 3 ms answered 500. A younger transaction's cancel, as a lock try's at its
+    bound, keeps its connection: no transaction timeout of Dispatch's is under 4 s.
+  - The retry of work a failover cuts starts no wait and no run again that, with the longest run
+    again so far, would not end before its bound, and gives up at once instead. Before, its last
+    wait ran to the bound and a run began there, and work was given up 1 to 11 ms past its bound.
+time: 2026-12-17T01:39:08Z
+custom:
+  Issue: LINUX-2878
