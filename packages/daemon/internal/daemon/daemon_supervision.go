@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -409,12 +410,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Log:                       log,
 		ClaimWriteRefused:         p.claimWriteRefused,
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
-		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.
-		Worker: store.ForConcurrentWorker,
+		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own,
+		// and every claim write of a decision counts in the supervise class.
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		// A claim write's bound counts from its connection: a boot relaunches every unfinished
 		// claim at once through the one pool, and a bound that counted the queue for it cut the
 		// last writes for the writes ahead of them (supervise.Deps.BoundWrite).
-		BoundWrite: store.BoundAfterAcquire,
+		BoundWrite: pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,
@@ -613,7 +615,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		defer s.wg.Done()
 		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
 		// it takes a hold mark of its own.
-		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
+		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
@@ -643,7 +645,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 // cannot relaunch onto a plugin writes its boot line for each stale claim the pass read within
 // that bound; one line names how many it did not read, and the next sweep reads them.
 func (s *supervision) bootStalePlugins(claims []supervise.Claim, bound time.Duration) {
-	pass, end := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), bound)
+	pass, end := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassSupervise), bound)
 	defer end()
 	s.refreshStalePlugins(pass, claims, "boot")
 }

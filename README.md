@@ -254,7 +254,7 @@ that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise as
-`go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+`go run github.com/nats-io/nats-server/v2@v2.15.4 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,
@@ -267,8 +267,9 @@ publish its full stream refused as a duplicate it does not hold. The suites that
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and
 `packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL` too. On GitHub Actions they fail
-instead, and `.github/actions/install-omp` and `.github/actions/install-claude-code` install the
-pins there.
+instead; a CI test leg whose tests read Oh My Pi gets the pin there from Bazel's declared
+repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or Codex declare them as
+tools (`bazel/tools/defs.bzl`).
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its

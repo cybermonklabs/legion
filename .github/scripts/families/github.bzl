@@ -27,7 +27,6 @@ def github_targets():
         ],
         tags = [
             "exclusive",
-            "no-sandbox",
         ],
     )
 
@@ -60,6 +59,18 @@ def github_targets():
         src = "ci-ok-browser-rows.test.sh",
         data = [
             "ci-ok-browser-rows.sh",
+            "gh-read.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: ci-ok's reading of its own run before its verdict (a stand-in gh and a
+    # stand-in merge-bot-check).
+    harness_test(
+        name = "ci_ok_untouched_test",
+        src = "ci-ok-untouched.test.sh",
+        data = [
+            "ci-ok-untouched.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],

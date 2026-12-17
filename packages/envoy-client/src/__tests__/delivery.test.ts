@@ -1656,7 +1656,7 @@ describe("renderInbound dispatch events", () => {
       const { body: _body, ...kept } = askReply;
       const raw = copy({ ...kept, payload_omitted: true });
 
-      for (const wholeBody of [undefined, askReply.body]) {
+      for (const wholeBody of [undefined, { body: askReply.body }]) {
         const owner = decode(renderInbound(raw, asker, undefined, wholeBody).content) as Card;
         expect(owner.envoy.dispatch.relation).toBe("replied on your ask");
         expect(owner.envoy.reply_with).toEqual(replyToAsk);
@@ -2733,7 +2733,7 @@ describe("renderInbound non-dispatch envelopes", () => {
         ),
         reader,
         undefined,
-        wholeBody
+        { body: wholeBody }
       );
 
     // A body read whole is never cut to the part the frame carried, in a card shown as text too.
@@ -3625,7 +3625,7 @@ describe("a body an event carried only in part", () => {
       ),
       reader,
       undefined,
-      wholeBody
+      { body: wholeBody }
     );
 
     expect(Buffer.byteLength(wholeBody)).toBe(1_048_300);
@@ -3660,7 +3660,7 @@ describe("a body an event carried only in part", () => {
       ),
       reader,
       undefined,
-      wholeBody
+      { body: wholeBody }
     );
 
     expect(Buffer.byteLength(wholeBody)).toBe(1_048_300);

@@ -321,7 +321,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
 // the pool on it, so the importer's read of its sources through the pool is not refused as a
-// second connection (store.ErrNestedAcquire).
+// second connection (poolguard.ErrNestedAcquire).
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {
@@ -477,7 +477,7 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 // shape that delivers everything and filters in the handler. It also means the filter no longer
 // depends on the settings row, so a settings change needs no rebind.
 //
-// nats-server v2.15.1, the server the Go tests link from the release that requires v2.15.0 or
+// nats-server v2.15.4, the server the Go tests link from the release that requires v2.15.0 or
 // later, hands every one of those shapes every message, the whole old set included
 // (TestWhichFilterShapeDeliversAWorkflowSubject, which measures the table on the linked server).
 // The one subject stays: it is what a hub below v2.15 needs, it costs nothing on one at or above
