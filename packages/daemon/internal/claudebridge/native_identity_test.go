@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1094,7 +1095,13 @@ func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 	d.noAnswer()
 	r.release("own")
 	r.expect("agent_end", nil)
-	stop.stopAnswer("stop", "stopped", "dispatch-waiting", "dispatch-next")
+	// On a mismatch the bridge's log gives the order of the stop's records and of the waiting Send's
+	// cancelled row, and Claude Code's reads give when it read the stop's cancel.
+	var got stopWireAnswer
+	stop.readLine(&got)
+	if got.ID != "stop" || !got.OK || got.Error != "" || got.Code != "" || got.Outcome != "stopped" || !slices.Equal(got.Withdrawn, []string{"dispatch-waiting", "dispatch-next"}) {
+		t.Fatalf("stop answer %+v, want stopped withdrawing [dispatch-waiting dispatch-next]; Claude Code read:\n%s\nthe bridge logged:\n%s", got, claudeRead(r.recorded()), r.log)
+	}
 	d.deliveryAnswer("waiting", "withdrawn by a stop of turn "+turn, "withdrawn")
 	d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
 	expectNoExtraReport(t, r)
