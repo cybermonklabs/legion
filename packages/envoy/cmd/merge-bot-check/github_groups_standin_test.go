@@ -41,9 +41,12 @@ type groupsStandIn struct {
 	blockQueueOnce bool // let one queue read outlive the measurement deadline
 	failQueueOnce  bool // refuse one queue read before the deadline
 	failEnqueueAt  int  // simulate a refused enqueue after earlier entries succeeded
+	// mergeDelay is the time from the final group's merge-bot success to the merge.
+	mergeDelay time.Duration
 
 	opened, snapshots int
 	enqueued, refused []int
+	enteredAt         map[int]time.Time // each entry's time, which the timeline reports
 	dequeued          []int
 	queue             []int // entered pull requests still queued, in order
 	generation        int   // rebuilds of the queue's groups
@@ -54,7 +57,7 @@ type groupsStandIn struct {
 }
 
 func newGroupsStandIn(t *testing.T, different bool) *groupsStandIn {
-	return &groupsStandIn{t: t, appID: queueWriterAppID, different: different, titleAfter: map[int]int{}, newerFailed: map[int]bool{}, titleReads: map[int]int{}, titleApp: 15368, posted: map[string]string{}}
+	return &groupsStandIn{t: t, appID: queueWriterAppID, different: different, titleAfter: map[int]int{}, newerFailed: map[int]bool{}, titleReads: map[int]int{}, titleApp: 15368, posted: map[string]string{}, enteredAt: map[int]time.Time{}, mergeDelay: time.Second}
 }
 
 func (s *groupsStandIn) groupSHA(number int) string {
@@ -188,7 +191,7 @@ func (s *groupsStandIn) post(sha, conclusion string, at time.Time) {
 	}
 	s.posted[sha] = conclusion
 	if sha == "group-10" && conclusion == "success" {
-		s.mergeTime = at.Add(time.Second)
+		s.mergeTime = at.Add(s.mergeDelay)
 		s.queue = nil
 		return
 	}
@@ -228,6 +231,7 @@ func (s *groupsStandIn) graphql(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.enqueued = append(s.enqueued, n)
+		s.enteredAt[n] = time.Now().UTC()
 		s.queue = append(s.queue, n)
 		_, _ = fmt.Fprint(w, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"queued"}}}}`)
 	case strings.Contains(body.Query, "dequeuePullRequest"):
@@ -236,7 +240,8 @@ func (s *groupsStandIn) graphql(w http.ResponseWriter, r *http.Request) {
 		s.queue = slices.DeleteFunc(s.queue, func(q int) bool { return q == n })
 		_, _ = fmt.Fprint(w, `{"data":{"dequeuePullRequest":{"mergeQueueEntry":{"id":"left"}}}}`)
 	case strings.Contains(body.Query, "timelineItems"):
-		_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":%q}]}}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
+		n, _ := body.Variables["number"].(float64)
+		_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":%q}]}}}}}`, s.enteredAt[int(n)].Format(time.RFC3339Nano))
 	default:
 		if s.blockQueueOnce {
 			s.blockQueueOnce = false

@@ -17,6 +17,11 @@ import (
 
 const queueWriterAppID int64 = 5341240
 
+// lastEntryToMerge bounds the time from a tested group's last queue entry to its merge (spec,
+// "Measured GitHub behavior and the remaining proof"): a longer time adds more than a tenth to a
+// 48-minute group run.
+const lastEntryToMerge = 5 * time.Minute
+
 // The measurement's bounds and poll interval; tests shorten them for a local stand-in.
 var (
 	// githubGroupsWait bounds the wait for the queue to build, merge or empty.
@@ -514,14 +519,24 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 		}
 	}
 	var mergedAt *time.Time
+	var lastEntry, lastMerge time.Time
+	entriesTimed := true
 	for _, pr := range r.PullRequests {
 		added := false
 		for _, event := range r.Timeline {
-			if event.Number == pr.Number && event.Action == "add" {
-				added = true
+			if event.Number != pr.Number || event.Action != "add" {
+				continue
+			}
+			added = true
+			if event.At.IsZero() {
+				entriesTimed = false
+				out.unread("#%d has an AddedToMergeQueueEvent with no time", pr.Number)
+			} else if event.At.After(lastEntry) {
+				lastEntry = event.At
 			}
 		}
 		if !added {
+			entriesTimed = false
 			out.unread("#%d has no AddedToMergeQueueEvent", pr.Number)
 		}
 		if r.LastGroupDiffers {
@@ -541,8 +556,16 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 			out.fail("#%d merged separately from the group", pr.Number)
 		}
 		mergedAt = pr.MergedAt
+		if pr.MergedAt.After(lastMerge) {
+			lastMerge = *pr.MergedAt
+		}
 		if final != nil && !slices.Contains(final.Members, pr.Number) {
 			out.fail("#%d is absent from the final merge group", pr.Number)
+		}
+	}
+	if !r.LastGroupDiffers && entriesTimed && !lastMerge.IsZero() {
+		if wait := lastMerge.Sub(lastEntry); wait > lastEntryToMerge {
+			out.fail("the group merged %s from the last entry at %s, more than %s", wait, lastEntry.Format(time.RFC3339), lastEntryToMerge)
 		}
 	}
 	if final != nil {

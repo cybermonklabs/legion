@@ -118,6 +118,18 @@ func TestGithubGroupsLiveEntersOnlyAfterRequiredChecksSucceed(t *testing.T) {
 	}
 }
 
+// The live path times each entry by its AddedToMergeQueueEvent and each pull request by its merge:
+// a merge 6 minutes after the last entry fails, live and on replay.
+func TestGithubGroupsLiveFailsAMergeLongAfterTheLastEntry(t *testing.T) {
+	fastGroupsBounds(t, 30*time.Second)
+	s := newGroupsStandIn(t, false)
+	s.mergeDelay = 6 * time.Minute
+	code, out, replay := runGroupsAgainst(t, s)
+	if code != 1 || replay != 1 || !strings.Contains(out, "from the last entry") {
+		t.Fatalf("live exit %d, replay exit %d, want 1 naming the last entry: %s", code, replay, out)
+	}
+}
+
 // A failed head leaves and GitHub rebuilds the merge groups for the remaining entries. The
 // different-tree control must keep posting failure until every entered pull request leaves.
 func TestGithubGroupsLiveControlOutlastsRebuiltGroups(t *testing.T) {

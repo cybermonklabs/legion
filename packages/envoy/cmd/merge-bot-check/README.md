@@ -135,10 +135,11 @@ The command refuses `cybermonklabs/legion`. It creates one-file pull requests,
 posts checks and enqueues them. It records the merge groups, their trees, check
 results, merge times and queue timeline. Every earlier prefix group must have a
 recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
-needs every pull request to merge together after the final group's check. The
-different-tree control keeps failing every newly formed merge group, including rebuilt groups,
-until every entry has left the queue, and passes only when none merged. Its recording includes
-the final queue; an unreadable or missing final queue gives UNKNOWN.
+needs every pull request to merge together after the final group's check, at most 5 minutes
+after the last entry: the latest `AddedToMergeQueueEvent` of the timeline. An entry with no
+recorded time gives UNKNOWN. The different-tree control keeps failing every newly formed merge
+group, including rebuilt groups, until every entry has left the queue, and passes only when none
+merged. Its recording includes the final queue; an unreadable or missing final queue gives UNKNOWN.
 If the measurement deadline expires, the command reports UNKNOWN with the timeout, including when
 an in-flight GitHub request is interrupted.
 On every exit the command dequeues its own entries still queued, including after a timeout or
