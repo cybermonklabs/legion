@@ -131,7 +131,7 @@
         "micromark-util-symbol": "^2.0.1",
         "react": "catalog:",
         "react-dom": "catalog:",
-        "react-router-dom": "^6",
+        "react-router-dom": "6.30.6",
         "remark-frontmatter": "^5.0.0",
         "shiki": "4.5.0",
         "tailwindcss": "^4.3.3",

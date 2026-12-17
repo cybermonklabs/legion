@@ -18,9 +18,9 @@ type serverLiveState struct {
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
-	// liveSocketBeforeAdd runs in a live socket's open path between its first read of the registry
-	// and its add to liveSockets (serveLiveSocket): nil outside tests, and set by a test before
-	// the socket it holds there opens.
+	// liveSocketBeforeAdd runs in a live socket's open path after its upgrade and before its add to
+	// liveSockets (serveLiveSocket): nil outside tests, and set by a test before the socket it holds
+	// there opens.
 	liveSocketBeforeAdd func(socket *liveSocket)
 	// testHooks carries every test hook to every process serving the database
 	// (test_hooks_fanout.go); nil without Deps.TestHooksEnabled, and on a server with no Store,

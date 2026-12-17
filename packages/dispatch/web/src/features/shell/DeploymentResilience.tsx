@@ -1,12 +1,11 @@
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
-  DISPATCH_BUILD_RETIRED,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { answersBuildRetired, REQUEST_DEADLINE_MS } from "../../api/client";
 import {
   isRetirement,
   requireBuildReload,
@@ -84,7 +83,7 @@ async function deploymentVerdict(): Promise<"newer" | "retired" | undefined> {
   if (response.status !== 200) {
     if (response.status !== 410) return undefined;
     const { code } = (await response.json()) as { code?: unknown };
-    return code === DISPATCH_BUILD_RETIRED ? "retired" : undefined;
+    return answersBuildRetired(response.status, code) ? "retired" : undefined;
   }
   const { live } = (await response.json()) as { live?: unknown };
   if (!Array.isArray(live) || live.length !== 1) {

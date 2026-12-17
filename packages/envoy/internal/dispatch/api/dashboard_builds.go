@@ -20,21 +20,21 @@ import (
 // a page names its build by and dashboard_builds.entry records.
 var dashboardEntryChunk = regexp.MustCompile(contracts.DashboardEntryChunkPattern)
 
-// pageBuildMaxBytes bounds the build a live socket names that retiredBuild reads at all: an entry
-// chunk's path is a few dozen bytes, and the request line keeps the same 256 bytes of it.
+// pageBuildMaxBytes bounds the build a page names that is told of or retired at all
+// (namesEntryChunk): an entry chunk's path is a few dozen bytes, and the request line keeps the
+// same 256 bytes of it.
 const pageBuildMaxBytes = 256
 
 // buildRetiredAfter is how long the fleet must have served one dashboard build alone, and that build
-// have served since it first started, before a page of another build is retired (retiredBuild): its
+// have served since it first started, before a page of another build is retired (pageVerdict): its
 // live socket is closed with contracts.LiveSocketBuildRetiredClose, as it opens and, while open, by
 // the build watch (runDashboardBuildWatch), and each of its requests is answered 410 BUILD_RETIRED
 // (refuseRetiredPage). A tab loaded before a release, before a rollback, or during a rollout
 // stopped halfway and undone is told of the one live build at once (update_available) and keeps
-// working through the ten minutes after the last process of any other build left. Ten minutes is
-// about twice the five to seven minutes a roll of production takes from its first new process to
-// the last old one's leaving, so a page loaded from an old process during the roll has the roll
-// over again to settle.
-const buildRetiredAfter = 10 * time.Minute
+// working through the ten minutes after the last process of any other build left. The value, and
+// why it is ten minutes, is the contract's DASHBOARD_BUILD_RETIRED_AFTER_MS, which the browser row
+// that brings a retirement near reads too.
+const buildRetiredAfter = contracts.DashboardBuildRetiredAfter
 
 // DashboardBuildsChannel is the Postgres channel the registry notifies, with an empty payload, when
 // a process of a dashboard build joins it (a registration) or leaves it (a deregistration or the
@@ -154,26 +154,25 @@ func namesEntryChunk(build string) bool {
 	return len(build) <= pageBuildMaxBytes && dashboardEntryChunk.MatchString(build)
 }
 
-// retiredBuild reports whether a page of build, the entry chunk its live socket or its request
-// names (contracts.LiveSocketWebBuildParam, contracts.DispatchWebBuildHeader), runs a retired build,
-// and answers the entry chunk of the one live build whenever one is (oneLiveBuild). A build is
-// retired when the one live build's entry chunk is another and that build is past
-// buildRetiredAfter. A value that names no entry chunk (namesEntryChunk) is never retired, and
-// neither is any build while two are live.
-func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
+// retiredBuild reports whether a request's page, of build, the entry chunk the request names
+// (contracts.DispatchWebBuildHeader), runs a retired build (pageVerdict): the one live build's entry
+// chunk is another, past buildRetiredAfter. A value that names no entry chunk (namesEntryChunk) is
+// never retired, and reads nothing; neither is any build while two or none are live.
+func (s *server) retiredBuild(ctx context.Context, build string) (bool, error) {
 	if !namesEntryChunk(build) {
-		return "", false, nil
+		return false, nil
 	}
 	live, retiresIn, ok, err := s.oneLiveBuild(ctx)
 	if err != nil || !ok {
-		return "", false, err
+		return false, err
 	}
-	return live, live != build && retiresIn <= 0, nil
+	_, retire := pageVerdict(build, live, retiresIn)
+	return retire, nil
 }
 
 // logRetiredSocket writes the line of a live socket closed because its page's build, build, is
 // retired beside the one live build, live: web_build is cut as the request's own line cuts it
-// (accesslog.Clip), so the line's bound does not rest on retiredBuild's.
+// (accesslog.Clip), so the line's bound does not rest on namesEntryChunk's.
 func (s *server) logRetiredSocket(live, build string) {
 	s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 }

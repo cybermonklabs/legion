@@ -179,10 +179,9 @@ func TestAnOpenSocketOfAnotherBuildIsClosedAsRetiredOnceItsBuildRetires(t *testi
 	current.probeNothingBefore(t, "the page of the live build once build-old retired")
 }
 
-// A socket whose open path read the registry while two builds were live - the roll's last old
-// process not yet gone - and that joins the set only after that process left and the watch passed
-// is told of the one live build all the same: the open path reads the registry again once the
-// socket is in the set, whatever its first read saw.
+// A socket upgraded while two builds were live - the roll's last old process not yet gone - that
+// joins the set only after that process left and the watch passed is told of the one live build
+// all the same: the open path reads the registry once the socket is in the set.
 func TestASocketOpeningAsTheRollEndsIsToldOfTheOneLiveBuild(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)

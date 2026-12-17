@@ -8,14 +8,31 @@
 //   - `press-retired`: a write the reader pressed answered `410 BUILD_RETIRED`, which the write store
 //     says once it has kept that write, so the reload it asks for sends the write again.
 // The shell and the router mount before the event feed, the socket and the write store; those
-// notify them directly, naming which, since only a retired build may reload a page by itself, and
-// a visible one only for the reader's own press (`DeploymentResilience`), and only a build every
-// live process serves turns the next navigation into a full load (`DeploymentRouter`).
+// notify them directly, naming which. What each reason says is written once, below
+// (`REASON_FACTS`): only a retired build may reload a page by itself, and a visible one only for the
+// reader's own press (`DeploymentResilience`); and only a build every live process serves turns
+// the next navigation into a full load (`DeploymentRouter`).
 export type ReloadReason = "unknown-event" | "newer-build" | "build-retired" | "press-retired";
+
+/** What each reason says: whether Dispatch retired this tab's build (`retires`), and whether the
+ *  build every live process serves is known to be another (`namesServedBuild`); an event this
+ *  build cannot read says only that some newer build exists, which during a roll may not be the
+ *  one a load lands on. A reason added to the union fails the typecheck until it has a row. */
+const REASON_FACTS = {
+  "unknown-event": { namesServedBuild: false, retires: false },
+  "newer-build": { namesServedBuild: true, retires: false },
+  "build-retired": { namesServedBuild: true, retires: true },
+  "press-retired": { namesServedBuild: true, retires: true },
+} as const satisfies Record<ReloadReason, { namesServedBuild: boolean; retires: boolean }>;
 
 /** Whether `reason` says Dispatch retired this tab's build, by a request or a refused press. */
 export function isRetirement(reason: ReloadReason): boolean {
-  return reason === "build-retired" || reason === "press-retired";
+  return REASON_FACTS[reason].retires;
+}
+
+/** Whether `reason` says the build every live process serves is another than this tab's. */
+export function namesServedBuild(reason: ReloadReason): boolean {
+  return REASON_FACTS[reason].namesServedBuild;
 }
 
 const listeners = new Set<(reason: ReloadReason) => void>();

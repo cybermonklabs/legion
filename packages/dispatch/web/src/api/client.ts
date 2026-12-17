@@ -460,12 +460,19 @@ export function isRefusal(error: unknown): boolean {
   return error instanceof ApiError && error.status >= 400 && error.status < 500;
 }
 
-/** Whether `error` is Dispatch's `410 BUILD_RETIRED`: the page's build is retired, and Dispatch
- *  answers every request of the page so, before anything runs or claims a key. The request is
- *  never sent again (`isRetryableQueryError`); the shell keeps the page's writes and reloads, or
- *  offers Reload (`requireBuildReload`, which `answered` calls). */
+/** Whether an answer of `status` with the refusal `code` is Dispatch's `410 BUILD_RETIRED`: the
+ *  page's build is retired, and Dispatch answers every request of the page so, before anything
+ *  runs or claims a key. The one test of it, for an `ApiError` (`isBuildRetired`), a kept refusal
+ *  (the write store's take-up) and the build check's raw answer (`DeploymentResilience`). */
+export function answersBuildRetired(status: number, code: unknown): boolean {
+  return status === 410 && code === DISPATCH_BUILD_RETIRED;
+}
+
+/** Whether `error` is Dispatch's `410 BUILD_RETIRED` (`answersBuildRetired`). The request is never
+ *  sent again (`isRetryableQueryError`); the shell keeps the page's writes and reloads, or offers
+ *  Reload (`requireBuildReload`, which `answered` calls). */
 export function isBuildRetired(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 410 && error.code === DISPATCH_BUILD_RETIRED;
+  return error instanceof ApiError && answersBuildRetired(error.status, error.code);
 }
 
 /** Whether `error` is the sign-in check's `503 EVENT_HEAD_UNAVAILABLE`: Dispatch has no event id

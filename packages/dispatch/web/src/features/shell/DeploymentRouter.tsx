@@ -2,7 +2,7 @@ import { Action, type BrowserHistory, createBrowserHistory, type History } from 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { unstable_HistoryRouter as HistoryRouter } from "react-router-dom";
 
-import { subscribeReload } from "../../api/event-compatibility";
+import { namesServedBuild, subscribeReload } from "../../api/event-compatibility";
 import { losesNothingOnLoad } from "./DeploymentResilience";
 
 /**
@@ -79,7 +79,7 @@ export function DeploymentRouter({ children }: { children: ReactNode }): ReactNo
   useEffect(
     () =>
       subscribeReload((reason) => {
-        if (reason !== "unknown-event") newerBuild.current = true;
+        if (namesServedBuild(reason)) newerBuild.current = true;
       }),
     []
   );

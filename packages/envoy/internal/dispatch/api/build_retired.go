@@ -34,7 +34,7 @@ func (s *server) refuseRetiredPage(handler http.HandlerFunc) http.HandlerFunc {
 		retired, judged := r.Context().Value(retiredPageVerdictKey{}).(bool)
 		if !judged {
 			var err error
-			if _, retired, err = s.retiredBuild(r.Context(), build); err != nil {
+			if retired, err = s.retiredBuild(r.Context(), build); err != nil {
 				s.log().Warn("dispatch: could not read whether a request's page build is retired", "error", err)
 			}
 			r = r.WithContext(context.WithValue(r.Context(), retiredPageVerdictKey{}, retired))

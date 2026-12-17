@@ -1,3 +1,5 @@
+import { DASHBOARD_BUILD_RETIRED_AFTER_MS } from "@legion/contracts/dispatch-api-limits";
+
 import { restoreRetiredBuildsBlock, retiredBuildsTable } from "./build-retirement";
 import { sql } from "./psql";
 
@@ -97,7 +99,7 @@ function keepBuilds(which: string): string {
  * naming the process's own build is served unread): the dashboard_builds row of each build a live
  * process serves names another entry chunk and a first start two hours ago, which, with no other
  * build served in the ten minutes before
- * (`buildRetiredAfter`), is a retired build to Dispatch (`retiredBuild`, `api/dashboard_builds.go`).
+ * (`buildRetiredAfter`), is a retired build to Dispatch (`pageVerdict`, `api/dashboard_build_watch.go`).
  * The values it changes are kept first, in a table no reset empties, and the next reset puts them
  * back whatever became of the row that retired the build (`retiredBuildsTable`). Answers how many
  * builds it retired.
@@ -123,7 +125,7 @@ export async function retireTheServedBuild(): Promise<number> {
  * exits, which stamps its build's last time live (migration 20261130115613). The live build keeps
  * its entry chunk and first started two hours before it did, and every other build was last
  * started and last live two hours before it was, so a page that names another build's entry
- * chunk is a page of a retired build to Dispatch (`retiredBuild`, `api/dashboard_builds.go`).
+ * chunk is a page of a retired build to Dispatch (`pageVerdict`, `api/dashboard_build_watch.go`).
  * Every row it changes is kept first, as `retireTheServedBuild` keeps its own, and the next reset
  * puts them back. It then reads the live registry, and refuses, naming what it read, a registry
  * whose live rows name no build or more than one, and a registry row of another build whose
@@ -172,16 +174,16 @@ export async function retireTheStoppedBuild(): Promise<string> {
 }
 
 /** How long the fleet must serve one dashboard build alone before a page of another build is
- *  retired, in seconds: a copy of `buildRetiredAfter` (packages/envoy/internal/dispatch/api/
- *  dashboard_builds.go), which the servers read. */
-export const buildRetiredAfterSeconds = 600;
+ *  retired, in seconds: the contract's bound, which the servers read
+ *  (`DASHBOARD_BUILD_RETIRED_AFTER_MS`, `contracts.DashboardBuildRetiredAfter`). */
+export const buildRetiredAfterSeconds = DASHBOARD_BUILD_RETIRED_AFTER_MS / 1_000;
 
 /**
  * Brings the retirement of the builds no live process serves to `seconds` from now, as though the
  * fleet had served the one live build alone for all but those seconds of `buildRetiredAfterSeconds`:
  * the live build first started two hours before it did, and every other build was last started and
  * last live `buildRetiredAfterSeconds - seconds` before now, or earlier where it already was. It
- * then sends the notification the registry sends when a process of a dashboard build leaves
+ * then sends the notification the registry sends when a process of a dashboard build joins or leaves
  * (`dispatch_dashboard_builds`, migration 20261217022734), so every process's build watch passes
  * again, reads the nearer retirement and sets its timer for it (`runDashboardBuildWatch`,
  * api/dashboard_build_watch.go): the pages of the other builds are retired by that timer, with no

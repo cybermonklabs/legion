@@ -62,37 +62,53 @@ func (s *server) tellPagesOfTheLiveBuild(ctx context.Context) (time.Duration, er
 		return 0, err
 	}
 	for _, socket := range s.liveSockets.all() {
-		s.tellOrRetire(socket, live, retiresIn)
+		tell, retire := pageVerdict(socket.build, live, retiresIn)
+		switch {
+		case retire:
+			s.logRetiredSocket(live, socket.build)
+			socket.shutWith(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+		case tell:
+			socket.tell(live)
+		}
 	}
 	return max(retiresIn, 0), nil
 }
 
-// tellOpenedSocket is tellPagesOfTheLiveBuild's step for one socket just added to the set, read
-// from the registry after the add, so a pass of the watch that ran before the add cannot leave it
-// untold or open past its build's retirement. A read that fails tells nothing; the watch's next
-// pass covers the socket.
-func (s *server) tellOpenedSocket(ctx context.Context, socket *liveSocket) {
+// openedSocketRetired is the build watch's step for a socket just added to the set, read from the
+// registry after the add, so a pass of the watch that ran before the add cannot leave it untold or
+// open past its build's retirement: it tells the socket's page of the one live build, or answers
+// true where the page's build is retired, for the open path to close it unserved. A read that
+// fails tells nothing and retires nothing; the watch's next pass covers the socket.
+func (s *server) openedSocketRetired(ctx context.Context, socket *liveSocket) bool {
 	live, retiresIn, ok, err := s.oneLiveBuild(ctx)
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read the live dashboard builds", "error", err)
-		return
+		return false
 	}
-	if ok {
-		s.tellOrRetire(socket, live, retiresIn)
+	if !ok {
+		return false
 	}
+	tell, retire := pageVerdict(socket.build, live, retiresIn)
+	if retire {
+		s.logRetiredSocket(live, socket.build)
+		return true
+	}
+	if tell {
+		socket.tell(live)
+	}
+	return false
 }
 
-// tellOrRetire tells socket which one build the fleet serves, live, or closes it as retired once
-// that build is past buildRetiredAfter (retiresIn zero or less), where its page names another
-// build's entry chunk; any other socket it leaves as it is.
-func (s *server) tellOrRetire(socket *liveSocket, live string, retiresIn time.Duration) {
-	if socket.build == live || !namesEntryChunk(socket.build) {
-		return
+// pageVerdict is what a page of build is owed while the fleet serves one build, live, which
+// retires in retiresIn: nothing for the live build's own page or a value that names no entry chunk
+// (namesEntryChunk); a close as retired once retiresIn is zero or less; and otherwise the
+// update_available frame naming live.
+func pageVerdict(build, live string, retiresIn time.Duration) (tell, retire bool) {
+	if build == live || !namesEntryChunk(build) {
+		return false, false
 	}
 	if retiresIn <= 0 {
-		s.logRetiredSocket(live, socket.build)
-		socket.shutWith(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
-		return
+		return false, true
 	}
-	socket.tell(live)
+	return true, false
 }

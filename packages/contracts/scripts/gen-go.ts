@@ -15,6 +15,7 @@ import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   CHECK_STATES_UNSETTLED,
+  DASHBOARD_BUILD_RETIRED_AFTER_MS,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -1046,16 +1047,19 @@ const LiveSocketMaxSubscriptions = ${LIVE_SOCKET_MAX_SUBSCRIPTIONS}
 
 // LiveSocketBuildRetiredClose is the close code Dispatch ends a live socket with when its page is
 // of a retired build, which the page answers with Reload rather than a reconnect, and
-// DispatchBuildRetired the code of the 410 it answers each request of such a page with.
-// DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
-// build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
-// dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
-// parameter its live socket names it in, since a browser sets no header on a websocket; the
-// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-// DISPATCH_BUILD_RETIRED, DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and
-// LIVE_SOCKET_WEB_BUILD_PARAM in packages/contracts so the server and the dashboard name them once.
+// DispatchBuildRetired the code of the 410 it answers each request of such a page with;
+// DashboardBuildRetiredAfter is how long the fleet must serve one build alone before it retires a
+// page of another. DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which
+// a page names its build by and dashboard_builds.entry records. DispatchWebBuildHeader is the
+// request header a dashboard page names its build in on every request, and LiveSocketWebBuildParam
+// the query parameter its live socket names it in, since a browser sets no header on a websocket;
+// the request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+// DISPATCH_BUILD_RETIRED, DASHBOARD_BUILD_RETIRED_AFTER_MS, DASHBOARD_ENTRY_CHUNK_PATTERN,
+// DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in packages/contracts so the server and
+// the dashboard name them once.
 const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DispatchBuildRetired = ${JSON.stringify(DISPATCH_BUILD_RETIRED)}
+const DashboardBuildRetiredAfter = ${DASHBOARD_BUILD_RETIRED_AFTER_MS} * time.Millisecond
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}

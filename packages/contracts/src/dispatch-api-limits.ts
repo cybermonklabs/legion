@@ -543,14 +543,21 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
 /** The most subscriptions one live socket holds at once; a subscribe past it is refused with a
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
+/** How long the live server processes must have served one dashboard build alone, and that build
+ *  have served since it first started, before a page of another build is retired: ten minutes,
+ *  about twice the five to seven minutes a roll of production takes from its first new process to
+ *  the last old one's leaving. Generated into Go as `contracts.DashboardBuildRetiredAfter`, which
+ *  the server's retirement reads (`buildRetiredAfter`), and read by the browser row that brings a
+ *  retirement near (packages/dispatch/e2e/seed.ts). */
+export const DASHBOARD_BUILD_RETIRED_AFTER_MS = 600_000;
 /** The close code Dispatch ends a live socket with when the socket's page is of a retired build
  *  (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
- *  which first started more than ten minutes ago, and no process of any other build has served
- *  within those ten minutes, so they count from when the fleet last served two builds, however a
- *  rollout, rollback or undone rollout ended. Dispatch closes a socket so as it opens, and closes
- *  every open socket of such a page when the build retires. It accepts the upgrade first, so the
- *  page reads the code; the page stops reconnecting and offers Reload, or reloads at once while it
- *  is hidden and holds nothing the reader could lose. Generated into Go as
+ *  which first started more than `DASHBOARD_BUILD_RETIRED_AFTER_MS` ago, and no process of any
+ *  other build has served within that time, so it counts from when the fleet last served two
+ *  builds, however a rollout, rollback or undone rollout ended. Dispatch closes a socket so as it
+ *  opens, and closes every open socket of such a page when the build retires. It accepts the
+ *  upgrade first, so the page reads the code; the page stops reconnecting and offers Reload, or
+ *  reloads at once while it is hidden and holds nothing the reader could lose. Generated into Go as
  *  `contracts.LiveSocketBuildRetiredClose`. */
 export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 /** The code of the `410` Dispatch answers each request of a page of a retired build with

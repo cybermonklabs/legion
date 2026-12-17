@@ -1,10 +1,10 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_BUILD_RETIRED } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useRef, useSyncExternalStore } from "react";
 
 import {
   ApiError,
+  answersBuildRetired,
   api,
   goesUnderKey,
   isBuildRetired,
@@ -1305,8 +1305,7 @@ export class Writes {
     const keptRefusalOf = kept.state.status === "refused" ? kept.state.refusal : undefined;
     const retired =
       keptRefusalOf?.kind === "api" &&
-      keptRefusalOf.status === 410 &&
-      keptRefusalOf.code === DISPATCH_BUILD_RETIRED;
+      answersBuildRetired(keptRefusalOf.status, keptRefusalOf.code);
     const refused =
       keptRefusalOf !== undefined &&
       !retired &&
