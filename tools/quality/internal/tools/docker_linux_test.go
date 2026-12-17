@@ -127,14 +127,29 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	return ""
 }
 
+// requireDockerContainerRemoved waits for Docker to report the container absent. A cancellation's
+// `docker rm -f` can outlast the cleanup's allowance (dockerCleanupWait) on a loaded machine, and
+// the daemon finishes the removal it began after the client gave up, so a single read right after
+// the run returns finds a container that is on its way out.
 func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, id string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	out, err := command(ctx, root, nil, "docker", "inspect", id)
-	if !dockerInspectReportsContainerAbsent(out, err, id) {
-		t.Fatalf("owned container %s was not removed: %+v, %v", id, out, err)
+	var (
+		out output
+		err error
+	)
+	for ctx.Err() == nil {
+		out, err = command(ctx, root, nil, "docker", "inspect", id)
+		if dockerInspectReportsContainerAbsent(out, err, id) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
+	t.Fatalf("owned container %s was not removed: %+v, %v", id, out, err)
 }
 
 // dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found
