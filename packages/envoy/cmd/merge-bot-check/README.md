@@ -8,6 +8,7 @@ go run ./cmd/merge-bot-check required-set
 go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
+go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --record verdict-time.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -99,6 +100,18 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Failed targets must occur at the same input key in the complete main record
   selected at the landed commit's merge time. Evidence comes from the exact
   tree's bound staging run or its own CI run, never a later descendant.
+- `verdict-time` checks that Dispatch decides each event that can change a pull request's
+  verdict within 30 seconds at the 95th percentile. It reads each event of the UTC day from its
+  own source: GitHub's repository activity (and a fork's, for a pull request whose head is in
+  one), each pull request's issue events, approvals and required check runs at the heads it held,
+  and Dispatch's event log, design-gate changes and stagings by start and by end day. Each event
+  needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id` or else by
+  number, kind, head and time within 2 seconds, and a Dispatch row must carry Dispatch's time. On a
+  day the CI gate wrote labels, a changed verdict that `merge-window:held` does not match needs that
+  label's write by App 5341240 after the decision. An unread source, a fork that no longer exists
+  or a day with no event gives UNKNOWN. An issue's pull request is the one
+  `GET /api/v2/issues/{key}` names, so a change of an issue that holds several open pull requests
+  is checked against that one.
 
 ## In ci.yaml: a failure the group did not cause
 
