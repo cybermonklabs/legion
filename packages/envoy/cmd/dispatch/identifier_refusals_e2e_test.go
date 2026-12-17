@@ -773,6 +773,9 @@ type listenerProxyCall struct {
 	Status int
 
 	Request *identifierCapturedRequest `json:"-"`
+	// Answer is the body the listener answered a send with (POST /v1/messages/send), which an R4
+	// fault proxy keeps for the sends it forwards (r4NativeFaultProxy).
+	Answer []byte `json:"-"`
 }
 
 type listenerCutRule struct {

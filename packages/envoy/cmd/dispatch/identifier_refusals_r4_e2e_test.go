@@ -894,7 +894,7 @@ func (e *r4NativeEphemeralStack) stop(t *testing.T) {
 // r4NativeFaultProxy sits between Dispatch and a native listener so a subcase can
 // inject deterministic outage statuses, opaque reasons, or gate/hold specific reads.
 // While an intercept is set, the stack's delivery attempts are held as the case shapes them
-// (r4HoldEffects).
+// (r4HoldEffects). It keeps the answer of each send it forwards (listenerProxyCall.Answer).
 type r4NativeFaultProxy struct {
 	server    *httptest.Server
 	target    *url.URL
@@ -936,9 +936,16 @@ func r4NativeNewFaultProxy(t *testing.T, targetURL string) *r4NativeFaultProxy {
 			return
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			rec.body = &bytes.Buffer{}
+		}
 		rp.ServeHTTP(rec, r)
+		call := listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status}
+		if rec.body != nil {
+			call.Answer = rec.body.Bytes()
+		}
 		fp.mu.Lock()
-		fp.calls = append(fp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+		fp.calls = append(fp.calls, call)
 		fp.mu.Unlock()
 	}))
 	t.Cleanup(fp.server.Close)
