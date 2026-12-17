@@ -146,50 +146,6 @@ func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testi
 	}
 }
 
-// Every composition gets common guidance; issue roles also get pod guidance. Owners get the
-// architect's guidance, including sub-owners regardless of their task role, and other roles do not.
-func TestEveryCompositionHasItsKindsSharedGuidance(t *testing.T) {
-	t.Parallel()
-	composer, _ := syntheticComposer(t)
-	shared := []string{"architect.md", "pod.md", "common.md"}
-	for _, row := range everyComposition() {
-		t.Run(row.name, func(t *testing.T) {
-			paths, err := row.compose(composer)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("compose = %q, %v; want one assembled text", paths, err)
-			}
-			body, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, line := range strings.Split(string(body), "\n") {
-				for _, part := range shared {
-					if strings.HasPrefix(line, part+" in ") {
-						got = append(got, line)
-					}
-				}
-			}
-			parts := []string{"pod.md", "common.md"}
-			switch {
-			case strings.HasPrefix(row.name, "controller "):
-				parts = []string{"common.md"}
-			case strings.HasPrefix(row.name, "architect of "), strings.HasPrefix(row.name, "sub-owner of "):
-				parts = shared
-			}
-			var want []string
-			for _, part := range parts {
-				for _, section := range partSections {
-					want = append(want, part+" in "+section)
-				}
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("shared guidance = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
 // Each role's text Compose gives is the parts its row of composeRows names, each whole and in that
 // order, so a part dropped, added, repeated or moved, or an architect's part for the other place in
 // the tree, fails the row. Every role Compose takes has a row, an architect one at a root and one

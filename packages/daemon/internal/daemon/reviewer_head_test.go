@@ -445,11 +445,17 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 }
 
+// The two heads of a held landing (newHeldLanding), each spelled as GitHub spells a head, so the
+// footer a reviewer is given names one (reviewround.IsHead): the head the role's process was
+// launched at, and the head the merge forward landed, which the record holds.
+const heldLaunchedHead, heldLandedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+
 // heldLanding is a merge forward's landed message of the issue held for role, whose claim is idle
-// in a process launched at sha-1 while the record holds sha-2, with what a test reads of it: the
-// built-in reviewer's process is an earlier release's, which records no launch head. commits is
-// the reader of whether a role commits in its phase (nil reads the built-in roles), which the
-// supervisor's machines and the held message read (heldMessage.reviews).
+// in a process launched at heldLaunchedHead while the record holds heldLandedHead, with what a
+// test reads of it: the built-in reviewer's process is an earlier release's, which records no
+// launch head. commits is the reader of whether a role commits in its phase (nil reads the
+// built-in roles), which the supervisor's machines and the held message read
+// (heldMessage.reviews).
 type heldLanding struct {
 	sup       *supervisor
 	rt        *fake.Runtime
@@ -501,7 +507,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 		seedRoleStep(t, pool, records, role, typ)
 	}
 	runner, sup := runnerOn(t, pool, records, at, "in_progress", publisher, quietLogger())
-	recorded := &pullRequestHead{head: "sha-2"}
+	recorded := &pullRequestHead{head: heldLandedHead}
 	if commits != nil {
 		sup.deps.RoleCommits = commits
 	}
@@ -515,7 +521,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 	if role != claim.RoleReviewer {
 		// A custom role's process records the launch that started it, at the old head. The
 		// built-in control keeps the earlier-release process with no launch record.
-		live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
+		live.ReviewLaunchHead, live.ReviewLaunchGeneration = heldLaunchedHead, live.Generation
 	}
 	machine, _, err := sup.Create(ctx, live, "")
 	if err != nil {
@@ -523,12 +529,12 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: heldLaunchedHead, Landed: heldLandedHead,
 		Base: "main", Phase: at, PullRequest: 86}
 	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
 	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
-		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
+		message: "read what changed since " + heldLaunchedHead + " and go on at " + heldLandedHead, attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
 	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
 		attempt: func() error {
@@ -547,14 +553,14 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	t.Helper()
 	h := newHeldLanding(t, role, commits)
 	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the first attempt = %v, want a wait for the reviewer at sha-2", err)
+		t.Fatalf("the first attempt = %v, want a wait for the reviewer at %s", err, heldLandedHead)
 	}
 	if attempts, _ := h.publisher.snapshot(); attempts != 0 {
 		t.Fatalf("the first attempt published %d times to the reviewer at an unknown head, want none", attempts)
 	}
 	resumes := h.rt.CallsOf("Resume")
-	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != "sha-2" {
-		t.Fatalf("the reviewer was resumed %+v, want once, at sha-2", resumes)
+	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != heldLandedHead {
+		t.Fatalf("the reviewer was resumed %+v, want once, at %s", resumes, heldLandedHead)
 	}
 	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the attempt while the reviewer launches = %v, want a wait", err)
@@ -572,14 +578,25 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	}
 	h.machine.Wait()
 	if err := h.attempt(); err != nil {
-		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
+		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published", heldLandedHead, err)
 	}
+	// The reviewer's contract is built from a claim held at the head the reviewer was started again
+	// at, and its footer is read back as intake reads a review's: a launch head the relaunch left
+	// stale fails here, where an expectation read off the claim under test would carry it too.
 	want := h.held.message
 	if role == claim.RoleReviewer {
-		want += h.machine.Claim().ReviewContract(nil)
+		relaunched := h.machine.Claim()
+		relaunched.ReviewLaunchHead = heldLandedHead
+		want += relaunched.ReviewContract(nil)
 	}
-	if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != want {
-		t.Fatalf("delivered %+v, want once %q: the message, and for the reviewer the contract filled in for its session", delivered, want)
+	_, delivered := h.publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].message != want {
+		t.Fatalf("delivered %+v, want once %q: the message, and for the reviewer the contract filled in for its session at %s", delivered, want, heldLandedHead)
+	}
+	if footer := (intake.PullRequestReview{Body: delivered[0].message}); role == claim.RoleReviewer &&
+		(footer.LegionHead() != heldLandedHead || footer.LegionSession() != h.live.Session) {
+		t.Fatalf("the message held for the reviewer gives a footer of head %q and session %q, want %s, the head it was started again at, and %s",
+			footer.LegionHead(), footer.LegionSession(), heldLandedHead, h.live.Session)
 	}
 	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))
@@ -659,5 +676,142 @@ func TestAMessageHeldForAReviewerGivesTheFooterOfEachLinkedPullRequest(t *testin
 		if read != token {
 			t.Fatalf("the held message read the linked pull requests for the claims %v, want each read for its reviewer's claim %s", asked, token)
 		}
+	}
+}
+
+// A held message's reviewer contract follows the role of the claim it is held for, as each send of
+// that claim's machine composes it (supervise's Delivery.message), not the role the row names: a
+// row an older release stored can name one role while it goes to a claim of another. A message to
+// the reviewer's claim under another role's name ends with the reviewer's footer, filled in for its
+// session at the head its process was launched at, and the linked pull requests are read for the
+// reviewer; a message to another role's claim under the reviewer's name ends with no footer and
+// reads none.
+func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *testing.T) {
+	t.Parallel()
+	const launched = "1111111111111111111111111111111111111111"
+	for _, tc := range []struct {
+		name             string
+		claimRole, named claim.Role
+		contract         bool
+	}{
+		{name: "the reviewer's claim under the tester's name", claimRole: claim.RoleReviewer, named: claim.RoleTester, contract: true},
+		{name: "the tester's claim under the reviewer's name", claimRole: claim.RoleTester, named: claim.RoleReviewer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &holderPublisher{}
+			runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
+			recorded := &pullRequestHead{head: launched}
+			sup.deps.ReviewHead = recorded.read
+			var mu sync.Mutex
+			var asked []claim.Role
+			sup.deps.ReviewLinked = func(_ context.Context, _ string, role claim.Role, _ claim.Token) ([]reviewround.Linked, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				asked = append(asked, role)
+				return nil, nil
+			}
+
+			ctx := context.Background()
+			token := mustClaimToken(t, "LEGION-208", tc.claimRole)
+			live := liveClaim(1, token, sup.deps.PluginContract)
+			live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", tc.claimRole, supervise.StateIdle
+			live.ReviewLaunchHead, live.ReviewLaunchGeneration = launched, live.Generation
+			if _, _, err := sup.Create(ctx, live, ""); err != nil {
+				t.Fatalf("create the %s's claim: %v", tc.claimRole, err)
+			}
+			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+
+			row := mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: launched,
+				Base: "main", Phase: phase.Reviewing, PullRequest: 86, Why: record.ConflictCheckNotGreen}, time.Now())
+			held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
+				token: token, role: tc.named, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
+				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
+			if err := runner.deliverHeld(ctx, row, held); err != nil {
+				t.Fatalf("the attempt = %v, want the message published", err)
+			}
+			_, delivered := publisher.snapshot()
+			if len(delivered) != 1 {
+				t.Fatalf("delivered %+v, want the message once", delivered)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			footer := intake.PullRequestReview{Body: delivered[0].message}
+			if !tc.contract {
+				if delivered[0].message != held.message || len(asked) != 0 {
+					t.Fatalf("the message held for the %s's claim under the reviewer's name is %q and read the linked pull requests for %v, want %q and no read",
+						tc.claimRole, delivered[0].message, asked, held.message)
+				}
+				return
+			}
+			if footer.LegionHead() != launched || footer.LegionSession() != live.Session || !slices.Equal(asked, []claim.Role{claim.RoleReviewer}) {
+				t.Fatalf("the message held for the reviewer's claim under the %s's name gives a footer of head %q and session %q and read the linked pull requests for %v, want %s, %s and one read for the reviewer: %q",
+					tc.named, footer.LegionHead(), footer.LegionSession(), asked, launched, live.Session, delivered[0].message)
+			}
+		})
+	}
+}
+
+// A held message is published under a key of its row that follows the text it composes: an
+// attempt that composes the same text again repeats the key, so the listener and the plugin take
+// it for the copy they hold, and an attempt whose footer changed, here a linked pull request's
+// head that moved while the row waited for the reviewer's session, goes under a new key, so the
+// corrected copy is not dropped as that copy.
+func TestAHeldMessageWhoseFooterChangedIsPublishedUnderANewKey(t *testing.T) {
+	t.Parallel()
+	const launched = "1111111111111111111111111111111111111111"
+	publisher := &holderPublisher{}
+	publisher.holdBy(func() string { return "ses-another" })
+	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
+	recorded := &pullRequestHead{head: launched}
+	sup.deps.ReviewHead = recorded.read
+	var mu sync.Mutex
+	linkedHead := "6990699069906990699069906990699069906990"
+	sup.deps.ReviewLinked = func(context.Context, string, claim.Role, claim.Token) ([]reviewround.Linked, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return []reviewround.Linked{{Name: "acme/deploy#6990", Head: linkedHead}}, nil
+	}
+
+	ctx := context.Background()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	live := liveClaim(1, token, sup.deps.PluginContract)
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", claim.RoleReviewer, supervise.StateIdle
+	live.ReviewLaunchHead, live.ReviewLaunchGeneration = launched, live.Generation
+	if _, _, err := sup.Create(ctx, live, ""); err != nil {
+		t.Fatalf("create the reviewer's claim: %v", err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+
+	row := mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: launched,
+		Base: "main", Phase: phase.Reviewing, PullRequest: 86, Why: record.ConflictCheckNotGreen}, time.Now())
+	held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
+		token: token, role: claim.RoleReviewer, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
+		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
+	attempt := func(what string) outboxPublish {
+		t.Helper()
+		if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("%s = %v, want a wait for the reviewer's session, since the listener stored it for ses-another", what, err)
+		}
+		_, delivered := publisher.snapshot()
+		published := delivered[len(delivered)-1]
+		if !strings.HasPrefix(published.key, record.OutboxKey(row.ID)) {
+			t.Fatalf("%s went under key %q, want a key of its row, %s", what, published.key, record.OutboxKey(row.ID))
+		}
+		return published
+	}
+
+	first := attempt("the first attempt")
+	again := attempt("the attempt that composes the same text")
+	if again.message != first.message || again.key != first.key {
+		t.Fatalf("the attempt that composes the same text went under key %q, want the first attempt's %q", again.key, first.key)
+	}
+	mu.Lock()
+	linkedHead = "7007700770077007700770077007700770077007"
+	mu.Unlock()
+	moved := attempt("the attempt after the linked pull request's head moved")
+	if moved.message == first.message || moved.key == first.key {
+		t.Fatalf("the attempt whose footer names the linked pull request's new head went under key %q with the first attempt's key %q, want a new key for its new text",
+			moved.key, first.key)
 	}
 }
