@@ -20,11 +20,12 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins";
+import { TEXT_REFUSAL_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
-import { runDispatchCli } from "../dispatch-cli";
+import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { deviceLoginStandIns } from "./broker-stand-ins";
@@ -39,6 +40,11 @@ const SESSION = WHOAMI_NO_CUT.session;
  *  the environment names no Dispatch or no credential for it. */
 const NO_CREDENTIAL_REFUSAL =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
+
+/** What a write with no host refuses with, after `dispatch <command> was not called: `, where
+ *  DISPATCH_SESSION_ID names no session for it to act as. */
+const NO_SESSION_REFUSAL =
+  "DISPATCH_SESSION_ID is not set. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.";
 
 /** The string member `name` of the JSON object `body` holds, which a write the stand-in answers
  *  carries. */
@@ -158,8 +164,11 @@ interface Sent {
 }
 
 /** The stand-in Dispatch, behind Dispatch's keyed layer, so each 2xx to a write names the write's
- *  key back, as Dispatch's do. */
-function stubDispatch(): { readonly url: string; readonly sent: Sent[] } {
+ *  key back, as Dispatch's do; `answers` take the place of this file's own for their routes. */
+function stubDispatch(answers: Readonly<Record<string, (body: string) => Response>>): {
+  readonly url: string;
+  readonly sent: Sent[];
+} {
   const sent: Sent[] = [];
   const server = Bun.serve({
     port: 0,
@@ -173,7 +182,8 @@ function stubDispatch(): { readonly url: string; readonly sent: Sent[] } {
         authorization: request.headers.get("Authorization") ?? "",
         body,
       });
-      const answer = ANSWERS[`${request.method} ${pathname}`];
+      const route = `${request.method} ${pathname}`;
+      const answer = answers[route] ?? ANSWERS[route];
       if (answer !== undefined) return answer(body);
       const least = leastAnswerFor(request.method, pathname);
       if (least === undefined) {
@@ -206,21 +216,22 @@ interface Ran {
  * Runs `dispatch <argv>` as a program a timer starts runs it, in the issue's repro environment:
  * HOME, AGENT_SECRETS_URL, `AGENT_SECRETS_MACHINE_IDENTITY=device-login` with the login in its
  * default file under HOME, DISPATCH_URL and DISPATCH_SESSION_ID, with `extra` laid over it (a
- * host's variables, or one unset). DISPATCH_STATE_DIR keeps any session's state in the run's own
- * directory: the state's default place is under the test process's own home, not the HOME given.
- * Each run has a broker, a login, a Dispatch and a HOME of its own, and no broker client an
- * earlier run made.
+ * host's variables, or one unset), against a Dispatch that answers as `answers` say. DISPATCH_STATE_DIR
+ * keeps any session's state in the run's own directory: the state's default place is under the
+ * test process's own home, not the HOME given. Each run has a broker, a login, a Dispatch and a
+ * HOME of its own, and no broker client an earlier run made.
  */
 async function run(
   argv: readonly string[],
-  extra: Readonly<Record<string, string | undefined>> = {}
+  extra: Readonly<Record<string, string | undefined>> = {},
+  answers: Readonly<Record<string, (body: string) => Response>> = {}
 ): Promise<Ran> {
   forgetBrokerClients();
   resetAdviceMemory();
   forgetShownPictures(SESSION);
   const broker = stubDeviceLoginBroker();
   servers.push(broker);
-  const dispatch = stubDispatch();
+  const dispatch = stubDispatch(answers);
   const home = tempDir();
   const stateDir = join(home, "state");
   await writeDeviceLoginFile(join(home, ".config", "legion", "device-login.json"), broker.url);
@@ -381,6 +392,52 @@ describe("with no host, on a device sign-in", () => {
     expect(hostless.stateKept).toBe(false);
   });
 
+  test("dispatch artifact prints Dispatch's refusal of the text, as under a host, and keeps no ledger line", async () => {
+    // The round trip refuses the text as Dispatch refuses it, marked as its refusal of the text.
+    const refusing = {
+      "POST /api/v1/markdown/round-trip": () =>
+        Response.json(
+          { code: "INVALID_MARKDOWN", error: "the stand-in refuses the text" },
+          { status: 422, headers: { [TEXT_REFUSAL_HEADER]: "text" } }
+        ),
+    };
+    for (const argv of [[...UPLOAD_ARGV, "--dry-run"], UPLOAD_ARGV]) {
+      const hosted = await run(argv, { DISPATCH_HOST: "omp" }, refusing);
+      const hostless = await run(argv, {}, refusing);
+      expect(hostless.code, hostless.stdout).toBe(1);
+      expect(hostless.stdout).toBe("INVALID_MARKDOWN: the stand-in refuses the text\n");
+      expect(hostless.stdout).toBe(hosted.stdout);
+      // Under a host the refusal is a line of the session's ledger; with none, nothing is kept.
+      expect(hosted.stateKept, argv.join(" ")).toBe(true);
+      expect(hostless.stateKept, argv.join(" ")).toBe(false);
+    }
+  });
+
+  test.each([
+    { name: "artifact", argv: UPLOAD_ARGV },
+    { name: "doc-edit", argv: EDIT_ARGV },
+  ])(
+    "dispatch $name refuses to write with no session named, and sends nothing",
+    async ({ name, argv }) => {
+      for (const call of [argv, [...argv, "--dry-run"]]) {
+        const ran = await run(call, { DISPATCH_SESSION_ID: undefined });
+        expect(ran.code, ran.stdout).toBe(2);
+        expect(ran.stdout).toBe(`dispatch ${name} was not called: ${NO_SESSION_REFUSAL}\n`);
+        expect(ran.sent).toEqual([]);
+        expect(ran.trades).toEqual([]);
+      }
+    }
+  );
+
+  test.each([
+    { name: "read", argv: ["read", "--issue", "DSP-1"] },
+    { name: "search", argv: ["search", "--query", "astrolabe"] },
+  ])("dispatch $name runs with no session named", async ({ argv }) => {
+    const ran = await run(argv, { DISPATCH_SESSION_ID: undefined });
+    expect(ran.code, ran.stdout).toBe(0);
+    expect(ran.sent.length).toBeGreaterThan(0);
+  });
+
   test("dispatch read says a picture it shows is written to no file, and prints the rest as under a host", async () => {
     const argv = ["read", "--message", PICTURED];
     const hosted = await run(argv, { DISPATCH_HOST: "omp" });
@@ -396,6 +453,7 @@ describe("with no host, on a device sign-in", () => {
         "dispatch: 1 picture of this result is not written to a file: a command with no host keeps no session's files.\n"
       )
     );
+    expect(cliRefusals(hostless.stdout)).toEqual([]);
     expect(hostless.stateKept).toBe(false);
   });
 

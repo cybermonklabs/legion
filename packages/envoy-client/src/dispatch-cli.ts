@@ -166,14 +166,16 @@ function stateWriteFailed(problem: string): string {
  *  or of Dispatch's configuration. The proxy's own refusals (`dispatch proxy: …`) and
  *  `dispatch login`'s answers at the broker (`dispatch login: …`) are of neither form. The CLI's
  *  other `dispatch: ` lines refuse nothing: a result's warning (`dispatch: warning: `), the note
- *  that the session's state was not written (STATE_WRITE_FAILED), and the notice of a file that
- *  is not read, printed beside a result. */
+ *  that the session's state was not written (STATE_WRITE_FAILED), the notice of a file that is
+ *  not read, printed beside a result, and the line that says how many pictures of a result are
+ *  not written to a file where no host runs the command (`unwrittenPicturesText`). */
 const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
   "dispatch: warning: ",
   STATE_WRITE_FAILED,
   // readEnvoyConfig's warnings: the OpenCode-era `.opencode/envoy.json` beside a checkout.
   /^dispatch: \S+ is not read(?:: | for this profile| under | and is on another filesystem )/,
+  /^dispatch: \d+ pictures? of this result (?:is|are) not written to a file: /,
 ];
 
 export interface CliRefusal {
@@ -638,7 +640,7 @@ export async function runDispatchCli(
   // session ledger: only the refusals made before a credential is resolved and its usage errors
   // go to the ledger of the session the environment names, if any, under its tool; a failure of
   // the credential, the broker's refusal of a trade among them, or of the request records nothing.
-  const hostless = command?.hostless === true && ledgerHost() === undefined;
+  const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
   // `dispatch api` runs the call as the contract's command does (`sendApiCall`,
   // dispatch-commands/api.ts) once the check every call has passed.
   if (hostless && parsed.tool === "dispatch_api") {
@@ -687,6 +689,16 @@ export async function runDispatchCli(
     dir: undefined,
   };
   const { host, sessionId, dir } = session;
+  // With no host a write names the session DISPATCH_SESSION_ID names as its actor, and Dispatch
+  // refuses an actor that names another session than the one the credential proves, so a write
+  // with no session named is refused here, its dry run too, before anything is sent.
+  if (hostless && command?.hostless === "named session" && sessionId === undefined) {
+    return refuse(
+      `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID is not set. With no host, a write acts as the session DISPATCH_SESSION_ID names, which the credential's trade names too.`,
+      USAGE,
+      parsed.tool
+    );
+  }
 
   if (parsed.dryRun && !dryRunAsksDispatch(parsed.tool, parsed.args)) {
     // The call's own argument check, so the call refuses no arguments its dry run passed. It runs
@@ -738,11 +750,15 @@ export async function runDispatchCli(
       // The call prints what it throws as `messageFor` prints it, and exits 2 on a
       // `ToolInputError` and 1 on any other error, and so does its dry run.
       if (verdict.kind === "refused") {
-        return refuse(
-          messageFor(verdict.refusal),
-          verdict.refusal instanceof ToolInputError ? USAGE : REFUSED,
-          parsed.tool
-        );
+        const text = messageFor(verdict.refusal);
+        const code = verdict.refusal instanceof ToolInputError ? USAGE : REFUSED;
+        // With no host, a refusal made once a credential is resolved, Dispatch's among them, goes
+        // to no ledger, as the call's own refusal goes to none.
+        if (session.dir === undefined && "config" in resolved) {
+          print(text);
+          return code;
+        }
+        return refuse(text, code, parsed.tool);
       }
       if (verdict.warning !== undefined) io.stderr(`${verdict.warning}\n`);
     }
