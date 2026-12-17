@@ -18,6 +18,10 @@ type groupWriteStore struct {
 
 func (f *groupWriteStore) LatestJudgement(context.Context, string) (int64, error) { return 0, nil }
 
+func (f *groupWriteStore) QueueSettings(context.Context, string) (QueueSettings, error) {
+	return QueueSettings{Build: 50, Merge: 50}, nil
+}
+
 func (f *groupWriteStore) PersonOrderCandidates(context.Context) ([]PersonOrderCandidate, error) {
 	return []PersonOrderCandidate{{
 		AskID: "ask", IssueKey: "TEST-1", Question: PersonOrderQuestionPrefix + "cybermonklabs/legion#1 at " + strings.Repeat("a", 40),

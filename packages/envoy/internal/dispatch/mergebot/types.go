@@ -141,7 +141,8 @@ const (
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
 // window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results.
+// acceptance and before_merge results; and two facts of the repository, its default branch and its
+// merge queue settings (QueueSettings), either of which, unread, leaves every ready pull request out.
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -153,6 +154,7 @@ const (
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
+	LeftOutFactQueueSettings = "queue_settings"
 )
 
 // Outcome is how one pull-request head ended, recorded once when it ends: when it merged or left

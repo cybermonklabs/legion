@@ -144,7 +144,7 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 		t.Fatalf("the window admits %+v, want none: #7 is in the merge queue", evaluation.Admissions)
 	}
 	g := mergebot.Build(mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: evaluation,
-		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50})
+		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50, QueueSettings: botQueueSettings})
 	if len(g.Members) != 0 || len(g.LeftOut) != 0 {
 		t.Fatalf("the group holds %v and leaves out %+v, want neither: #7 is in the merge queue", botMembers(g), g.LeftOut)
 	}
@@ -164,7 +164,7 @@ func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.
 		t.Fatalf("the window admits %+v, want #7 free with its merge-bot check failed", evaluation.Admissions)
 	}
 	in := mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: evaluation,
-		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50}
+		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50, QueueSettings: botQueueSettings}
 	g := mergebot.Build(in)
 	if members := botMembers(g); len(members) != 1 || members[0] != 7 {
 		t.Fatalf("the group holds %v, want #7; it left out %+v", members, g.LeftOut)

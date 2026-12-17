@@ -93,6 +93,9 @@ type BotStore interface {
 	// ClaimOutcomeStep uses the database clock to allow at most one claim per
 	// interval across pods. It holds no connection while the outcome step runs.
 	ClaimOutcomeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	// QueueSettings is repo's merge_queue rule as the merge window's last complete read of its
+	// rules recorded it, each setting 0 where no read recorded it.
+	QueueSettings(ctx context.Context, repo string) (QueueSettings, error)
 }
 
 // The bot's bounds.
@@ -439,8 +442,14 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		log.Error("dispatch: merge bot: read person orders", "error", err)
 		return false
 	}
+	queue, err := b.Store.QueueSettings(ctx, repo)
+	if err != nil {
+		log.Error("dispatch: merge bot: read the merge queue settings", "error", err)
+		return false
+	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders})
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders,
+		QueueSettings: queue})
 	outcome := func(number int) (bool, string, bool) {
 		if slices.ContainsFunc(group.Members, func(m Member) bool { return m.Number == number && m.OrderLink != "" }) {
 			return true, "", true
@@ -470,7 +479,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		members[k] = m.Number
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
-		"members", members, "size", group.Size, "left_out", len(group.LeftOut))
+		"members", members, "size", group.Size, "max_entries_to_build", queue.Build, "max_entries_to_merge", queue.Merge, "left_out", len(group.LeftOut))
 	return true
 }
 

@@ -143,7 +143,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 				Question: q, Verdict: conflicts.VerdictClean, Method: conflicts.MethodVersion}
 		}
 		in := mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: mergewindow.Evaluate(s, answers),
-			Results: map[int]mergebot.IssueResults{30: {Read: true}, 31: {Read: true}, 40: {Read: true}}, Size: 50}
+			Results: map[int]mergebot.IssueResults{30: {Read: true}, 31: {Read: true}, 40: {Read: true}}, Size: 50, QueueSettings: botQueueSettings}
 		g := mergebot.Build(in)
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)

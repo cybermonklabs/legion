@@ -26,6 +26,10 @@ var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", mer
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
 
+// botQueueSettings is the merge_queue rule of the repository these tests judge, unless a test sets
+// its own: 50 entries to build and 50 to merge.
+var botQueueSettings = mergebot.QueueSettings{Build: 50, Merge: 50}
+
 // readyPull is #number at head-<number>, ready by every required fact: read at its head, approved
 // there, a success there for
 // ci-ok and for every required check but the bot's own, GitHub's MERGEABLE answer, no draft, and
@@ -61,15 +65,17 @@ func freeAdmission(p mergewindow.PullRequest) mergewindow.Admission {
 }
 
 // botInput is one pass of the window as the bot reads it: prs with an admission each, every
-// issue's results passing, and the configured maximum group size.
+// issue's results passing, the configured maximum group size, and a ruleset whose merge_queue rule
+// allows 50 entries to build and 50 to merge (botQueueSettings), more than any group here holds.
 func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
 	in := mergebot.Input{
 		Repo: botRepo, ID: uuid.MustParse("019404f0-0000-7000-8000-00000000007a"), Now: botPassAt, Mode: mergebot.ModePrint,
 		Snapshot: mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
 			RequiredChecks: botRequired, PullRequests: prs},
-		Evaluation: mergewindow.Evaluation{PassAt: botPassAt},
-		Results:    map[int]mergebot.IssueResults{},
-		Size:       size,
+		Evaluation:    mergewindow.Evaluation{PassAt: botPassAt},
+		Results:       map[int]mergebot.IssueResults{},
+		Size:          size,
+		QueueSettings: botQueueSettings,
 	}
 	for _, p := range prs {
 		in.Evaluation.Admissions = append(in.Evaluation.Admissions, freeAdmission(p))

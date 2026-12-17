@@ -201,11 +201,19 @@ func evaluate(t *testing.T, pool *store.Pool, bot *mergebot.Bot) {
 }
 
 // deliverEvaluation models a numbered, explicitly timed judgement. The real
-// evaluator obtains both fields while it holds the window lease.
+// evaluator obtains both fields while it holds the window lease. Where the window has recorded no
+// read of repo, it records one whose merge_queue rule allows 50 entries to build and 50 to merge
+// (botQueueSettings), as a complete read of its rules would; a test that recorded its own keeps it.
 func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
 	t.Helper()
 	if evaluation.Judgement == 0 {
 		evaluation.Judgement = storetest.Judgement(t, pool, evaluation.PassAt)
+	}
+	if _, err := pool.Exec(t.Context(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, max_entries_to_build, max_entries_to_merge)
+		values ($1, $2, $3, coalesce($4::text[], '{}'), now(), $5, $6) on conflict (repo) do nothing`,
+		repo, snapshot.DefaultBranch, snapshot.BaseSHA, snapshot.RequiredChecks, botQueueSettings.Build, botQueueSettings.Merge); err != nil {
+		t.Fatal(err)
 	}
 	bot.OnEvaluation(t.Context(), repo, snapshot, evaluation)
 }

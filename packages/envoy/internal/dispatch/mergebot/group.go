@@ -27,18 +27,20 @@ type PersonOrderPlacement struct {
 // it gave, which carries the admission list and each head's verdict. Results are the issue's
 // owner-acceptance and before_merge facts, by pull request number; one the map does not hold
 // was not read, and the bot takes no such pull request. Size is the repository's configured
-// maximum group size N for this pass.
+// maximum group size N for this pass, and QueueSettings the merge_queue rule's two settings as
+// the window's last complete read of the repository's rules recorded them.
 type Input struct {
-	Repo         string
-	ID           uuid.UUID
-	Now          time.Time
-	Mode         string
-	Snapshot     mergewindow.Snapshot
-	Evaluation   mergewindow.Evaluation
-	Results      map[int]IssueResults
-	Size         int
-	PersonOrders map[int]PersonOrderPlacement
-	Excluded     map[int][]string // number -> excluded heads
+	Repo          string
+	ID            uuid.UUID
+	Now           time.Time
+	Mode          string
+	Snapshot      mergewindow.Snapshot
+	Evaluation    mergewindow.Evaluation
+	Results       map[int]IssueResults
+	Size          int
+	PersonOrders  map[int]PersonOrderPlacement
+	Excluded      map[int][]string // number -> excluded heads
+	QueueSettings QueueSettings
 }
 
 // Build is the group the bot would build at this pass: the first Size ready pull requests of the

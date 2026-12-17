@@ -36,6 +36,9 @@ func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, 
 func (s *modeStepStore) ClaimOutcomeStep(context.Context, string, time.Duration) (bool, error) {
 	return false, nil
 }
+func (s *modeStepStore) QueueSettings(context.Context, string) (mergebot.QueueSettings, error) {
+	return botQueueSettings, nil
+}
 func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration) (bool, error) {
 	s.stagingClaims++
 	return false, nil
