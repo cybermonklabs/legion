@@ -79,7 +79,7 @@ const catchUpRows = `
 // column of the rows, so it runs once per read. The rows' guarded markers are not joined here, as
 // guardedCatchUpStatement, built from the same two parts, joins them: that join's plan costs every
 // catch-up that runs it, and almost no document holds a guarded range, so readCatchUp reads the
-// markers only for a room whose snapshot reports one.
+// markers only for a room whose snapshot reports one, or that guardedRooms names.
 //
 // Each parameter is read through a subquery of its own, which Postgres runs as an initplan, so no
 // plan of the statement can price its reads from the values a catch-up binds: a plan made for
@@ -133,11 +133,13 @@ type storedRow struct {
 }
 
 // guardedRooms holds each document whose last catch-up read on this process found it holding a
-// guarded range. readCatchUp is handed no room's state, so they are kept here by document id. An
-// entry decides only which statement reads: guardedCatchUpStatement reads what catchUpStatement
-// reads, with the markers, so an entry that no longer holds costs a read the markers' join and
-// nothing else, and the read that finds the room holds no range removes it. An entry of a room
-// that closed holding a range stays until a later read of its document finds none.
+// guarded range. readCatchUp is handed only a querier and the room's id, no Service, so the record
+// is the package's, by document id. An entry decides only which statement reads:
+// guardedCatchUpStatement reads the bounds and rows catchUpStatement reads, with the markers, so an
+// entry whose room no longer holds a range costs that room's catch-up the guarded statement's
+// extra reads and never a different result, and the read that finds no range removes it. Nothing
+// else removes one: the entry of a document deleted, or of a room closed, while it held a range
+// stays as long as the process does, one per such document.
 var guardedRooms sync.Map
 
 // readCatchUp reads room's stored history past through, through q: the lowest stored version and
@@ -149,9 +151,7 @@ var guardedRooms sync.Map
 // markers come from one statement's snapshot - one in which room holds no guarded range, or the
 // one that resolved each range against those very rows - so a range stored or deleted between
 // two reads never pairs the markers of one snapshot with the rows of another. The first result is
-// closed before the second statement runs, for q can be a transaction on one connection. Each
-// run of guardedCatchUpStatement records in guardedRooms whether its snapshot holds a range of
-// room.
+// closed before the second statement runs, for q can be a transaction on one connection.
 func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
 	if _, known := guardedRooms.Load(room); !known {
 		var guarded bool
@@ -175,8 +175,9 @@ func readCatchUp(ctx context.Context, q store.Queryer, room string, through int6
 
 // queryCatchUp runs statement, catchUpStatement or guardedCatchUpStatement, through q and reads
 // its rows, closing the result before it returns: the bounds every row carries, and each row that
-// carries a stored version. fifth gives where a row's fifth column, the one the two statements
-// differ in, is scanned, and more where each column after it is, the same for every row.
+// carries a stored version. fifth gives where a row's fifth column is scanned, which the two
+// statements fill differently, and more where each column after it is: guardedCatchUpStatement's
+// sixth, the same on every row.
 func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, more ...any) (low, high int64, rows []storedRow, err error) {
 	result, err := q.Query(ctx, statement, room, through)
 	if err != nil {

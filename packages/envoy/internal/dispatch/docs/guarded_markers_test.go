@@ -426,14 +426,15 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 // reports a guarded range of the room, or when an earlier read found one, and the two statements
 // read the same bounds and rows, the guarded one with each row's markers. For each history, from
 // cursor 0, from each stored version, from each guarded range's version and from one past the
-// head: readCatchUp returns what guardedCatchUpStatement alone returns, so neither the probe nor
-// the record of rooms found holding a range drops a row's markers; catchUpStatement reads the same
+// head: readCatchUp returns what guardedCatchUpStatement alone returns, first through the probe
+// and then through the record of rooms found holding a range; catchUpStatement reads the same
 // bounds and rows; the fifth column of catchUpStatement and the sixth of guardedCatchUpStatement
 // each say whether this room holds a guarded range; and the rows' markers name each of the room's
-// own ranges that names a stored row past the cursor, once, and no other range. Each history's
-// database also holds a neighbour document with a pending guarded range at a version the room's
-// history has too, so a statement that read another document's ranges would report a range of a
-// room that holds none, or put the neighbour's markers on the room's row of that version.
+// own ranges that names a stored row past the cursor, once, and no other range (no history here
+// holds a range under a prune's checkpoint). Each history's database also holds a neighbour
+// document with a pending guarded range at a version the room's history has too, so a statement
+// that read another document's ranges would report a range of a room that holds none, or put the
+// neighbour's markers on the room's row of that version.
 func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

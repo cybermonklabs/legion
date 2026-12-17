@@ -257,19 +257,20 @@ func BenchmarkMarkedLoads(b *testing.B) {
 	}
 }
 
-// BenchmarkCatchUpCostProbe counts the connections a room's catch-up, its load and a relay into it
-// take from the service's store, on the one-client history BenchmarkDurableApplies stores:
+// BenchmarkCatchUpCostProbe counts the connections a room's catch-up, its load and the publish of a
+// live write into it take from the service's store, on the one-client history
+// BenchmarkDurableApplies stores:
 //
 //   - catch-up-row: BenchmarkDurableApplies' catch-up-row, a resident room's catch-up of one row
-//     that another process stored.
+//     that another process stored, which is how another process's update reaches this room.
 //   - catch-up-row-guarded: the same, in a room whose history also holds the rows of
 //     BenchmarkMarkedLoads, stored before the room loads, so that on a build with the check the
 //     room holds guarded ranges and its catch-up reads their markers.
 //   - load: BenchmarkDurableApplies' load (loadOnce).
-//   - load-guarded: BenchmarkMarkedLoads' load-marked, a load of the history of
-//     catch-up-row-guarded that installs the check and restores the guarded parts.
-//   - live-write-guarded: BenchmarkDurableApplies' live-write, another process's published write
-//     relayed into the resident room of catch-up-row-guarded.
+//   - load-guarded: BenchmarkMarkedLoads' load-marked, a load that installs the check and restores
+//     the guarded parts, of a history like catch-up-row-guarded's.
+//   - live-write-guarded: BenchmarkDurableApplies' live-write, the publish of a committed live
+//     write (publishLiveUpdate) into a resident room of a history like catch-up-row-guarded's.
 //
 // Each reports acquires/op: how many connections the store's shared, document-room and
 // room-append pools (store.Pool.Use) were given back across the timed calls alone, over b.N. A
@@ -530,7 +531,7 @@ func (f *durableFixture) probeLoad(b *testing.B) {
 	b.ReportMetric(float64(f.rows), "rows/op")
 }
 
-// probeLoadGuarded is loadMarked, counting its acquisitions (probe).
+// probeLoadGuarded is the op loadMarked times, counting its acquisitions (probe).
 func (f *durableFixture) probeLoadGuarded(b *testing.B) {
 	if f.service.srv.GetDoc(f.artifactID) != nil {
 		b.Fatal("the document's room is resident")
