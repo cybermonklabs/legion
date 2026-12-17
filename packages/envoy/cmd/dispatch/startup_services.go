@@ -151,8 +151,7 @@ func (startup *startupState) configureRuntime() {
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) and the BM25 counts fill (api.RunBM25CountsFill, in
-	// startStoreLoops) pause on them, so they share this one Latency.
+	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
