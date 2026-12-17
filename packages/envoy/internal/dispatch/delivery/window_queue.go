@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // windowQueue is a read of a repository's default branch and merge queue, and of the repository's
@@ -35,9 +36,10 @@ type windowQueue struct {
 // next read, which its notification wakes (WindowReconcile.Run). The reads are made one at a
 // time under the reconcile's lease, so a read writes over an older one only. A row the read
 // would leave as it is gets no write, so a read that changes nothing wakes no evaluator. It also
-// records the queue whole, its entries in order (recordWindowQueue), in a table that wakes nobody,
-// and, in the same transaction, its entries by merge group (recordQueueRead), the merge bot's one
-// record of which pull requests each merge group held.
+// records the queue whole, its entries in order (recordWindowQueue), for the release before this
+// one, and, in the same transaction, its entries by merge group with each entry's state and place
+// (recordQueueRead), the merge bot's one record of which pull requests each merge group held and
+// the record the window reads its queue from (lastQueueRead). Neither table wakes anybody.
 //
 // Each entry's head is a merge group, recorded with the default branch's head as a fallback
 // base_sha and an empty head_ref. This read never replaces GitHub's event metadata; TestedBases
@@ -242,10 +244,11 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	return read, tx.Commit(ctx)
 }
 
-// windowQueueEntry is one entry of a merge queue as merge_window_queues keeps it: the pull request
-// it names at its head (none where GitHub named none), its head commit, its place and its state as
-// GitHub answered them (mergewindow.QueueEntry), and whether a client put it in against a held
-// verdict.
+// windowQueueEntry is one entry of a merge queue as the window reads it: the pull request it names
+// at its head (none where GitHub named none), its head commit, its place and its state as GitHub
+// answered them (mergewindow.QueueEntry), and whether a client put it in against a held verdict.
+// merge_window_queues keeps the entries of a repository's last read in this shape, for the release
+// before this one, which reads them there.
 type windowQueueEntry struct {
 	Number      int    `json:"number,omitempty"`
 	Head        string `json:"head,omitempty"`
@@ -262,8 +265,8 @@ type windowQueueEntry struct {
 // held it. The window posts its queued success there once it reads the entry, so only the first
 // read that finds the entry can tell.
 func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
-	var last []windowQueueEntry
-	if err := tx.QueryRow(ctx, `select entries from merge_window_queues where repo = $1`, repo).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	_, last, _, err := lastQueueRead(ctx, tx, repo)
+	if err != nil {
 		return err
 	}
 	var found []int    // the entries the last record did not hold, by index
@@ -296,10 +299,38 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 			}
 		}
 	}
-	_, err := tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		insert into merge_window_queues (repo, read_at, entries) values ($1, $2, $3)
 		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, repo, started, entries)
 	return err
+}
+
+// lastQueueRead is repo's merge queue as its newest read recorded it (merge_bot_queue_reads): when
+// that read began, and its entries in the read's order, each with the head commit of its group;
+// found is false where no read of repo is recorded, which the window holds as its queue not read,
+// never as an empty queue.
+func lastQueueRead(ctx context.Context, q store.Queryer, repo string) (readAt time.Time, entries []windowQueueEntry, found bool, err error) {
+	var groups []windowQueueReadGroup
+	err = q.QueryRow(ctx, `select read_at, groups from merge_bot_queue_reads where repo = $1 order by read_at desc limit 1`, repo).Scan(&readAt, &groups)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return readAt, nil, false, nil
+	}
+	if err != nil {
+		return readAt, nil, false, err
+	}
+	var read []windowQueueReadEntry
+	for _, group := range groups {
+		for _, entry := range group.Entries {
+			entry.group = group.GroupSHA
+			read = append(read, entry)
+		}
+	}
+	slices.SortStableFunc(read, func(a, b windowQueueReadEntry) int { return a.Place - b.Place })
+	for _, entry := range read {
+		entries = append(entries, windowQueueEntry{Number: entry.Number, Head: entry.Head, Group: entry.group,
+			Position: entry.Position, State: entry.State, AgainstHeld: entry.AgainstHeld})
+	}
+	return readAt, entries, true, nil
 }
 
 // windowQueueReadGroup is one merge group of a queue read as merge_bot_queue_reads keeps it, the
@@ -311,11 +342,18 @@ type windowQueueReadGroup struct {
 }
 
 // windowQueueReadEntry is one entry of a windowQueueReadGroup: the pull request it names at the
-// head it names, neither where GitHub named none, and its place as GitHub numbers it.
+// head it names, neither where GitHub named none; its place as GitHub numbers it; its state and
+// whether it was put in against a held verdict, as windowQueueEntry holds them; and its place in
+// the read, from 1, by which the window reads the entries back in the read's order, since a group
+// stands where its first entry stands (lastQueueRead).
 type windowQueueReadEntry struct {
-	Number   int    `json:"number,omitempty"`
-	Head     string `json:"head,omitempty"`
-	Position int    `json:"position"`
+	Number      int    `json:"number,omitempty"`
+	Head        string `json:"head,omitempty"`
+	Position    int    `json:"position"`
+	State       string `json:"state,omitempty"`
+	AgainstHeld bool   `json:"against_held,omitempty"`
+	Place       int    `json:"place"`
+	group       string
 }
 
 // queueReadRetention is how long merge_bot_queue_reads keeps a queue read: the merge bot's
@@ -325,9 +363,10 @@ const queueReadRetention = 30 * 24 * time.Hour
 // recordQueueRead records entries, repo's merge queue as a read that began at started found it,
 // by the merge group each entry's head commit names (windowQueueEntry.Group), as one row of
 // merge_bot_queue_reads: each group once, where its first entry stands, with its entries in queue
-// order, and the entries with no head commit under no group. merge_window_queues keeps only the
-// last read and merge_window_merge_groups no members, so this row is the only record of which
-// pull requests each merge group held. It runs in the read's transaction, so a read that fails
+// order, and the entries with no head commit under no group, each entry with its state, whether it
+// was put in against a held verdict and its place in the read, by which the window reads the queue
+// back (lastQueueRead). merge_window_merge_groups keeps no members, so this row is the only record
+// of which pull requests each merge group held. It runs in the read's transaction, so a read that fails
 // records none. A second read begun at the same moment, which the reads' one-at-a-time lease
 // leaves to no more than the database clock's resolution, writes over the first. It also deletes
 // repo's reads that began more than queueReadRetention before started: the reads are the table's
@@ -336,14 +375,15 @@ const queueReadRetention = 30 * 24 * time.Hour
 func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
 	groups := []windowQueueReadGroup{} // never nil: a nil slice is SQL null, which the column refuses
 	at := map[string]int{}
-	for _, entry := range entries {
+	for place, entry := range entries {
 		k, found := at[entry.Group]
 		if !found {
 			k = len(groups)
 			at[entry.Group] = k
 			groups = append(groups, windowQueueReadGroup{GroupSHA: entry.Group})
 		}
-		groups[k].Entries = append(groups[k].Entries, windowQueueReadEntry{Number: entry.Number, Head: entry.Head, Position: entry.Position})
+		groups[k].Entries = append(groups[k].Entries, windowQueueReadEntry{Number: entry.Number, Head: entry.Head, Position: entry.Position,
+			State: entry.State, AgainstHeld: entry.AgainstHeld, Place: place + 1})
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3)

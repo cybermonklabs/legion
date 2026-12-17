@@ -340,7 +340,7 @@ func runtimeStaging(t *testing.T) {
 		})
 
 		var claim time.Time
-		if err := h.database.Pool.QueryRow(t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim); err != nil {
+		if err := h.database.Pool.QueryRow(t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging_claim'`, runtimeRepo).Scan(&claim); err != nil {
 			t.Fatal(err)
 		}
 		// Claims precede serialized steps. Three newer claims establish two complete
@@ -348,7 +348,7 @@ func runtimeStaging(t *testing.T) {
 		for range 3 {
 			after := claim
 			testwait.Until(t, "the next staging decision opportunity", func() (withOutput[string], bool) {
-				err := h.database.Pool.QueryRow(t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim)
+				err := h.database.Pool.QueryRow(t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging_claim'`, runtimeRepo).Scan(&claim)
 				return readWith(fmt.Sprintf("claim=%v after=%v err=%v", claim, after, err), h.process.Output), err == nil && claim.After(after)
 			})
 		}

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch reads four delivery records from new places and still writes the old tables beside them,
+  so the release before reads current rows while the two roll; no answer changes. A pull request's
+  deploy is `delivery_pull_requests.deploy_id` (migration `20261217063950`), which every reader of
+  a pull request's deploy reads, and a row the release before stores in `pull_request_deploys` is
+  copied to it. The merge window reads a repository's merge queue from its newest
+  `merge_bot_queue_reads` row, whose entries now hold their state, whether they were put in against
+  a held verdict and their place in the read (migration `20261217063953`). The merge bot's
+  judgement marker, rate claims and walk of pending halves are rows of one table, `merge_bot_marks`
+  (migration `20261217063946`), and its tree check finds a passed staging through an index of the
+  stagings' member prefixes (migration `20261217063949`) instead of `merge_bot_staging_prefixes`.
+time: 2026-12-17T07:05:22Z
+custom:
+    Issue: delivery-tables-new-places

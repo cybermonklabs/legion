@@ -361,7 +361,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if fast {
 		claimAge = time.Second
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, claimAge.Microseconds()); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging_claim',now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, claimAge.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()

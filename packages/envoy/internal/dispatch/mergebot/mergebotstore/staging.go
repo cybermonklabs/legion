@@ -343,8 +343,12 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	_, err := s.pool.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
 	return err
 }
+
+// ClaimStagingStep decides the repository's staging claim on merge_bot_marks; the same statement
+// copies a granted claim to merge_bot_staging_claims, which the release before this one reads.
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
+	tag, err := s.pool.Exec(ctx, `with claimed as (insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging_claim',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond' returning claimed_at)
+insert into merge_bot_staging_claims(repo,claimed_at) select $1,claimed_at from claimed on conflict(repo) do update set claimed_at=excluded.claimed_at`, repo, interval.Microseconds())
 	return tag.RowsAffected() == 1, err
 }
 func (s *Store) RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (mergebot.FailureContext, error) {

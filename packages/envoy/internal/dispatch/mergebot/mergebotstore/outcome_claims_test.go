@@ -22,10 +22,14 @@ func TestOutcomeClaimsUseDatabaseTimeAndExpire(t *testing.T) {
 		t.Fatalf("another repository claim=%t error=%v", claimed, err)
 	}
 	var databaseClock bool
-	if err := pool.QueryRow(t.Context(), `select claimed_at <= now() and claimed_at > now() - interval '1 minute' from merge_bot_outcome_claims where repo = $1`, repo).Scan(&databaseClock); err != nil || !databaseClock {
+	if err := pool.QueryRow(t.Context(), `select claimed_at <= now() and claimed_at > now() - interval '1 minute' from merge_bot_marks where repo = $1 and kind = 'outcome_claim'`, repo).Scan(&databaseClock); err != nil || !databaseClock {
 		t.Fatalf("claim does not use the database clock: %t, %v", databaseClock, err)
 	}
-	if _, err := pool.Exec(t.Context(), `update merge_bot_outcome_claims set claimed_at = now() - interval '1 minute' where repo = $1`, repo); err != nil {
+	var copied bool
+	if err := pool.QueryRow(t.Context(), `select m.claimed_at = c.claimed_at from merge_bot_marks m join merge_bot_outcome_claims c using (repo) where m.repo = $1 and m.kind = 'outcome_claim'`, repo).Scan(&copied); err != nil || !copied {
+		t.Fatalf("merge_bot_outcome_claims, which the release before reads, does not hold the claim: %t, %v", copied, err)
+	}
+	if _, err := pool.Exec(t.Context(), `update merge_bot_marks set claimed_at = now() - interval '1 minute' where repo = $1 and kind = 'outcome_claim'`, repo); err != nil {
 		t.Fatal(err)
 	}
 	type result struct {

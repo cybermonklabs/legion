@@ -227,9 +227,12 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 		}
 		var staging mergebot.Staging
 		var entries []memberRow
+		// merge_bot_stagings_prefix_keys indexes each built staging (sha set) by every ordered
+		// prefix of its members; a prefix as long as the members is the whole group.
 		err = s.pool.QueryRow(ctx, `select s.repo,s.id,s.group_id,s.base_sha,s.members,s.sha,s.tree,s.commits,s.verdict,s.started_at,s.ended_at
-   from merge_bot_staging_prefixes p join merge_bot_stagings s on s.repo=p.repo and s.id=p.staging
-   where p.repo=$1 and p.prefix_key=$2::jsonb::text and p.is_whole=$3 and s.ended_at is not null and s.verdict in ('passed','lands')
+   from merge_bot_stagings s
+   where s.repo=$1 and s.sha is not null and merge_bot_staging_prefix_keys(s.members)@>array[$2::jsonb::text]
+   and (jsonb_array_length(s.members)=$7::int)=$3 and s.ended_at is not null and s.verdict in ('passed','lands')
    and ($4::timestamptz is null or s.ended_at>$4) and s.ended_at<=$5
    and ($3 or (
      select count(queued.position)=jsonb_array_length(s.members)-$7::int

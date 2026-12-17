@@ -15,15 +15,16 @@ import (
 // The attribution of a merged pull request to the deploy that shipped it: the first deploy of the
 // pull request's repository, in order of deployed_at then id, whose commit holds the pull
 // request's merge commit. A deploy of a repository is a row of deploys under its name in lower
-// case, a route's or a delivery run's. The answer is stored once in pull_request_deploys and never
-// changed, so a rollback, whose commit no longer holds a merge an earlier deploy held, ships
-// nothing again; and it holds for a pull request of any repository that has deploys. The
-// candidates are the deploys recorded and deployed at or after the merge: an earlier deploy cannot
-// hold the merge commit, so that bound changes no attribution. Every reader of a pull request's
-// deploy reads the stored row (pullRequestShipJoin), and none decides by time.
+// case, a route's or a delivery run's. The answer is stored once, on the pull request's delivery
+// row (delivery_pull_requests.deploy_id) and in pull_request_deploys, which the release before
+// this one reads, and never changed, so a rollback, whose commit no longer holds a merge an earlier
+// deploy held, ships nothing again; and it holds for a pull request of any repository that has
+// deploys. The candidates are the deploys recorded and deployed at or after the merge: an earlier
+// deploy cannot hold the merge commit, so that bound changes no attribution. Every reader of a
+// pull request's deploy reads the stored column (pullRequestShipJoin), and none decides by time.
 
-// PullRequestDeploy is the deploy that shipped a merged pull request, as pull_request_deploys
-// attributes it.
+// PullRequestDeploy is the deploy that shipped a merged pull request, as its delivery row's
+// deploy_id attributes it.
 type PullRequestDeploy struct {
 	DeployID int64
 	// RunID is the production run of a deploy the delivery timeline recorded, nil for a deploy a
@@ -61,13 +62,12 @@ const attributionTurnCalls = 10
 // historical deploy at once.
 
 // unattributedPullRequestsQuery lists the merged pull requests the attribution step can still
-// attribute: those with a merge commit and no row of pull_request_deploys, for which some
-// candidate deploy of their repository has no stored answer, or a stored yes the step did not
-// store a row for. A pull request every candidate is known not to hold waits, unlisted, for the
-// next deploy, which lists it behind every pull request of its repository not tried since.
-// commit_holds keys one answer by (repo, commit_sha, merge_sha) and holds is never null, so "no
-// answer or a yes" is "no stored no". A new row of pull_request_deploys ends a pull request's
-// listing.
+// attribute: those with a merge commit and no stored deploy (deploy_id), for which some candidate
+// deploy of their repository has no stored answer, or a stored yes the step did not store a deploy
+// for. A pull request every candidate is known not to hold waits, unlisted, for the next deploy,
+// which lists it behind every pull request of its repository not tried since. commit_holds keys
+// one answer by (repo, commit_sha, merge_sha) and holds is never null, so "no answer or a yes" is
+// "no stored no". A stored deploy ends a pull request's listing.
 //
 // The listing ranks pull requests within each repository, in lower case, so that no repository
 // fills it: a pass lists the first of every repository before the second of any. A pull request
@@ -83,7 +83,7 @@ const unattributedPullRequestsQuery = `
 			) as turn
 		from delivery_pull_requests pr
 		where pr.merged_at is not null and pr.merge_commit_sha is not null and pr.merge_commit_sha <> ''
-			and not exists (select 1 from pull_request_deploys a where a.repo = lower(pr.repo) and a.number = pr.number)
+			and pr.deploy_id is null
 			and exists (
 				select 1 from deploys d
 				where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
@@ -362,16 +362,22 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 
 // attributePullRequest stores deploy as the deploy that shipped pr, once, and logs the change of
 // the pull request's delivery row (delivery_change_log), as a write of the row would, so each view
-// that reads the pull request's deploy reads it again.
+// that reads the pull request's deploy reads it again; the row's change trigger ignores deploy_id,
+// so the store logs nothing itself. It stores the deploy in pull_request_deploys too, for the
+// release before this one, which reads it there.
 func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		values (lower($1), $2, $3, $4) on conflict (repo, number) do nothing`, pr.repo, pr.number, pr.merge, deploy)
+	tag, err := tx.Exec(ctx, `update delivery_pull_requests set deploy_id = $3 where repo = $1 and number = $2 and deploy_id is null`,
+		pr.repo, pr.number, deploy)
 	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		values (lower($1), $2, $3, $4) on conflict (repo, number) do nothing`, pr.repo, pr.number, pr.merge, deploy); err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 1 {
@@ -384,12 +390,12 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 }
 
 // pullRequestShipJoin attaches to the pull request of delivery_pull_requests aliased alias the
-// deploy that shipped it, as the columns of pullRequestShipColumns, null where none is attributed.
+// deploy that shipped it (its deploy_id), as the columns of pullRequestShipColumns, null where none
+// is attributed.
 func pullRequestShipJoin(alias string) string {
 	return `left join lateral (
 			select d.id as ship_deploy, d.run_id as ship_run, d.deployed_at as ship_at
-			from pull_request_deploys a join deploys d on d.id = a.deploy_id
-			where a.repo = lower(` + alias + `.repo) and a.number = ` + alias + `.number
+			from deploys d where d.id = ` + alias + `.deploy_id
 		) ship on true`
 }
 

@@ -205,13 +205,19 @@ func (rig *attributionRig) pass(t *testing.T) {
 	}
 }
 
-// deployOf is the deploy stored for repo's pull request number, 0 for none.
+// deployOf is the deploy stored for repo's pull request number (deploy_id), 0 for none. The step
+// stores it in pull_request_deploys too, for the release before, and deployOf fails where the two
+// differ.
 func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64 {
 	t.Helper()
-	var deploy int64
-	err := rig.pool.QueryRow(rig.ctx, `select coalesce((select deploy_id from pull_request_deploys where repo = lower($1) and number = $2), 0)`, repo, number).Scan(&deploy)
+	var deploy, kept int64
+	err := rig.pool.QueryRow(rig.ctx, `select coalesce((select deploy_id from delivery_pull_requests where lower(repo) = lower($1) and number = $2), 0),
+		coalesce((select deploy_id from pull_request_deploys where repo = lower($1) and number = $2), 0)`, repo, number).Scan(&deploy, &kept)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if deploy != kept {
+		t.Fatalf("%s#%d's deploy_id is %d and its row of pull_request_deploys names %d: the step stores one deploy in both", repo, number, deploy, kept)
 	}
 	return deploy
 }
@@ -395,7 +401,7 @@ func TestAnAttributionPassSpendsAtMostItsCallAllowance(t *testing.T) {
 		before = total
 	}
 	var attributed int
-	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_deploys`).Scan(&attributed); err != nil || attributed != 100 {
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from delivery_pull_requests where deploy_id is not null`).Scan(&attributed); err != nil || attributed != 100 {
 		t.Fatalf("%d pull requests are attributed, %v: want all 100", attributed, err)
 	}
 }

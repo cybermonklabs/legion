@@ -27,7 +27,7 @@ import (
 // runs that are the first of every apply run, the rest created after the window ends; each apply
 // run's production jobs, with failedJobs its failed jobs too, as every job it holds says; and each
 // deploy shipping the same pull requests of the window and of the earlier rows as the two reads'
-// deploys ship, by the stored attribution (Deploys.ShippedBy over pull_request_deploys).
+// deploys ship, by the stored attribution (Deploys.ShippedBy over deploy_id).
 //
 // The two reads share code with the read they are compared to, so each window is also held to the
 // seeded history read whole and judged apart from every window read (windowTruth.check): the
@@ -503,7 +503,7 @@ func seedAYearOfDeployRuns(t *testing.T, ctx context.Context, pool *store.Pool) 
 
 // TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipped: the pull requests
 // merged before a window that its deploys shipped (Deploys.Earlier) are the deploy repository's
-// whose stored deploy (pull_request_deploys) is the deploy of one of the window's runs, and no
+// whose stored deploy (deploy_id) is the deploy of one of the window's runs, and no
 // other. The window holds one deploy, run 2; run 1 succeeded two days before it. Of the deploy
 // repository's pull requests merged before the window, #1, merged after run 1 was created, is
 // stored as run 2's; #2 as run 1's; #3 has no stored deploy, so it still waits. A pull request of
@@ -534,7 +534,7 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipp
 		{"acme/other", 1, from.Add(-10 * time.Hour)},
 	})
 	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
-	if _, err := pool.Exec(ctx, `delete from pull_request_deploys where repo = lower($1) and number = 3`, waitingRepo); err != nil {
+	if _, err := pool.Exec(ctx, `update delivery_pull_requests set deploy_id = null where repo = $1 and number = 3`, waitingRepo); err != nil {
 		t.Fatalf("leave %s#3 waiting: %v", waitingRepo, err)
 	}
 	attributeToRun(t, ctx, pool, "acme/other", 1, 2)
@@ -737,14 +737,14 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 }
 
 // attributeToRun stores the deploy the timeline recorded of run (attributeLinearHistory records it)
-// as the deploy of repo#number in pull_request_deploys, in place of any stored before: the answer
-// the attribution step stores where that deploy's commit is the first to hold the merge, which a
+// as the deploy of repo#number (deploy_id), in place of any stored before: the answer the
+// attribution step stores where that deploy's commit is the first to hold the merge, which a
 // history with no commits to compare cannot show.
 func attributeToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, run int64) {
 	t.Helper()
-	tag, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select lower($1), $2, $3, id from deploys where source = 'delivery_run' and run_id = $4
-		on conflict (repo, number) do update set deploy_id = excluded.deploy_id`, repo, number, fmt.Sprintf("%040x", number), run)
+	tag, err := pool.Exec(ctx, `update delivery_pull_requests
+		set deploy_id = (select id from deploys where source = 'delivery_run' and run_id = $3)
+		where repo = $1 and number = $2`, repo, number, run)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("attribute %s#%d to the deploy of run %d: %d rows, %v", repo, number, run, tag.RowsAffected(), err)
 	}

@@ -49,7 +49,7 @@ const (
 
 // TestTheWaitingSQLAgreesWithTheShippingRule: ListPullRequestsWaitingAt states in SQL which pull
 // requests had not shipped by a moment, and the delivery view states it in Go from each pull
-// request's stored deploy (pull_request_deploys); nothing else keeps the two in step. Over one
+// request's stored deploy (deploy_id); nothing else keeps the two in step. Over one
 // fixture holding every case - a deploy on main created before a merge and after it, created in a
 // merge's own instant, one whose head commit is timed before the merge it ships (a merge queue's),
 // a re-run whose start moved past a merge its head does not hold, a row stored before created_at, a

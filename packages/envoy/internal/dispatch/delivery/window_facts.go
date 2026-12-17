@@ -617,7 +617,7 @@ func windowReviewer(login string) string {
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
-// the open merge groups and the merge queue the last queue read recorded (merge_window_queues). It
+// the open merge groups and the merge queue the last queue read recorded (lastQueueRead). It
 // closes each cursor before asking for the next, so it works on a transaction too. It reads no pull
 // request's linking issue (WindowPullRequest.linkedFrom) and takes no approval check, so it answers
 // every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
@@ -681,12 +681,8 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if read.MergeGroups, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return read, err
 	}
-	var queueReadAt time.Time
-	var entries []windowQueueEntry
-	switch err := q.QueryRow(ctx, `select read_at, entries from merge_window_queues where repo = $1`, repo).Scan(&queueReadAt, &entries); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return read, nil
-	case err != nil:
+	queueReadAt, entries, found, err := lastQueueRead(ctx, q, repo)
+	if err != nil || !found {
 		return read, err
 	}
 	read.QueueReadAt = &queueReadAt

@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -24,9 +23,9 @@ import (
 // deliverytest, which import it) would be an import cycle.
 func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string, production Production) {
 	t.Helper()
-	for _, table := range []string{"pull_request_deploys", "deploys"} {
-		if _, err := pool.Exec(ctx, "delete from "+table); err != nil {
-			t.Fatalf("clear %s: %v", table, err)
+	for _, clear := range []string{`delete from pull_request_deploys`, `update delivery_pull_requests set deploy_id = null where deploy_id is not null`, `delete from deploys`} {
+		if _, err := pool.Exec(ctx, clear); err != nil {
+			t.Fatalf("%s: %v", clear, err)
 		}
 	}
 	epoch := time.Unix(0, 0)
@@ -55,37 +54,33 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 	// Every merged pull request of repo, with no cap: a test's history can hold more than a
 	// window's read does.
-	rows, err := pool.Query(ctx, `select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests
+	rows, err := pool.Query(ctx, `select number, merged_at from delivery_pull_requests
 		where repo = $1 and merged_at is not null`, repo)
 	if err != nil {
 		t.Fatalf("read the pull requests: %v", err)
 	}
 	defer rows.Close()
 	var numbers []int32
-	var merges []string
 	var deploys []int64
 	for rows.Next() {
 		var number int32
 		var merged time.Time
-		var merge string
-		if err := rows.Scan(&number, &merged, &merge); err != nil {
+		if err := rows.Scan(&number, &merged); err != nil {
 			t.Fatal(err)
 		}
 		holder := slices.IndexFunc(applies, func(apply Apply) bool { return apply.CreatedAt.After(merged) })
 		if holder < 0 {
 			continue
 		}
-		if merge == "" {
-			merge = fmt.Sprintf("%040x", number)
-		}
-		numbers, merges, deploys = append(numbers, number), append(merges, merge), append(deploys, deployOf[applies[holder].RunID])
+		numbers, deploys = append(numbers, number), append(deploys, deployOf[applies[holder].RunID])
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select lower($1), number, merge, deploy from unnest($2::int[], $3::text[], $4::bigint[]) as attributed(number, merge, deploy)`,
-		repo, numbers, merges, deploys); err != nil {
+	if _, err := pool.Exec(ctx, `update delivery_pull_requests p set deploy_id = attributed.deploy
+		from unnest($2::int[], $3::bigint[]) as attributed(number, deploy)
+		where p.repo = $1 and p.number = attributed.number`,
+		repo, numbers, deploys); err != nil {
 		t.Fatalf("attribute the pull requests of %s: %v", repo, err)
 	}
 }

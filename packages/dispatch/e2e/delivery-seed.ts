@@ -32,8 +32,10 @@ export function seededRunSha(fixture: keyof typeof RUN_SHA_PREFIX, runId: number
  *  timeline records of it, and each merged pull request of the deploy repository attributed to the
  *  first of them, by completion, whose run GitHub created after the merge. These fixtures' main is
  *  linear, so that is the first deploy whose commit holds the merge: the row the reconcile's
- *  attribution step stores in pull_request_deploys, which every reader of a pull request's deploy
- *  reads. deliverytest.ShipAsALinearHistory writes the same for the Go tests. Each deploy is the
+ *  attribution step stores in pull_request_deploys, which its trigger copies to the pull request's
+ *  delivery_pull_requests.deploy_id, which every reader of a pull request's deploy reads; a server
+ *  of a commit before that column reads the row itself. deliverytest.ShipAsALinearHistory writes
+ *  the same for the Go tests. Each deploy is the
  *  row RecordProductionDeploys writes for its run: the run's head (seededRunSha, a whole commit,
  *  as deploys_commit_sha_check requires), its production job's completion and its url, so a
  *  reconcile pass that runs during a row finds nothing of it to rewrite. A pull request whose

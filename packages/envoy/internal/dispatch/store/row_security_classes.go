@@ -235,11 +235,16 @@ func RowSecurityRuleOf(table string) (rule, limited string, ok bool) {
 var RowSecurityLivePolicies = map[string]string{}
 
 // RowSecurityTableDrops is each classed table a removal slice drops, by the slice that drops it: no
-// release reads pull_request_texts (rm1); slice 6 stops reading the three session tables (rm2); slices
-// 8m and 8n merge and stop reading the three delivery tables (rm3). A wrapper whose every caller is
-// one of these goes in that slice (RowSecurityWrapperDrops).
+// release reads pull_request_texts (rm1); slice 6 stops reading the three session tables (rm2);
+// slices 8m and 8n merge and stop reading three delivery tables and the merge bot's four marker
+// tables, which merge_bot_marks takes the place of (rm3). A wrapper whose every caller is one of
+// these goes in that slice (RowSecurityWrapperDrops).
 var RowSecurityTableDrops = map[string]string{
+	"merge_bot_judgements":          "rm3",
+	"merge_bot_outcome_claims":      "rm3",
+	"merge_bot_staging_claims":      "rm3",
 	"merge_bot_staging_prefixes":    "rm3",
+	"merge_bot_tree_claims":         "rm3",
 	"merge_window_queues":           "rm3",
 	"pull_request_deploys":          "rm3",
 	"pull_request_texts":            "rm1",
@@ -653,10 +658,11 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"text_trees":                      {RowSecurityWithheld, "a text's tree by the sha256 of that text, so a row holds a project's text (#6138's accepted residual for the request role stays one: a row is found only by the sha256 of a text its reader has already read under row security)", "", ""},
 
 	// X: no privilege for dispatch_app once slice 10's revokes land.
-	"merge_bot_judgements":         {RowSecurityNoPrivilege, "system-only bot bookkeeping: the latest accepted evaluation number per repository, locked and advanced by mergebotstore.RecordGroup and read by LatestJudgement", "", ""},
-	"merge_bot_outcome_claims":     {RowSecurityNoPrivilege, "system-only bot bookkeeping: database-clock rate claims for outcome reads, written by mergebotstore.ClaimOutcomeStep; no request reader", "", ""},
-	"merge_bot_staging_claims":     {RowSecurityNoPrivilege, "system-only bot bookkeeping: the staging claim per repository, written and read only on the system pool", "", ""},
-	"merge_bot_tree_claims":        {RowSecurityNoPrivilege, "system-only bot bookkeeping: the tree-check claim per repository, written and read only on the system pool", "", ""},
+	"merge_bot_judgements":         {RowSecurityNoPrivilege, "system-only bot bookkeeping: the latest accepted evaluation number per repository, which merge_bot_marks holds in its place; written beside it by mergebotstore.RecordGroup for the release before slice 8m, and read by no later build; slice rm3 drops it", "", ""},
+	"merge_bot_marks":              {RowSecurityNoPrivilege, "system-only bot bookkeeping: each repository's last accepted evaluation number (locked and advanced by mergebotstore.RecordGroup, read by LatestJudgement), its database-clock rate claims for the outcome, staging and tree steps, and its walk of pending halves, written and read only on the system pool", "", ""},
+	"merge_bot_outcome_claims":     {RowSecurityNoPrivilege, "system-only bot bookkeeping: database-clock rate claims for outcome reads, which merge_bot_marks holds in its place; written beside it by mergebotstore.ClaimOutcomeStep for the release before slice 8m; no request reader; slice rm3 drops it", "", ""},
+	"merge_bot_staging_claims":     {RowSecurityNoPrivilege, "system-only bot bookkeeping: the staging claim and walk of pending halves per repository, which merge_bot_marks holds in its place; written beside it on the system pool for the release before slice 8m; slice rm3 drops it", "", ""},
+	"merge_bot_tree_claims":        {RowSecurityNoPrivilege, "system-only bot bookkeeping: the tree-check claim per repository, which merge_bot_marks holds in its place; written beside it on the system pool for the release before slice 8m; slice rm3 drops it", "", ""},
 	"merge_group_cancel_calls":     {RowSecurityNoPrivilege, "the cancellation worker's durable GitHub force-cancel attempts, read and written only on the system pool", "", ""},
 	"merge_group_cancel_events":    {RowSecurityNoPrivilege, "the cancellation intake and worker's durable repository and merge-group event records, read and written only on the system pool", "", ""},
 	"merge_window_passes":          {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it once slice 10's revokes land, so no request can read a private project's repository through it", "", ""},

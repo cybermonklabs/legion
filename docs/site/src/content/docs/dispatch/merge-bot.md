@@ -367,10 +367,11 @@ spends that same budget before each read; persisted phases survive another pass.
 
 ## Stored records and reports
 
-`merge_bot_groups` records changed proposals and their omissions. `merge_bot_judgements` fences
-each repository's accepted judgement. `merge_bot_outcomes` describes heads that left the queue.
-`merge_bot_run_causes` records failed run attempts independently of member outcomes.
-`merge_bot_queue_reads` stores exact queue membership.
+`merge_bot_groups` records changed proposals and their omissions. `merge_bot_marks` fences each
+repository's accepted judgement and holds its rate claims and its walk of pending halves.
+`merge_bot_outcomes` describes heads that left the queue. `merge_bot_run_causes` records failed
+run attempts independently of member outcomes. `merge_bot_queue_reads` stores exact queue
+membership, and the merge window reads each repository's queue from its newest read.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read. The window's
 `pull_request_window_facts` stores mergeability pairs and read times.

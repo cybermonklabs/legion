@@ -173,7 +173,7 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	// The plan of the merge window's repository at its cap, from the queue the seed recorded.
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
-		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
+		statement: statementOf(`\bfrom\s+merge_bot_queue_reads\s+where\s+repo\s*=\s*\$1\s+order\s+by\s+read_at\s+desc\s+limit\s+1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
 	// The merge bot's reads of a repository's day: its groups, and the shadow read, which reads the
 	// bot's records and then GitHub's runs, which the drive's GitHub, with the App installed on no

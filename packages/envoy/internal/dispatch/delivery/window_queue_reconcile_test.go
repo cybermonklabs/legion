@@ -559,7 +559,7 @@ type tornRead struct {
 }
 
 func (r *tornRead) before(sql string) {
-	if strings.Contains(sql, "from merge_window_queues") {
+	if strings.Contains(sql, "from merge_bot_queue_reads") {
 		r.once.Do(r.torn)
 	}
 }
@@ -625,7 +625,7 @@ func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if _, err := tx.Exec(ctx, `update merge_window_queues set entries = '[]' where repo = 'acme/widgets'`); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_queue_reads set groups = '[]' where repo = 'acme/widgets'`); err != nil {
 			t.Error(err)
 			return
 		}

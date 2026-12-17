@@ -36,7 +36,7 @@ func TestTreeStepClaimSharesDatabaseTimeAcrossPods(t *testing.T) {
 	if granted, err := second.ClaimTreeStep(t.Context(), "acme/another-repo", mergebot.StepInterval); err != nil || !granted {
 		t.Fatalf("another repository=%t error=%v", granted, err)
 	}
-	if _, err := pool.Exec(t.Context(), `update merge_bot_tree_claims set claimed_at=clock_timestamp()-2*$2::bigint*interval '1 microsecond' where repo=$1`, "acme/tree-claims", mergebot.StepInterval.Microseconds()); err != nil {
+	if _, err := pool.Exec(t.Context(), `update merge_bot_marks set claimed_at=clock_timestamp()-2*$2::bigint*interval '1 microsecond' where repo=$1 and kind='tree_claim'`, "acme/tree-claims", mergebot.StepInterval.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	if granted, err := second.ClaimTreeStep(t.Context(), "acme/tree-claims", mergebot.StepInterval); err != nil || !granted {
