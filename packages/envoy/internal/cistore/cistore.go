@@ -1903,12 +1903,10 @@ func identityOrder(a, b State) int {
 // checkOrder ranks two records' copies of one check for MergeStates, above zero where a ranks
 // higher: the higher run id, as checkRunIDIsOlder keeps it, then the later time it was observed
 // at, a time that reads ranking above one that does not (observedOrder), then the further status
-// (progressRank), then a conclusion over none, then the conclusion, then the rest of the run as
-// written, and last a copy that names its App over one that names none, then the App id: a writer
-// of an earlier release drops the App id (Check.AppID), so two copies of one run can differ in it
-// alone, and the fold keeps the one that names it in any order. Of two copies of one run neither of
-// which carries a time, the one that finished ranks highest, where the listener would keep
-// whichever came last.
+// (progressRank), then a conclusion over none, then the conclusion, and last the rest of the copy
+// as written, so two copies that differ in anything rank the same way in any order. Of two copies
+// of one run neither of which carries a time, the one that finished ranks highest, where the
+// listener would keep whichever came last.
 func checkOrder(a, b Check) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
@@ -1920,7 +1918,6 @@ func checkOrder(a, b Check) int {
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
 		strings.Compare(a.Name, b.Name),
-		boolOrder(a.AppID != "", b.AppID != ""),
 		strings.Compare(a.AppID, b.AppID))
 }
 
