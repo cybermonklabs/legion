@@ -194,7 +194,7 @@ export interface InboxReceiptsHost {
   /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
   readonly saved: readonly InboxHold[]
   save(holds: readonly InboxHold[]): Promise<void>
-  /** Saves the take the bridge's `settled` line of any hold gives. */
+  /** Saves the take and the write-receipt retry before the bridge can retire its settled line. */
   saveTake(hold: InboxHold): Promise<void>
   /** Saves that Claude Code takes, or took, the line of a person's Send `hold` names under the row
    *  id `row`, not the line's own: Claude Code dropped the line at a Stop's cancel, and skips a
@@ -205,11 +205,10 @@ export interface InboxReceiptsHost {
    *  before the take is taken (`saveTake`, or the answer `taken`), so the take finds the row as
    *  the line's. */
   saveRow(hold: InboxHold, row: string): Promise<void>
-  /** Takes the bridge's `settled` line of a hold no frame of this process holds, so no
-   *  `ChannelHold.decided` reports it: one `saved` listed, or a watch of a person's Send answered
-   *  taken or `transcript_unread`. It is the bridge's durable take of that line, which `saveTake`
-   *  saved. */
-  settled(hold: InboxHold): void
+  /** Takes the bridge's durable take of a line no frame of this process holds, including a line
+   *  whose hold was lost at a restart. It resolves once a write-receipt retry is saved, or the
+   *  receipt is already confirmed, so a crash after the ack loses no receipt. */
+  settled(hold: InboxHold): Promise<void>
   /** Takes the bridge's `refused` line of such a hold, with its reason: evidence decided Claude
    *  Code did not take that line. `withdrawn` is true where the line says a Stop withdrew it, and
    *  `reason` is then the Stop's words. It resolves once what the refusal changes is saved: a
@@ -645,7 +644,16 @@ export function createInboxNotifier(
     await host?.saveTake(id)
     if (holds.get(holdKey(hold.id, hold.uuid)) !== hold) return
     await end(hold)
-    if (hold.code === undefined) host?.settled(id)
+    if (hold.code === undefined) await host?.settled(id)
+  }
+
+  const settleUnheld = async (line: Extract<ReceiptLine, { kind: "settled" }>): Promise<void> => {
+    if (host === undefined) throw new Error("the settled line has no host to save its receipt retry")
+    const id: InboxHold = [line.id, line.uuid]
+    const row = rehandedRow(line.row_uuid, line.uuid)
+    if (row !== undefined) await host.saveRow(id, row)
+    await host.saveTake(id)
+    await host.settled(id)
   }
 
   /** Saves what the bridge's `transcript_unread` line of `hold` changes. A frame's hold first
@@ -725,8 +733,11 @@ export function createInboxNotifier(
       return
     }
     if (line.kind === "settled") {
-      if (hold === undefined) acknowledge(socket, line)
-      else acknowledgeAfter(socket, line, settle(hold, rehandedRow(line.row_uuid, line.uuid)))
+      acknowledgeAfter(
+        socket,
+        line,
+        hold === undefined ? settleUnheld(line) : settle(hold, rehandedRow(line.row_uuid, line.uuid)),
+      )
       return
     }
     if (line.kind === "transcript_unread") {

@@ -75,24 +75,26 @@ CI builds and probes without publishing; the release workflows own publication a
 The Claude Code bridge replays a hand-over after a crash only into a Claude Code release whose every model call its capture is known to see.
 Those releases are listed, each with its count of direct client-factory calls, in `packages/daemon/internal/claudebridge/coverage-versions.json`.
 The bridge's `coverage.go` embeds that list.
-A release joins the list only once the coverage test has passed against it.
-That test is `TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed` in `packages/daemon/internal/claudebridge/capture_coverage_test.go`.
+A release joins the list only once both coverage tests have passed against it.
+`TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed` in `packages/daemon/internal/claudebridge/capture_coverage_test.go` reads capture coverage.
 It checks the binary's count of direct client-factory calls against the list.
 It then drives each known model caller through the bridge's capture, with real Claude Code and a stand-in provider.
 Its cases are listed in `packages/daemon/internal/claudebridge/testdata/README.md`, under "The coverage test".
+`TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks`, beside it, resumes transcripts through the same launch and capture and compares the next request's conversation.
+It reads the native loader's missing-parent window and leaf selection, including Legion's gap and leaf rows.
 
-`//.github/scripts:capture_coverage_run` runs that test in CI.
+`//.github/scripts:capture_coverage_run` runs both tests in CI.
 Its data holds the coverage list and the Go sources of the test (`//packages/daemon/internal/claudebridge:claudebridge_test_go_srcs`), so the graph selects it on a pull request whose change reaches the list or the test, and on every merge group and scheduled run.
 It is tagged `requires-network`, so it is `external` and never answered from the test cache: each selected run reads the list again.
 
 The target runs `.github/scripts/capture-coverage-run.sh` through `.github/scripts/with-legion-base.sh`, which sets `BASE` from the run's `LEGION_BASE_SHA`.
 The script reads the list at the head and at that base.
 For each release on the head's list and not on the base's, it installs `@anthropic-ai/claude-code` at that release with bun.
-It then runs the test against the platform package's own `claude`, the binary a pod runs.
-A release passes only on the test's own `pass` event.
-A skip, which is what the test does without a binary, fails the target like a failure.
+It then runs both tests against the platform package's own `claude`, the binary a pod runs.
+A release passes only on each test's own top-level `pass` event.
+A skip, which is what the tests do without a binary, or an absent event fails the target like a failure.
 A change that adds no release runs nothing and passes.
-`.github/scripts/capture-coverage-run.test.sh` (`//.github/scripts:capture_coverage_run_test`) holds the controls: the run fails when an added release's test fails, when it is skipped, when `go test` fails after a pass, and when no base is set.
+`.github/scripts/capture-coverage-run.test.sh` (`//.github/scripts:capture_coverage_run_test`) holds the controls: the run fails when either test fails or skips, when the loader result is absent despite a capture pass, when `go test` fails after passes, and when no base is set.
 
 The target is tagged `x86_64`: it installs linux-x64, the platform the worker image installs.
 The scan does not depend on the platform: the linux-arm64 binaries of 2.1.310 and 2.1.311 have one factory each and 11 direct calls, as the linux-x64 ones do.

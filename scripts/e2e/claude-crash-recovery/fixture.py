@@ -4573,6 +4573,301 @@ def owned(c, fixture, variant=None, control=None, claims_broken=(), act=None):
     require(not problems, 'the repaired lost write fails its consumers: ' + ' | '.join(problems))
 
 
+GAP_NAMESPACE = uuid.UUID('ac30e1cd-f0c8-4d4b-b17e-33c77f2ee981')
+MESSAGE_TYPES = ('user', 'assistant', 'attachment', 'system')
+
+
+def loader_walk(rows, start):
+    by_id = {r['uuid']: r for r in rows if r.get('uuid') and r.get('type') in MESSAGE_TYPES}
+    chain, seen, at = [], set(), by_id.get(start)
+    while at and at['uuid'] not in seen:
+        seen.add(at['uuid'])
+        chain.append(at)
+        parent = by_id.get(at.get('parentUuid'))
+        if parent is None or parent['uuid'] in seen:
+            candidates = [r for r in by_id.values() if r['uuid'] not in seen and r.get('isSidechain', False) == at.get('isSidechain', False)
+                          and r.get('timestamp') and at.get('timestamp') and 0 <= instant(at['timestamp']) - instant(r['timestamp']) <= 5]
+            parent = min(candidates, key=lambda r: instant(at['timestamp']) - instant(r['timestamp']), default=None)
+        at = parent
+    return chain[::-1]
+
+
+def loader_leaf(rows):
+    main = [r for r in rows if r.get('uuid') and r.get('type') in MESSAGE_TYPES and not r.get('isSidechain')]
+    by_id = {r['uuid']: r for r in main}
+
+    def descends(row, ancestor):
+        seen = set()
+        while row and row['uuid'] not in seen:
+            if row['uuid'] == ancestor:
+                return True
+            seen.add(row['uuid'])
+            row = by_id.get(row.get('parentUuid'))
+        return False
+
+    if not main:
+        return None
+    last = main[-1]
+    checkpoints = [r for r in rows if r.get('type') == 'last-prompt' and 'leafUuid' in r]
+    leaf = last
+    if checkpoints:
+        checkpoint = checkpoints[-1]
+        named = by_id.get(checkpoint.get('leafUuid'))
+        explicit = bool(checkpoint.get('explicit')) and rows.index(checkpoint) > rows.index(last)
+        if named:
+            leaf = last if not explicit and descends(last, named['uuid']) else named
+    elif max(main, key=lambda r: r.get('timestamp', '')) != last:
+        descendants = [r for r in main if r != last and descends(r, last['uuid'])]
+        if descendants:
+            leaf = max(enumerate(descendants), key=lambda item: (item[1].get('timestamp', ''), item[0]))[1]
+    seen = set()
+    while leaf and leaf['uuid'] not in seen:
+        if leaf['type'] in ('user', 'assistant'):
+            return leaf['uuid']
+        seen.add(leaf['uuid'])
+        leaf = by_id.get(leaf.get('parentUuid'))
+    return None
+
+
+def owned_gap_rows(c, rows, wanted, later, durable):
+    observed = {r.get('row_uuid') for r in durable if r.get('kind') == 'observed_row'}
+    present = {r.get('uuid') for r in rows if r.get('uuid')}
+    native = [r for r in rows if r.get('uuid') and r.get('type') in MESSAGE_TYPES and not r.get('isSidechain') and not r.get('legion')]
+    expected, problems = [], []
+    for child in native:
+        missing = child.get('parentUuid')
+        if not missing or missing in present or missing in observed:
+            continue
+        descendants = {child['uuid']}
+        for _ in rows:
+            expanded = descendants | {r.get('uuid') for r in rows if r.get('parentUuid') in descendants}
+            if expanded == descendants:
+                break
+            descendants = expanded
+        candidates = [r for r in rows if r.get('uuid') and r.get('type') in MESSAGE_TYPES and not r.get('isSidechain')
+                      and r['uuid'] not in descendants and r.get('timestamp') and
+                      instant(r['timestamp']) <= instant(child['timestamp']) and (r.get('legion') or {}).get('repair') != 'gap_row']
+        parent = max(candidates, key=lambda r: instant(r['timestamp']), default=None)
+        if parent and instant(child['timestamp']) - instant(parent['timestamp']) > 5:
+            expected.append((child, parent))
+    gaps = [r for r in rows if (r.get('legion') or {}).get('repair') == 'gap_row']
+    if len(gaps) != len(expected):
+        problems.append(f'the transcript holds {len(gaps)} gap rows, expected {len(expected)}')
+    log = c.stderr()
+    done = [r for r in records(c.journal) if r.get('kind') == 'repair_done']
+    for child, parent in expected:
+        key = str(uuid.uuid5(GAP_NAMESPACE, child['uuid']))
+        matches = [r for r in gaps if r.get('uuid') == key]
+        if len(matches) != 1:
+            problems.append(f'gap {key} before {child["uuid"]} is in the transcript {len(matches)} times')
+            continue
+        gap = matches[0]
+        fields = dict(type='system', subtype='informational', level='info', isMeta=False,
+                      isSidechain=False, parentUuid=parent['uuid'], legion=dict(repair='gap_row', missing=child['parentUuid']))
+        for field, value in fields.items():
+            if gap.get(field) != value:
+                problems.append(f'gap {key} {field} = {gap.get(field)!r}, expected {value!r}')
+        if not isinstance(gap.get('content'), str) or not gap['content'].strip():
+            problems.append(f'gap {key} content is not a nonempty string')
+        if round(instant(gap['timestamp']) * 1000) != round(instant(child['timestamp']) * 1000) - 1:
+            problems.append(f'gap {key} is not timed 1 ms before its child')
+        if log.count("writes Legion's gap row " + key) != 1:
+            problems.append(f'the start did not log gap {key} once')
+        if not any(key in (r.get('rows') or []) for r in done):
+            problems.append(f'no repair_done record names gap {key}')
+        walked = loader_walk(rows, child['uuid'])
+        if len(walked) < 2 or walked[-2]['uuid'] != key:
+            problems.append(f'the loader does not step from {child["uuid"]} to its gap row {key}')
+        if later and child['uuid'] == later['uuid']:
+            if parent['uuid'] != wanted[-1]['uuid']:
+                problems.append(f'the later Send gap rests on {parent["uuid"]}, not the last repaired row {wanted[-1]["uuid"]}')
+            if child['parentUuid'] in present:
+                problems.append('the later Send no longer names its absent native parent')
+            repaired_order = [r['uuid'] for r in walked if (r.get('legion') or {}).get('repair') == 'lost_row']
+            expected_order = [r['uuid'] for r in wanted if r.get('type') in ('user', 'assistant')]
+            if repaired_order != expected_order:
+                problems.append(f'the gap walk holds repaired rows {repaired_order}, expected {expected_order}')
+    if later and len(expected) != 1:
+        problems.append(f'the 30 s fixture needs one gap, not {len(expected)}')
+    c.fact(gap_rows=dict(expected=[dict(child=r['uuid'], parent=p['uuid']) for r, p in expected], rows=gaps, problems=problems))
+    return problems
+
+
+def owned_gap_leaf(c, rows, wanted):
+    leaves = [r for r in rows if (r.get('legion') or {}).get('repair') == 'leaf']
+    bare = [r for r in rows if r not in leaves]
+    conversation_rows = [r for r in bare if r.get('type') in ('user', 'assistant') and not r.get('isSidechain') and r.get('timestamp')]
+    newest = max(enumerate(conversation_rows), key=lambda item: (instant(item[1]['timestamp']), item[0]))[1]
+    reached = {r['uuid'] for r in loader_walk(rows, newest['uuid'])}
+    required = {r['uuid'] for r in wanted if r.get('type') in ('user', 'assistant')}
+    natural = loader_leaf(bare)
+    need = natural != newest['uuid'] and required <= reached
+    problems = []
+    if len(leaves) != int(need):
+        problems.append(f'the transcript holds {len(leaves)} Legion leaf rows; expected {int(need)} (native leaf {natural}, newest {newest["uuid"]})')
+    if leaves:
+        if leaves != [rows[-1]] or leaves[0].get('leafUuid') != newest['uuid']:
+            problems.append(f'the Legion last-prompt is not the last line naming newest row {newest["uuid"]}')
+        if c.stderr().count("writes Legion's last-prompt row naming row " + newest['uuid']) != 1:
+            problems.append('the leaf row has no matching single bridge log line')
+    c.fact(leaf_rows=dict(native_leaf=natural, newest=newest['uuid'], needed=need, rows=leaves, problems=problems))
+    return problems
+
+
+def owned_gap_resume(c, wanted, later, label, latest=None):
+    gap_texts = [row['content'] for _, row in c.native_rows() if (row.get('legion') or {}).get('repair') == 'gap_row'
+                 and isinstance(row.get('content'), str) and row['content'].strip()]
+    probe = frame_of('CF_PROBE_' + uuid.uuid4().hex)
+    answer = c.answer(c.send(probe))
+    number = turn_ends(c, probe['content'])
+    body = next(r['body'] for r in c.requests if r['number'] == number)
+    blocks = conversation(body)
+    expected = [b for row in wanted for b in conversation(dict(messages=[row['message']])) if b[1] in ('text', 'tool_use', 'tool_result')]
+    if later:
+        expected.append(('user', 'text', later['content']))
+    tail = conversation(dict(messages=[latest['message']])) if latest else []
+    expected += [b for b in tail if b not in expected]
+    problems, order = [], []
+    for block in expected:
+        at = [i for i, b in enumerate(blocks) if b == block]
+        if len(at) != 1:
+            problems.append(f'{block[0]} {block[1]} {block[2][:80]!r} is in the next model request {len(at)} times')
+        else:
+            order.append(at[0])
+    if order != sorted(order):
+        problems.append(f'the lost blocks are out of order in the resumed request: {order}')
+    request_json = json.dumps(body)
+    hidden_texts = [json.dumps(text)[1:-1] for text in gap_texts] + ['gap_row', '"legion"']
+    for hidden in hidden_texts:
+        if hidden in request_json:
+            problems.append(f'the resumed request exposes gap-row text {hidden!r}')
+    last_lost = max(order, default=-1)
+    probe_at = [i for i, b in enumerate(blocks) if b == ('user', 'text', probe['content'])]
+    if len(probe_at) != 1 or probe_at[0] <= last_lost:
+        problems.append(f'the probe is at {probe_at}, not after the restored turn at {order}')
+    if latest and len(probe_at) == 1:
+        before_probe = [b for b in blocks[:probe_at[0]] if b[2]]
+        if not tail or not before_probe or before_probe[-1] != tail[-1]:
+            problems.append(f'the resumed request does not end before the probe with newest row {latest["uuid"]}')
+    c.fact(**{label: dict(probe=probe, answer=answer, request=number, expected=expected, blocks=blocks, problems=problems)})
+    return problems
+
+
+def owned_gap(c, persistent=False):
+    c.answer_words = True
+    c.result['unreached_consumers'] = OWNED_UNREACHED
+    c.prepare(trace=True)
+    later = None
+    if persistent:
+        c.tool = True
+        c.new_attempt()
+        lost = lose_writes(c, 'shm')
+        try:
+            answer = c.answer(c.send())
+            turn_ends(c, c.token)
+            last = max((r.get('seq', 0) for r in records(c.journal)), default=0)
+            wait_for(lambda: max((r.get('seq', 0) for r in store_records(c)), default=0) >= last,
+                     'the persistent lost turn in the journal store', 30)
+            c.crash(at_once=True)
+        finally:
+            kept_writes(c, lost)
+            c.tool = False
+        turn = dict(frames=[c.frame], lost=lost, answers=[answer])
+        seen = witnessed(c, lost, c.token)
+        setup(seen['writes'] == len(seen['failed']), 'a transcript write succeeded while the persistent fault held the path')
+        c.fact(persistent_failure=dict(began=lost['began'], ended_after_kill=lost['ended'], writes=seen['writes'],
+                                       failed=len(seen['failed']), restored_path_only_after_kill=True))
+    else:
+        turn = lost_turn_start(c)
+        time.sleep(30)
+        later, _ = owned_live(c, turn['frames'], turn['answers'])
+        c.crash()
+    failed, wanted, durable = owned_lost_write(c, turn)
+    restored = [json.loads(line) for line in (c.row(c.transcript) or b'').splitlines() if line.strip()]
+    observed = {r.get('row_uuid') for r in durable if r.get('kind') == 'observed_row'}
+    checkpoints = [r for r in restored if r.get('type') == 'last-prompt' and r.get('leafUuid')]
+    restored_ids = {r.get('uuid') for r in restored}
+    checkpoint = checkpoints[-1] if checkpoints else None
+    checkpoint_row = next((r for r in restored if checkpoint and r.get('uuid') == checkpoint['leafUuid']), None)
+    older_leaf = bool(checkpoint_row and checkpoint_row.get('timestamp') and
+                      instant(checkpoint_row['timestamp']) < min(instant(r['timestamp']) for r in wanted if r.get('timestamp')))
+    after = restored[restored.index(checkpoint) + 1:] if checkpoint else []
+    missing_after = [r for r in after if r.get('uuid') and r.get('type') in MESSAGE_TYPES and not r.get('isSidechain')
+                     and r.get('parentUuid') and r['parentUuid'] not in restored_ids and r['parentUuid'] not in observed]
+    case2 = older_leaf and bool(missing_after)
+    c.fact(restored_shape=dict(persistent=persistent, checkpoint=checkpoint, older_leaf=older_leaf, case2=case2,
+                               missing_after=[r['uuid'] for r in missing_after], rows=restored))
+
+    def restored_snapshot():
+        raw = c.transcript_path().read_bytes()
+        actual = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        setup(actual == restored, "the launcher's restore differs from the recorded pre-repair shape")
+        c.fact(restored_before_repair=dict(sha256=sha(raw), rows=actual))
+        return dict(restored_before_repair_sha256=sha(raw))
+
+    c.after_restore.append(restored_snapshot)
+    if later:
+        later_row = next(r for r in restored if r.get('uuid') == later['uuid'])
+        delay = instant(later_row['timestamp']) - max(instant(r['timestamp']) for r in wanted if r.get('timestamp'))
+        setup(delay >= 30, f'the later Send was only {delay:.3f} s after the lost turn')
+        missing = next((r for r in failed if r.get('uuid') == later_row.get('parentUuid')), None)
+        setup(missing and never_printed(missing) == 'stop_hook_summary', 'the later Send does not rest on the failed stop_hook_summary')
+        c.fact(later_after_lost_s=delay)
+    c.start()
+    rows = [r for _, r in c.native_rows()]
+    claims = dict(gap=owned_gap_rows(c, rows, wanted, later, durable), leaf=owned_gap_leaf(c, rows, wanted))
+    newest_id = c.result['facts']['leaf_rows']['newest']
+    newest = next(r for r in rows if r.get('uuid') == newest_id)
+    claims['settled'] = settled_once(c, turn['frames'], 'repaired_settled')
+    claims['resume'] = owned_gap_resume(c, wanted, later, 'resume', latest=newest)
+    c.crash()
+    saved = [json.loads(line) for line in (c.row(c.transcript) or b'').splitlines() if line.strip()]
+    targets = {f['uuid'] for f in turn['frames']}
+    claims['save'] = [] if all(len(found_rows(saved, w, targets)) == 1 for w in wanted) else ['the launcher save lost or duplicated a repaired row']
+    c.start()
+    claims['repeat'] = [] if "writes Legion's" not in c.stderr() else ['a later start wrote a repair again']
+    claims['later_resume'] = owned_gap_resume(c, wanted, later, 'later_resume')
+    c.fact(claims=claims)
+    require(not [p for ps in claims.values() for p in ps], 'the repaired gap fails its consumers: ' + repr(claims))
+
+
+def gap_head_results(root, head):
+    require(head and (root / 'head.txt').read_text().strip() == head, 'the head control evidence does not name the requested pre-gap product head')
+    for version in sorted(pins().values()):
+        base = root / ('native-' + version)
+        inputs = json.loads((base / 'inputs.json').read_text())
+        require(inputs['head'] == head, f'{version}: the recorded binary head differs from the pre-gap head')
+        late = json.loads((base / 'owned-late30' / 'result.json').read_text())
+        claims, facts = late['facts']['claims'], late['facts']
+        require(late['outcome'] == 'fail' and 'AssertionError: the repaired gap fails its consumers:' in late.get('error', ''),
+                f'{version}: late30 did not fail its behavioral assertion')
+        require(not late.get('cleanup_error'), f'{version}: late30 also failed cleanup')
+        require(claims['gap'] and claims['resume'] and not facts['gap_rows']['rows'],
+                f'{version}: late30 did not fail both the missing-gap and resumed-request comparisons')
+        require(not [p for k, ps in claims.items() if k not in ('gap', 'leaf', 'resume', 'later_resume') for p in ps],
+                f'{version}: late30 failed outside its pre-gap comparisons')
+        resumed = facts['resume']
+        expected, blocks = resumed['expected'], resumed['blocks']
+        later_at = next((i for i, b in enumerate(expected) if b[0:2] == ['user', 'text'] and b[2].startswith('CF_LATER_')), None)
+        require(later_at is not None and blocks.count(expected[later_at]) == 1 and all(b not in blocks for b in expected[:later_at])
+                and not any('CRASH_FIXTURE_BASELINE' in b[2] for b in blocks),
+                f'{version}: the pre-gap request is not LATER alone with its answer')
+        print(json.dumps(dict(pin=version, control='late30/pre-gap-head', failing_comparisons=dict(gap=claims['gap'], resume=claims['resume']))))
+        persistent = json.loads((base / 'owned-persistent' / 'result.json').read_text())
+        require(not persistent.get('cleanup_error'), f'{version}: persistent also failed cleanup')
+        facts = persistent['facts']
+        claims = facts['claims']
+        case2 = facts['restored_shape']['case2']
+        if case2:
+            require(persistent['outcome'] == 'fail' and 'AssertionError: the repaired gap fails its consumers:' in persistent.get('error', '')
+                    and claims['resume'], f'{version}: persistent case 2 did not fail the resumed-request comparison')
+        else:
+            require(persistent['outcome'] == 'pass' and not [p for ps in claims.values() for p in ps],
+                    f'{version}: persistent without case 2 must pass, not count as a killed control')
+        print(json.dumps(dict(pin=version, control='persistent/pre-gap-head', case2=case2,
+                              failing_comparisons=claims['resume'] if case2 else [], killed=case2)))
+
+
 def owned_unrecorded(c, fixture):
     """A turn with no hand-over whose write Claude Code lost: the head records none of its rows, so
     the restart brings none back. Decision 12(a) leaves such a turn outside the merge set; the row
@@ -5625,6 +5920,8 @@ ROWS = {
     'taken-incomplete-held': lambda c: taken_incomplete(c, 'held'),
     'taken-unsaved': taken_unsaved,
     'taken-unsaved-owed': taken_unsaved_owed,
+    'owned-late30': owned_gap,
+    'owned-persistent': lambda c: owned_gap(c, persistent=True),
 }
 for _fixture in OWNED_FIXTURES:
     for _variant in (None, 'interrupted', 'unanswered'):
@@ -5802,6 +6099,22 @@ def self_check():
             'the parent walk stepped past a missing row no failed write holds')
     require(parent_walk([dict(first, parentUuid='later'), answer, dict(later, parentUuid='a')], [], 'later') == (['q', 'a', 'later'], [], None, 'later'),
             'the parent walk missed a cycle')
+    q = dict(type='user', uuid='q', timestamp='2026-12-01T00:00:00.000Z')
+    a = dict(type='assistant', uuid='a', parentUuid='q', timestamp='2026-12-01T00:00:00.100Z')
+    lost = dict(type='user', uuid='lost', parentUuid='a', timestamp='2026-12-01T00:00:05.000Z')
+    repaired = dict(type='assistant', uuid='repaired', parentUuid='lost', timestamp='2026-12-01T00:00:05.100Z')
+    later = dict(type='user', uuid='later', parentUuid='missing', timestamp='2026-12-01T00:00:35.100Z')
+    gap = dict(type='system', uuid='gap', parentUuid='repaired', timestamp='2026-12-01T00:00:35.099Z', legion=dict(repair='gap_row'))
+    rows = [q, a, dict(type='last-prompt', leafUuid='a'), later, lost, repaired]
+    require([r['uuid'] for r in loader_walk(rows, 'later')] == ['later'], 'the observer stepped beyond the 5 s window')
+    require([r['uuid'] for r in loader_walk(rows + [gap], 'later')] == ['q', 'a', 'lost', 'repaired', 'gap', 'later'],
+            'the observer did not walk through the gap row')
+    edge = [q, a, lost, repaired, dict(later, timestamp='2026-12-01T00:00:10.100Z')]
+    require([r['uuid'] for r in loader_walk(edge, 'later')] == ['q', 'a', 'lost', 'repaired', 'later'],
+            'the observer excluded the inclusive 5 s edge')
+    require(loader_leaf(rows) == 'repaired', 'the observer did not descend from the stale checkpoint')
+    require(loader_leaf(rows + [gap, dict(type='last-prompt', leafUuid='later', legion=dict(repair='leaf'))]) == 'later',
+            "the observer did not follow Legion's leaf row")
     require(set(CONTROLS) <= set(ROWS) and set(SEAM_ROWS) <= set(ROWS), 'a control or a seam row names no row')
     require(all((Path(__file__).parent / 'controls' / (name + '.patch')).is_file() for name, _ in controls_for(ROWS)),
             'a control has no patch')
@@ -5880,6 +6193,7 @@ def main():
     parser.add_argument('--controls-for', help='prints "<control> <mode>" for each control the comma-separated rows start, one per line')
     parser.add_argument('--list-rows', action='store_true', help='prints every row, comma-separated')
     parser.add_argument('--traced', help='prints "yes" where one of the comma-separated rows runs a generation under strace, else "no"')
+    parser.add_argument('--gap-head-results', type=Path, help='checks both-pin late30/persistent artifacts against --head, the product before the gap writer')
     parser.add_argument('--strace', type=Path, help='the strace a traced generation runs its bridge under (fetch-strace.sh)')
     parser.add_argument('--plugin-root', type=Path, help="the claude-envoy build, claudelaunch's plugin root")
     parser.add_argument('--bun', type=Path, help='the bun that runs the claude-envoy server')
@@ -5890,6 +6204,9 @@ def main():
     parser.add_argument('--out', type=Path)
     parser.add_argument('--rows', default=','.join(ROWS))
     args = parser.parse_args()
+    if args.gap_head_results is not None:
+        gap_head_results(args.gap_head_results, args.head)
+        return 0
     if args.self_check:
         self_check()
         return 0

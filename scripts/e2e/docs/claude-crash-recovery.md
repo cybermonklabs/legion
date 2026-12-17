@@ -260,6 +260,23 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
   Continuity is judged also through native resume and its next model request (`resume`).
   Each fixture has a `-interrupted` variant, whose start is killed while the sync of the repair's record is held and whose next start finishes the repair with each row once, and a `-unanswered` variant, whose session table keeps the repair's record, answers it with an error and refuses every append after it, so that start's capture cannot start and its Claude Code calls its model directly.
 
+- `owned-late30`: the ordinary lost `turn-start`, with writes restored and 30 s elapsed after the lost turn ends before the later Send.
+  The fixture checks the later row is at least 30 s after the last lost row, then uses the same kill, launcher restore and native resume.
+  It requires one Legion gap row: a system/informational row at level info, `isMeta: false`, nonempty string content holding one short true sentence, and uuid5 under namespace `ac30e1cd-f0c8-4d4b-b17e-33c77f2ee981` of the later Send's uuid.
+  The gap names the later Send's missing native parent, rests on the latest earlier row (first in file order on a tie), and is timed 1 ms before the later Send.
+  The loader's walk steps from that Send to the gap and through every repaired row in order.
+  The log names the gap once and `repair_done` includes its uuid.
+  The next request holds every lost block once, in order, then the later Send, and none of the actual repaired gap row's text or Legion labels.
+  A Legion last-prompt row is the final line only where the native checkpoint/descent rule would resume before the newest conversation row.
+
+- `owned-persistent`: every append fails from the lost turn until the kill, with no restoration of the path while Claude Code lives.
+  Only after SIGKILL does the fixture free the filled tmpfs and put back the original path, then the launcher restores the session before the repair runs.
+  The evidence records that actual restored transcript and whether it has an older checkpoint followed by a native row whose parent no source keeps.
+  The next request must hold every lost block once, in order.
+  Gap rows appear only for qualifying surviving native rows whose nearest earlier row is more than 5 s away, and the leaf row appears only where the native leaf rule would resume before the repaired conversation.
+  With no surviving later row the expected shape has neither gap nor Legion leaf.
+  Both fixtures keep the launcher's save, second restart and second resumed-request comparisons.
+
 - `owned-task-notice` and `owned-plugin-prompt`: a turn with no hand-over whose write is lost: Claude Code's own turn for a finished background task, or an agent's message sent through the Envoy listener.
   The bridge records no observed row of a turn with no hand-over, so the restart brings none of it back, and `owned-task-notice` fails, naming the rows the session lost; decision 12(a) leaves such a turn outside the merge set.
   In a Legion launch the claude-envoy server writes an agent's message into the bridge's inbox, so the bridge hands it over and records it, and `owned-plugin-prompt` stops at its setup, naming that hand-over: only claude-envoy's mod in a session with no bridge inbox submits it as a prompt without `asUser`.
@@ -372,6 +389,12 @@ An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the
 - `turn-ended-never`, in `taken-unsaved-owed`: a report of a take with its turn incomplete never says the turn reached its own result, so the words read that the session stopped before the turn finished, and the claim fails.
 
 - The `stalled-take-` rows have no patch: a bridge that reads no transcript row of a started Send while its step is open takes it only at its echo, once the answer goes on, and fails them.
+
+- For the pre-gap-head control, run `owned-late30,owned-persistent` with the new fixture against the product before the gap writer.
+  The driver must exit 1 on `owned-late30`'s behavioral assertions, not on a build or setup error.
+  Then `fixture.py --gap-head-results <evidence> --head <pre-gap-head>` checks each pin's actual failures: no gap row exists, and the next request lacks the lost blocks while keeping the later Send and its answer.
+  For `owned-persistent` the checker records the restored shape: with the older-checkpoint/missing-parent shape the resumed-request comparison must fail; without that shape the row must pass and the checker reports no killed control.
+  Copy only `fixture.py` from the combined head; the bridge and every other product file remain those of the pre-gap head.
 
 ## Evidence and exit
 

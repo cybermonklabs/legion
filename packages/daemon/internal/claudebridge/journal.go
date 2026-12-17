@@ -754,12 +754,12 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 // (refused) and unsynced record (transcript_unread) of it that no later ack of that line answers;
 // so does a delivery whose owed mark carries receipt_required itself, a line marked row_seen
 // (oweSeen). A take whose settled line an ack answered owes it again where a later owed mark
-// that carries receipt_required itself names its delivery: that mark is a later client's, whose
-// line, sent again after a restart, is answered on the take (holdUnsynced, settleSynced), and that
-// client watches the Send until a settled line of its own. owed holds each with the record it
-// answers. waiting holds every such delivery that owes a line, or whose mark no take or refused
-// record has answered yet. A take of a delivery no record marks was answered on its own request,
-// and owes nothing.
+// carries receipt_required itself: the line came again while that ack was not durable, so its
+// client still needs the settled line (answerSynced, answerSeen). A durable ack after the newest
+// handover causes no such mark, and a new handover owes a line of its own. owed holds each with
+// the record it answers. waiting holds every such delivery that owes a line, or whose mark no take
+// or refused record has answered yet. A take of a delivery no record marks was answered on its own
+// request, and owes nothing.
 func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
 	capable := make(map[JournalAttempt]bool)
 	marked := make(map[JournalAttempt]bool)

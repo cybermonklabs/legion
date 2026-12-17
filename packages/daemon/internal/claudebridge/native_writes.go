@@ -767,7 +767,11 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) b
 			return true
 		}
 	}
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	switch {
+	case b.attempts[a] != nil && b.attempts[a].taken && b.journal.settledAcked(a):
+		b.answerSynced(d)
+		b.settleWaiting(d.uuid, b.answerSynced)
 	case written:
 		b.answerTaken(d, JournalEvidenceRow)
 		b.settleWaiting(d.uuid, func(w delivery) { b.answerTaken(w, JournalEvidenceRow) })
