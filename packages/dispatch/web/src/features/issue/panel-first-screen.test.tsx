@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
 
-import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
@@ -12,20 +12,13 @@ import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import * as firstLoad from "../../lib/first-load";
+import { PANEL_MARKS } from "../../lib/first-load";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ISSUE_TABS, type IssueTab } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuePage } from "./IssuePage";
-
-// The marks the first-load record reads a tab's first screen by (`lib/first-load.ts`).
-const PANEL_MARKS = [
-  "issue-panel-content",
-  "issue-panel-empty",
-  "issue-page-content",
-  "issue-page-row",
-];
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -51,6 +44,25 @@ function document(id: string, slug: string, name: string, primary = false): Arti
 const SPEC = document("artifact-1", "spec", "spec.md", true);
 const VERIFICATION = document("artifact-2", "verification-md", "verification.md");
 const PLAN = document("artifact-3", "plan-md", "plan.md");
+
+/** A comment of the issue, which the Conversation tab draws as its first card. */
+const COMMENT = {
+  ...commentDeliveryFields(),
+  anchor: null,
+  ask_id: null,
+  author: { id: "alice", kind: "user" },
+  body: "The first comment.",
+  created_at: "2026-09-20T00:00:00Z",
+  edited_at: null,
+  id: "comment-1",
+  issue_key: "CORE-1",
+  reply_to: null,
+  resolved: false,
+  resolved_at: null,
+  resolved_by: null,
+  suggestion: null,
+  turn: null,
+} as never;
 
 function issueWith(data: boolean): IssueDetails {
   return {
@@ -140,8 +152,8 @@ function answerReads(issue: IssueDetails, data: boolean): () => void {
     ),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
+    spyOn(api, "listComments").mockResolvedValue(data ? [COMMENT] : []),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(data ? [COMMENT] : [])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -296,6 +308,41 @@ test.each(cases)(
     }
   }
 );
+
+// The mark sits on content, never on a control the tab draws before its content: Conversation's
+// on its first card, Spec's, Plan's and Verification's on the document's words alone, never on a
+// requirement, task or check row below it.
+const onCard = (element: Element) => element.closest("[data-turn]") !== null;
+const onDocument = (element: Element) =>
+  (element.textContent ?? "").includes("The document's first words.");
+test.each([
+  ["conversation", onCard],
+  ["spec", onDocument],
+  ["plan", onDocument],
+  ["verification", onDocument],
+] as const)("with data, %s marks its content alone", async (tab, holds) => {
+  const { sync, view } = renderTab(tab, true);
+  try {
+    await waitFor(
+      () => {
+        sync();
+        const panel = view.container.querySelector<HTMLElement>(`#issue-${tab}-panel`);
+        const marked = [...(panel?.querySelectorAll("[elementtiming]") ?? [])];
+        expect(marked.length).toBeGreaterThan(0);
+        for (const element of marked) {
+          expect(element.getAttribute("elementtiming")).toBe("issue-panel-content");
+          // Not a control of the tab's own, such as Conversation's filters, which draw before
+          // the cards do; a collapsed card's text is its own expand control, and counts.
+          expect(element.closest("fieldset, [role=toolbar]")).toBeNull();
+          expect(holds(element)).toBe(true);
+        }
+      },
+      { timeout: 10_000 }
+    );
+  } finally {
+    view.unmount();
+  }
+});
 
 test("today's page starts the record of each tab's first load, and a replace onto another tab starts the next", async () => {
   const started = spyOn(firstLoad, "startFirstLoad");

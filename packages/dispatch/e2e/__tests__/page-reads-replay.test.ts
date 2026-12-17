@@ -95,3 +95,17 @@ test("a path outside /api/ and /auth/ is refused before any request goes out", a
   expect(asked).toEqual(["/api/v1/issues/CORE-1"]);
   expect(code).toBe(2);
 });
+
+test("a path that still names a seed's id, or climbs out with .., reads nothing and makes its view UNKNOWN", async () => {
+  const seeded = "/api/v1/artifacts/0b6f4a1e-1c2d-4e5f-8a9b-0c1d2e3f4a5b/versions";
+  const climbing = "/api/../../etc/passwd";
+  const { code, output } = await run({
+    climbing: read(climbing),
+    seeded: read(seeded),
+    small: read("/api/small"),
+  });
+  expect(output).toContain("page-reads-replay view=seeded total=0 verdict=UNKNOWN");
+  expect(output).toContain(`UNKNOWN ${climbing} refused`);
+  expect(asked).toEqual(["/api/v1/issues/CORE-1", "/api/small"]);
+  expect(code).toBe(3);
+});

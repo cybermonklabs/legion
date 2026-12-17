@@ -102,7 +102,7 @@ test("the RUM reader groups issue-tab and Board records as lib/first-load.ts wri
         ...process.env,
         FAKE_RUM_RECORDS: join(dir, "records.json"),
         PATH: `${dir}:${process.env.PATH}`,
-        RUM_APPLICATION: "app",
+        DISPATCH_RUM_APPLICATION_ID: "app",
       },
     });
     const output = `${run.stdout.toString()}${run.stderr.toString()}`;

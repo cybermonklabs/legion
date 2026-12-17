@@ -2,6 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
 import type { Artifact } from "../../api/types";
+import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
@@ -263,9 +264,15 @@ export function DrawnTurns({
   return shown.slice(0, drawnCount).map((item, index) => {
     const kept = elements.get(item.id);
     if (kept !== undefined) return kept;
+    const turn = <ConversationTurn {...turnProps(item)} />;
     const element = (
       <HeldUntilNear cards={cards} first={index < FIRST_CARDS} id={item.id} key={item.id}>
-        <ConversationTurn {...turnProps(item)} />
+        {/* The first card's byline is the tab's first screen (`lib/first-load.ts`). */}
+        {index === 0 ? (
+          <TurnFirstScreen.Provider value="issue-panel-content">{turn}</TurnFirstScreen.Provider>
+        ) : (
+          turn
+        )}
       </HeldUntilNear>
     );
     elements.set(item.id, element);

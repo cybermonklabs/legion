@@ -723,7 +723,7 @@ export function ConversationTab({
               aria-label="Conversations"
               className={`flex rounded-md border ${secondaryButtonBorder}`}
             >
-              {FILTERS.map(({ label, value }, index) => (
+              {FILTERS.map(({ label, value }) => (
                 <button
                   aria-pressed={filter === value}
                   className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
@@ -732,9 +732,6 @@ export function ConversationTab({
                       : textSecondaryOnCanvas
                   }`}
                   key={value}
-                  // The filters are drawn with the first cards, once every read has answered: the
-                  // first one's paint is the tab's first screen (`lib/first-load.ts`).
-                  {...{ elementtiming: index === 0 ? "issue-panel-content" : undefined }}
                   onClick={() => setFilter(value)}
                   type="button"
                 >

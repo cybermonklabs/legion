@@ -8,7 +8,8 @@
 # from the fetch resources RUM records, which is the reading of a window before the record went
 # live.
 #
-# Inputs: RUM_APPLICATION (required: the RUM application id, which this public repository does
+# Inputs: DISPATCH_RUM_APPLICATION_ID (required: the RUM application id, under the deployment
+# setting's own name, which this public repository does
 # not hold), FROM (default 7d), TO (default now), ISSUES (comma-separated keys), MIN_VIEWS
 # (default 20). Needs `pup` signed in (`pup auth status`), `jq` and `bun`.
 #
@@ -16,7 +17,7 @@
 # issue had no record, or fewer than MIN_VIEWS, so it is UNKNOWN.
 set -euo pipefail
 
-: "${RUM_APPLICATION:?set RUM_APPLICATION to the RUM application id}"
+: "${DISPATCH_RUM_APPLICATION_ID:?set DISPATCH_RUM_APPLICATION_ID to the RUM application id}"
 FROM=${FROM:-7d}
 TO=${TO:-now}
 MIN_VIEWS=${MIN_VIEWS:-20}
@@ -25,14 +26,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-app="@application.id:$RUM_APPLICATION"
+app="@application.id:$DISPATCH_RUM_APPLICATION_ID"
 
 aggregate() { # query group-by compute out
   pup rum aggregate --no-agent --from "$FROM" --to "$TO" --limit 200 \
     --query "$1" --group-by "$2" --compute "$3" >"$work/$4.json"
 }
 
-bun "$here/page-reads-verdict.ts" queries --application "$RUM_APPLICATION" --issues "$ISSUES" \
+bun "$here/page-reads-verdict.ts" queries --application "$DISPATCH_RUM_APPLICATION_ID" --issues "$ISSUES" \
   >"$work/queries.tsv"
 while IFS=$'\t' read -r name query group_by compute; do
   aggregate "$query" "$group_by" "$compute" "$name"
