@@ -510,11 +510,85 @@ theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (j
   ok_unfold [Workflow.joinCarried]
   repeat' adds_step
 
+/-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
+rewritten effect is of the same kind and owes the same run. -/
+theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : FailedInput} (h : AddsOwes a x)
+    (hn : a.effects.length ≤ n) : AddsOwes a { x with effects := Workflow.oweFailedFrom x.effects n id why } := by
+  obtain ⟨l, el, nl, ol⟩ := h
+  rcases oweFailedFrom_shape x.effects n id why with he | ⟨i, hi, he⟩
+  · exact ⟨l, by show Workflow.oweFailedFrom x.effects n id why = _; rw [he, el], nl, ol⟩
+  have hai : a.effects.length ≤ i := Nat.le_trans hn hi
+  have hset : Workflow.oweFailedFrom x.effects n id why =
+      a.effects ++ l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why } := by
+    rw [he, el, List.set_append_right _ _ hai]
+  have hget : ∀ hk : i - a.effects.length < l.length, x.effects.getD i default = l[i - a.effects.length] := by
+    intro hk
+    rw [el, List.getD_eq_getElem?_getD, List.getElem?_append_right hai, List.getElem?_eq_getElem hk,
+      Option.getD_some]
+  refine ⟨l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why }, hset, fun f hf => ?_,
+    fun o ho => ?_⟩
+  · rcases List.mem_or_eq_of_mem_set hf with hf | rfl
+    · exact nl f hf
+    · by_cases hk : i - a.effects.length < l.length
+      · have hm := nl _ (List.getElem_mem hk)
+        rw [← hget hk] at hm
+        exact fun hr => hm hr
+      · have hg : x.effects.getD i default = default := by
+          rw [el, List.getD_eq_getElem?_getD, List.getElem?_append_right hai,
+            List.getElem?_eq_none (Nat.le_of_not_gt hk), Option.getD_none]
+        rw [hg]
+        not_run_end
+  · rcases ol o ho with h1 | ⟨g0, hg0, hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
+    · exact Or.inl h1
+    · right
+      obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hg0
+      by_cases hji : j = i - a.effects.length
+      · subst hji
+        refine ⟨{ x.effects.getD i default with owe.failed := why },
+          List.mem_iff_getElem.mpr ⟨i - a.effects.length, by simpa using hj, by simp⟩, ?_⟩
+        rw [hget hj]
+        exact ⟨hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
+      · refine ⟨l[j], List.mem_iff_getElem.mpr ⟨j, by simpa using hj, ?_⟩, hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
+        rw [List.getElem_set_ne (Ne.symm hji)]
+
+/-- The return's search for the start it owed changes only the held starts. -/
+theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
+    (h : AddsOwes a q) : AddsOwes a (markAgentWait q from_ id why) := by
+  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id why
+  rw [hw]
+  exact AddsOwes.mk h rfl rfl
+
+/-- The settle's return of a task: its entry, the failure written into its owe, the search for its start. -/
+theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : AddsOwes a p) :
+    AddsOwes a (returnMoved p id why) := by
+  unfold Workflow.returnMoved
+  dsimp only
+  have hlen : a.effects.length ≤ p.effects.length := by
+    obtain ⟨l, el, -, -⟩ := h
+    rw [el, List.length_append]
+    exact Nat.le_add_right _ _
+  have h1 : AddsOwes a
+      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
+    AddsOwes.mk h rfl rfl
+  exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
+
+/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · refine forIn_inv (AddsOwes a) h fun t _ p hp => ?_
+    show AddsOwes a (lackingStep x.s t p)
+    unfold lackingStep
+    split
+    · exact AddsOwes.returnMoved hp
+    · exact hp
+
 /-! ## The clause -/
 
 /-- C5 at a run's end, over a whole `Settle` (`doc.go`, "A Settle at time t"): after a `Settle`, a task owed for a run
 the step ended (a `stopped` `end_step` of the task's task, role and an entry above 0, at index `i`) is one an owe effect
-of this step opened after that end, at an entry the release pass made. -/
+of this step opened after that end, at an entry the release pass or the return pass made. -/
 def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle →
     ∀ (i : Nat) (g : Effect), (stepFn s e).2[i]? = some g → g.kind = EffectEndStep → g.step.result = ResultStopped →
@@ -527,7 +601,7 @@ theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : ste
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release and join passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
@@ -536,8 +610,8 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))
-  generalize joinCarried (releaseHeldRetro mid) = fin at hF hg ho ⊢
+  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
+  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
   obtain ⟨l2, e2, n2, o2⟩ := hF

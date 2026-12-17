@@ -27,16 +27,57 @@ type OpenRun struct {
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
-// the release of its own retro held for its children, and the join of its own tasks whose join wait
-// a re-admission carried. The engine's settle of a fact (SettleFact) reads the other issues of the
-// tree too; what it decides of them stays the engine's.
+// the release of its own retro held for its children, the join of its own tasks whose join wait a
+// re-admission carried, and the return of each task whose own head's read lacks an input
+// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
+// too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
 	st.joinCarried()
+	st.returnLacking()
 	return st.s, st.effects
+}
+
+// returnsLacking says whether the settle's last pass returns task t of s: the plan attests and the
+// tree does not linger, t's own head's read stands and lacks an input (readLacksInput), its own pull
+// request did not merge (it would stand as on main, standsOnMain), and t passed, or t merges and
+// waits for attestation at the merge's gate, which has not merged it (LEGION's decisions of
+// 2026-12-16 22:36Z and 22:53Z, INFRA-3570).
+func returnsLacking(s State, t Task) bool {
+	return s.Attests && !s.Lingers && readLacksInput(s, t) && !onMainByOwnPullRequest(t) &&
+		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t))
+}
+
+// returnLacking is the settle's last pass: each task of the state the pass begins with that the pass
+// returns (returnsLacking) goes back to its last implementation step (returnInput): it runs again, its
+// Pass raised, and its start is owed or held carrying its own head as the one that failed, so its
+// implementer brings the input in; a task that merges reaches the merge's gate again only through a
+// read of its new head. A task whose own pull request merged stays: it stands as on main and holds
+// no task.
+//
+// Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
+// owes, or the start obligation of a busy agent's held start) and withdraws what that entry
+// supersedes.
+func (st *stepping) returnLacking() {
+	if !st.s.Attests || st.s.Lingers {
+		return
+	}
+	s0 := st.s
+	for _, t := range s0.Tasks {
+		ii, ok := taskIndex(st.s.Tasks, t.ID)
+		if !ok || !returnsLacking(s0, t) {
+			continue
+		}
+		u := st.s.Tasks[ii]
+		place := lastImplementation(u)
+		if place == 0 {
+			continue
+		}
+		st.returnInput(ii, place, FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead}, Handoff{})
+	}
 }
 
 // settleStart is the settle before a start of starting's task at its place (EventSettleStart, the
