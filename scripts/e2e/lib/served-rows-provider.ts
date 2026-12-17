@@ -12,8 +12,8 @@ const MODEL = "claude-sonnet-4-5";
 export type Plan =
   // A text answer, at once: `text`, or "OK <token>".
   | { kind: "text"; text?: string }
-  // Nothing until the row releases the token, then the plan `then` (a text answer by default).
-  | { kind: "hold"; then?: Plan }
+  // Nothing until the row releases the token, then the plan `after` (a text answer by default).
+  | { kind: "hold"; after?: Plan }
   // A tool call: Bash running `command`; the request that carries its result gets "OK <token>".
   | { kind: "tool"; command: string; background?: boolean }
   // A text answer of `bytes` bytes, in deltas of 64 KiB.
@@ -85,7 +85,7 @@ export class Provider {
     this.plans.set(token, plan);
   }
 
-  /** Lets a held answer go on to its plan's `then`. */
+  /** Lets a held answer go on to its plan's `after`. */
   release(token: string): void {
     this.holds.get(token)?.resolve();
   }
@@ -177,7 +177,7 @@ export class Provider {
       await hold.promise;
       this.held.delete(planned);
       this.write({ kind: "released", seq: record.seq, token: planned });
-      plan = plan.then ?? { kind: "text" };
+      plan = plan.after ?? { kind: "text" };
     }
     return this.respond(record, plan, field(body, "model"));
   }

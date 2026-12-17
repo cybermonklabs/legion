@@ -13,7 +13,7 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { BrowserType } from "../../packages/dispatch/node_modules/@playwright/test";
-import { answerIdless } from "./lib/served-rows-answer";
+import { answerIdless, answerResumePlain } from "./lib/served-rows-answer";
 import { clock, holds, idleControls, sendToHandoff } from "./lib/served-rows-durability";
 import { heldUndecidedBehind } from "./lib/served-rows-held";
 import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
@@ -36,6 +36,11 @@ interface Row {
   check: string;
   // The row of the check's procedure (plan-mechanism, "Check procedures") the row runs.
   procedure: string;
+  // Whether the timing of Claude Code's hooks matters to the row's claim. The stack runs no
+  // daemon, so claude-envoy offers no legion_phase_hook tool and the role plugin's
+  // UserPromptSubmit and Stop hooks fail at once (non-blocking), where a pod's hooks take as long
+  // as the daemon's answer.
+  hooks: string;
   run: (ctx: RowContext) => Promise<void>;
 }
 
@@ -44,61 +49,82 @@ const ROWS: Row[] = [
     name: "send-to-handoff",
     check: "c-output-durability",
     procedure: "Send to handoff",
+    hooks:
+      "the witness only: Claude Code's echo comes after its UserPromptSubmit hooks, so a slower hook raises the echo's bound, never the bridge's write; a pass stands",
     run: sendToHandoff,
   },
   {
     name: "idle-controls",
     check: "c-output-durability",
     procedure: "Idle controls",
+    hooks: "no: every claim is judged after the turn's end, which the bridge's turns watch reports",
     run: idleControls,
   },
   {
     name: "clock",
     check: "c-output-durability",
     procedure: "Clock",
+    hooks:
+      "no: the clock runs from the provider's handoff to the draw, after the hooks of the prompt",
     run: clock,
   },
   {
     name: "holds",
     check: "c-output-durability",
     procedure: "Holds",
+    hooks: "no: the hold is the capture's, on the answer's way from the provider to Claude Code",
     run: holds,
   },
   {
     name: "held-undecided-behind",
     check: "c-held-status-view",
     procedure: "L0 to L4, L-reason, L-count",
+    hooks: "no: Claude Code is frozen through every held claim",
     run: heldUndecidedBehind,
   },
   {
     name: "unrecorded-refused",
     check: "c-unrecorded-refusals",
     procedure: "refused frame_unrecorded, held, no notice, once after the store returns",
+    hooks: "no: the refusals are the bridge's, before any handoff",
     run: unrecordedRefused,
   },
   {
     name: "unrecorded-stopped",
     check: "c-unrecorded-refusals",
     procedure: "a Stop withdraws the Send refused unrecorded",
+    hooks:
+      "no: the Send is refused before any handoff, and the Stop is pressed while the answer is held",
     run: unrecordedStopped,
   },
   {
     name: "gone-undecided",
     check: "c-not-lost-local",
     procedure: "(13) the no-resume kill before take evidence",
+    hooks: "no: Claude Code is frozen from before the handoff to the kill",
     run: goneUndecided,
   },
   {
     name: "gone-never-handed",
     check: "c-not-lost-local",
     procedure: "(13) the no-resume G row",
+    hooks: "no: G waits in the bridge behind a running tool call until the kill",
     run: goneNeverHanded,
   },
   {
     name: "answer-idless",
     check: "c-recovery-answer-live",
     procedure: "L1",
+    hooks:
+      "no: the claims are of what the page and Dispatch's history show once the answer is written",
     run: answerIdless,
+  },
+  {
+    name: "answer-resume-plain",
+    check: "c-recovery-answer-live",
+    procedure: "L1's comparison: the resume with no fixture",
+    hooks: "no: as L1",
+    run: answerResumePlain,
   },
 ];
 
@@ -172,6 +198,7 @@ interface Verdict {
   row: string;
   check: string;
   procedure: string;
+  hooks: string;
   pin: string;
   verdict: "pass" | "fail";
   assertion?: string;
@@ -195,7 +222,10 @@ record.emit({
   head: stack.head,
   control: stack.control,
   pins,
-  rows: rows.map((row) => row.name),
+  rows: rows.map((row) => ({ name: row.name, hooks: row.hooks })),
+  departures: [
+    "no daemon: claude-envoy offers no legion_phase_hook tool, so the role plugin's UserPromptSubmit and Stop hooks fail at once with 'Unsupported Envoy tool: legion_phase_hook' (exit 1, non-blocking); each row's hooks field says whether that timing matters to its claim",
+  ],
   provider: provider.url,
   store: store.port,
 });
@@ -239,6 +269,7 @@ try {
         row: row.name,
         check: row.check,
         procedure: row.procedure,
+        hooks: row.hooks,
         pin,
         verdict,
         assertion,
@@ -268,11 +299,11 @@ writeFileSync(
 const lines = [
   `# Served rows at ${stack.head}${stack.control ? `, control ${stack.control}` : ""}`,
   "",
-  "| row | check | procedure | pin | verdict | failed on | seconds |",
-  "| :--- | :--- | :--- | :--- | :--- | :--- | ---: |",
+  "| row | check | procedure | pin | verdict | failed on | seconds | hook timing matters |",
+  "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- |",
   ...verdicts.map(
     (v) =>
-      `| ${v.row} | ${v.check} | ${v.procedure} | ${v.pin} | ${v.verdict} | ${(v.assertion ?? v.error?.split("\n")[0] ?? "").replaceAll("|", "/")} | ${Math.round((v.endedAt - v.startedAt) / 1000)} |`
+      `| ${v.row} | ${v.check} | ${v.procedure} | ${v.pin} | ${v.verdict} | ${(v.assertion ?? v.error?.split("\n")[0] ?? "").replaceAll("|", "/")} | ${Math.round((v.endedAt - v.startedAt) / 1000)} | ${v.hooks} |`
   ),
 ];
 writeFileSync(join(stack.evidence, "report.md"), `${lines.join("\n")}\n`);

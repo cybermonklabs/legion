@@ -24,6 +24,11 @@ The pod is one that keeps its volume, since the stack runs no launcher whose com
 Each launch keeps every variable as built but those that name a pod path or a cluster address, which name the session's own directory or the stack's service, and leaves out the daemon's turn reports, the launcher's session save and the installed leak check (`LEGION_DAEMON_URL`, `LEGION_BOOT_TOKEN_FILE`, `LEGION_CLAUDE_SESSION_ID`, `LEGION_GH_PATH`, `PUBLIC_LEAK_CHECK`, `LEGION_LEAK_CHECKER_MANIFEST_SHA256`); `rows/<row>-<pin>/launch-<session>-<generation>.json` lists, per launch, each variable it changed, added or kept.
 The journal is in the session store as well as its local file (`OMP_SESSION_STORAGE=sql`), through the store proxy.
 The driver stands where `legion worker-shim` stands: it holds the bridge's stdin open, keeps its frames, writes a prompt frame where a row needs a turn of the daemon's, and stamps each line of the bridge's stderr with the time it read it.
+With no daemon, claude-envoy offers no `legion_phase_hook` tool, so the role plugin's `UserPromptSubmit` and `Stop` hooks fail at once ("Unsupported Envoy tool: legion_phase_hook", exit 1, which Claude Code takes as a non-blocking error), where a pod's hooks take as long as the daemon's answer.
+The run record's `run-start` line names this departure, and each row says whether that timing matters to its claim (`hooks` in `report.json`, the last column of `report.md`).
+
+A row whose fault is the bridge's own sync of its journal, of a rewrite of the journal, or of the transcript runs on the seam bridge in place of the release one: the `internal/claudebridge` test binary built with [`claude-served-rows/seams_test.go.txt`](../claude-served-rows/seams_test.go.txt) copied in for the build alone.
+Its `TestServedRowsSeamBridge` runs the bridge as `legion claude-bridge` does, over the same command line and environment, and fails or holds those syncs as the row sets them through a control socket; each act is in the session's `seams.jsonl`, and the launch record names the seam.
 
 ## The rows
 

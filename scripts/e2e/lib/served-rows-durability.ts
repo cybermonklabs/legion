@@ -356,24 +356,31 @@ function assistantCarries(rows: Record<string, unknown>[], text: string): boolea
 }
 
 /**
- * Holds, decision 7(c), with the session store as the fault. Before a handoff: the store is down
- * when F is sent; the stand-in's first answer to F is a Bash tool call that leaves a marker file.
- * During the fault that answer is not at Claude Code (no assistant row carries it), it is not
- * drawn, the marker is absent (the bridge acted on no tool call of it), and the session line reads
- * "Output held: the session record cannot be saved yet" within 30 s of the stand-in's answer.
- * After the store returns, the tool runs and F's answer is drawn. After the first answer: G's first
- * answer, a tool call that sleeps 6 s, reaches Claude Code with the store up; the store goes down
- * while it runs, and the later answer, to the request that carries its result, is drawn during
- * the fault, and the capture logs the outage and that answer as unrecorded.
+ * Holds, decision 7(c), with the session store as the fault. Before the answer's handoff: F is
+ * handed over with the store up (a handover record the store refuses would hold F itself), the
+ * stand-in holds its answer, the store goes down, and the answer, a Bash tool call that leaves a
+ * marker file, is released. During the fault that answer is not at Claude Code (no assistant row
+ * carries it), it is not drawn, the marker is absent (the bridge acted on no tool call of it), and
+ * the session line reads "Output held: the session record cannot be saved yet" within 30 s of the
+ * stand-in's answer. After the store returns, the tool runs and F's answer is drawn. After the
+ * first answer: G's first answer, a tool call that sleeps 6 s, reaches Claude Code with the store
+ * up; the store goes down while it runs, and the later answer, to the request that carries its
+ * result, is drawn during the fault, and the capture logs the outage and that answer as
+ * unrecorded.
  */
 export async function holds(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const f = token("F");
   const marker = join(ctx.dir, `holds-${f}`);
-  ctx.provider.plan(f, { kind: "tool", command: `touch ${marker} # ${f}` });
+  ctx.provider.plan(f, {
+    kind: "hold",
+    after: { kind: "tool", command: `touch ${marker} # ${f}` },
+  });
+  const sentF = await view.send(`Holds row F: reply with ${f}.`);
+  await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f), 60_000);
   ctx.store.set("down");
   const downAt = Date.now();
-  const sentF = await view.send(`Holds row F: reply with ${f}.`);
+  ctx.provider.release(f);
   const answeredF = await waitFor(
     "the stand-in to answer F's first request",
     () => ctx.provider.carrying(f).find((r) => r.main && !r.toolResult && r.answeredAt)?.answeredAt,

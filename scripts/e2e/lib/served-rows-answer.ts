@@ -3,8 +3,60 @@
 import { appendFileSync } from "node:fs";
 import type { Page, Response } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { RowContext } from "./served-rows-run";
+import type { Session } from "./served-rows-session";
 import { check, field, token } from "./served-rows-stack";
 import type { LiveView } from "./served-rows-view";
+
+/** Where a live answer that was never drawn got to: the stand-in, the transcript, the page, and
+ *  Dispatch's history reads the page made. */
+async function undrawnDiagnosis(
+  ctx: RowContext,
+  session: Session,
+  view: LiveView,
+  live: string,
+  histories: string[]
+): Promise<Record<string, unknown>> {
+  const shown = await answers(view.page);
+  return {
+    standIn: ctx.provider
+      .carrying(live)
+      .map((r) => ({ seq: r.seq, main: r.main, answeredAt: r.answeredAt })),
+    inTranscript: session
+      .transcript()
+      .filter((row) => JSON.stringify(row).includes(live))
+      .map((row) => ({ type: row.type, uuid: row.uuid, parentUuid: row.parentUuid })),
+    pageAssistantRows: shown.length,
+    pageLast: shown.slice(-3),
+    historiesHolding: histories.filter((body) => body.includes(live)).length,
+    histories: histories.length,
+  };
+}
+
+/**
+ * The comparison for L1's fixture: the same crash and resume with no fixture written, and a live
+ * Send. Where this draws the live answer and L1 does not, the fixture is what L1 fails on.
+ */
+export async function answerResumePlain(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  await session.crash();
+  session.launch();
+  await session.registered();
+  const histories: string[] = [];
+  const keep = async (response: Response) => {
+    if (response.url().includes("/stream/history"))
+      histories.push(await response.text().catch(() => ""));
+  };
+  const live = token("live");
+  await view.reload();
+  view.page.on("response", keep);
+  await view.send(`Answer comparison live Send: reply with ${live}.`);
+  const drawn = await ctx.answeredAndDrawn(view, live).catch(() => undefined);
+  view.page.off("response", keep);
+  await view.shot("resume-plain");
+  ctx.facts.drawn = drawn;
+  if (!drawn) ctx.facts.undrawn = await undrawnDiagnosis(ctx, session, view, live, histories);
+  check(drawn !== undefined, "after a resume with no fixture, the live answer is drawn", ctx.facts);
+}
 
 /** Each assistant row of the page whose text holds a run token: its identity and its text. */
 async function answers(page: Page): Promise<{ id: string | null; text: string }[]> {
@@ -114,7 +166,12 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
   await view.reload();
   view.page.on("response", keep);
   await view.send(`Answer row live Send: reply with ${live}.`);
-  await ctx.answeredAndDrawn(view, live);
+  try {
+    await ctx.answeredAndDrawn(view, live);
+  } catch (error) {
+    ctx.facts.undrawn = await undrawnDiagnosis(ctx, session, view, live, histories);
+    throw error;
+  }
   await view.reload();
   const presses = await loadEarlier(view, [i1, i2, i3, live]);
   const first = await answers(view.page);
