@@ -16,7 +16,7 @@
 -- this name, which the runner drops and builds again at the next attempt
 -- (pgmigrate/nontransactional.go, dropOwnLeftover).
 --
--- Its way back is 20261216063740_build_announcements_unpublished.down.sql, which an operator runs
+-- Its way back is 20261217042203_build_announcements_unpublished.down.sql, which an operator runs
 -- by hand.
 create index concurrently if not exists server_build_announcements_unpublished
     on server_build_announcements (seq)

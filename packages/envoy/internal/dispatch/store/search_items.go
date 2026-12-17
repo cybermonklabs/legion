@@ -365,7 +365,7 @@ const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-se
 
 // SearchItemsQueueChannel is the Postgres channel a statement that queued at least one row of
 // search_items_queue notifies at its commit, whichever build wrote it (migration
-// 20261216063738_search_items_queue_notify), and that Postgres never delivers for a rollback: the
+// 20261217042201_search_items_queue_notify), and that Postgres never delivers for a rollback: the
 // wake of the worker that drains the queue (api.RunSearchItemsWorker).
 const SearchItemsQueueChannel = "dispatch_search_items_owed"
 

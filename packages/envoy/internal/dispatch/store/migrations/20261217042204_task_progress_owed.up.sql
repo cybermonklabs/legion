@@ -1,4 +1,4 @@
--- 20261216063949_task_progress_owed.up.sql
+-- 20261217042204_task_progress_owed.up.sql
 --
 -- One row per issue whose stored task count (issues.tasks_done, tasks_total and tasks_version)
 -- may not be this build's count of its primary document's latest version: the issue's key and
@@ -7,8 +7,8 @@
 -- still drift (docs.TaskProgressDrift), and deletes an issue's row under the issue's owner lock in
 -- the transaction that writes its count, or once it finds the count current; a row it could not
 -- take stays. Its writers: the deferred triggers that owe an issue at the commit of a version or
--- of an issue whose count does not name the latest version (task_progress_owe, 20261216063951 to
--- 20261216063953), the migration that owes the drift standing before them (20261216063954), and the
+-- of an issue whose count does not name the latest version (task_progress_owe, 20261217042206 to
+-- 20261217042208), the migration that owes the drift standing before them (20261217042209), and the
 -- loop's own step that owes each issue a stamp of another rule vouches for. The loop reads the rows
 -- in owed_at order through the index below.
 --

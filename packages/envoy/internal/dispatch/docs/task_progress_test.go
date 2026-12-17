@@ -1101,7 +1101,7 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 // the test waits until it has owed the other rules' stamps twice - at its boot, and on the signal
 // its membership wake takes after its LISTEN - before it writes the stamp, so only a change of
 // membership after that can owe it. The delete of a registry row notifies
-// processes.MembershipChannel at its commit (migration 20261216061002).
+// processes.MembershipChannel at its commit (migration 20261217042200).
 func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1286,7 +1286,7 @@ func owePlan(t *testing.T, database *store.Store, mode, statement string) explai
 }
 
 // The step that owes the stamps of another rule reads them through the index of the stamps by
-// rule (issue_task_progress_rules_rule, migration 20261216063950), and never the whole table, in
+// rule (issue_task_progress_rules_rule, migration 20261217042205), and never the whole table, in
 // each plan Postgres can run its statement with: the custom plan, made for the batch a call binds,
 // and the generic plan, made for no value. The stamps are those of a table outside a roll, every
 // one but a few naming this build's rule, with their statistics read. The control is the same

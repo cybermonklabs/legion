@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261216063950_issue_task_progress_rules_rule.up.sql
+-- 20261217042205_issue_task_progress_rules_rule.up.sql
 --
 -- The index of the task count stamps (issue_task_progress_rules, 20261209152803) by the rule each
 -- count was read by. The task progress loop (docs.Service.RunTaskProgressReconciliation) owes, at

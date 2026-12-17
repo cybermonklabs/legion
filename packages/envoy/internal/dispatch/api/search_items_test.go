@@ -391,7 +391,7 @@ func (r *wokenLoopRun) next(t *testing.T, what string) wokenLoopWait {
 // row is in search_items as the live tables give it, which only that pass can have written.
 //
 // Negative controls: with no trigger on search_items_queue (no migration
-// 20261216063738_search_items_queue_notify) no pass comes after the comment, and a worker that
+// 20261217042201_search_items_queue_notify) no pass comes after the comment, and a worker that
 // drains every second arms a timer after its second pass.
 func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 	t.Parallel()

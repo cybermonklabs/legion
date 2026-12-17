@@ -1,10 +1,10 @@
--- 20261216063951_task_progress_owe.up.sql
+-- 20261217042206_task_progress_owe.up.sql
 --
 -- task_progress_owe, the function of the deferred constraint triggers that owe an issue its task
--- count (20261216063952 on artifact_versions, 20261216063953 on issues). It runs at the commit of a
+-- count (20261217042207 on artifact_versions, 20261217042208 on issues). It runs at the commit of a
 -- transaction that inserted a version of an issue's primary document, or inserted the issue, so it
 -- reads the count that transaction wrote last. It inserts the issue's key into task_progress_owed
--- (20261216063949) when the issue's stored count does not name its primary document's latest
+-- (20261217042204) when the issue's stored count does not name its primary document's latest
 -- version, or no stamp of issue_task_progress_rules names the version the count names, and
 -- notifies dispatch_task_progress_owed (docs.TaskProgressOwedChannel) only when it inserted a row,
 -- which wakes the task progress loop of every process; Postgres sends a transaction's equal
@@ -13,7 +13,7 @@
 -- It is docs.TaskProgressDrift without the rule test. The rule a count was read by is a label of
 -- the build that reads (docs.TaskProgressRule), which a function of the schema cannot follow from
 -- one release to the next, so a count stamped by another rule is owed by the loop's own step at its
--- boot and after each change of the registry's membership, and by the seed (20261216063954). So a
+-- boot and after each change of the registry's membership, and by the seed (20261217042209). So a
 -- version written with its count and stamp in its own transaction, as every version writer of this
 -- release and of the release before writes it, owes nothing, and one written with no count - the
 -- fixture hook's uncounted seed, a writer that records none - owes its issue.
