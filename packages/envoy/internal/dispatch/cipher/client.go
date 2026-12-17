@@ -7,7 +7,9 @@
 // login or one of their own sign-ins; and it reads the broker's public RFC 8414 metadata, so a
 // page can know which grants this broker serves and whether it serves a Dispatch sign-in. Reads
 // and the machine-login lookup carry and return json.RawMessage, so a broker read-shape change
-// never requires a Dispatch code change.
+// never requires a Dispatch code change. PersonAccess decodes its answer instead, since Dispatch
+// decides on it: Outliving asks it whether a person holds anything at the broker that outlives
+// their browser session, after Dispatch's own personal token tables.
 // Every decision (a machine login's approve or deny, a dismissal, a revoke) instead carries a
 // body Dispatch builds itself: the person it names is the login Dispatch's own session resolved,
 // so nothing the browser sends can name who decided.
