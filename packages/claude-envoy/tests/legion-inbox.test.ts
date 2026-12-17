@@ -8,7 +8,9 @@ import { inboxUserUUID } from "../src/inbox-uuid"
 import {
   createInboxNotifier,
   InboxLegacyConflictError,
+  paneCardText,
   stopTurn,
+  trackPaneCards,
   watchTurns,
 } from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
@@ -37,6 +39,7 @@ interface InboxLine {
   readonly content?: string
   readonly uuid?: string
   readonly legacy_uuid?: string
+  readonly blocks?: readonly { readonly type: string; readonly text?: string }[]
   readonly message?: string
   readonly kind?: "stop" | "turns"
   readonly turn?: string
@@ -267,6 +270,29 @@ test("a person's message names its Dispatch message on its line", async () => {
   ])
 })
 
+// A card that delivers a person's Send names its Dispatch message for the live view alone
+// (`trackPaneCards`): the bridge reads a line's `message` as a person's own turn, one a Stop may
+// withdraw, and the card is no such turn. Its line is the card's text and blocks, as before.
+test("a card naming the Dispatch message it delivers reaches the bridge as a card, with no message id", async () => {
+  const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
+  const cards = trackPaneCards(createInboxNotifier(socketPath, undefined), "ses_pane")
+  const content = "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created"
+  expect(
+    await cards.card({ content, dispatchMessageId: "dispatch-send", eventId: "evt-card" }),
+  ).toBe("taken")
+  expect(lines).toEqual([
+    {
+      blocks: [
+        { text: "envoy:\n  from: dispatch\n  dispatch:", type: "text" },
+        { text: "    type: message.created", type: "text" },
+      ],
+      content,
+      id: "evt-card",
+      uuid: inboxUserUUID("evt-card"),
+    },
+  ])
+})
+
 test("a stop goes on a connection of its own and resolves with the bridge's outcome", async () => {
   const delivery = Promise.withResolvers<Socket>()
   const stopped = Promise.withResolvers<Socket>()
@@ -404,4 +430,27 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
     unwatch()
     jest.useRealTimers()
   }
+})
+
+// A pane card reaches Claude Code as the two text blocks the card writer split it into
+// (`trackPaneCards`), and both the inbox's claim and the transcript reader join them again. The
+// join reads each prompt row of that shape, live and at each history read, so its time grows with
+// the row's length and no faster.
+test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,000,000 characters, and no other shape is a card", () => {
+  const text = (value: string) => ({ text: value, type: "text" })
+  const head = "envoy:\n  from: Alice"
+  const tail = `  message: ${"x".repeat(1_000_000)}`
+  const started = performance.now()
+  const joined = paneCardText([text(head), text(tail)])
+  const took = performance.now() - started
+
+  expect(joined).toBe(`${head}\n${tail}`)
+  expect(took).toBeLessThan(1_000)
+  // A person's one block of the same words, a last block of two lines, a first block that opens
+  // no card, an empty last block and a picture are each no card.
+  expect(paneCardText([text(`${head}\n${tail}`)])).toBeUndefined()
+  expect(paneCardText([text(head), text(`${tail}\n  note: more`)])).toBeUndefined()
+  expect(paneCardText([text("from: Alice"), text(tail)])).toBeUndefined()
+  expect(paneCardText([text(head), text("")])).toBeUndefined()
+  expect(paneCardText([text(head), { type: "image" }])).toBeUndefined()
 })

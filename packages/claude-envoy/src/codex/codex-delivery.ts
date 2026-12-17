@@ -52,13 +52,12 @@ export interface CodexDeliveryOptions {
   /** Refreshes turn state behind prior sweeps and returns a synchronous check that its binding
    *  still owns that state when the delivery resumes to classify and choose its target. */
   readonly synchronize?: () => Promise<() => boolean>
-  /** `codex queue` for the session the process runs now. It is handed the line with its
-   *  `content` framed as `queuedPrompt` frames it, the text the admission hook reads, and with
-   *  the line's take, recorded once the session's transcript shows the line (`codexTakes`). */
+  /** `codex queue` for the session the process runs now, handed the whole message, so that it
+   *  keeps what it handed Codex for the transcript reader (`recordQueued`, `./codex-inbox`). It is
+   *  handed the line with its `content` framed as `queuedPrompt` frames it, the text the
+   *  admission hook reads, and with the line's take, recorded once the session's transcript shows
+   *  the line (`codexTakes`). */
   readonly queue: (item: CodexInboxItem) => Promise<void>
-  /** Told when the hook took a line, for the live view only: a person's Send once its hook wrote
-   *  its completion record, which it writes only after its output flushed (`hookTake`). */
-  readonly taken?: (item: CodexInboxItem) => void
   /** Where the `PostToolUse` hook stands whose claim of the Send `messageId`, in the session
    *  `sessionId`, names the inbox line `line` (`hookTakeState`), or undefined where no claim names
    *  it: a line a hook skipped because Codex already had its Send. */
@@ -192,7 +191,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         continue
       }
       if (!waiting.delete(name)) continue
-      options.taken?.(waiter.item)
       waiter.resolve()
     }
   }
@@ -313,7 +311,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )
               } else {
-                if (taker === "hook") options.taken?.(waiter.item)
                 waiter.resolve()
               }
             }),

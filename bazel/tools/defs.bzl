@@ -3,11 +3,15 @@
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
 target's args. The Go test macros use it around their inner Go binary or their checked/tagged
-runner; deadline_test adds the outer deadline without another test target. Tool packages and the
+runner; deadline_test adds the outer deadline without another test target. With `services`,
+deadline_test's service path starts the servers of bazel/go/services.bzl before the run, and
+with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages and the
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there) under with-tools.sh, for a harness that runs tools.
+with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
+with-tools.sh loads into the test's Docker before it runs the test.
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
@@ -15,7 +19,7 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
 - path: labels whose directory goes first on PATH, so the declared tool, and no host program of
   its name, answers its name;
 - files: variables set to the absolute path of a label's file (the variable a test reads its tool
-  from, LEGION_TEST_OMP for Oh My Pi);
+  from, LEGION_TEST_OMP for Oh My Pi, and LEGION_TEST_OMP_ROW for the row of the release it holds);
 - dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
 - data: more runfiles the tool reads;
 - env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE).
@@ -29,7 +33,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -58,6 +62,7 @@ TOOLS = {
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
+    "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
     # The three nats-server releases a test starts by version, each in its own variable, since
@@ -67,7 +72,14 @@ TOOLS = {
         "TESTNATS_SERVER_2_15_1": "//bazel/tools:nats_server_2_15_1",
         "TESTNATS_SERVER_2_15_3": "//bazel/tools:nats_server_2_15_3",
     }),
-    "omp": struct(path = ["//bazel/tools:omp"], files = {"LEGION_TEST_OMP": "//bazel/tools:omp"}),
+    # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
+    # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
+    # the binary's archive reads it here rather than from the repository's name (rig.sh
+    # pinned_omp_sha256).
+    "omp": struct(path = ["//bazel/tools:omp"], files = {
+        "LEGION_TEST_OMP": "//bazel/tools:omp",
+        "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
+    }),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
@@ -104,6 +116,10 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
+    # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
+    # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
+    "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -185,37 +201,61 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], **kwargs):
+# The script that starts the Docker a requires-docker test gets and closes the network around it
+# (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
+# so a change to the rules or to the daemon's settings reruns every such test, the canary of that
+# contract among them.
+_TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
+
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
     public test carries them and its data. data also holds labels named by this target's args or
     env through $(rlocationpath), which Bazel expands only for labels in its own data. With a
     deadline, deadline_test puts the complete run, tool setup and checks included, under
-    deadline.sh without creating another selectable test."""
-    if not tools:
-        fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
+    deadline.sh without creating another selectable test. services, among kwargs, go to
+    deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
+    startup and cleanup.
+
+    images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
+    before the test, each loading its image into the test's Docker; the test inherits DOCKER_ENV
+    and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
+    setting), as nothing outlives a test target but what it started, and the reaper's own image
+    would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
+    and the daemon's settings are in its key."""
+    docker_images_check("with_tools_test " + name, tags, images, env = env)
+    if not tools and not images:
+        fail("with_tools_test %s: no tools and no images; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    if images:
+        test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
+        test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
+        inherited = list(kwargs.pop("env_inherit", None) or [])
+        kwargs["env_inherit"] = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
+        # One IMAGE_TAG tag for each image, so a part of this test starts the same ones.
+        tags = list(tags or []) + [IMAGE_TAG + str(native.package_relative_label(image)) for image in images]
     deadline_test(
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data([test], data), declared.data),
+        data = merge_data(merge_data(merge_data([test], data), declared.data), images + ([_TEST_DOCKER] if images else [])),
         env = test_env,
         tags = tags,
         cacheable = cacheable,
         **kwargs
     )
 
-def tool_harness_test(name, src, tools, data = [], args = [], tags = [], cacheable = False, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
     src is a file of this package; data, every file it reads; args, its arguments. A tool's own
-    repository is not copied: harness.sh copies the main tree alone."""
+    repository is not copied: harness.sh copies the main tree alone. A requires-docker harness
+    names its images (with_tools_test), with tools = [] where it runs no tool."""
     package = native.package_name()
     with_tools_test(
         name = name,

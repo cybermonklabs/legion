@@ -151,6 +151,7 @@ export function running(
       | "liveView"
       | "now"
       | "observe"
+      | "paneCards"
       | "tagFor"
       | "transcript"
       | "turnStop"
@@ -166,9 +167,9 @@ export function running(
     connection: nats,
     followsSessionId: true,
     link: mod.link,
-    observe: (event) => {
+    observe: (event, paneCard) => {
       observed.push(event)
-      observe?.(event)
+      observe?.(event, paneCard)
     },
     sessionId,
     warn: (text) => void warnings.push(text),
@@ -213,7 +214,7 @@ export function conversationFrames(frames: readonly AgentStreamFrame[]) {
   )
 }
 
-export function prompt(uuid: string, text: string): ModEvent {
+export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "prompt",
     kind: "append",

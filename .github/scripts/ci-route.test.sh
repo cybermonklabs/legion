@@ -16,8 +16,11 @@
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
 # (its `legs` output, read by strategy.matrix alone), and the jobs each route starts with every test
 # job at its most legs (ci-targets/targets.py's JOBS) are held to recorded numbers, so a change that
-# starts more jobs is seen. A leg whose part is empty (ci-leg.sh restores' empty=true) runs only
-# the leg's own steps, and leg 1 of test-arm64 the graph checks' setup and the checks too. The merge
+# starts more jobs is seen. A leg that ci-leg.sh restores marks empty=true (an empty part whose
+# entry says no docker) runs only the leg's own steps, and leg 1 of test-arm64 the graph checks'
+# setup and the checks too, whatever restores' docker says; a leg with empty=false runs its setup,
+# and the check of the test Docker's contract exactly where docker is true, in test-arm64 and
+# test-x86_64 alone. The merge
 # bot's dispatch, on its two refs, takes the group route, posts private-names (dispatch) on its
 # first attempt, carries its intent in the run's title, and is never cancelled. On every route that
 # writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
@@ -993,15 +996,24 @@ def graph_step(step):
 class EmptyLegs(unittest.TestCase):
     """A class that selected nothing takes one leg with an empty part (targets.py); ci-leg.sh
     restores writes empty=true for it, and every restore, install and setup step skips on that
-    step output of the leg's own job."""
+    step output of the leg's own job. restores' docker says the leg starts the test Docker, and
+    the step that checks that Docker's contract runs only where the leg sets up and docker is
+    true: a test-arm64 or test-x86_64 leg, never a test-browser one, whose container has no
+    dockerd (targets.py refuses a browser test tagged requires-docker). An empty part whose entry
+    says docker gets empty=false, so a leg with docker=true sets up whether or not its part holds
+    a label."""
 
-    def ran(self, document, job, leg, empty, **tools):
-        """The steps of a leg of job that run on a pull request, where restores wrote empty and,
-        for each variable tool named (uv, docker_plugin), its output."""
+    CANARY = "Check the test Docker's contract"
+    CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
+
+    def ran(self, document, job, leg, empty, docker="false", **tools):
+        """The steps of a leg of job that run on a pull request, where restores wrote empty, docker
+        and, for each variable tool named (uv, docker_plugin), its output."""
         case = next(case for case in CASES if case.name == "pull request")
         steps = document["jobs"][job]["steps"]
         outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
         outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false",
+                                          "docker": docker,
                                           **{tool.replace("_", "-"): value for tool, value in tools.items()}}
         evaluator = Evaluator({**case.context(document), "matrix": {"leg": leg}, "steps": outputs})
         return [step for index, step in enumerate(steps) if runs(step, evaluator, f"{job} step {index}")]
@@ -1010,29 +1022,36 @@ class EmptyLegs(unittest.TestCase):
         document = load(CI_TEXT)
         for job in TEST_JOBS:
             for leg in (1, 2):
-                with self.subTest(job=job, leg=leg):
-                    steps = document["jobs"][job]["steps"]
-                    ran = self.ran(document, job, leg, "true")
-                    graph = job == "test-arm64" and leg == 1
-                    self.assertEqual([step.get("name") or step.get("uses") for step in ran
-                                      if not leg_own(step) and not (graph and graph_step(step))], [])
-                    owed = [step for step in steps
-                            if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
-                    self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
-                    self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
+                for docker in ("false", "true"):
+                    with self.subTest(job=job, leg=leg, docker=docker):
+                        steps = document["jobs"][job]["steps"]
+                        ran = self.ran(document, job, leg, "true", docker)
+                        graph = job == "test-arm64" and leg == 1
+                        self.assertEqual([step.get("name") or step.get("uses") for step in ran
+                                          if not leg_own(step) and not (graph and graph_step(step))], [])
+                        owed = [step for step in steps
+                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
+                        self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
+                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
 
     def test_a_leg_with_tests_runs_its_setup(self):
         document = load(CI_TEXT)
         for job in TEST_JOBS:
-            with self.subTest(job=job):
-                steps = document["jobs"][job]["steps"]
-                ran = self.ran(document, job, 1, "false")
-                setup = [step for step in steps if "steps.restores.outputs.empty != 'true'" in str(step.get("if", ""))]
-                self.assertTrue(setup)
-                self.assertEqual([step.get("name") or step.get("uses") for step in setup if step not in ran], [])
-                self.assertIn("Set up Bazel", [step.get("name") for step in ran])
-                # The graph checks' own setup runs only on an empty leg 1: a leg with tests set up already.
-                self.assertEqual([step["name"] for step in ran if str(step.get("name", "")).endswith("for the graph checks")], [])
+            for docker in ("false", "true"):
+                with self.subTest(job=job, docker=docker):
+                    steps = document["jobs"][job]["steps"]
+                    ran = self.ran(document, job, 1, "false", docker)
+                    setup = [step for step in steps if "steps.restores.outputs.empty != 'true'" in str(step.get("if", ""))]
+                    self.assertTrue(setup)
+                    # The canary is set-up work too, which runs exactly where docker is true.
+                    canaries = [step for step in setup if step.get("name") == self.CANARY]
+                    self.assertEqual(len(canaries), self.CANARIES[job])
+                    self.assertEqual([step["name"] for step in canaries if (step in ran) != (docker == "true")], [])
+                    self.assertEqual([step.get("name") or step.get("uses") for step in setup
+                                      if step not in ran and step not in canaries], [])
+                    self.assertIn("Set up Bazel", [step.get("name") for step in ran])
+                    # The graph checks' own setup runs only on an empty leg 1: a leg with tests set up already.
+                    self.assertEqual([step["name"] for step in ran if str(step.get("name", "")).endswith("for the graph checks")], [])
 
     def test_a_setup_step_without_the_empty_condition_is_caught(self):
         document = load(CI_TEXT)

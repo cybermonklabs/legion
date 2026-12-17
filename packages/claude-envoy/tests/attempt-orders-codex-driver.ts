@@ -3,8 +3,8 @@
  * real Codex router (`createCodexUserTurnRouter`), the real turn-state file (`userTurnState`),
  * the real channel queue a Codex session runs its frames through (`createChannelDelivery`), the
  * real Codex delivery on its idle path (`createCodexDelivery`, which hands a line to
- * `codex queue`), the real live view (`startCodexAgentStream`), which tags the native row of the
- * Send and confirms its write, the real native admission store (`claimAdmission`,
+ * `codex queue`), the real live view (`startCodexAgentStream`), which confirms the Send's write
+ * at its native row, the real native admission store (`claimAdmission`,
  * `admissionHeld`), and the real Dispatch clients (`codexDispatchClient` for the router, and the
  * reply's client as `postDeliveryReply` builds it), which reach the runner's Dispatch through one
  * fetch per process (`FakeDispatch.fetch`). Each variant is an `OrderVariant`, so a seeded order
@@ -20,7 +20,8 @@
  *     claims the Send in the real admission store as the native host's process
  *     (`claimAdmission`), and Codex appends the prompt's user row to the session's rollout only
  *     where the claim admits it; a prompt the claim refuses is blocked and writes nothing. The
- *     row's events (`transcriptEvents`) reach the live process's live view at once, as its
+ *     row's events, its marker rows (`receiptEvents`) and the rows the reader names from the
+ *     session's inbox (`transcriptReader`), reach the live process's live view at once, as its
  *     transcript follower hands each appended line on; a new process's live view reads the whole
  *     rollout before its router exists, so its follower is caught up before any frame or pass
  *     (`nativeReady`). The turn's own start and end lines are not written, so the delivery stays
@@ -81,10 +82,14 @@ import {
 } from "../src/codex/codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
-import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
 import { dispatchMessageId, withoutDispatchMarker } from "../src/codex/codex-message-id"
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
-import { transcriptEvents } from "../src/codex/codex-transcript"
+import {
+  type CodexTranscriptEvent,
+  receiptEvents,
+  transcriptReader,
+} from "../src/codex/codex-transcript"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { type ChannelDeliveryPath, createChannelDelivery } from "../src/envoy-channel-server"
 import { processStarted, SessionIdentity } from "../src/session-identity"
@@ -281,7 +286,7 @@ export class CodexOrderDriver implements HostDriver {
     const stream = startCodexAgentStream({ connection: new FakeNats(), sessionId: SESSION, warn })
     // The transcript follower's first read, before the router exists: every row Codex wrote.
     for (const line of readFileSync(this.#rollout, "utf8").split("\n")) {
-      for (const event of transcriptEvents(line)) stream.event(event)
+      for (const event of this.#lineEvents(line)) stream.event(event)
     }
     const native = new NativeCodex((text) => {
       this.nativeInputs.push(withoutDispatchMarker(text))
@@ -293,7 +298,6 @@ export class CodexOrderDriver implements HostDriver {
       queue: (item) => native.queue(item.content),
       sessionId: () => SESSION,
       nativeRow: async (_sessionId, messageId) => nativeMessageRows(this.#rollout).has(messageId),
-      taken: (item) => stream.delivered(item.content, item.dispatchMessageId),
       hookTake: (_sessionId, messageId, line) => hookTakeState(this.#admission, messageId, line),
       warn,
     })
@@ -387,6 +391,14 @@ export class CodexOrderDriver implements HostDriver {
     await this.write()
   }
 
+  /** The events the transcript follower hands the live view for the rollout line `line`. */
+  #lineEvents(line: string): CodexTranscriptEvent[] {
+    return [
+      ...receiptEvents(line),
+      ...transcriptReader(inboxDeliveries(codexInboxDirectory(this.#directory, SESSION)))(line),
+    ]
+  }
+
   /** The hook's claim, then the prompt's row in the rollout where the claim admits it, which
    *  the live view reads at once. A prompt the claim refuses is blocked and writes nothing. */
   #take(process: CodexProcess, prompt: QueuedPrompt): void {
@@ -410,7 +422,7 @@ export class CodexOrderDriver implements HostDriver {
       },
     })
     appendFileSync(this.#rollout, `${line}\n`)
-    for (const event of transcriptEvents(line)) process.stream.event(event)
+    for (const event of this.#lineEvents(line)) process.stream.event(event)
   }
 
   /** The return of the first queue call Codex still holds. */
