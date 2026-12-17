@@ -1386,7 +1386,7 @@ GROUPS = [
         "TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand",
         "TestAStepRecordAddsTheCallsOfTwoLaunches",
         "TestAStepRecordSendsItsVariantAfterItsRecord",
-        "TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession",
+        "TestAStepStopEndsTheClaimsSessionAndKeepsIt",
         "TestAStepThatReadsAPullRequestWaitsForAnImplementer",
         "TestAStepsAgentLeavesOutTextOutsideTheForm",
         "TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken",

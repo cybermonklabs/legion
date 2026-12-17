@@ -2664,14 +2664,12 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 }
 
 // The stop of a task stops the process of the step it ran with the session kept (workflow's
-// stopTask stops the task, then writes the op step_stop): the executor suspends the claim as a
-// suspend row does, with the daemon as the source, so the session stays, the runtime's process is
-// suspended once, and an idle release that reaches the claim afterwards cannot take the
-// suspension over, since a release ranks below the daemon (supervise's suspendedAgain). The
-// suspend row is the twin: one body serves both ops.
-func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
+// stopTask stops the task, then writes the op step_stop): the executor ends the claim's session as
+// an end_session row does, so the session stays, the runtime's process is stopped once, and the
+// claim stands queued. The end_session row is the twin: one body serves both ops.
+func TestAStepStopEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
 	t.Parallel()
-	for _, op := range []record.SuperviseOp{"step_stop", "suspend"} {
+	for _, op := range []record.SuperviseOp{"step_stop", "end_session"} {
 		t.Run(string(op), func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
@@ -2719,7 +2717,7 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 			}
 			if got := machine.Claim(); got.State != supervise.StateQueued ||
 				got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-				t.Fatalf("after the %s row the tester is %s on %q (%q) after %d suspensions, want suspended once by the daemon with its session kept",
+				t.Fatalf("after the %s row the tester is %s on %q (%q) after %d stops, want its session ended once and kept",
 					op, got.State, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
 			}
 		})
