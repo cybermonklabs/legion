@@ -4,18 +4,17 @@ Each patch here is one unit mutant of pull request #8632's R5 (a held stale-plug
 its owner past `worker_background_hours`): the smallest change of production code under
 `packages/daemon/` that gives the defect one Verification v8 control names, marked with a comment
 that opens `// Mutant <id>:`. Each applies alone to the pull request's head
-(`03a43e7aeee3e4b5967c123c773e65d70de4a4aa`) with `git apply`,
+(`7411b7d7132384c1fe36bc6b3acf6078713b0dbb`) with `git apply`,
 and turns its named test red at its named assertion. The assertion column gives the first failure
 each test prints with the patch applied; a table-driven test prints the same line in each failing
 subtest, which the column names.
 No row is a GAP.
 
-All 36 rows were seen red at `07a18184`, the merge of `main` `f70e6663` under that head, each at
-every `file:line` its assertion column names, after every named test passed unpatched there:
-remote run `20261217T134100Z-86a8efcbf050-8ca5`, of branch `legion/BET-2550.mutant-run-07a1`
-(`86a8efcb`), whose code is `07a18184`'s with a `mutants/` directory added. The head's one commit
-over `07a18184` changes a test of `internal/workflow`, which these `internal/daemon` tests do not
-compile.
+All 36 rows were seen red at `7411b7d7`, the pull request's head (the merge of `main` `5e7383af`
+into `03a43e7a`), each at every `file:line` its assertion column names, after every named test
+passed unpatched there: remote run `20261217T194052Z-e312f021a1d7-cd91`, of branch
+`legion/BET-2550.mutant-run-7411` (`e312f021`), whose code is `7411b7d7`'s with a `mutants/`
+directory added.
 Two patches are remade for merges of `main`, each dropping the same lines with only a context line
 moved: `l4i-message-refused.patch` for the merge of `main` `0096ac27`, which renamed
 `finishRefused`'s `noReader` to `follow`, and `l4l-repeat-alert.patch` for the merge of `main`
