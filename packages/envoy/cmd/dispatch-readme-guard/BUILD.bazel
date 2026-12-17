@@ -29,9 +29,11 @@ go_test(
 
 # Job test-arm64: the server README guard: this command with `--base`, the commit the change lands
 # onto (LEGION_BASE_SHA), from packages/envoy. Where the server README is unchanged since the base,
-# the command passes without building a server; otherwise it builds the server at the base (a git
-# worktree) and at the head with the host go and refuses a README edit beside a new setting, route
-# or mounted path, exiting 2 where it could not judge. It runs in the checkout, for git and the host
+# the command passes without building a server. Otherwise it judges each first-parent entry of
+# base..HEAD on its own (a pull request's one merge commit, or each entry of a merge group): for
+# each entry that edits the README it builds the server below the entry (a git worktree) and at the
+# entry with the host go, and refuses the edit beside a new setting, route or mounted path that the
+# entry adds, exiting 2 where it could not judge. It runs in the checkout, for git and the host
 # go; its data are the README and the server's module. `env` runs the command by its runfiles path,
 # which checkout.sh expands.
 # keep

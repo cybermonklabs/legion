@@ -1,5 +1,13 @@
 // Command dispatch-readme-guard refuses an edit to the Dispatch server README
-// when the tree also adds a setting, a route, or a mounted path.
+// when the same change also adds a setting, a route, or a mounted path.
+//
+// A change is one first-parent entry of base..HEAD. A pull request's run checks
+// out one merge commit, so its whole tree is one change, judged as before. A
+// merge group's head holds one entry for each pull request the group lands, so
+// each entry is judged against the entry below it: a README edit is refused
+// only beside an identity that its own entry adds, not one that an entry ahead
+// of it in the queue adds. The last entry, or the only one, also holds the
+// working tree's edits.
 package main
 
 import (
@@ -25,7 +33,10 @@ const (
 )
 
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
-type binaryBuilder func(root, base, tmp string, command commandRunner) error
+
+// A binaryBuilder builds envoy-dispatch at revision, or from the working tree at
+// root where revision is "", to the path out.
+type binaryBuilder func(root, revision, out string, command commandRunner) error
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, buildDispatchBinaries))
@@ -42,23 +53,43 @@ func run(args []string, stdout, stderr io.Writer, command commandRunner, build b
 		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit>")
 		return 2
 	}
-	added, err := check(*base, stdout, command, build)
+	refused, err := check(*base, stdout, command, build)
 	if err != nil {
 		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
 		return 2
 	}
-	if len(added) == 0 {
+	if len(refused) == 0 {
 		fmt.Fprintln(stdout, "dispatch-readme-guard: ok")
 		return 0
 	}
-	fmt.Fprintf(stdout, "dispatch-readme-guard: leave %s unchanged when adding these identities:\n", readme)
-	for _, entry := range added {
-		fmt.Fprintf(stdout, "  %s\n", entry)
+	for _, entry := range refused {
+		if entry.name == "" {
+			fmt.Fprintf(stdout, "dispatch-readme-guard: leave %s unchanged when adding these identities:\n", readme)
+		} else {
+			fmt.Fprintf(stdout, "dispatch-readme-guard: entry %s: leave %s unchanged when adding these identities:\n", entry.name, readme)
+		}
+		for _, id := range entry.added {
+			fmt.Fprintf(stdout, "  %s\n", id)
+		}
 	}
 	return 1
 }
 
-func check(base string, stdout io.Writer, command commandRunner, build binaryBuilder) (_ []string, err error) {
+// A refusal names the entry that edits the README and the identities it adds.
+// Its name is "" where the change is one entry, as a pull request's is.
+type refusal struct {
+	name  string
+	added []string
+}
+
+// A step is one entry of base..HEAD: the revision below it and its own, ""
+// for the working tree, and whether it edits the README.
+type step struct {
+	name, before, after string
+	editsREADME         bool
+}
+
+func check(base string, stdout io.Writer, command commandRunner, build binaryBuilder) (_ []refusal, err error) {
 	out, detail, code := command("", "git", "rev-parse", "--show-toplevel")
 	if code != 0 {
 		return nil, commandError("find the repository root", detail, code)
@@ -69,14 +100,14 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 		return nil, commandError(fmt.Sprintf("read base commit %q", base), detail, code)
 	}
 	commit := strings.TrimSpace(string(out))
-	_, detail, code = command("", "git", "-C", root, "diff", "--quiet", commit, "--", readme)
-	switch code {
-	case 0:
-		return nil, nil
-	case 1:
-		// Only a README edit needs the two server builds.
-	default:
-		return nil, commandError("git diff for "+readme, detail, code)
+	edited, err := readmeDiffers(root, command, commit)
+	if err != nil || !edited {
+		// Only a README edit needs server builds.
+		return nil, err
+	}
+	steps, err := changeSteps(root, commit, command)
+	if err != nil {
+		return nil, err
 	}
 
 	tmp, err := os.MkdirTemp("", "dispatch-readme-guard-")
@@ -88,52 +119,133 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 			err = errors.Join(err, fmt.Errorf("remove the build directory: %w", removeErr))
 		}
 	}()
-	if err := build(root, commit, tmp, command); err != nil {
-		return nil, err
+	// Each revision is built once, as "base", "head" or its commit: an entry's
+	// own build is the build below the entry after it.
+	label := func(revision string) string {
+		switch revision {
+		case commit:
+			return "base"
+		case "":
+			return "head"
+		}
+		return revision
+	}
+	built := make(map[string]string)
+	binary := func(revision string) (string, error) {
+		if bin, ok := built[revision]; ok {
+			return bin, nil
+		}
+		bin := filepath.Join(tmp, label(revision))
+		if err := build(root, revision, bin, command); err != nil {
+			return "", err
+		}
+		built[revision] = bin
+		return bin, nil
 	}
 
-	before, compareMounted, err := readIdentities("base", filepath.Join(tmp, "base"), command)
-	if err != nil {
-		return nil, err
-	}
-	after, _, err := readIdentities("head", filepath.Join(tmp, "head"), command)
-	if err != nil {
-		return nil, err
-	}
-	if !compareMounted {
-		fmt.Fprintln(stdout, "dispatch-readme-guard: mounted paths were not compared because the base binary predates mounted-paths.")
-	}
-	var added []string
-	for id := range after {
-		if id.kind == kindMountedPath && !compareMounted {
+	var refused []refusal
+	for _, s := range steps {
+		if !s.editsREADME {
 			continue
 		}
-		if _, exists := before[id]; !exists {
-			added = append(added, id.String())
+		beforeBin, err := binary(s.before)
+		if err != nil {
+			return nil, err
+		}
+		afterBin, err := binary(s.after)
+		if err != nil {
+			return nil, err
+		}
+		before, compareMounted, err := readIdentities(label(s.before), beforeBin, true, command)
+		if err != nil {
+			return nil, err
+		}
+		after, _, err := readIdentities(label(s.after), afterBin, false, command)
+		if err != nil {
+			return nil, err
+		}
+		if !compareMounted {
+			fmt.Fprintf(stdout, "dispatch-readme-guard: mounted paths were not compared because the %s binary predates mounted-paths.\n", label(s.before))
+		}
+		var added []string
+		for id := range after {
+			if id.kind == kindMountedPath && !compareMounted {
+				continue
+			}
+			if _, exists := before[id]; !exists {
+				added = append(added, id.String())
+			}
+		}
+		if len(added) > 0 {
+			sort.Strings(added)
+			refused = append(refused, refusal{name: s.name, added: added})
 		}
 	}
-	sort.Strings(added)
-	return added, nil
+	return refused, nil
 }
 
-func buildDispatchBinaries(root, base, tmp string, command commandRunner) (err error) {
-	worktree := filepath.Join(tmp, "worktree")
-	_, detail, code := command("", "git", "-C", root, "worktree", "add", "--detach", worktree, base)
-	defer func() {
-		_, removeDetail, removeCode := command("", "git", "-C", root, "worktree", "remove", "--force", worktree)
-		// A failed add may never have registered the worktree. Keep its error.
-		if code == 0 && removeCode != 0 {
-			err = errors.Join(err, commandError("remove the base worktree", removeDetail, removeCode))
-		}
-	}()
-	if code != 0 {
-		return commandError("check out base commit "+base, detail, code)
+// readmeDiffers reports whether the README differs between from and to, or
+// between from and the working tree where to is omitted.
+func readmeDiffers(root string, command commandRunner, from string, to ...string) (bool, error) {
+	args := append(append([]string{"-C", root, "diff", "--quiet", from}, to...), "--", readme)
+	_, detail, code := command("", "git", args...)
+	switch code {
+	case 0:
+		return false, nil
+	case 1:
+		return true, nil
 	}
-	for _, side := range []struct{ name, tree string }{{"base", worktree}, {"head", root}} {
-		_, detail, code := command(filepath.Join(side.tree, "packages/envoy"), "go", "build", "-o", filepath.Join(tmp, side.name), "./cmd/dispatch")
-		if code != 0 {
-			return commandError("build "+side.name+" envoy-dispatch", detail, code)
+	return false, commandError("git diff for "+readme, detail, code)
+}
+
+// changeSteps lists the entries of commit..HEAD along the first parent, each
+// judged on its own. Where there is at most one, the change is the working
+// tree against commit, unnamed, which the caller has found edits the README.
+func changeSteps(root, commit string, command commandRunner) ([]step, error) {
+	out, detail, code := command("", "git", "-C", root, "rev-list", "--first-parent", "--reverse", commit+"..HEAD")
+	if code != 0 {
+		return nil, commandError("list the entries of "+commit+"..HEAD", detail, code)
+	}
+	entries := strings.Fields(string(out))
+	if len(entries) <= 1 {
+		return []step{{before: commit, after: "", editsREADME: true}}, nil
+	}
+	steps := make([]step, 0, len(entries))
+	before := commit
+	for i, entry := range entries {
+		after, to := entry, []string{entry}
+		if i == len(entries)-1 {
+			after, to = "", nil
 		}
+		edits, err := readmeDiffers(root, command, before, to...)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, step{name: entry, before: before, after: after, editsREADME: edits})
+		before = entry
+	}
+	return steps, nil
+}
+
+func buildDispatchBinaries(root, revision, out string, command commandRunner) (err error) {
+	tree := root
+	if revision != "" {
+		tree = out + ".worktree"
+		_, detail, code := command("", "git", "-C", root, "worktree", "add", "--detach", tree, revision)
+		defer func() {
+			_, removeDetail, removeCode := command("", "git", "-C", root, "worktree", "remove", "--force", tree)
+			// A failed add may never have registered the worktree. Keep its error.
+			if code == 0 && removeCode != 0 {
+				err = errors.Join(err, commandError("remove the worktree of "+revision, removeDetail, removeCode))
+			}
+		}()
+		if code != 0 {
+			return commandError("check out commit "+revision, detail, code)
+		}
+	}
+	_, detail, code := command(filepath.Join(tree, "packages/envoy"), "go", "build", "-o", out, "./cmd/dispatch")
+	if code != 0 {
+		return commandError("build "+filepath.Base(out)+" envoy-dispatch", detail, code)
 	}
 	return nil
 }
@@ -158,7 +270,10 @@ type ignoredJSON struct{}
 
 func (*ignoredJSON) UnmarshalJSON([]byte) error { return nil }
 
-func readIdentities(side, bin string, command commandRunner) (map[identity]struct{}, bool, error) {
+// readIdentities reads the identities the binary bin prints, side naming it in
+// errors. A binary that is the side below a change (below) may predate
+// mounted-paths; then the second result is false and mounted paths are not read.
+func readIdentities(side, bin string, below bool, command commandRunner) (map[identity]struct{}, bool, error) {
 	ids := make(map[identity]struct{})
 	var settings struct {
 		Settings []struct{ Name string } `json:"settings"`
@@ -206,7 +321,7 @@ func readIdentities(side, bin string, command commandRunner) (map[identity]struc
 		Paths []struct{ Mux, Method, Pattern string } `json:"paths"`
 	}
 	out, detail, code = command("", bin, "mounted-paths")
-	if side == "base" && code == 2 && strings.Contains(detail, "unknown subcommand") {
+	if below && code == 2 && strings.Contains(detail, "unknown subcommand") {
 		return ids, false, nil
 	}
 	if err := decodeTable(&mounts, side+" mounted-paths", out, detail, code); err != nil {
