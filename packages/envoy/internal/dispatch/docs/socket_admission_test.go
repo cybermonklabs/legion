@@ -43,7 +43,14 @@ func socketURL(serverURL, id string) string {
 // sent the first frame of its sync, so the socket's admission, and a cold room's load, are done.
 func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
 	t.Helper()
-	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, id), http.Header{"X-Dispatch-User": []string{"alice"}})
+	return admitSocketAt(t, socketURL(serverURL, id), what)
+}
+
+// admitSocketAt is admitSocket for the document socket at url, such as a page of this build opens
+// (currentPageURL).
+func admitSocketAt(t *testing.T, url, what string) *gws.Conn {
+	t.Helper()
+	connection, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		status := "no response"
 		if response != nil {

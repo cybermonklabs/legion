@@ -610,7 +610,7 @@ func TestTablesRenderEditorsAndRoomsPerStep(t *testing.T) {
 		Editors: &editorsSummary{
 			Editors: 3, Docs: 2, SingleEditorDocs: []string{"LGA-0002"}, TargetPerS: 6, Sent: 1000, SentPerS: 5.6, Acknowledged: 990, Refused: 2,
 			NotSent: map[string]int{"disconnected": 4}, Connects: 3, ConnectFailures: map[string]int{"http 503": 2}, Closes: map[string]int{"1006": 1},
-			RelayMs: stat{N: 600, P50: 12, P99: 80}, Markers: 20, MarkersFound: 19, DurableMs: stat{N: 19, P50: 40, P99: 150},
+			RelayMs: stat{N: 600, P50: 12, P95: 60, P99: 80}, Markers: 20, MarkersFound: 19, DurableMs: stat{N: 19, P50: 40, P99: 150, Max: 400},
 		},
 		Rooms: &roomsSummary{
 			RoundTrips:  &roundTripsSummary{All: 9000, Room: 1750, RoomPerUpdate: &perUpdate},
@@ -634,7 +634,7 @@ func TestTablesRenderEditorsAndRoomsPerStep(t *testing.T) {
 	const notFoundCell = `not served by this build (http://127.0.0.1:16061/debug/vars: 404 404 page \| not found )`
 	for _, c := range []struct{ title, want string }{
 		{"Editors", "| old | - | - | - | - | - | - | - | - |\n"},
-		{"Editors", "| editors-1x | 3 on 2 (1) | 6.0 / 5.6 | 1,000 / 990 / 2 | 4 (disconnected 4) | 12 / 80 | 40 / 150 (19 / 20) | 3 / 2 (http 503 2) | 1006: 1 |\n"},
+		{"Editors", "| editors-1x | 3 on 2 (1) | 6.0 / 5.6 | 1,000 / 990 / 2 | 4 (disconnected 4) | 12 / 60 / 80 | 40 / 150 / 400 (19 / 20) | 3 / 2 (http 503 2) | 1006: 1 |\n"},
 		{"Editors", "| rest-only | - | - | - | - | - | - | - | - |\n"},
 		{"Editors", "Documents with one editor, which have no relay latency: editors-1x: LGA-0002."},
 		{"Document rooms", "| old | - | - | - | - | - | - | - | - | - |\n"},
@@ -776,6 +776,136 @@ func TestTablesScalePopulationTargetsWithSchedule(t *testing.T) {
 		}
 		if got := cellOf(t, text, row, "req/s target / sent"); got != p.requests {
 			t.Errorf("%s req/s = %q, want %q", p.name, got, p.requests)
+		}
+	}
+}
+
+// A store wait part's cell is p50 / p95 / p99 as the upper bound of the bucket each falls in, with
+// the count; a part past the last bound reads "> 10,000", and a part with nothing reads "-".
+func TestHoldPartTextReadsQuantilesOffTheBuckets(t *testing.T) {
+	t.Parallel()
+	got := holdPartText(map[string]uint64{"1": 0, "50": 50, "200": 45, "1000": 4, "inf": 1})
+	if want := "50 / 200 / 1,000 (100)"; got != want {
+		t.Errorf("holdPartText = %q, want %q", got, want)
+	}
+	if got := holdPartText(map[string]uint64{"10": 0, "inf": 2}); got != "> 10,000 / > 10,000 / > 10,000 (2)" {
+		t.Errorf("holdPartText past the last bound = %q", got)
+	}
+	if got := holdPartText(map[string]uint64{"10": 0}); got != "-" {
+		t.Errorf("holdPartText of nothing = %q, want -", got)
+	}
+}
+
+// The hold check judges each step with editors on c-hold-delay's three judgments: 1, the hold's
+// own part (commit to release) p95 at most 50 ms and p99 at most 200 ms; 2, for each marker edit,
+// its delivery delay minus its own store wait, p95 at most 50 ms and p99 at most 200 ms over at
+// least 1,000 paired markers; 3, delivery p95 at most 500 ms and p99 at most 2 s, with the longest
+// store wait under 10 s. A step whose editors sent under 90% of their target rate, and judgment 2
+// on a step with under 1,000 paired markers, cannot pass: a judgment it passes is UNKNOWN, one it
+// fails on what was measured is FAIL. A judgment with nothing measured is UNKNOWN: no parts served
+// for the first, no paired marker for the second, no delivery for the third; and the third with no
+// store wait measured reads FAIL on failing delivery limits and UNKNOWN otherwise.
+func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
+	t.Parallel()
+	parts := func(released map[string]uint64) *roomsSummary {
+		return &roomsSummary{Batches: &dispatchRooms{HoldMs: map[string]map[string]uint64{"released": released}}}
+	}
+	editors := func(target, sent, p95, p99, storeMax float64, paired int, over stat) *editorsSummary {
+		return &editorsSummary{TargetPerS: target, SentPerS: sent, RelayMs: stat{N: 1000, P95: p95, P99: p99},
+			MarkersFound: 1000, DurableMs: stat{Max: storeMax}, PairedMarkers: paired, DeliveryOverStoreMs: over}
+	}
+	unmeasured := func(e *editorsSummary, change func(*editorsSummary)) *editorsSummary {
+		change(e)
+		return e
+	}
+	const one, two, three = "1: hold's own part p95 ≤ 50, p99 ≤ 200 ms", "2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms", "3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s"
+	steps := []stepData{
+		{name: "10x-s1", sum: summary{
+			Editors: editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}),
+			Rooms:   parts(map[string]uint64{"5": 900, "20": 40, "50": 45, "200": 15}),
+		}},
+		{name: "10x-s1-late", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 1403, stat{P95: 45, P99: 240}),
+			Rooms:   parts(map[string]uint64{"5": 980, "500": 20}),
+		}},
+		{name: "10x-s1-few", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 999, stat{P95: 10, P99: 20}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-s1", sum: summary{
+			Editors: editors(200, 199.6, 90, 332, 496, 703, stat{P95: 12, P99: 30}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-s1-stuck", sum: summary{
+			Editors: editors(200, 199.6, 90, 332, 12048, 703, stat{P95: 12, P99: 30}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-s1-control", sum: summary{
+			Editors: editors(200, 190, 6000, 7122, 9600, 1200, stat{P95: 100, P99: 900}),
+			Rooms:   parts(map[string]uint64{"5": 10, "100": 90}),
+		}},
+		{name: "10x-starved", sum: summary{
+			Editors: editors(400, 44.9, 162, 324, 534, 165, stat{P95: 8, P99: 12}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-short-control", sum: summary{
+			Editors: editors(200, 168.5, 6007, 6521, 9897, 567, stat{P95: 31, P99: 112}),
+			Rooms:   parts(map[string]uint64{"5": 10, "100": 90}),
+		}},
+		{name: "10x-few-fail", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 567, stat{P95: 100, P99: 150}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "10x-no-pairs", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 0, stat{}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-no-relay", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 0, 0, 496, 703, stat{}), func(e *editorsSummary) { e.RelayMs = stat{} }),
+		}},
+		{name: "5x-no-relay-stuck", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 0, 0, 12048, 703, stat{}), func(e *editorsSummary) { e.RelayMs = stat{} }),
+		}},
+		{name: "5x-no-store-fail", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 6000, 7000, 0, 0, stat{}), func(e *editorsSummary) { e.MarkersFound = 0 }),
+		}},
+		{name: "5x-no-store-pass", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 100, 200, 0, 0, stat{}), func(e *editorsSummary) { e.MarkersFound = 0 }),
+		}},
+		{name: "10x-f0", sum: summary{
+			Editors: editors(400, 398.5, 25, 100, 1845, 1403, stat{P95: -700, P99: -400}),
+		}},
+	}
+	var md markdown
+	holdCheckTable(&md, steps)
+	text := md.String()
+	for _, c := range []struct{ row, column, want string }{
+		{"10x-s1", one, "PASS (≤ 50 / ≤ 200)"},
+		{"10x-s1", two, "PASS (32 / 61 (1,403))"},
+		{"10x-s1", three, "FAIL (790 / 1,241, store max 1,430)"},
+		{"10x-s1-late", one, "FAIL (≤ 5 / ≤ 500)"},
+		{"10x-s1-late", two, "FAIL (45 / 240 (1,403))"},
+		{"10x-s1-few", two, "UNKNOWN (999 paired markers)"},
+		{"5x-s1", three, "PASS (90 / 332, store max 496)"},
+		{"5x-s1-stuck", three, "FAIL (90 / 332, store max 12,048)"},
+		{"5x-s1-control", one, "FAIL (≤ 100 / ≤ 100)"},
+		{"5x-s1-control", three, "FAIL (6,000 / 7,122, store max 9,600)"},
+		{"10x-starved", "editors sent of target", "11%"},
+		{"10x-starved", one, "UNKNOWN (editors sent 11% of target)"},
+		{"10x-starved", three, "UNKNOWN (editors sent 11% of target)"},
+		{"5x-short-control", one, "FAIL (≤ 100 / ≤ 100; editors sent 84%)"},
+		{"5x-short-control", two, "UNKNOWN (editors sent 84% of target; 567 paired markers)"},
+		{"5x-short-control", three, "FAIL (6,007 / 6,521, store max 9,897; editors sent 84%)"},
+		{"10x-few-fail", two, "FAIL (100 / 150 (567))"},
+		{"10x-no-pairs", two, "UNKNOWN (no paired markers)"},
+		{"5x-no-relay", three, "UNKNOWN (no delivery measured)"},
+		{"5x-no-relay-stuck", three, "FAIL (no delivery measured, store max 12,048)"},
+		{"5x-no-store-fail", three, "FAIL (6,000 / 7,000, store not measured)"},
+		{"5x-no-store-pass", three, "UNKNOWN (no store wait measured)"},
+		{"10x-f0", one, "UNKNOWN (no parts served)"},
+	} {
+		if got := cellOf(t, text, c.row+" |", c.column); got != c.want {
+			t.Errorf("%s %q = %q, want %q", c.row, c.column, got, c.want)
 		}
 	}
 }

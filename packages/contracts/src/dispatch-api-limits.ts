@@ -387,21 +387,25 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
 /**
- * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the
- * connection is not of the document its page read: the count of deletes it carries is lower than
- * the document's own (`artifact_deletions.delete_count`), so the document was deleted after the page read
- * it, or the room it joined holds another document than the one that read answered, because the
- * room was loaded before a delete the document has had since or has dropped an update. What the
- * page holds of the document, and what it typed since, is not the document's to store. The page
- * reads the count from the answer to its read of the document's text
- * (`ArtifactText.delete_count`) and puts it on the socket's URL as `delete_count`; a page that
- * carries none is admitted as before. The server closes with this code in place of any sync when
- * a socket's admission finds the count lower, and, once the socket has joined a room, when the
- * socket authenticates and the room is not the room the page's count names. The dashboard reads it
- * as "this document was deleted since you opened it": it stops the provider, drops its copy of the
- * document, and reads the document again, so the connection that follows carries the count of
- * that read and sweeps the edits its browser kept at a lower count. The pinned
- * `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * The close code the document websocket (`/ws/doc/{room}`) closes a connection of a page with the
+ * `document-delete` capability with when the connection is not of the document its page read: the
+ * count of deletes it carries is lower than the document's own (`artifact_deletions.delete_count`),
+ * so the document was deleted after the page read it, or the room it joined holds another document
+ * than the one that read answered, because the room was loaded before a delete the document has
+ * had since or has dropped an update. What the page holds of the document, and what it typed
+ * since, is not the document's to store. The page reads the count from the answer to its read of
+ * the document's text (`ArtifactText.delete_count`) and puts it on the socket's URL as
+ * `delete_count`; a page that carries none is held to count 0. The server closes with this code in
+ * place of any sync when a socket's admission finds the count lower; before any answer to the
+ * socket's token when the count the token step reads again is not the one the admission held the
+ * socket to, or the document has been deleted since; and where a delete closes the room the socket
+ * joined. An earlier page, one without the capability, destroys its editor on this code, so it is
+ * never closed with it: its upgrade is refused `409 EARLIER_PAGE_REFUSED` at a count above 0, and
+ * its token step and a delete's close give it `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`. The
+ * dashboard reads this code as "this document was deleted since you opened it": it stops the
+ * provider, drops its copy of the document, and reads the document again, so the connection that
+ * follows carries the count of that read and sweeps the edits its browser kept at a lower count.
+ * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
  * (`HocuspocusProviderWebsocket.ts` `onClose`), so it would reconnect on this code with the same
  * stale count; the page stops it. It is in the private 4000-4999 range beside
  * `DOCUMENT_SCHEMA_CLOSE_CODE`, and 410 is HTTP's "Gone", which a read of a deleted document

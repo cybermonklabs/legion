@@ -158,6 +158,14 @@ type Deps struct {
 	// or that the machine is slow to write, still goes out, where the second would end the socket
 	// with no close frame.
 	CloseFrameDeadline clock.Deadline
+	// StoreDeliveryLimit is how long a document message may wait for the store to hold the edits
+	// it carries before every socket of its room is closed (documentStoreDeliveryLimit); zero is
+	// production's, and only a test sets another.
+	StoreDeliveryLimit time.Duration
+	// PeerWriteQueueBytes is the bytes of messages one document socket may have queued and held
+	// for the store (Server.PeerWriteQueueBytes), past which ygo closes it; zero is production's
+	// peerWriteQueueBytes, and only a test sets another, so a few held messages reach it.
+	PeerWriteQueueBytes int64
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
@@ -219,7 +227,7 @@ type Deps struct {
 // way, from the updates it is handed rather than the room's queue, which is what the room's
 // persistence does with an update no class was recorded for. AppendParkedUpdate stores a room's
 // parked bytes the same way, with no class, no credit and no settlement owed: they change nothing
-// a settlement reads (storeParked). AppendRoomUpdatesTx appends such a run inside a durable
+// a settlement reads (storeParkedEntry). AppendRoomUpdatesTx appends such a run inside a durable
 // writer's transaction, gated on the flush, and answers the first version it stored with how many
 // of the run it stored, since the gate stores a prefix of a browser's run and refuses the rest; a
 // flush left short that way fails, and its transaction stores nothing of the run
@@ -514,17 +522,26 @@ type Service struct {
 	// closes the room (evictFailed). Nil outside tests; tests use it to close and reload the room
 	// another way first.
 	beforeFailedEviction func(room string)
+	// awaitingCloseFrames runs on a close of a failed instance's room, or of a deleted document's
+	// room, once it begins to wait for the close frames of that instance's sockets
+	// (awaitClosedSockets). Nil outside tests; a test uses it to hold a close frame until the close
+	// is waiting for it.
+	awaitingCloseFrames func(room string)
 	// beforeRefusedAppendClose runs on the goroutine the append gate's refusal of an append starts,
 	// to a closed issue's document (refuseClosedIssueAppend) or to a deleted document
 	// (refuseDeletedDocumentAppend), with the refused instance's mark taken and before the close
 	// runs. Nil outside tests; tests use it to count the closes those paths start and to hold one
 	// while they make the room load again or restore its document.
 	beforeRefusedAppendClose func(room string)
-	// beforeParkedAppend runs on the goroutine that stores a commit's parked bytes (storeParked),
-	// after it read the instance's mark clear and before the append that takes the document's
-	// lock. Nil outside tests; tests use it to hold the bytes there while the instance's
-	// persistence takes the mark, which the append then has to read under the lock.
+	// beforeParkedAppend runs on the goroutine of the room's appender of parked bytes
+	// (storeParkedEntry), after it read the instance's mark clear and before the append that takes
+	// the document's lock. Nil outside tests; tests use it to hold the bytes there while the
+	// instance's persistence takes the mark, which the append then has to read under the lock.
 	beforeParkedAppend func(room string)
+	// awaitingParkedAppends runs in Shutdown once ygo's Shutdown has returned, as it begins to wait
+	// for the rooms' appenders of parked bytes. Nil outside tests; a test uses it to tell a
+	// Shutdown that waits for a held appender from one that returned.
+	awaitingParkedAppends func()
 	// betweenCloseSnapshotReads runs in a close for a closed issue between the two readings its
 	// snapshot is made of: the document's pending-settlement row, read first, and the room's
 	// record, read after it (setRoomIssueOpen, closeRefusedAppendRoom, closeSnapshot). Nil
@@ -619,6 +636,10 @@ type Service struct {
 	// closeRoomOnReplacedHistory). They flush the room through the store, so shutdown joins them
 	// before it closes.
 	evictions duty.Work
+	// parkedAppends counts the rooms' appenders of parked bytes (handOffParked), which Shutdown
+	// waits for once ygo's Shutdown has ended the read loops that hand bytes off. It is never
+	// stopped: a read loop that hands bytes off while Shutdown runs is counted before that wait.
+	parkedAppends duty.Work
 	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
 	// settles and evictions under it, and every new admission of either takes its Begin under it,
 	// so an admission comes wholly before that stop, counted, or wholly after it, refused by both
@@ -721,7 +742,9 @@ type Service struct {
 	// appendFigures counts what the rooms' browser append transactions did (room_appends.go), for
 	// the room figures, as settlementWakeups counts the wakes of the waits for a room's appends
 	// (settlementWoke).
-	appendFigures     roomAppendFigures
+	appendFigures roomAppendFigures
+	// holdTimings is the store wait's parts (hold_timings.go), which RoomFigures serves as HoldMs.
+	holdTimings       holdTimings
 	settlementWakeups atomic.Uint64
 	// warmingAppends is set while warmRoomAppends opens a connection of the room-appends pool, so
 	// rooms that load together open one, not one each.
@@ -731,6 +754,9 @@ type Service struct {
 	// safeDeleteHooks is Deps.SafeDeleteHooks: nil, production's, reads every check of a
 	// document's safe delete on and no store delay.
 	safeDeleteHooks *safedeletehooks.Switches
+	// storeDelivery is how long a document message waits for the store before its room's sockets
+	// close (Deps.StoreDeliveryLimit, documentStoreDeliveryLimit; send_hold.go).
+	storeDelivery time.Duration
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
 	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
@@ -867,6 +893,10 @@ type suppressSlot struct {
 	// committed is the update a repair's transaction committed (recordSuppressedCommit), set before
 	// ygo hands that update to the room's persistence.
 	committed []byte
+	// instance is the room instance that listed the slot's repair among those its document
+	// messages wait for (Service.listRepair), which forgets it once the repair's writer has
+	// committed it (finishSuppressedPersistence); nil for a slot no instance listed.
+	instance *roomInstance
 }
 
 // identityClosureOrigin identifies a server-owned repair transaction - settlement's, or the
@@ -976,12 +1006,19 @@ func (s *Service) applySuppressed(ctx context.Context, room string, want *crdt.D
 
 func (s *Service) finishSuppressedPersistence(slot *suppressSlot, update []byte) {
 	s.suppressMu.Lock()
-	defer s.suppressMu.Unlock()
 	if slot.canceled || slot.update != nil {
+		s.suppressMu.Unlock()
 		return
 	}
 	slot.update = append([]byte(nil), update...)
 	close(slot.ready)
+	took := slot.instance
+	s.suppressMu.Unlock()
+	// The instance's own lock is taken after suppressMu is let go: listRepair takes them the other
+	// way round.
+	if took != nil {
+		took.unlistRepair(slot)
+	}
 }
 
 // discardSuppressedPersistence prevents completed live mutations from falling
@@ -1247,6 +1284,7 @@ func New(deps Deps) *Service {
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
 		safeDeleteHooks:   deps.SafeDeleteHooks,
+		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -1294,10 +1332,9 @@ func New(deps Deps) *Service {
 	// persistence has settled every commit the room made by then, and answers 1 only when the
 	// adapter reported each of them stored (StoreUpdateStored; room_appends.go, "The report").
 	// Once one commit of a room instance is reported not stored, each later answer of that
-	// instance is 0. The bytes a frame parks are outside the report (storeParked): their answer
-	// stays with ygo's AnswerParkedNotApplied, which is off, so ygo answers such a frame on the
-	// room's integrated commits alone. Only the answer waits: the room relays an update to its
-	// other peers as soon as it applies it.
+	// instance is 0. The bytes a frame parks are outside the report, and so is a commit ygo had
+	// not numbered when it decided: the store hold keeps each SyncStatus back until those are
+	// stored too (send_hold.go, "The receipt"), and ygo's AnswerParkedNotApplied stays off.
 	srv.AnswerOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
@@ -1308,7 +1345,9 @@ func New(deps Deps) *Service {
 	srv.MaxPendingItems = service.maxPendingItems
 	srv.MaxMessageBytes = maxMessageBytes
 	srv.PeerWriteQueueSize = peerWriteQueueFrames
-	srv.PeerWriteQueueBytes = peerWriteQueueBytes
+	// Held messages count against the bytes too (Server.OnPeerSend), so a socket that stops
+	// reading while the store holds its messages is closed at the same bound.
+	srv.PeerWriteQueueBytes = cmp.Or(deps.PeerWriteQueueBytes, peerWriteQueueBytes)
 	// The deadline on each write to a socket: what the slowest reader the budget admits needs to
 	// drain it (peerWriteTimeout), unless a test hands an end of its own (Deps.PeerWriteDeadline).
 	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline, peerWriteTimeout)
@@ -1368,6 +1407,13 @@ func New(deps Deps) *Service {
 	srv.OnTokenAuthContext = service.authorizeSchemaVersion
 	srv.OnInject = service.allowInject
 	srv.OnPeerUpdate = service.onPeerUpdate
+	// Every document message waits in the socket's own ordered list until the store holds the
+	// edits it carries (send_hold.go). The server keeps ygo's default SlowPeerDisconnect: with
+	// SlowPeerResync it would write a slow socket the room's state past this hook.
+	srv.OnPeerSend = service.onPeerSend
+	// Each socket is one of its room instance's as soon as it joins, so the instance's failure
+	// closes it however quiet it has been (send_hold.go).
+	srv.OnPeerJoin = service.joinDelivery
 	srv.OnLoadDocument = service.onLoadDocument
 	// ygo calls it as a room's first browser joins it, after the browser is in the room.
 	srv.OnFirstPeer = service.takeUpSettlementRoom
@@ -1432,6 +1478,9 @@ type RoomFigures struct {
 	Preloads           int               `json:"preloads"`
 	ResidentBytes      int64             `json:"resident_bytes"`
 	SettlementWakeups  uint64            `json:"settlement_wakeups"`
+	// HoldMs is each part of a browser update's store wait and of a held message's release
+	// (holdTimingParts): how many fell in each bucket, by its upper bound in milliseconds.
+	HoldMs map[string]map[string]uint64 `json:"hold_ms"`
 }
 
 // RoomPoolFigures is the room-appends and the rooms pools' PoolFigures.
@@ -1470,6 +1519,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
+		HoldMs:            s.holdTimings.figures(),
 	}
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {
@@ -1679,7 +1729,13 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	if drainErr != nil {
 		return drainErr
 	}
-	return s.srv.Shutdown(ctx)
+	err := s.srv.Shutdown(ctx)
+	// ygo's Shutdown has ended every read loop, so no hand-off starts an appender after this wait
+	// begins, and the appenders store what the read loops handed off before the store goes.
+	if s.awaitingParkedAppends != nil {
+		s.awaitingParkedAppends()
+	}
+	return errors.Join(err, s.parkedAppends.WaitContext(ctx))
 }
 
 // roomsOwingSettlement is which of rooms owe a settlement no settlement has committed.
@@ -2360,6 +2416,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
+	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
@@ -3045,7 +3102,9 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // CloseDeletedRoom closes this process's room of artifactID while the document is marked deleted,
 // retired (RetireDocument), or its row has gone (api's removeArtifact). The deleted mark is one an
 // earlier build's delete wrote and that build's restore clears; no route of this build writes or
-// clears it. A document that build restored keeps its room unless it is still retired. Every close
+// clears it. A document that build restored keeps its room unless it is still retired. A room of a
+// document marked deleted has every socket closed first, each with its own code, before the room's
+// eviction ends them (closeDeletedRoomSockets). Every close
 // of a room for a delete or a removal is this one but two: the close of a room instance whose own
 // append the gate refused for the delete, which takes that instance whatever the mark reads
 // (refuseDeletedDocumentAppend), and the removing process's own close, which this build's removal
@@ -3098,13 +3157,16 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	switch owner, _, err := lockArtifactOwner(ctx, tx, artifactID); {
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// The row has gone, removed by a release before this one.
 	case err != nil:
 		return err
 	case !owner.Removed && !owner.Retired:
 		return nil
+	case owner.Removed:
+		s.closeDeletedRoomSockets(artifactID)
 	}
 	return s.Evict(ctx, artifactID)
 }
@@ -3213,7 +3275,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // refuseClosedIssueAppend answers an append the gate refused because the document's issue is
 // closed (ErrIssueClosed): a browser update the room took later than closeMargin after the close
 // (an update the room took before then is stored, observedBeforeClose), or a commit's parked
-// bytes, which carry no observed time (storeParked). It starts the close of the room for its
+// bytes, which carry no observed time (storeParkedEntry). It starts the close of the room for its
 // issue, as the notification would close it (setRoomIssueOpen), once per instance
 // (issueCloseStarted), on a goroutine of its own: the caller can be ygo's persistence worker,
 // which the close waits for. The close runs whatever the room's record holds: that flag is no proof
@@ -3254,7 +3316,13 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // none, and close nothing, and one that names none would close by name whatever room holds the
 // name now - a room a browser loaded since among them. The record is read for the log line
 // otherwise, a record that read the issue open being the only one that is news.
+//
+// The refused instance fails first, on the caller's goroutine (failDelivery): it sends no
+// document message from then on, and the close below closes its sockets with the store hold's
+// code before it closes the room (awaitCloseFrames); a socket that joins it meanwhile is closed
+// as it joins.
 func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
+	instance.failDelivery(fmt.Errorf("%w: the document's issue is closed", errStoreDropped))
 	if instance != nil && !instance.issueCloseStarted.CompareAndSwap(false, true) {
 		return
 	}
@@ -3282,6 +3350,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 			s.setRoomIssueOpen(ctx, room, false, true)
 			return
 		}
+		s.awaitCloseFrames(room, instance)
 		s.closeRefusedAppendRoom(ctx, room, instance)
 	}()
 }
@@ -3303,8 +3372,8 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 // persistence marked the instance as it dropped the refused update, and nothing of a marked
 // instance is stored, whatever the gate reads (roomCursor.refusalDropped). A commit's parked bytes
 // the gate refused are in no tree, so their refusal closes the instance and marks nothing
-// (storeParked). A close that read the mark (CloseDeletedRoom) would find a restored document live
-// and leave that room serving the edit.
+// (storeParkedEntry). A close that read the mark (CloseDeletedRoom) would find a restored
+// document live and leave that room serving the edit.
 //
 // An update the room's observer recorded no class for carries no instance (unrecordedClass): it
 // takes no mark, and nothing says which room took it, so its close reads the name's residence and
@@ -3313,7 +3382,10 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 // holds the name, a room a browser loaded from the store after the restore among them, and such a
 // room holds nothing the store does not; the mark tells it only that a document still deleted
 // owes its room a close, which it makes.
+//
+// The refused instance fails first, as refuseClosedIssueAppend's does.
 func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstance) {
+	instance.failDelivery(fmt.Errorf("%w: the document is deleted", errStoreDropped))
 	if instance != nil && !instance.deleteCloseStarted.CompareAndSwap(false, true) {
 		return
 	}
@@ -3330,6 +3402,7 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 			s.documentRemoved(store.WithTransactionTracking(context.Background()), room)
 			return
 		}
+		s.awaitCloseFrames(room, instance)
 		s.closeDeletedRefusalRoom(room, instance)
 	}()
 }
@@ -3938,16 +4011,27 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 	return nil
 }
 
+// delayObserver waits out observer_delay_ms (safedeletehooks.Switches.ObserverDelay) in a room's
+// update observer, after the room has applied the update and before the observer's drain lists
+// its class: production holds no switches and waits for nothing.
+func (s *Service) delayObserver() {
+	if delay := s.safeDeleteHooks.ObserverDelay(); delay > 0 {
+		time.Sleep(delay)
+	}
+}
+
 func (s *Service) failRoom(room string, cause error) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	s.failRoomLocked(room, state, cause)
 }
 
-// failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
-// (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
-// whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
-// and the settlement retry above do.
+// failRoomLocked fails room: it drops the room's settlement, fails the instance the room holds
+// (failDelivery), so it sends no document message again, and starts the room's eviction, which
+// closes that instance's sockets with the store hold's code and waits for their close frames
+// (awaitCloseFrames) before it ends every socket of the room (evictFailed). It logs the failure
+// and its cause once, whichever of its callers made it; some of them log a cause of their own
+// first, as livewrite.go and the settlement retry above do.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
@@ -3960,6 +4044,10 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
+	// The instance is the room's, whatever its updates are queued as: one that holds only a
+	// repair, or nothing at all, has sockets to close too.
+	failed := s.liveInstance(room)
+	failed.failDelivery(cause)
 	// The failed room's updates are dropped, or stored as their observer recorded them once
 	// handed over (handOverFailedRoomLocked): no class of it is measured on the shadow again.
 	state.shadow = nil
@@ -3980,6 +4068,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
+		s.awaitCloseFrames(room, failed)
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
 		}

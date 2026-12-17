@@ -75,9 +75,6 @@ const (
 	// notifications, and a room holding that much its store does not is a room whose appends are
 	// failing, not one a write is racing a person's keystrokes on.
 	roomShareLimit = 64 << 10
-	// roomFlushPoll is how often a member's flush looks again whether the updates it waits for
-	// have left its room's unstored updates.
-	roomFlushPoll = 2 * time.Millisecond
 )
 
 type roomQuery struct {
@@ -560,21 +557,25 @@ func (s *Service) unstoredShare(room string, live *crdt.Doc) ([]byte, error) {
 }
 
 // awaitStored returns once none of classes is among instance's unstored updates any more: each
-// was appended, or dropped with a room that failed (StoreUpdateStored). It looks every
-// roomFlushPoll until ctx ends.
+// was appended, or dropped with a room that failed (StoreUpdateStored). It looks again only when
+// the instance's notification wakes it (roomInstance.stored), until ctx ends.
 func awaitStored(ctx context.Context, instance *roomInstance, classes []*queuedClass) error {
 	if instance == nil || len(classes) == 0 {
 		return nil
 	}
-	ticker := time.NewTicker(roomFlushPoll)
-	defer ticker.Stop()
 	for {
-		listed := instance.unstoredUpdates()
-		if !slices.ContainsFunc(classes, func(class *queuedClass) bool { return slices.Contains(listed, class) }) {
+		instance.unstoredMu.Lock()
+		listed := slices.ContainsFunc(classes, func(class *queuedClass) bool { return slices.Contains(instance.unstored, class) })
+		var wake <-chan struct{}
+		if listed {
+			wake = instance.delivery.stored.wait()
+		}
+		instance.unstoredMu.Unlock()
+		if !listed {
 			return nil
 		}
 		select {
-		case <-ticker.C:
+		case <-wake:
 		case <-ctx.Done():
 			return ctx.Err()
 		}

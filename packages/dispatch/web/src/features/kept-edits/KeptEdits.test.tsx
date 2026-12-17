@@ -1,29 +1,36 @@
 /**
  * The view of the edits this browser keeps and cannot send (`KeptEdits.tsx`): the panel of one
  * document's kept rows under the heading of the state they wait in, each client's run of rows one
- * entry with Copy text and Discard; the Inbox's line, shown while any document's kept rows wait;
- * and the line a document's connection dot shows. Rows are real rows of the pending-edit store,
- * written as a page writes them, over the web app's fake IndexedDB.
+ * entry that says what it changes, with Copy text, Apply to this document and Discard; the Inbox's
+ * line, shown while any document's kept rows wait; the line a document's connection dot shows; and
+ * a document address's not-found branch, with the input no store holds of the document it showed.
+ * Rows are real rows of the pending-edit store, written as a page writes them, over the web app's
+ * fake IndexedDB; a document's connection is one a row admits and syncs itself.
  */
 
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { showUnsavedInput } from "@legion/proof-editor/editing-session";
 import * as pendingStore from "@legion/proof-editor/pending-store";
 import {
   discardPendingEdits,
   listKeptDocuments,
   openPendingEdits,
+  type PendingKey,
   type RowWriter,
 } from "@legion/proof-editor/pending-store";
 import {
+  Awareness,
+  paragraphText,
   savedChangesBy,
   savedOldFormChanges,
   serverWith,
   typeInto,
-  type Y,
+  Y,
 } from "@legion/proof-editor/testing";
+import type { ConnectionCallbacks, PendingState } from "@legion/proof-editor/transport";
 import * as transport from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -31,8 +38,10 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
-import { KeptEditsLine, KeptEditsPanel } from "./KeptEdits";
-import { type DocumentAnswer, keptGroups } from "./kept-rows";
+import { createEditor } from "../doc/editor";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel } from "./KeptEdits";
+import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
 
 let next = 0;
 /** A document id of this row's own: the process keeps one IndexedDB for every row. */
@@ -58,6 +67,19 @@ const notes = { issue: "CORE-1", name: "Notes", slug: "notes-md" };
 const alice: RowWriter = { document: notes, login: "alice" };
 const bob: RowWriter = { document: notes, login: "bob" };
 
+/** Saves, as one page load of `writer` at count `deletes` that applied `server`, one row for each
+ *  of `changes`. */
+async function saveChanges(
+  artifactId: string,
+  writer: RowWriter,
+  server: Y.Doc,
+  changes: readonly ((browser: Y.Doc) => void)[],
+  deletes?: number
+): Promise<{ key: PendingKey; update: Uint8Array }[]> {
+  written.push(artifactId);
+  return savedChangesBy(deletes, writer, artifactId, server, ...changes);
+}
+
 /** Saves, as one page load of `writer` at count `deletes`, one row typing each of `texts`. */
 async function save(
   artifactId: string,
@@ -65,13 +87,12 @@ async function save(
   texts: readonly string[],
   deletes?: number
 ): Promise<void> {
-  written.push(artifactId);
-  await savedChangesBy(
-    deletes,
-    writer,
+  await saveChanges(
     artifactId,
+    writer,
     serverWith("shared", 100),
-    ...texts.map((text) => (browser: Y.Doc) => typeInto(browser, text))
+    texts.map((text) => (browser: Y.Doc) => typeInto(browser, text)),
+    deletes
   );
 }
 
@@ -89,18 +110,74 @@ async function parkAll(artifactId: string, login: string): Promise<void> {
   }
 }
 
-/** `children` under a router and a query client whose sign-in read answers `login`. */
-function renderSignedIn(login: string, children: ReactNode) {
+/** A connection of the document runtime below, as the row that drives it sees it. */
+interface ScriptedConnection {
+  callbacks: ConnectionCallbacks;
+  destroyed: boolean;
+  doc: Y.Doc;
+}
+
+/** A document runtime whose connections the row drives: each connect is recorded with its
+ *  callbacks and a document holding what `seed` holds, and none admits or syncs by itself. */
+function scriptedTransport(seed?: Y.Doc): {
+  connections: ScriptedConnection[];
+  runtime: DocumentRuntimeValue;
+} {
+  const connections: ScriptedConnection[] = [];
+  const runtime: DocumentRuntimeValue = {
+    createEditor,
+    loadTransport: async () => (_artifactId, callbacks) => {
+      const doc = new Y.Doc();
+      if (seed !== undefined) {
+        Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed));
+      }
+      const connection: ScriptedConnection = { callbacks, destroyed: false, doc };
+      connections.push(connection);
+      return {
+        awareness: new Awareness(doc),
+        destroy() {
+          connection.destroyed = true;
+        },
+        doc,
+        readmit() {},
+        saved: async () => ({ unsaved: [] }),
+        unsavedRows: () => [],
+      };
+    },
+  };
+  return { connections, runtime };
+}
+
+/** Admits `connection` writable and has its first sync complete, as the server answers a page. */
+function admitWritable(connection: ScriptedConnection | undefined): void {
+  if (connection === undefined) throw new Error("the panel opened no connection");
+  act(() => {
+    connection.callbacks.onAdmission(false);
+    connection.callbacks.onSynced();
+  });
+}
+
+/** `children` under a router, a document runtime and a query client whose sign-in read answers
+ *  `login`. The runtime's connections connect nowhere unless a row drives them. `redraw` draws
+ *  other children in the same tree. */
+function renderSignedIn(
+  login: string,
+  children: ReactNode,
+  runtime: DocumentRuntimeValue = scriptedTransport().runtime
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
-  const view = render(
+  const tree = (drawn: ReactNode) => (
     <MemoryRouter>
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <DocumentRuntime.Provider value={runtime}>{drawn}</DocumentRuntime.Provider>
+      </QueryClientProvider>
     </MemoryRouter>
   );
-  return { queryClient, view };
+  const view = render(tree(children));
+  return { queryClient, redraw: (drawn: ReactNode) => view.rerender(tree(drawn)), view };
 }
 
 const live = (deleteCount: number): ArtifactText => ({
@@ -161,6 +238,330 @@ test("a removed document's panel shows each client's run of rows as one entry of
   expect(entry?.textContent).toContain("Position unknown: “ check the floor first”");
   expect(within(entry as HTMLElement).getByRole("button", { name: "Copy text" })).not.toBeNull();
   expect(within(entry as HTMLElement).getByRole("button", { name: "Discard" })).not.toBeNull();
+  expect(
+    within(entry as HTMLElement).queryByRole("button", { name: "Apply to this document" })
+  ).toBeNull();
+});
+
+// A document address whose document is gone draws, for the document this tab had open there, the
+// input no store holds, as the document's page and the deleted-document page do: input the store
+// refused is held only by the page, so the address must not hide it.
+test("a document address's not-found branch shows the input of the document this tab had open there as not saved", async () => {
+  const artifactId = documentId();
+  const owner = { issue: "CORE-1" };
+  const slug = `${artifactId}-md`;
+  recordShownDocument(owner, slug, artifactId);
+  showUnsavedInput(artifactId, [{ from: 1, text: "typed as the document went", to: 1 }]);
+
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <KeptEditsNotFound owner={owner} slug={slug} />
+  );
+
+  const unsaved = await screen.findByRole("region", { name: "Edits not saved" });
+  expect(within(unsaved).getByText("typed as the document went")).not.toBeNull();
+  expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+  // The panel and the Inbox's line read the store, which holds no row of this document: the row
+  // ends once their reads have settled, and unmounts before TanStack tells them so on a later task.
+  await waitFor(() => {
+    expect(queryClient.getQueryState(["kept-edits", "rows", artifactId, "alice"])?.status).toBe(
+      "success"
+    );
+    expect(queryClient.getQueryState(["kept-edits", "documents", "alice"])?.status).toBe("success");
+    expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+  });
+  view.unmount();
+});
+
+// One entry typed text, one only deleted text and one only changed formatting: each says what
+// it changes, and only the one that typed text has text to copy. With no document to read them
+// in, each entry says it reads its saved edits alone; this Dispatch restores no document, so it
+// promises no restore.
+const hedged = (what: string) =>
+  `As far as its saved edits show, this entry ${what}. The exact effect shows only against the live document.`;
+
+test.each(["deleted", "removed"] as const)(
+  "each entry of a %s document says what it changes, hedged, and only an entry that inserted text offers Copy text",
+  async (kind) => {
+    const artifactId = documentId();
+    const server = serverWith("shared text", 100);
+    await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " inserted")]);
+    await saveChanges(artifactId, alice, server, [
+      (browser) => paragraphText(browser).delete("shared".length, " text".length),
+    ]);
+    await saveChanges(artifactId, alice, server, [
+      (browser) => paragraphText(browser).format(0, "shared".length, { bold: true }),
+    ]);
+
+    renderSignedIn("alice", <KeptEditsPanel answer={{ kind }} artifactId={artifactId} />);
+
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(3));
+    const entries = within(panel)
+      .getAllByTestId("kept-edit")
+      .map((entry) => ({
+        changes: within(entry).getByTestId("kept-edit-changes").textContent,
+        copies: within(entry).queryByRole("button", { name: "Copy text" }) !== null,
+        text: entry.textContent?.includes("Position unknown: “ inserted”"),
+      }));
+    expect(
+      entries.sort((left, right) => (left.changes ?? "").localeCompare(right.changes ?? ""))
+    ).toEqual([
+      { changes: hedged("changes formatting"), copies: false, text: false },
+      { changes: hedged("deletes text"), copies: false, text: false },
+      { changes: hedged("inserts text"), copies: true, text: true },
+    ]);
+  }
+);
+
+// Rows typed before the document's delete apply to the live document after a restore: the panel
+// reads the entry from the document itself, so it says what it changes without the hedge.
+test("an entry that applies to the live document says what it changes without the hedge", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(hedged("inserts text"));
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+        "This entry inserts text."
+      )
+    );
+    expect(within(panel).getByTestId("kept-edit").textContent).toContain(
+      "Position unknown: “ typed”"
+    );
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// After a restore the document holds again what rows typed before its delete were typed against:
+// they apply to it without parking, and Apply saves them again as rows at the current count, which
+// the panel's connection, opened again, restores and sends. The source rows go in the transaction
+// that stores the new ones, and the connection stays open until no row waits to be sent.
+test("an entry that applies to the current document offers Apply, which saves its rows again at the current count and sends them", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [source] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " before the delete")],
+    0
+  );
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    expect(transport.connections[0]?.callbacks.deleteCount).toBe(1);
+    expect(transport.connections[0]?.callbacks.writer).toEqual(alice);
+
+    admitWritable(transport.connections[0]);
+    await user.click(await within(panel).findByRole("button", { name: "Apply to this document" }));
+
+    await waitFor(() => expect(transport.connections).toHaveLength(2));
+    expect(transport.connections[0]?.destroyed).toBe(true);
+    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    expect(held?.rows.map((row) => [row.deletes, row.login, row.parked])).toEqual([
+      [1, "alice", false],
+    ]);
+    expect(held?.rows[0]?.update).toEqual(source?.update);
+    expect(held?.rows[0]?.key).not.toEqual(source?.key);
+    await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
+
+    // The applied rows wait to be sent: the connection stays open while any does, and closes once
+    // none waits.
+    const waiting: PendingState = { count: 1, kept: 0, readOnly: false, stored: true };
+    expect(transport.connections[1]?.destroyed).toBe(false);
+    act(() => transport.connections[1]?.callbacks.onPending(waiting));
+    expect(transport.connections[1]?.destroyed).toBe(false);
+    const sent: PendingState = { count: 0, kept: 0, readOnly: false, stored: true };
+    act(() => transport.connections[1]?.callbacks.onPending(sent));
+    await waitFor(() => expect(transport.connections[1]?.destroyed).toBe(true));
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// The server stored the row's edit and its receipt never reached the page; a restore brings it
+// back. The entry says so, and offers neither Copy text, which would paste the text twice, nor
+// Apply, which would add nothing.
+test("an entry whose edits the live document already holds says so, with no Copy text and no Apply", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [stored] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " stored before the delete")],
+    0
+  );
+  if (stored === undefined) throw new Error("one row");
+  const restored = new Y.Doc();
+  Y.applyUpdate(restored, Y.encodeStateAsUpdate(server));
+  Y.applyUpdate(restored, stored.update);
+  const transport = scriptedTransport(restored);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+        "The document already holds every edit of this entry."
+      )
+    );
+    expect(within(panel).queryByRole("button", { name: "Copy text" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Discard" })).not.toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// Other people's edits reach the live document while the panel shows it: here one brings the very
+// text the entry typed, as another tab that stored it would. The panel reads its entries again, so
+// the entry says the document holds it, and Apply goes.
+test("when a remote edit makes the live document hold an entry's edits, the entry says so and offers no Apply", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [typed] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " typed before the delete")],
+    0
+  );
+  if (typed === undefined) throw new Error("one row");
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    await within(panel).findByRole("button", { name: "Apply to this document" });
+    expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+      "This entry inserts text."
+    );
+
+    const doc = transport.connections[0]?.doc;
+    if (doc === undefined) throw new Error("no connection");
+    act(() => Y.applyUpdate(doc, typed.update, "remote"));
+
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+        "The document already holds every edit of this entry."
+      )
+    );
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("an entry typed against a history the current document lacks offers no Apply", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" typed elsewhere"], 0);
+  const transport = scriptedTransport(serverWith("shared", 200));
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+
+    expect(within(panel).getByTestId("kept-edit").textContent).toContain("“ typed elsewhere”");
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a read-only admission of the current document offers no Apply", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    act(() => {
+      transport.connections[0]?.callbacks.onAdmission(true);
+      transport.connections[0]?.callbacks.onSynced();
+    });
+
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// The store refuses a new row here because a row already holds the key the new client draws: the
+// transaction aborts, the source row stays, and the entry says that it was not applied.
+test("an Apply the store refuses keeps the entry's rows and says so", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [source] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " typed")],
+    0
+  );
+  const taken = await openPendingEdits(artifactId, 4242, 1, alice);
+  if (taken === undefined) throw new Error("fake-indexeddb refused to open");
+  await taken.record(new Uint8Array([0, 0])).written;
+  taken.close();
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    const apply = await within(panel).findByRole("button", { name: "Apply to this document" });
+    const random = spyOn(crypto, "getRandomValues").mockImplementation(<T,>(array: T): T => {
+      (array as unknown as Uint32Array).fill(4242);
+      return array;
+    });
+    try {
+      await user.click(apply);
+      expect((await within(panel).findByRole("alert")).textContent).toBe(
+        "These edits could not be applied."
+      );
+    } finally {
+      random.mockRestore();
+    }
+
+    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    expect(held?.rows.map((row) => row.key)).toContainEqual(source?.key);
+    expect(transport.connections).toHaveLength(1);
+  } finally {
+    getArtifactText.mockRestore();
+  }
 });
 
 test("Discard removes that entry's rows and no other row", async () => {
@@ -448,7 +849,7 @@ test("a new answer object that says the same reads no entry's text again", async
   await save(artifactId, alice, [" typed once"]);
   const keptEntries = spyOn(transport, "keptEntries");
   try {
-    const { queryClient, view } = renderSignedIn(
+    const { redraw } = renderSignedIn(
       "alice",
       <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
     );
@@ -456,13 +857,7 @@ test("a new answer object that says the same reads no entry's text again", async
     const read = keptEntries.mock.calls.length;
     expect(read).toBeGreaterThan(0);
     for (let render = 0; render < 3; render += 1) {
-      view.rerender(
-        <MemoryRouter>
-          <QueryClientProvider client={queryClient}>
-            <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
-          </QueryClientProvider>
-        </MemoryRouter>
-      );
+      redraw(<KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
     }
     await screen.findByTestId("kept-edits");
     expect(keptEntries.mock.calls.length).toBe(read);

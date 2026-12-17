@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -218,7 +220,7 @@ func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
 
 	marker := editorMarker(1)
 	var sentAt time.Time
-	if err := a.send(rand.New(rand.NewPCG(3, 3)), " "+marker, true, func(at time.Time) { sentAt = at }); err != nil {
+	if err := a.send(rand.New(rand.NewPCG(3, 3)), " "+marker, 1, true, func(at time.Time) { sentAt = at }); err != nil {
 		t.Fatalf("send the edit: %v", err)
 	}
 	waitUntil(t, "the room to acknowledge the edit and b to receive it", func() bool {
@@ -228,12 +230,16 @@ func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
 	})
 	stats.mu.Lock()
 	refused, readOnly, closes, relay := stats.refused, stats.readOnly, len(stats.closes), stats.relayMs[0]
+	markerRelay := slices.Clone(stats.markerRelayMs[1])
 	stats.mu.Unlock()
 	if refused != 0 || readOnly != 0 || closes != 0 {
 		t.Fatalf("refused %d, read-only %d, closes %d; want none", refused, readOnly, closes)
 	}
 	if relay < 0 || relay > float64(time.Since(sentAt))/1e6 {
 		t.Fatalf("relay latency %.3f ms is outside the send-to-now interval", relay)
+	}
+	if len(markerRelay) != 1 || markerRelay[0] != relay {
+		t.Fatalf("marker 1's own deliveries are %v, want the one relay latency %.3f ms", markerRelay, relay)
 	}
 	roomDoc := srv.GetDoc(room)
 	if roomDoc == nil {
@@ -245,6 +251,29 @@ func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
 	}
 	if got := render(t, b.ydoc); got != markdown {
 		t.Fatal("editor b's copy renders differently from the room's")
+	}
+}
+
+// The summary pairs each marker edit's delivery with that same marker's store wait: a delivery
+// counts with its own marker only, a marker with no store wait or no delivery is left out, and a
+// marker delivered to two editors counts once among the paired markers and twice in the stat.
+func TestTheSummaryPairsEachMarkersDeliveryWithItsOwnStoreWait(t *testing.T) {
+	t.Parallel()
+	stats := newEditorStats()
+	stats.markerRelayMs = map[int64][]float64{1: {130}, 2: {900, 910}, 3: {50}, 4: {70}}
+	probe := &durableProbe{foundByMarker: map[int64]float64{1: 100, 2: 880, 3: 60, 5: 40}}
+	w := &editorWorkload{cfg: editorConfig{editors: 2, docs: 1, rate: 1}, stats: stats, probe: probe}
+	out := w.summary(1)
+	if out.PairedMarkers != 3 {
+		t.Fatalf("paired markers = %d, want 3 (marker 4 has no store wait, marker 5 no delivery)", out.PairedMarkers)
+	}
+	// The deliveries over their own stores are 30, 20, 30 and -10 ms.
+	if got := out.DeliveryOverStoreMs; got.N != 4 || got.Max != 30 || got.P50 != 20 {
+		t.Fatalf("delivery over store = %+v, want n 4, p50 20, max 30", got)
+	}
+	want := []markerPair{{1, 100, []float64{130}}, {2, 880, []float64{900, 910}}, {3, 60, []float64{50}}}
+	if !reflect.DeepEqual(out.MarkerPairs, want) {
+		t.Fatalf("marker pairs = %+v, want %+v", out.MarkerPairs, want)
 	}
 }
 

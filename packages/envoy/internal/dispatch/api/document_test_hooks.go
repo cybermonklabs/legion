@@ -23,18 +23,38 @@ type documentTestHooks interface {
 	ResidentRooms() []string
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
+	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
+	ArmSocketPause(artifactID string, point docs.SocketPausePoint) error
+	AwaitSocketParked(ctx context.Context, artifactID string, point docs.SocketPausePoint) error
+	ReleaseSocketPause(artifactID string, point docs.SocketPausePoint) (bool, error)
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 }
 
-// liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
-// park when the request names no ?wait.
-const liveWriteParkedWait = 10 * time.Second
+// pauseParkedWait is how long a GET of a pause (.../_test/live-write-pauses/{point},
+// .../_test/socket-pauses/{point}) waits for a caller to park when the request names no ?wait.
+const pauseParkedWait = 10 * time.Second
+
+// pauseWait is how long a GET of a pause waits for a caller to park: ?wait, a positive Go
+// duration, or pauseParkedWait where the request names none. Any other ?wait is answered 400
+// WAIT_INPUT, and ok is false.
+func pauseWait(w http.ResponseWriter, r *http.Request) (wait time.Duration, ok bool) {
+	raw := r.URL.Query().Get("wait")
+	if raw == "" {
+		return pauseParkedWait, true
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		writeError(w, r, apicode.WaitInput, `wait must be a positive Go duration, such as "10s"`)
+		return 0, false
+	}
+	return parsed, true
+}
 
 // requireDocumentTestHooks authenticates the caller, as every test hook does, and answers the
 // document service's test hooks.
@@ -56,9 +76,11 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, r, apicode.TestHooksOff, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePausePoint):
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
-	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrTaskProgressPauseArmed):
+	case errors.Is(err, docs.ErrSocketPausePoint):
+		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "before-token" or "after-token-read"`)
+	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrSocketPauseArmed), errors.Is(err, docs.ErrTaskProgressPauseArmed):
 		writeError(w, r, apicode.PauseArmed, err.Error())
-	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
+	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrSocketPauseNotArmed), errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
 		writeError(w, r, apicode.TestHookFailed, err.Error())
@@ -127,6 +149,27 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, counters)
 }
 
+// holdVerdicts is the body GET /api/v1/artifacts/{id}/_test/hold-verdicts answers.
+type holdVerdicts struct {
+	Verdicts []docs.HoldVerdict `json:"verdicts"`
+}
+
+// getHoldVerdicts answers {"verdicts": [{"socket": n, "offer": n, "verdict": "held" | "released" |
+// "dropped by close"}, ...]}: what the store hold of this process decided for each SyncStatus it
+// was offered for a socket of the document, in the order offered (docs.Service.HoldVerdicts).
+func (s *server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	verdicts, err := hooks.HoldVerdicts(r.PathValue("id"))
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
+}
+
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.
 type holdPersistenceInput struct {
 	Duration string `json:"duration" required:"true"`
@@ -170,22 +213,16 @@ func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// awaitLiveWriteParked waits up to ?wait (a Go duration, default liveWriteParkedWait) for a write
-// to park at the armed pause and answers {"parked": true}, or {"parked": false} when none did in
-// that time.
+// awaitLiveWriteParked waits up to ?wait (pauseWait) for a write to park at the armed pause and
+// answers {"parked": true}, or {"parked": false} when none did in that time.
 func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
-	wait := liveWriteParkedWait
-	if raw := r.URL.Query().Get("wait"); raw != "" {
-		parsed, err := time.ParseDuration(raw)
-		if err != nil || parsed <= 0 {
-			writeError(w, r, apicode.WaitInput, `wait must be a positive Go duration, such as "10s"`)
-			return
-		}
-		wait = parsed
+	wait, ok := pauseWait(w, r)
+	if !ok {
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()

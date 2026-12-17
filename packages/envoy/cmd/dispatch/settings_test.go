@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -911,8 +912,9 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each duration and count of
-// them distinct and each flag set, are each found on the dependencies the service is built from.
+// (newDocumentService, through documentDeps): boot's eight values, each duration and count of
+// them distinct, each flag set and the switches set, are each found on the dependencies the
+// service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
@@ -923,6 +925,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
 		TestHooksEnabled:  true,
+		SafeDeleteHooks:   &safedeletehooks.Switches{},
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -936,6 +939,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
+		{"SafeDeleteHooks", got.SafeDeleteHooks, boot.SafeDeleteHooks},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)

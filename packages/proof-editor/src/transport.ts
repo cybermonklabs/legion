@@ -14,10 +14,29 @@ import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limi
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
+import { showUnsavedInput } from "./editing-session";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
-import { type PendingState, type PendingSync, startPendingSync } from "./pending-sync";
+import {
+  type PendingState,
+  type PendingSync,
+  type SaveOutcome,
+  startPendingSync,
+  unsavedEntriesOfRows,
+} from "./pending-sync";
+import type { UnloadRow } from "./unload-fallback";
 
-export { type KeptEntry, keptEntries } from "./kept-text";
+/** Shows each of `rows`, input a page kept as it went that the store would not take, as unsaved
+ *  input of its document, with its text (`showUnsavedInput`). */
+export function showKeptInputNotSaved(rows: readonly UnloadRow[]): void {
+  const byDocument = new Map<string, UnloadRow[]>();
+  for (const row of rows)
+    byDocument.set(row.artifactId, [...(byDocument.get(row.artifactId) ?? []), row]);
+  for (const [artifactId, kept] of byDocument) {
+    showUnsavedInput(artifactId, unsavedEntriesOfRows(kept));
+  }
+}
+
+export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
 export {
   openPendingEdits,
   type PendingEdits,
@@ -29,8 +48,19 @@ export {
   type PendingState,
   type PendingSync,
   type PendingSyncOptions,
+  type SaveOutcome,
   startPendingSync,
+  type UnsavedEntry,
 } from "./pending-sync";
+
+declare global {
+  interface Window {
+    /** A browser check sets this to hold the page's document sockets: while it is true, a socket
+     *  sends nothing, so an edit typed meanwhile is a saved row the server never received. The
+     *  page never sets it. */
+    __dispatchHoldSocketSends?: boolean;
+  }
+}
 
 /** What the connection reports of its socket: the provider's status, with its `disconnected`
  *  read as `offline`. */
@@ -50,6 +80,19 @@ export interface DocumentConnection {
    * unreported. Closing that socket regardless would cost a second reconnect, and its draw.
    */
   readmit(): void;
+  /**
+   * Settles once each edit this connection's page recorded so far, and each it records while this
+   * waits, is a saved row, or the store refused it, with what the store answered
+   * (`PendingSync.saved`): a host about to tear its editor down waits for it
+   * (`ProofEditorConstruction.saveInputBeforeTeardown`), and shows a refused edit as unsaved.
+   */
+  saved(): Promise<SaveOutcome>;
+  /**
+   * Each edit this connection's page recorded that no store is known to hold yet, as the row its
+   * store would hold, in this task (`PendingSync.unconfirmed`): what a page being left keeps in
+   * `localStorage`, since it cannot wait for its store (`./unload-fallback.ts`).
+   */
+  unsavedRows(): UnloadRow[];
 }
 
 export interface ConnectionCallbacks {
@@ -63,7 +106,8 @@ export interface ConnectionCallbacks {
    * refuses a socket whose count is below the document's: the document was deleted after this
    * page read it, and what the page holds of it, or kept of it in IndexedDB, is not the
    * document's to store. `undefined` when that answer carried none, a server of the build
-   * before; the socket then sends none and the server admits it as before.
+   * before; the socket then sends none, and a server that checks the count holds it to 0, so it
+   * is refused once the document has been deleted.
    */
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
@@ -147,6 +191,11 @@ export function createDocumentConnection({
     }
 
     override send(data: Parameters<WebSocket["send"]>[0]): void {
+      // A held frame never reaches the socket, so the pending sync counts no frame of it written,
+      // and no acknowledgement clears a row for it.
+      if (typeof window !== "undefined" && window.__dispatchHoldSocketSends === true) {
+        return;
+      }
       super.send(data);
       if (data instanceof Uint8Array) {
         sync?.frameWritten(data);
@@ -156,7 +205,7 @@ export function createDocumentConnection({
   // The server decides admission from these when it accepts the socket. A server that predates
   // `schema_creatable` ignores that parameter, and one that predates `delete_count` ignores
   // that one. The count is left out, not sent as a word, when the read that opened this
-  // connection answered none: the server then admits the socket as it did before the parameter.
+  // connection answered none: a server that checks the count then holds the socket to 0.
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
@@ -263,6 +312,10 @@ export function createDocumentConnection({
     doc,
     onChange: callbacks.onPending,
     remoteOrigin: provider,
+    // The provider's own path for a local update, which sends it as an Update frame through this
+    // socket's `send`, so the frame is counted like any other: an origin other than the provider
+    // is what it sends for.
+    send: (update) => provider.documentUpdateHandler(update, null),
     // The store holds every row it restores to the count of deletes the read that opened this
     // connection answered: a row stamped below it is kept and never sent (`restoreRows`). Each
     // row this page writes names the signed-in login and the document (`writer`).
@@ -295,6 +348,20 @@ export function createDocumentConnection({
       if (admitted.readOnly) {
         socket.close();
       }
+    },
+    saved() {
+      return sync?.saved() ?? Promise.resolve({ unsaved: [] });
+    },
+    unsavedRows() {
+      return (sync?.unconfirmed() ?? []).map(({ at, update }) => ({
+        artifactId,
+        at,
+        clientId: doc.clientID,
+        deletes: callbacks.deleteCount,
+        document: callbacks.writer.document,
+        login: callbacks.writer.login,
+        update,
+      }));
     },
   };
 }

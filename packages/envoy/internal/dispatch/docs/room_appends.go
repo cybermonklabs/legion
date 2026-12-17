@@ -40,9 +40,9 @@ import (
 // The report. StoreUpdateStored reports whether a committed transaction holds its update once the
 // call returns, and ygo answers a browser's edit 1 only once what the room integrated of it is
 // reported stored (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo
-// hands the room's persistence only what a commit integrated, and storeParked stores the parked
-// bytes on their own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo
-// answers such a frame on the room's integrated commits alone. StoreUpdateStored reports stored
+// hands the room's persistence only what a commit integrated, and the room's appender stores the
+// parked bytes on their own (parked_appender.go); the store hold keeps the frame's SyncStatus back
+// until they are stored (send_hold.go, "The receipt"). StoreUpdateStored reports stored
 // when its own append committed, and when another writer's committed transaction holds the
 // update: the update's class is marked stored, or a suppression slot whose writer stored it takes
 // an update with no class. It reports not stored when the room has failed (its roomFailed
@@ -157,16 +157,22 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // the instance's close: the call of the update the instance dropped, when it returns
 // (StoreUpdateStored, appendFailed), or the writer that found the instance outlived, at once. A
 // run of an instance that has dropped an update the gate refused - a flush's, or the bytes a
-// commit parked (storeParked), which are given with the instance's cursor - is refused by the gate
-// (errRoomDroppedRefusal) and dropped here: nothing is stored and no error is returned, since
-// the call of the update the instance dropped is dropping it already. That close does not begin
-// before that call returns, so a run of the marked instance can reach the gate, and a writer can
-// take the lock, before the close has begun. The reads of the mark that come
-// before this append (StoreUpdateStored, storeParked) only spare it the connection and the
-// lock; this one decides.
+// commit parked (storeParkedEntry), which are given with the instance's cursor - is refused by the
+// gate (errRoomDroppedRefusal) and dropped here: nothing is stored, no error is returned and no
+// version is answered, since the call of the update the instance dropped is dropping it already.
+// That close does not begin before that call returns, so a run of the marked instance can reach
+// the gate, and a writer can take the lock, before the close has begun. The reads of the mark
+// that come before this append (StoreUpdateStored, storeParkedEntry) only spare it the connection
+// and the lock; this one decides.
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.
+//
+// A room's batch (flush) first waits out store_delay_ms (awaitStoreDelay).
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
+	if flush != nil {
+		flush.service.awaitStoreDelay(ctx)
+	}
+	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {
@@ -263,6 +269,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
 	defer finish()
+	opened := time.Now()
 	read, err := gate.result()
 	if err != nil {
 		return 0, err
@@ -344,6 +351,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("commit document update: %w", err)
 	}
 	last := plan.last
+	if flush != nil {
+		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
+	}
 	open, stored = false, int64(last)
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
@@ -499,9 +509,9 @@ func (f *roomAppendFigures) committed(size int) {
 
 // dropUpdate takes a failed room's update, which it does not store, off its record: the class
 // consumeUpdateClass finds for update, if any, leaves the queue and ends the append the record
-// counts for it (finishUpdateClass), the class leaves its instance's unstored updates, and its
-// credit lands. Left counted, the append would keep the record's count of appends above zero.
-// StoreUpdateStored calls it when the room has failed.
+// counts for it (finishUpdateClass), the class leaves its instance's unstored updates, which fails
+// that instance (failDelivery), and its credit lands. Left counted, the append would keep the
+// record's count of appends above zero. StoreUpdateStored calls it when the room has failed.
 func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	class, counted, found := a.service.consumeUpdateClass(room, update)
 	if found {
@@ -509,4 +519,21 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	}
 	class.instance.unlistUnstored(class)
 	class.credit.landed()
+}
+
+// awaitStoreDelay waits out the delay the safe-delete switches give each batch of a room's edits
+// before it is stored (safedeletehooks.Switches.StoreDelay), or until ctx ends: a test measures
+// what a slow store costs the delivery of a room's edits with it. Production holds no switches and
+// waits for nothing.
+func (s *Service) awaitStoreDelay(ctx context.Context) {
+	delay := s.safeDeleteHooks.StoreDelay()
+	if delay <= 0 {
+		return
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }

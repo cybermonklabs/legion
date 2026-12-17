@@ -87,11 +87,13 @@ type roomState struct {
 	// (handOverFailedRoomLocked). Every place either count falls tells countsFellLocked.
 	idle wakeSignal
 	// parked are the parked bytes of commits that parked something and changed nothing, which no
-	// OnUpdate hands to the room's persistence (classifyDrained). They wait here, with the cursor
-	// of the room instance that parked them, until a drainer that holds no room's deliver and no
-	// document lock stores them (storeParked): a drain can run under a settlement's document lock,
-	// and the store takes that lock.
-	parked []parkedBytes
+	// OnUpdate hands to the room's persistence (classifyDrained). They wait here, with the room
+	// instance that parked them, until the room's appender, which holds no room's deliver and no
+	// document lock, takes them (appendParked): a drain can run under a settlement's document lock,
+	// and the store takes that lock. appendingParked is whether an appender runs for the room
+	// (handOffParked), which holds the record until it ends.
+	parked          []parkedBytes
+	appendingParked bool
 	// shadow is what the latest committed live write left the room to measure again the classes
 	// of the browser updates stored after its own (roomShadow), nil while none is left.
 	shadow *roomShadow
@@ -226,6 +228,11 @@ type queuedClass struct {
 	// both guarded by that shadow's mu (roomShadow.measure).
 	shadowed      bool
 	shadowChanged bool
+	// queuedAt is when the class was classified (queueUpdateClass), and committedAt when the
+	// room append that stored it committed, in Unix nanoseconds, 0 until then: the store wait's
+	// parts (holdTimings).
+	queuedAt    time.Time
+	committedAt atomic.Int64
 }
 
 func (s *Service) lockState(room string) *roomState {
@@ -412,19 +419,22 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 // open writer, a running or armed settlement, a latest edit source no settlement has read, a
 // failure being recovered from (whose eviction forgets the state itself, evictRoom), a connected
 // browser, a document socket's admission (admitting), an update the room's persistence has not
-// taken or appended, a commit's parked bytes not yet stored, an in-flight credit whose append has
-// not landed, and a retirement's reservation (retiring). Its caller holds state.mu.
+// taken or appended, a commit's parked bytes not yet stored and the appender storing them, an
+// in-flight credit whose append has not landed, and a retirement's reservation (retiring). Its
+// caller holds state.mu.
 func (s *Service) unusedLocked(state *roomState) bool {
 	return state.liveWriter == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) &&
 		!state.unsettled && state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
 		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
-		len(state.parked) == 0 && state.retiring == nil
+		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
 }
 
-// parkedBytes is one commit's parked bytes and the room instance that took them (storeParked).
+// parkedBytes is one commit's parked bytes, the room instance that took them and the number that
+// instance gave them (queueParked).
 type parkedBytes struct {
 	update   []byte
 	instance *roomInstance
+	seq      uint64
 }
 
 // queueUpdateClass records what the room's update observer read off one update, for the
@@ -444,7 +454,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	class.update = update
-	queued := &queuedClass{documentUpdateClass: class}
+	queued := &queuedClass{documentUpdateClass: class, queuedAt: time.Now()}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
 	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {

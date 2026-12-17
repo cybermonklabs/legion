@@ -35,7 +35,7 @@ import (
 //     (judgeRespelledVersions).
 //  3. Pending. No update is stored ahead of one it depends on: a row that adds parked structs or
 //     deletions is a mismatch unless a later row carries what it parked again, which the commit
-//     that integrates a peer's stored parked edit does (storeParked, judgeParkedRows). A row
+//     that integrates a peer's stored parked edit does (storeParkedEntry, judgeParkedRows). A row
 //     still parked when the history ends is counted as awaiting its predecessor, not reported:
 //     the store cannot tell an edit whose predecessor has not arrived from one whose dependency
 //     was never stored.
@@ -134,7 +134,7 @@ type StoredOrderReport struct {
 	VersionsChecked, VersionsSkipped, VersionsCompacted int
 	// UpdatesAwaitingPredecessor counts the updates after which the fold parks structs no later
 	// row resolves: a peer's edit the room stored ahead of an edit it builds on that has not
-	// arrived (storeParked), or a row whose dependency was never stored, which the store alone
+	// arrived (storeParkedEntry), or a row whose dependency was never stored, which the store alone
 	// cannot tell apart. A dependency the room held and the store lost also leaves every version
 	// recorded after it rendering text the fold lacks, which the version rule reports.
 	UpdatesAwaitingPredecessor int

@@ -11,12 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, error) {
+	if boot.TestHooksEnabled {
+		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration

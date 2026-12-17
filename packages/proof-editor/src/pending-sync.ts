@@ -4,8 +4,19 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import type { PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
+import { keptEntries } from "./kept-text";
+import { addsParking, scratchOf } from "./parking";
+import type { KeptRow, PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
 import { changesOnlyDerived, readField } from "./sync-wire";
+
+declare global {
+  interface Window {
+    /** A browser check sets this before the page loads to hold a replay of saved rows between two
+     *  of them: the replay awaits it, with how many rows it has applied, before each row after its
+     *  first (`admit`). The page never sets it. */
+    __dispatchReplayPause?: (rowsApplied: number) => Promise<void>;
+  }
+}
 
 export interface PendingState {
   /** Rows this document holds across every tab in this browser that this page can send: rows of
@@ -21,6 +32,22 @@ export interface PendingState {
   /** When the oldest of the rows `count` counts, the edit that has waited longest for the server,
    * was recorded, in milliseconds since the epoch. Absent while no row is held or stored. */
   oldestAt?: number;
+}
+
+/** One run of edits a page holds and no store holds: when its edits were recorded, and the text
+ *  they insert and did not delete, none where they insert no text. */
+export interface UnsavedEntry {
+  from: number;
+  to: number;
+  text: string | undefined;
+}
+
+/** What the store answered of the edits a `saved` waited for. */
+export interface SaveOutcome {
+  /** Each edit of this page whose write the store refused, or that this browser keeps no store
+   *  for, and that no acknowledgement has cleared, joined into entries of consecutive edits: the
+   *  page holds the only copy of each. Empty where the store holds every such edit. */
+  unsaved: UnsavedEntry[];
 }
 
 export interface PendingSync {
@@ -41,9 +68,26 @@ export interface PendingSync {
    * first writable one, and each later writable one after a read-only one, restores the stored
    * rows, judging each against this document, so a row that builds on what the server took
    * meanwhile applies and a row that parks is kept and marked. A read-only one restores none and
-   * drops none: only the person's Discard removes a row this page cannot send.
+   * drops none: only the person's Discard, or Apply to this document once the store holds the new
+   * rows, removes a row this page cannot send.
    */
   synced(): Promise<void>;
+  /**
+   * Settles once the store has answered the write of each edit this tab recorded so far, and of
+   * each it records while this waits, with what it answered: a host about to tear its editor down
+   * waits for it, so that what the editor last took is a saved row (`./flush-input.ts`), or is
+   * shown as unsaved where the store refused it.
+   */
+  saved(): Promise<SaveOutcome>;
+  /**
+   * The edits this tab recorded that no acknowledgement has cleared, from the first whose write
+   * the store has not taken, in the order they were made: what a page that cannot wait keeps
+   * elsewhere as it goes (`./unload-fallback.ts`). Each edit continues its Yjs client's clock, and
+   * the next load records what was kept after the rows the store already holds, so a later edit
+   * the store took is restored before the earlier one it builds on, and parks: the kept run
+   * carries its own copy, applied in order after the earlier one.
+   */
+  unconfirmed(): { at: number; update: Uint8Array }[];
   destroy(): void;
 }
 
@@ -51,9 +95,13 @@ interface RecordedUpdate {
   ordinal: number;
   seq: number | undefined;
   update: Uint8Array;
+  /** When the edit was recorded, in milliseconds since the epoch. */
+  at: number;
   /** Settles once the store has answered this row's write: true where it holds the row, false
    *  where it refused it or this browser keeps no store. It never rejects. */
   written: Promise<boolean>;
+  /** What `written` settled with, once it has. */
+  stored?: boolean;
 }
 
 type SentFrame = { kind: "update"; update: Uint8Array } | { kind: "step2"; through: number };
@@ -63,79 +111,16 @@ export interface PendingSyncOptions {
   onChange(state: PendingState): void;
   /** Updates received from the provider must never be stored as local edits. */
   remoteOrigin: unknown;
+  /** Sends `update` to the server as an Update frame through the socket's own send path, so the
+   *  frame is counted as written (`frameWritten`) and paired with its SyncStatus: a restored row
+   *  the document already holds, which no local update carries. */
+  send(update: Uint8Array): void;
   /** Opening IndexedDB must not delay constructing the provider. */
   store: Promise<PendingEdits | undefined>;
 }
 
 function equals(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
-}
-
-function covers(
-  ranges: readonly { clock: number; len: number }[],
-  clock: number,
-  len: number
-): boolean {
-  let cursor = clock;
-  const end = clock + len;
-  for (const range of ranges) {
-    if (range.clock > cursor) {
-      return false;
-    }
-    cursor = Math.max(cursor, range.clock + range.len);
-    if (cursor >= end) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Whether applying an update added a parked delete that the live document did not already hold. */
-function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null): boolean {
-  if (after === null) {
-    return false;
-  }
-  if (before === null) {
-    return true;
-  }
-  const beforeDeletes = Y.decodeUpdateV2(before).ds.clients;
-  const afterDeletes = Y.decodeUpdateV2(after).ds.clients;
-  for (const [client, afterRanges] of afterDeletes) {
-    const beforeRanges = beforeDeletes.get(client) ?? [];
-    for (const range of afterRanges) {
-      if (!covers(beforeRanges, range.clock, range.len)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/** A copy of `doc` to test restored rows on, so the live document never takes a row that parks. */
-function scratchOf(doc: Y.Doc): Y.Doc {
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-  return scratch;
-}
-
-/**
- * Applies a restored row to `scratch` and says whether it parked something the scratch did not
- * already park: a missing client, or a delete of items it does not hold, which is what a row typed
- * against a history the server rebuilt since does. yjs 13.6.32 exposes parked structs and deletes
- * only through these `StructStore` internals. `encodeStateAsUpdate` carries the live document's
- * own parked structs and deletes into the scratch, so only what the row adds counts.
- */
-function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
-  const beforeMissing = new Set(scratch.store.pendingStructs?.missing.keys() ?? []);
-  const beforeDeletes = scratch.store.pendingDs;
-
-  Y.applyUpdate(scratch, update);
-
-  const afterMissing = scratch.store.pendingStructs?.missing;
-  const addsMissingClient = [...(afterMissing?.keys() ?? [])].some(
-    (client) => !beforeMissing.has(client)
-  );
-  return addsMissingClient || addsPendingDeletes(beforeDeletes, scratch.store.pendingDs);
 }
 
 /**
@@ -150,10 +135,51 @@ function isEditorRepair(origin: unknown, transaction: Y.Transaction): boolean {
   return origin === ySyncPluginKey && !transaction.meta.has("addToHistory");
 }
 
+/** `edits`, recorded by Yjs client `clientId` and held by no store, joined as the view of kept rows
+ *  joins rows (`keptEntries`): the edits of consecutive ordinals are one entry. */
+function unsavedEntries(
+  clientId: number,
+  edits: readonly { at: number; ordinal: number; update: Uint8Array }[]
+): UnsavedEntry[] {
+  const rows = edits.map(
+    (edit): KeptRow => ({
+      at: edit.at,
+      clientId,
+      deletes: undefined,
+      document: undefined,
+      key: ["", clientId, edit.ordinal],
+      login: undefined,
+      parked: false,
+      seq: edit.ordinal,
+      update: edit.update,
+    })
+  );
+  return keptEntries(rows).map((entry) => ({
+    from: entry.from,
+    text: entry.summary.insertsText ? entry.summary.insertedText : undefined,
+    to: entry.to,
+  }));
+}
+
+/** Edits a page kept and no store holds, of any clients, each client's in the order it made them,
+ *  as the entries a page shows of its unsaved input. */
+export function unsavedEntriesOfRows(
+  rows: readonly { at: number; clientId: number; update: Uint8Array }[]
+): UnsavedEntry[] {
+  const byClient = new Map<number, { at: number; ordinal: number; update: Uint8Array }[]>();
+  for (const { at, clientId, update } of rows) {
+    const edits = byClient.get(clientId) ?? [];
+    edits.push({ at, ordinal: edits.length + 1, update });
+    byClient.set(clientId, edits);
+  }
+  return [...byClient].flatMap(([clientId, edits]) => unsavedEntries(clientId, edits));
+}
+
 export function startPendingSync({
   doc,
   onChange,
   remoteOrigin,
+  send,
   store,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
@@ -175,14 +201,18 @@ export function startPendingSync({
   let nextOrdinal = 0;
   let reporting: Promise<void> | undefined;
   let reportAgain = false;
-  let storageAvailable: boolean | undefined;
   const persistedSeqByOrdinal = new Map<number, number>();
-  // The newest row this tab has asked the store to hold, by the `seq` the store assigned it: a
-  // report whose count was asked for while this grew holds a document without that row, and is
-  // dropped rather than given (`report`).
-  let recordedThrough = 0;
+  // This tab's writes to the store: how many it has asked for, and how many of them the store has
+  // not answered yet. The tally counts a row only once its write commits (`PendingEdits.tally`),
+  // so a count taken while a write is out, or asked for while one began, holds a document without
+  // that row, and is dropped rather than given (`report`).
+  let writesAsked = 0;
+  let writesOut = 0;
   let recorded: RecordedUpdate[] = [];
   let sent: SentFrame[] = [];
+  // The restored rows sent again as they stand because they added nothing to this document
+  // (`admit`), until the server answers one of their frames 1.
+  const resent: { key: PendingKey; update: Uint8Array }[] = [];
 
   const ready = store
     .catch((error: unknown) => {
@@ -190,12 +220,6 @@ export function startPendingSync({
       return undefined;
     })
     .then((edits) => {
-      storageAvailable = edits !== undefined;
-      if (!storageAvailable) {
-        recorded = [];
-        sent = [];
-        derived = [];
-      }
       // A row another tab of this document writes or clears changes the count this tab shows,
       // and the store reads it again for the report that follows.
       edits?.onChangedElsewhere(() => {
@@ -215,19 +239,18 @@ export function startPendingSync({
         if (destroyed) {
           return;
         }
-        // Read before the tally is asked for: the tally holds every row this tab had asked the
-        // store to hold by then, its write through or not (`PendingEdits.tally`).
-        const countedThrough = recordedThrough;
+        // A count taken while a write is out holds a document without its row, and on a document
+        // with nothing else pending it would answer none pending. Whoever waits for this
+        // browser's edits to reach the server (Dispatch's `features/doc/pending-waiter.ts`) would
+        // be answered by it while the row it waits for is still to be counted, so there is no
+        // report to give here: the write asks for a fresh one as soon as the store answers it,
+        // whether the store takes the row or refuses it (`record`). Nor is the row shown as saved
+        // before the store holds it.
+        if (writesOut > 0) continue;
+        const askedBefore = writesAsked;
         const tally =
           edits === undefined ? { count: 0, kept: 0, oldestAt: undefined } : await edits.tally();
-        // A row this tab asked the store to hold while the tally was in flight is one the tally
-        // may not hold, and on a document with nothing else pending it would answer none pending.
-        // Whoever waits for this browser's edits to reach the server (Dispatch's
-        // `features/doc/pending-waiter.ts`) would be answered by it while the row it waits for is
-        // still to be counted, so there is no report to give here: the row's own write asks for a
-        // fresh one as soon as it settles, whether the store takes the row or refuses it
-        // (`record`).
-        if (countedThrough !== recordedThrough) continue;
+        if (writesAsked !== askedBefore) continue;
         const state: PendingState = {
           count: tally.count,
           kept: tally.kept,
@@ -259,12 +282,15 @@ export function startPendingSync({
 
   const record = (update: Uint8Array, ordinal: number): RecordedUpdate => {
     const entry: RecordedUpdate = {
+      at: Date.now(),
       ordinal,
       seq: undefined,
       update,
       written: Promise.resolve(false),
     };
     recorded.push(entry);
+    writesAsked += 1;
+    writesOut += 1;
     entry.written = ready
       .then((edits) => {
         if (edits === undefined) {
@@ -272,16 +298,19 @@ export function startPendingSync({
         }
         const row = edits.record(update);
         entry.seq = row.seq;
-        recordedThrough = row.seq;
         persistedSeqByOrdinal.set(entry.ordinal, row.seq);
         return row.written.then(() => true);
       })
       .then(
         async (stored) => {
+          writesOut -= 1;
+          entry.stored = stored;
           await report();
           return stored;
         },
         async (error: unknown) => {
+          writesOut -= 1;
+          entry.stored = false;
           console.error("Could not store a pending document edit", error);
           // The report this row's write was left to give (`report`, above) is owed whether the
           // store took the row or refused it - the browser's quota, say: the count a report in
@@ -310,12 +339,7 @@ export function startPendingSync({
     _doc: Y.Doc,
     transaction: Y.Transaction
   ) => {
-    if (
-      destroyed ||
-      storageAvailable === false ||
-      origin === remoteOrigin ||
-      isEditorRepair(origin, transaction)
-    ) {
+    if (destroyed || origin === remoteOrigin || isEditorRepair(origin, transaction)) {
       return;
     }
     // An update that changes only what the editor derives is held in memory, uncounted and
@@ -343,11 +367,25 @@ export function startPendingSync({
   };
   doc.on("update", onUpdate);
 
-  const clearUpdate = async (frame: SentFrame & { kind: "update" }): Promise<void> => {
-    const edits = await ready;
-    if (edits === undefined) {
+  // Deletes the restored row that `update` is the bytes of, sent again because it added nothing
+  // to this document (`admit`), now that the server answered its frame 1.
+  const clearResent = async (update: Uint8Array): Promise<void> => {
+    const index = resent.findIndex((row) => equals(row.update, update));
+    const row = index === -1 ? undefined : resent.splice(index, 1)[0];
+    if (row === undefined) {
+      console.error("The document server acknowledged an update this browser did not store.");
       return;
     }
+    const edits = await ready;
+    if (destroyed || edits === undefined) {
+      return;
+    }
+    await edits.drop([row.key]);
+    await report();
+  };
+
+  const clearUpdate = async (frame: SentFrame & { kind: "update" }): Promise<void> => {
+    const edits = await ready;
     // A provider Update frame carries exactly the Yjs event bytes. Separate local Yjs updates
     // have distinct client-id/clock ranges, so only a retry of this same row can match these bytes.
     const held = derived.findIndex((entry) => equals(entry.update, frame.update));
@@ -357,7 +395,7 @@ export function startPendingSync({
     }
     const index = recorded.findIndex((entry) => equals(entry.update, frame.update));
     if (index === -1) {
-      console.error("The document server acknowledged an update this browser did not store.");
+      await clearResent(frame.update);
       return;
     }
     const [entry] = recorded.splice(index, 1);
@@ -365,7 +403,8 @@ export function startPendingSync({
       return;
     }
     await entry.written;
-    if (entry.seq === undefined) {
+    // A browser that keeps no store held the edit in this page alone, and has no row to clear.
+    if (edits === undefined || entry.seq === undefined) {
       return;
     }
     await edits.clear(entry.seq);
@@ -375,7 +414,7 @@ export function startPendingSync({
 
   const clearThrough = async (through: number): Promise<void> => {
     const edits = await ready;
-    if (edits === undefined || through === 0) {
+    if (through === 0) {
       return;
     }
     derived = derived.filter((entry) => entry.ordinal > through);
@@ -394,7 +433,7 @@ export function startPendingSync({
         acknowledged.push(ordinal);
       }
     }
-    if (seq > 0) {
+    if (edits !== undefined && seq > 0) {
       await edits.clearThrough(seq);
       for (const ordinal of acknowledged) {
         persistedSeqByOrdinal.delete(ordinal);
@@ -436,9 +475,18 @@ export function startPendingSync({
       // Every row is judged and applied in one synchronous pass, so the scratch copy stays the
       // live document's equal: it takes each row the live document takes, and is copied afresh
       // only after a row it refused, whose parked structs would otherwise hide the next stale
-      // row from the same lost history. One document encode, plus one per refused row.
+      // row from the same lost history. One document encode, plus one per refused row. A browser
+      // check can hold the pass between two rows (`window.__dispatchReplayPause`); the document
+      // may take updates from its socket meanwhile, so the scratch is copied afresh after it.
+      const pause = typeof window === "undefined" ? undefined : window.__dispatchReplayPause;
       let scratch = scratchOf(doc);
-      const applied: { key: PendingKey; copies: Promise<boolean>[]; kept: boolean }[] = [];
+      const applied: {
+        key: PendingKey;
+        update: Uint8Array;
+        copies: Promise<boolean>[];
+        kept: boolean;
+        addsNothing: boolean;
+      }[] = [];
       const parked: PendingKey[] = [];
       let emitted = 0;
       const count = () => {
@@ -446,7 +494,14 @@ export function startPendingSync({
       };
       doc.on("update", count);
       try {
-        for (const row of restored) {
+        for (const [index, row] of restored.entries()) {
+          if (pause !== undefined && index > 0) {
+            await pause(applied.length);
+            // A teardown or a read-only admission met during the pause takes no further row:
+            // this listener records none of it then, so the row would be applied with no copy.
+            if (destroyed || readOnly) break;
+            scratch = scratchOf(doc);
+          }
           if (addsParking(scratch, row.update)) {
             // Typed against a history the document no longer holds: kept and marked, never sent.
             parked.push(row.key);
@@ -462,24 +517,33 @@ export function startPendingSync({
           // is held as this tab's own is.
           Y.applyUpdate(doc, row.update, { restored: true });
           applied.push({
+            addsNothing: emitted === 0,
             copies: recorded.slice(before).map((entry) => entry.written),
             key: row.key,
             // The row changed the document, and this listener kept nothing of the change: the
             // row is its only copy.
             kept: emitted > 0 && nextOrdinal === ordinal,
+            update: row.update,
           });
         }
       } finally {
         doc.off("update", count);
       }
-      if (parked.length > 0) {
+      if (!destroyed && parked.length > 0) {
         await edits.park(parked);
       }
       // An applied row goes only once every row it was recorded again as is stored, in one
-      // IndexedDB write; a row whose new copy the store refused stays (`record`).
+      // IndexedDB write; a row whose new copy the store refused stays (`record`). A row that
+      // added nothing was recorded again as no row, and the document's holding it is no receipt:
+      // it is sent again as it stands and goes only on that frame's 1 (`clearResent`).
       const droppable: PendingKey[] = [];
       for (const row of applied) {
-        if (!row.kept && (await Promise.all(row.copies)).every(Boolean)) {
+        if (row.addsNothing) {
+          if (!destroyed && !readOnly) {
+            resent.push({ key: row.key, update: row.update });
+            send(row.update);
+          }
+        } else if (!row.kept && (await Promise.all(row.copies)).every(Boolean)) {
           droppable.push(row.key);
         }
       }
@@ -501,7 +565,7 @@ export function startPendingSync({
       }
     },
     frameWritten(frame) {
-      if (destroyed || storageAvailable === false) {
+      if (destroyed) {
         return;
       }
       try {
@@ -569,6 +633,23 @@ export function startPendingSync({
         await admit();
       }
     },
+    async saved() {
+      let through: number;
+      do {
+        through = nextOrdinal;
+        await Promise.all(recorded.map((entry) => entry.written));
+      } while (through !== nextOrdinal);
+      return {
+        unsaved: unsavedEntries(
+          doc.clientID,
+          recorded.filter((entry) => entry.stored === false)
+        ),
+      };
+    },
+    unconfirmed() {
+      const first = recorded.findIndex((entry) => entry.stored !== true);
+      return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
+    },
     destroy() {
       if (destroyed) {
         return;
@@ -576,6 +657,11 @@ export function startPendingSync({
       destroyed = true;
       derived = [];
       doc.off("update", onUpdate);
+      // The close is queued on `ready` after the write of each row recorded so far, so it runs
+      // after their transactions exist and IndexedDB finishes them. A host whose page unmounts
+      // records the editor's last input in this task and waits for nothing (Dispatch's
+      // `ProofDocument`): closing the store here, or a `record` that awaited anything before its
+      // transaction, would lose that input.
       void ready.then((edits) => edits?.close());
     },
   };

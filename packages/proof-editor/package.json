@@ -83,6 +83,16 @@
       "bun": "./src/transport.ts",
       "default": "./src/transport.ts"
     },
+    "./editing-session": {
+      "types": "./src/editing-session.ts",
+      "bun": "./src/editing-session.ts",
+      "default": "./src/editing-session.ts"
+    },
+    "./unload-fallback": {
+      "types": "./src/unload-fallback.ts",
+      "bun": "./src/unload-fallback.ts",
+      "default": "./src/unload-fallback.ts"
+    },
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
     "./task-check-outside-item": "./src/task-check-outside-item.ts",

@@ -292,12 +292,12 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 		t.Fatal(err)
 	}
 
+	// The first write is the editor's own keystroke too: the editor holds it as it types it, where
+	// an injected write would reach the editor only once the store held it (the store hold,
+	// send_hold.go), and its append is held at the store's gate until the test lets it go.
 	appends.armed.Store(true)
-	editLiveTree(t, service, artifactID, replaceRun("before", "first"))
+	typeOver(t, editor, "before", "first")
 	testwait.Receive(t, "the first append to reach the store", first.entered)
-	if err := editor.WaitForText(peerMarkdown, "first\n", 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
 
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()

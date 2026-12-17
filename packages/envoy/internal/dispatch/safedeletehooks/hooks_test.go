@@ -1,6 +1,7 @@
 package safedeletehooks
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,11 +15,12 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	t.Parallel()
 	read := func(switches *Switches) Settings {
 		return Settings{
-			CapabilityCheckOff:  !switches.CapabilityCheckOn(),
-			DeleteCountFenceOff: !switches.DeleteCountFenceOn(),
-			GenerationCheckOff:  !switches.GenerationCheckOn(),
-			StoreDelayMS:        switches.StoreDelay().Milliseconds(),
-			ObserverDelayMS:     switches.ObserverDelay().Milliseconds(),
+			CapabilityCheckOff:   !switches.CapabilityCheckOn(),
+			DeleteCountFenceOff:  !switches.DeleteCountFenceOn(),
+			GenerationCheckOff:   !switches.GenerationCheckOn(),
+			StoreDelayMS:         switches.StoreDelay().Milliseconds(),
+			ObserverDelayMS:      switches.ObserverDelay().Milliseconds(),
+			EarlierPageClose4410: switches.EarlierPageClosedWith4410(),
 		}
 	}
 	var production *Switches
@@ -31,7 +33,7 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	}
 	off := Settings{
 		CapabilityCheckOff: true, DeleteCountFenceOff: true, GenerationCheckOff: true, StoreDelayMS: 3000,
-		ObserverDelayMS: 250,
+		ObserverDelayMS: 250, EarlierPageClose4410: true,
 	}
 	switches.Set(off)
 	if got := read(switches); got != off {
@@ -119,4 +121,85 @@ func TestHoldOffArtifactTurnsTheHoldOffForThatDocumentAlone(t *testing.T) {
 	if !switches.HoldOn(named) {
 		t.Fatal("a setting that leaves hold_off_artifact out leaves the hold off")
 	}
+}
+
+// settlement_commit_pause holds the named document's settlement, and parked_append_pause its
+// room's appender of parked bytes, until a setting no longer names it: another document's, one
+// under production's nil and one under a setting that names none pass at once, a document one
+// pause names passes the other, and a held one also ends with its context.
+func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
+	t.Parallel()
+	const named, other = "0193b4c2-7d1e-7a00-8000-000000000001", "0193b4c2-7d1e-7a00-8000-000000000002"
+	for _, pause := range []struct {
+		name   string
+		naming func(artifactID string) Settings
+		await  func(switches *Switches, ctx context.Context, artifactID string)
+	}{
+		{
+			name:   "settlement_commit_pause",
+			naming: func(artifactID string) Settings { return Settings{SettlementCommitPause: artifactID} },
+			await:  (*Switches).AwaitSettlementCommit,
+		},
+		{
+			name:   "parked_append_pause",
+			naming: func(artifactID string) Settings { return Settings{ParkedAppendPause: artifactID} },
+			await:  (*Switches).AwaitParkedAppend,
+		},
+	} {
+		t.Run(pause.name, func(t *testing.T) {
+			t.Parallel()
+			var production *Switches
+			pause.await(production, context.Background(), named)
+			switches := &Switches{}
+			pause.await(switches, context.Background(), named)
+			switches.Set(pause.naming(named))
+			pause.await(switches, context.Background(), other)
+
+			passed := make(chan struct{})
+			go func() {
+				defer close(passed)
+				pause.await(switches, context.Background(), named)
+			}()
+			select {
+			case <-passed:
+				t.Fatalf("%s let the named document pass", pause.name)
+			case <-time.After(50 * time.Millisecond):
+			}
+			// A setting that still names the document keeps it held.
+			again := pause.naming(named)
+			again.StoreDelayMS = 1
+			switches.Set(again)
+			select {
+			case <-passed:
+				t.Fatalf("a setting that names the document again in %s let it pass", pause.name)
+			case <-time.After(50 * time.Millisecond):
+			}
+			switches.Set(Settings{})
+			select {
+			case <-passed:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("a setting that leaves %s out did not let the document go", pause.name)
+			}
+
+			switches.Set(pause.naming(named))
+			ctx, cancel := context.WithCancel(context.Background())
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				pause.await(switches, ctx, named)
+			}()
+			cancel()
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("a document %s held did not end with its context", pause.name)
+			}
+		})
+	}
+	// Each pause names its own step: naming a document in one lets the other pass.
+	switches := &Switches{}
+	switches.Set(Settings{SettlementCommitPause: named})
+	switches.AwaitParkedAppend(context.Background(), named)
+	switches.Set(Settings{ParkedAppendPause: named})
+	switches.AwaitSettlementCommit(context.Background(), named)
 }

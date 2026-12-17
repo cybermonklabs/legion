@@ -1051,6 +1051,8 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"POST /api/v1/artifacts/{id}/versions":                   {body: map[string]any{"summary": "A named version"}},
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":     {body: map[string]any{"text_sha256": strings.Repeat("0", 64)}},
 	"PUT /api/v1/me/documents/{id}/read":                     {body: map[string]any{"version": 1}},
+	// A test hook refuses a member it does not declare (decodeJSONTestHook) before it reads the id.
+	"POST /api/v1/artifacts/{id}/_test/delete-mark": {body: map[string]any{"action": "mark"}},
 }
 
 // unknownIDRouteRequest sends one probe of a resolving route: a cookie caller, or the agent

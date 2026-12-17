@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.24` in place of `v1.55.1-legion.17`.
+  The new release keeps every member of `v1.55.1-legion.17`, with `rel/v1.55.1-judged-applies` in
+  place of its ancestor `rel/v1.55.1-transaction-reads`, and adds `Server.OnPeerSend`, a hook that
+  can hold each message the server is about to queue for one peer until a channel closes. With
+  `AnswerOnceStored`, which Dispatch turns on, a frame is answered 1 only once every commit the room
+  made before the answer is stored, including a commit whose observers have not run yet, so a
+  resend of what the room holds can wait for one more store than before. A commit that changes
+  nothing, one that only parks what the room cannot apply yet, is not counted in that wait, so it
+  no longer holds back every later answer of its room. A close from any goroutine drops the
+  messages the hook holds at once. The release also brings lighter transaction bookkeeping, a
+  split-work callback and opt-in judged applies with guarded parking, which Dispatch does not turn
+  on; the fork's RELEASE_NOTES.md lists them. No other module version changes because
+  `v1.55.1-legion.24` requires the same modules as `v1.55.1-legion.17`.
+time: 2026-12-16T11:38:48Z
+custom:
+    Issue: INFRA-9179

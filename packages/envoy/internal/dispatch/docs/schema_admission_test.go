@@ -1244,7 +1244,7 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 		{name: "the live socket's token first"},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			const room, token = "room", "2"
+			const token = "2"
 			admitting := schemaFleet{minVersion: 2, maxCreatable: 2}
 			live := schemaPage{version: 2, creatable: 1, valid: true}
 			losing := schemaPage{version: 2, creatable: 2, valid: true}
@@ -1253,7 +1253,7 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 					t.Fatalf("the page %s is not admitted writable by the fleet both sockets opened under", name)
 				}
 			}
-			service := &Service{}
+			service, room := tokenAnswerService(t)
 			liveCtx, liveAdmission := admitSchemaSocket(t, service, room, token, live, true)
 			revokedCtx, revokedAdmission := admitSchemaSocket(t, service, room, token, losing, true)
 
@@ -1299,8 +1299,8 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 // revoked socket's late token is answered read-only too.
 func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 	t.Parallel()
-	const room, token = "room", "2"
-	service := &Service{}
+	const token = "2"
+	service, room := tokenAnswerService(t)
 	revokedCtx, revoked := admitSchemaSocket(t, service, room, token, schemaPage{version: 2, creatable: 2, valid: true}, true)
 	if closed := service.schemaAdmissions.revokeUnless(schemaFleet{minVersion: 2, maxCreatable: 1}); len(closed) != 1 || closed[0] != revoked {
 		t.Fatalf("the rollback revoked %d sockets, want the newer page's alone", len(closed))
@@ -1318,6 +1318,15 @@ func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 			t.Errorf("%s = %#v, %v; want read-only", answer.what, config, err)
 		}
 	}
+}
+
+// tokenAnswerService is a service on a database of its own and a document of it never deleted,
+// for a row that asks the token step directly: the step reads the document's count of deletes
+// before it answers (authorizeSchemaVersion).
+func tokenAnswerService(t *testing.T) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	return newTestServiceOn(t, database), createDocument(t, database, "# Token")
 }
 
 // credentialExpiredStandIn stands for api.errCredentialExpired (internal/dispatch/api/server.go),
