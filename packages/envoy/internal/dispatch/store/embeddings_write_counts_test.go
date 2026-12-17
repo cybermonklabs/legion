@@ -389,9 +389,9 @@ func updateRowsOfSeveralKinds(t *testing.T, database *Store) (time.Time, []write
 }
 
 // TestOneUpdateOfRowsOfSeveralKindsCountsEachRowInItsClass updates, in one statement, rows of four
-// kinds that share one id (updateRowsOfSeveralKinds): the statement adds one row of two updates
-// that change the vector and one of two that keep it, each row paired with its own old row by kind
-// and id.
+// kinds that share one id (updateRowsOfSeveralKinds): the statement adds one row of one update that
+// gives a row its first vector, one of one update that replaces a vector, and one of two updates
+// that keep it, each row paired with its own old row by kind and id.
 func TestOneUpdateOfRowsOfSeveralKindsCountsEachRowInItsClass(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -412,6 +412,8 @@ func TestAWriteToEmbeddingsThatRollsBackCountsNothing(t *testing.T) {
 	writes := []string{
 		`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-new', 'a new row', 'new')`,
 		`update embeddings set embedding = ` + writeCountsVector("0.03") + ` where kind = 'comment' and id = 'wc-vector'`,
+		`update embeddings set embedding = ` + writeCountsVector("0.03") + ` where kind = 'comment' and id = 'wc-embed'`,
+		`update embeddings set embedding = null where kind = 'comment' and id = 'wc-null'`,
 		`update embeddings set next_attempt_at = now() + interval '10 minutes' where kind = 'comment' and id = 'wc-keep'`,
 		writeCountsSettle,
 		`delete from embeddings where kind = 'comment' and id = 'wc-delete'`,
@@ -437,7 +439,7 @@ func TestAWriteToEmbeddingsThatRollsBackCountsNothing(t *testing.T) {
 	}
 
 	started := countedTx(t, database, writes...)
-	want := map[string]int64{"insert": 2, "update_vector": 1, "update_keep": 3, "delete": 1}
+	want := map[string]int64{"insert": 2, "update_embed": 1, "update_vector": 2, "update_keep": 3, "delete": 1}
 	if got := writeCountsAt(t, database, started); !maps.Equal(got, want) {
 		t.Fatalf("the same writes committed counted %v, want %v", got, want)
 	}

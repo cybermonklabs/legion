@@ -118,6 +118,23 @@ const recheck = `	present, start, err := writeCountsTriggers(ctx, tx)
 	}
 `
 
+// installSignature is the install attempt's declaration line.
+const installSignature = "func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (coverageStart time.Time, created bool, err error) {\n"
+
+// retriedInstall wraps the install attempt in a retry of a duplicate_object, which hides the
+// duplicate from the attempt's caller.
+const retriedInstall = `func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (time.Time, bool, error) {
+	at, created, err := installOnce(ctx, pool)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42710" {
+		return installOnce(ctx, pool)
+	}
+	return at, created, err
+}
+
+func installOnce(ctx context.Context, pool *Pool) (coverageStart time.Time, created bool, err error) {
+`
+
 // insertTrigger is the INSERT trigger's entry in the install's set of triggers.
 const insertTrigger = "\t{\"embeddings_write_counts_insert\", `create trigger embeddings_write_counts_insert after insert on public.embeddings\n" +
 	"  referencing new table as n\n  for each statement execute function public.embeddings_write_counts_append()`},\n"
@@ -133,6 +150,10 @@ var wrongBuilds = []wrongBuild{
 	{"no-recheck", "i", []string{"i/race_duplicate_object"}, []string{"i/race"}, []change{{
 		source: triggersSource, old: recheck, new: "\tvar present []string\n",
 	}}},
+	{"no-recheck-retried", "i", []string{"i/race_duplicate_object"}, []string{"i/race"}, []change{
+		{source: triggersSource, old: recheck, new: "\tvar present []string\n"},
+		{source: triggersSource, old: installSignature, new: retriedInstall},
+	}},
 	{"separate-transaction", "b", []string{"b/rollback"}, nil, []change{{
 		source: migrationSource,
 		old:    "create index embeddings_write_counts_at on public.embeddings_write_counts (at);\n",

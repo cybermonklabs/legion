@@ -91,6 +91,8 @@ func TestTheSweepFoldsTheCountsPastTwoHoursAndDeletesTheHoursPastThirtyFiveDays(
 	stageWriteCount(t, database, "update_keep", 4, fiveHours.Add(20*time.Minute))
 	stageWriteCount(t, database, "update_keep", 1, fiveHours.Add(30*time.Minute))
 	stageWriteCount(t, database, "delete", 1, fiveHours.Add(59*time.Minute))
+	stageWriteCount(t, database, "update_embed", 3, fiveHours.Add(40*time.Minute))
+	stageWriteCount(t, database, "update_embed", 4, fiveHours.Add(45*time.Minute))
 	stageWriteCount(t, database, "insert", 10, threeHours) // folded by an earlier pass
 	stageWriteCount(t, database, "insert", 5, threeHours.Add(5*time.Minute))
 	stageWriteCount(t, database, "update_vector", 7, threeHours.Add(7*time.Minute))
@@ -101,11 +103,12 @@ func TestTheSweepFoldsTheCountsPastTwoHoursAndDeletesTheHoursPastThirtyFiveDays(
 	stageWriteCount(t, database, "delete", 8, hourOf(now.Add(-40*24*time.Hour))) // folded by an earlier pass
 	before := hourlyWriteCounts(t, database)
 
-	sweepWriteCounts(t, database, EmbeddingsWriteCountsSweepLimit, 6, 2)
+	sweepWriteCounts(t, database, EmbeddingsWriteCountsSweepLimit, 8, 2)
 
 	requireWriteCountRows(t, database, "after a pass", []writeCountRow{
 		{thirtyFourDays, "insert", 6},
 		{fiveHours, "insert", 5},
+		{fiveHours, "update_embed", 7},
 		{fiveHours, "update_keep", 5},
 		{fiveHours.Add(59 * time.Minute), "delete", 1},
 		{threeHours, "insert", 15},
@@ -214,10 +217,11 @@ func TestAFoldReadsABoundedPrefixOfABacklog(t *testing.T) {
 	t.Logf("the fold read %d rows", read)
 }
 
-// TestAFoldPastManySingleRowGroupsStillFolds stages one row in each of the four classes of each
-// hour from 30 days ago to three days ago, groups the fold leaves as they are, and two rows of one
-// group three hours ago: a fold of limit 2 folds those two, however many single-row groups come
-// before them, since it reads at least one row more than there can be groups.
+// TestAFoldPastManySingleRowGroupsStillFolds stages one row in each of the five classes of each
+// hour from four hours ago back to the last hour retention keeps, 4,180 groups the fold leaves as
+// they are, and two rows of one group three hours ago: a fold of limit 2 folds those two, however
+// many single-row groups come before them, since it reads at least one row more than retention can
+// hold groups.
 func TestAFoldPastManySingleRowGroupsStillFolds(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -225,12 +229,12 @@ func TestAFoldPastManySingleRowGroupsStillFolds(t *testing.T) {
 	execFixture(t, context.Background(), database, "stage single-row groups",
 		`insert into embeddings_write_counts (class, n, at)
 		 select c, 1, date_trunc('hour', $1::timestamptz - make_interval(hours => h), 'UTC')
-		 from generate_series(72, 720) h, unnest(array['insert', 'delete', 'update_vector', 'update_keep']) c`, now)
+		 from generate_series(4, 839) h, unnest(array['insert', 'delete', 'update_embed', 'update_vector', 'update_keep']) c`, now)
 	group := hourOf(now.Add(-3 * time.Hour)).Add(time.Minute)
 	stageWriteCount(t, database, "insert", 2, group)
 	stageWriteCount(t, database, "insert", 3, group.Add(time.Second))
 	if _, folded := rowsAFoldReads(t, database, 2); folded != 2 {
-		t.Fatalf("a fold of limit 2 past 2,596 single-row groups folded %d rows, want the 2 of the one group that holds two", folded)
+		t.Fatalf("a fold of limit 2 past 4,180 single-row groups folded %d rows, want the 2 of the one group that holds two", folded)
 	}
 }
 

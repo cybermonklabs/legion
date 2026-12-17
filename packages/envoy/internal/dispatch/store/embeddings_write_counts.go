@@ -25,10 +25,14 @@ const EmbeddingsWriteCountsRetention = 35 * 24 * time.Hour
 // they append each minute, and drains a backlog left while no pass ran.
 const EmbeddingsWriteCountsSweepLimit = 10000
 
-// embeddingsWriteCountsGroups is the most hours and classes the fold can find: the four classes of
+// embeddingsWriteCountsClasses is how many classes the table's check admits: insert, delete,
+// update_embed, update_vector and update_keep.
+const embeddingsWriteCountsClasses = 5
+
+// embeddingsWriteCountsGroups is the most hours and classes the fold can find: every class of
 // each hour from the hour retention's cutoff falls in to the hour two hours ago, counted with one
 // hour to spare at each end.
-const embeddingsWriteCountsGroups = 4 * (int(EmbeddingsWriteCountsRetention/time.Hour) + 2)
+const embeddingsWriteCountsGroups = embeddingsWriteCountsClasses * (int(EmbeddingsWriteCountsRetention/time.Hour) + 2)
 
 // sweepExpiredWriteCounts deletes the limit oldest rows of the hours that ended more than
 // retention before the database's clock, by their row addresses (a TID scan), which no statement

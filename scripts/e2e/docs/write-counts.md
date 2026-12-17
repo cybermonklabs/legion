@@ -2,7 +2,7 @@
 
 - `write-counts.sh --output <empty absolute directory>`
 
-  The check `cf-write-counts` of the write counts of `embeddings` (`embeddings_write_counts`, migration `20261216191120_embeddings_write_counts`, and the triggers the maintenance sweep installs), against real `envoy-dispatch` processes built from the checkout and against twelve compiled wrong builds.
+  The check `cf-write-counts` of the write counts of `embeddings` (`embeddings_write_counts`, migration `20261216191120_embeddings_write_counts`, and the triggers the maintenance sweep installs), against real `envoy-dispatch` processes built from the checkout and against thirteen compiled wrong builds.
   It builds the server and `cmd/dispatch-write-counts-test`, writes each wrong build's changed sources and `go build -overlay` file with the driver's `--mode mutants`, and builds a server and a driver from each, so a wrong build's driver runs that build's own install code.
   The driver's `--mode cases` makes a scratch database for each case on `DATABASE_URL`'s server, starts the server under test on it, which migrates it, and drives the case through SQL, reading every row each statement adds to the table.
   Every case but `i` and `g` starts once its server logged the triggers in place, which its maintenance pass does a minute after the boot.
@@ -19,6 +19,7 @@
   `in-migration` (the migration creates the triggers) fails `i/serves_behind_holder`;
   `own-transactions` (each trigger created in a transaction of its own) fails `i/atomic`, and may also fail `i/race`, `i/race_duplicate_object`, `i/coverage_start`, `i/previous_build` and `i/pg_trigger`;
   `no-recheck` (the triggers created without reading `pg_trigger` again inside the transaction) fails `i/race_duplicate_object` on the second attempt's `duplicate_object`, and may also fail `i/race`;
+  `no-recheck-retried` (the same, with the attempt retried once on `duplicate_object`, so the caller sees no error) fails `i/race_duplicate_object` through the driver's tracer, which keeps every statement that ended in `duplicate_object`, and may also fail `i/race`;
   `separate-transaction` (counts through `dblink`, which commits on its own) fails `b/rollback`;
   `embedded-at` (classifies an update by `embedded_at`) fails `a/settle`, and may also fail `a/update_vector_null`;
   `first-vector-as-vector` (counts a first vector as `update_vector`) fails `a/update_embed`;

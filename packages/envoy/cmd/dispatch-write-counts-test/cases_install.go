@@ -172,13 +172,16 @@ func (w *writer) finish() ([]writerWrite, error) {
 // need attempts have reached it, then lets them all go at once: both racing attempts have then read
 // the catalog before their transaction, and they request the lock together, with all of their
 // 500 ms lock_timeout left. A later lock statement passes through. An attempt that waits for the
-// others longer than ten seconds goes on, and the barrier records that it timed out.
+// others longer than ten seconds goes on, and the barrier records that it timed out. It also counts
+// every statement on its pool that ended in duplicate_object, so an attempt that met one and
+// retried or swallowed it is still seen.
 type lockBarrier struct {
-	mu       sync.Mutex
-	need     int
-	arrived  int
-	open     chan struct{}
-	timedOut bool
+	mu         sync.Mutex
+	need       int
+	arrived    int
+	open       chan struct{}
+	timedOut   bool
+	duplicates []string
 }
 
 func newLockBarrier(need int) *lockBarrier {
@@ -211,7 +214,13 @@ func (b *lockBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 	return ctx
 }
 
-func (b *lockBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (b *lockBarrier) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if duplicateObject(data.Err) {
+		b.mu.Lock()
+		b.duplicates = append(b.duplicates, data.Err.Error())
+		b.mu.Unlock()
+	}
+}
 
 // dropTheTriggers drops the three write-count triggers on the case's database, where nothing holds
 // embeddings and no server runs.
@@ -432,6 +441,9 @@ func caseI(ctx context.Context, c *caseRun) error {
 	wg.Wait()
 	if barrier.timedOut {
 		return fmt.Errorf("the racing attempts did not both reach the lock within 10 s (attempts %+v)", attempts)
+	}
+	if len(barrier.duplicates) > 0 {
+		c.fail("i/race_duplicate_object", "the racing attempts' statements ended in duplicate_object %d times: %v", len(barrier.duplicates), barrier.duplicates)
 	}
 	creators := 0
 	for i, a := range attempts {

@@ -727,6 +727,8 @@ func caseF(ctx context.Context, c *caseRun) error {
 		{fiveHours.Add(20 * time.Minute), "update_keep", 4},
 		{fiveHours.Add(30 * time.Minute), "update_keep", 1},
 		{fiveHours.Add(40 * time.Minute), "update_vector", 6},
+		{fiveHours.Add(45 * time.Minute), "update_embed", 3},
+		{fiveHours.Add(50 * time.Minute), "update_embed", 2},
 		{fiveHours.Add(59 * time.Minute), "delete", 1},
 		{threeHours, "insert", 10},
 		{threeHours.Add(5 * time.Minute), "insert", 5},

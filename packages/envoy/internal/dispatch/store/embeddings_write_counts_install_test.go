@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -76,6 +77,74 @@ func (g *lockGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 
 func (g *lockGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// raceTracer is a pgx tracer that holds each install's first statement locking embeddings until
+// need installs have reached it, then lets them all go at once, so they request the lock together
+// with all of their lock timeout left; a later lock statement passes. An install that waits for
+// the others longer than ten seconds goes on, and the tracer records that. It also keeps every
+// statement error that is duplicate_object (SQLSTATE 42710), so a test sees one an install met
+// even where the install retried or swallowed it.
+type raceTracer struct {
+	mu         sync.Mutex
+	need       int
+	arrived    int
+	open       chan struct{}
+	late       bool
+	duplicates []string
+}
+
+func newRaceTracer(need int) *raceTracer {
+	return &raceTracer{need: need, open: make(chan struct{})}
+}
+
+func (r *raceTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.HasPrefix(strings.TrimSpace(data.SQL), "lock table public.embeddings") {
+		return ctx
+	}
+	r.mu.Lock()
+	select {
+	case <-r.open:
+		r.mu.Unlock()
+		return ctx
+	default:
+	}
+	r.arrived++
+	if r.arrived == r.need {
+		close(r.open)
+	}
+	r.mu.Unlock()
+	select {
+	case <-r.open:
+	case <-time.After(10 * time.Second):
+		r.mu.Lock()
+		r.late = true
+		r.mu.Unlock()
+	}
+	return ctx
+}
+
+func (r *raceTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	var pgErr *pgconn.PgError
+	if errors.As(data.Err, &pgErr) && pgErr.Code == "42710" {
+		r.mu.Lock()
+		r.duplicates = append(r.duplicates, data.Err.Error())
+		r.mu.Unlock()
+	}
+}
+
+// timedOut reports whether an install waited for the others longer than ten seconds.
+func (r *raceTracer) timedOut() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.late
+}
+
+// seen is every duplicate_object the tracer kept.
+func (r *raceTracer) seen() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.duplicates)
+}
+
 // TestTheCoverageStartComesAfterEveryWriteTheTriggersMiss pauses an install attempt after its
 // transaction began and before it requests its lock (lockGate, on a pool of the test's own), and
 // meanwhile commits a write of embeddings in a transaction of its own, as a writer of any build
@@ -94,6 +163,11 @@ func TestTheCoverageStartComesAfterEveryWriteTheTriggersMiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gated.Close()
+	// Deferred after the pool's close, so it runs first: a test that fails before it lets the
+	// install go releases it here, and the paused connection comes back to the pool.
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate.release) }) }
+	defer release()
 	type outcome struct {
 		start time.Time
 		err   error
@@ -109,7 +183,7 @@ func TestTheCoverageStartComesAfterEveryWriteTheTriggersMiss(t *testing.T) {
 		t.Fatal("the install did not reach its lock within 30 s")
 	}
 	written := countedTx(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-during-install', 'a row', 'h')`)
-	close(gate.release)
+	release()
 	var got outcome
 	select {
 	case got = <-done:
@@ -314,47 +388,40 @@ func TestAnInstallThatFailsAfterItsFirstTriggerLeavesNone(t *testing.T) {
 }
 
 // TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime starts eight installs at once, as the
-// servers of a roll and of two builds would at their boots, and makes them meet inside the
-// install's lock wait: a holder of embeddings (holdEmbeddings) keeps all eight waiting on their LOCK
-// TABLE, past their read of the catalog before the transaction, until the test sees the eight
-// waiting and lets the holder go. Then one installs and each other one waits for its commit and
-// reads its triggers under the lock: each answers done, none fails with duplicate_object or
-// anything else, exactly one created them, every one answers the same coverage start, and
-// embeddings ends with the three triggers, each once. Without the eight meeting inside the wait,
-// the first would commit before the others' catalog read, and an install that never reads the
-// catalog again under its lock would pass.
+// servers of a roll and of two builds would at their boots, and makes them meet just before their
+// lock: a tracer on the test's pool (raceTracer) holds each install's LOCK TABLE until all eight
+// have read the catalog before their transaction and reached it, then lets them all request the
+// lock together, with all of their lock timeout left. One installs and each other one waits for
+// its commit and reads its triggers under the lock: each answers done, no statement of any of
+// them ends in duplicate_object, answered or not, exactly one created them, every one answers the
+// same coverage start, and embeddings ends with the three triggers, each once. Without the eight
+// meeting there, the first would commit before the others' catalog read, and an install that
+// never reads the catalog again under its lock would pass.
 func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
-	holder := holdEmbeddings(t, database)
-	release := make(chan struct{})
+	config := database.Pool.Config()
+	race := newRaceTracer(8)
+	config.ConnConfig.Tracer = race
+	traced, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer traced.Close()
+	pool := NewPool(traced)
 	errs := make([]error, 8)
 	times := make([]time.Time, 8)
 	created := make([]bool, 8)
 	var wg sync.WaitGroup
 	for i := range errs {
 		wg.Go(func() {
-			<-release
-			times[i], created[i], errs[i] = InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool)
+			times[i], created[i], errs[i] = InstallEmbeddingsWriteCountsTriggers(ctx, pool)
 		})
 	}
-	close(release)
-	waiting, deadline := 0, time.Now().Add(EmbeddingsWriteCountsTriggersLockTimeout*3/5)
-	for waiting < len(errs) && time.Now().Before(deadline) {
-		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks
-			where relation = 'public.embeddings'::regclass and mode = 'ShareRowExclusiveLock' and not granted`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
 	wg.Wait()
-	if waiting < len(errs) {
-		t.Fatalf("%d of the %d installs waited on the lock within %v, want all; the race did not meet inside the lock wait (answers %v)",
-			waiting, len(errs), EmbeddingsWriteCountsTriggersLockTimeout*3/5, errs)
+	if race.timedOut() {
+		t.Fatalf("the eight installs did not all reach their lock within 10 s (answers %v)", errs)
 	}
 	var first time.Time
 	creators := 0
@@ -374,6 +441,9 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 		default:
 			t.Errorf("install %d of the race failed: %v", i, err)
 		}
+	}
+	if seen := race.seen(); len(seen) > 0 {
+		t.Errorf("the race's statements ended in duplicate_object %d times, even where an install did not answer it: %v", len(seen), seen)
 	}
 	if first.IsZero() || creators != 1 {
 		t.Fatalf("the race's installs created the triggers %d times and answered %v; want one creator", creators, errs)
@@ -400,11 +470,11 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 }
 
 // TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp: with the triggers in
-// place and embeddings held (holdEmbeddings), as a vacuum to prevent wraparound holds it, a write
-// of each class by a session that knows nothing of the counts, as a process of the build rolled
-// back to writes, commits within two seconds and is counted: the triggers and the table stay
-// whatever build serves. The rollback script, run then, gives up at its own lock_timeout within
-// two seconds, with the lock-timeout error, and drops nothing.
+// place and embeddings held (holdEmbeddings), as a vacuum to prevent wraparound holds it, an insert,
+// an update that replaces a vector and a delete by a session that knows nothing of the counts, as a
+// process of the build rolled back to writes, commit within two seconds and are counted: the
+// triggers and the table stay whatever build serves. The rollback script, run then, gives up at its
+// own lock_timeout within two seconds, with the lock-timeout error, and drops nothing.
 func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
