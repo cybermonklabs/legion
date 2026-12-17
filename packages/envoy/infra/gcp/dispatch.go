@@ -341,6 +341,21 @@ type DispatchArgs struct {
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// DatabaseGauge, true, renders DISPATCH_DATABASE_GAUGE with the connection name of the Cloud
+	// SQL instance the app pod's cloud-sql-proxy sidecar connects to, the component's own or the
+	// one existingDatabaseInstance names: the instance whose free disk and busy cores Dispatch's
+	// index upkeep reads from Cloud Monitoring and the Cloud SQL Admin API before it starts a
+	// rebuild, as the server's Google identity, which then needs monitoring.timeSeries.list and
+	// cloudsql.instances.get. Unset or false renders nothing, and Dispatch starts no rebuild.
+	// Refused with clusterOnly.
+	DatabaseGauge *bool `pulumi:"databaseGauge,optional"`
+	// IndexUpkeepTables names the tables whose HNSW indexes Dispatch keeps up, each
+	// <schema>.<table> or <schema>.<prefix>*, as the catalog spells them, * only last, rendered
+	// comma-joined, in the order given, as DISPATCH_INDEX_UPKEEP_TABLES. Each entry is held to
+	// Dispatch's own reader of the setting (namedtables.Parse), so no pod renders a list its boot
+	// refuses, and an empty entry is refused too. Unset renders nothing, and Dispatch keeps up no
+	// table's indexes. Refused with clusterOnly.
+	IndexUpkeepTables []string `pulumi:"indexUpkeepTables,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
 	// the address a reader is sent back to, DISPATCH_SERVER_URL and the url output. It is an origin
