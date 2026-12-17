@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -901,6 +902,16 @@ type scopeTokenRefuser interface {
 // refusal of the token checks it again.
 const scopeTokenCheckPanickedMessage = "airlock: the check of a scope's token GitHub refused panicked"
 
+// panicText is what a log line says of the panic p from the check of a scope's token, which holds
+// the token: a runtime error's message, which names types and indexes and no data, or else the
+// panic value's type alone (the rule of requests' panicText, which the give-back's recover uses).
+func panicText(p any) string {
+	if err, ok := p.(runtime.Error); ok {
+		return err.Error()
+	}
+	return fmt.Sprintf("a panic of type %T", p)
+}
+
 // scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, under the
 // bound of a grant's read (grantReads), and drops the values of every name the broker dropped the
 // token of, so the next call of each grant of that scope reads its grant again and is served a
@@ -910,7 +921,7 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 	// one only on a handler's own goroutine.
 	defer func() {
 		if p := recover(); p != nil {
-			s.log.Error(scopeTokenCheckPanickedMessage, "error", fmt.Sprint(p), "stack", string(debug.Stack()))
+			s.log.Error(scopeTokenCheckPanickedMessage, "error", panicText(p), "stack", string(debug.Stack()))
 		}
 	}()
 	check, cancel := s.grantReads(ctx)

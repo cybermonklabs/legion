@@ -299,24 +299,37 @@ func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T)
 	}
 }
 
-// panickingRefuser is a broker whose check of a scope's token GitHub refused panics.
+// refusedTokenPanic is a panic value that holds the token the check was asked about, as a value a
+// check's code panics with may.
+type refusedTokenPanic struct{ token string }
+
+// panickingRefuser is a broker whose check of a scope's token GitHub refused panics with a value
+// holding that token.
 type panickingRefuser struct{}
 
-func (panickingRefuser) ScopeTokenRefused(context.Context, string) []string {
-	panic("the check broke")
+func (panickingRefuser) ScopeTokenRefused(_ context.Context, token string) []string {
+	panic(refusedTokenPanic{token: token})
 }
 
 // TestAPanicInTheBackgroundScopeTokenCheckIsLoggedNotRaised: the check the proxy runs on a
-// goroutine of its own after GitHub's 401 panics, and the proxy logs it at ERROR with its stack
-// rather than letting it end the process.
+// goroutine of its own after GitHub's 401 panics with a value that holds the token, and the proxy
+// logs it at ERROR with its stack, naming the panic by its type alone, rather than letting it end
+// the process or writing the token to the log.
 //
-// The named revert: drop the recover, and the panic ends the test binary.
+// The named reverts: drop the recover, and the panic ends the test binary; log the panic value
+// itself, and the token is in the line.
 func TestAPanicInTheBackgroundScopeTokenCheckIsLoggedNotRaised(t *testing.T) {
+	const token = "ghs_0123456789abcdefghijABCDEFGHIJ012345"
 	logs := newLogCapture()
 	s := New(Options{Grants: newFakeGrants(), Log: slog.New(logs)})
-	s.scopeTokenRefused(t.Context(), panickingRefuser{}, "ghs_refused")
+	s.scopeTokenRefused(t.Context(), panickingRefuser{}, token)
 	lines := logs.lines(scopeTokenCheckPanickedMessage)
-	if len(lines) != 1 || lines[0].fields["error"] != "the check broke" || lines[0].fields["stack"] == nil || lines[0].fields["stack"] == "" {
-		t.Errorf("the panicked check logged %+v; want one line naming the panic, with its stack", lines)
+	if len(lines) != 1 || lines[0].fields["error"] != "a panic of type proxy.refusedTokenPanic" || lines[0].fields["stack"] == nil || lines[0].fields["stack"] == "" {
+		t.Fatalf("the panicked check logged %+v; want one line naming the panic's type, with its stack", lines)
+	}
+	for key, value := range lines[0].fields {
+		if text, written := value.(string); written && strings.Contains(text, token) {
+			t.Errorf("the panicked check's line wrote the token in %s", key)
+		}
 	}
 }
