@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -120,7 +121,16 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 // launcher starts. A kept volume reuses its clone and workspace; every provision updates the clone
 // from GitHub under its narrow refspecs. What it reads of its process — each variable, the PATH,
 // TMPDIR, the clock and the bound of its fill, and the runner — it reads from ws.
+//
+// It logs each step of the run as the step ends, `workspace-init: step <name> took <seconds>s`, on
+// one step clock (workspace.Steps) that opens as it starts, so the first step, inputs, counts
+// provisionInputs: a refusal there ends no step and leaves stdout empty. A later failure logs
+// `workspace-init: step <name> failed after <seconds>s` for the step it ended, ahead of the error
+// its caller writes last; a run that succeeds logs `workspace-init: steps took <seconds>s` and then
+// its last line, `workspace-init: <dir> on <bookmark> from <default branch>`.
 func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, stdout io.Writer) error {
+	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
+	steps := workspace.NewSteps(ws.clock, log)
 	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper)
 	if err != nil {
 		// Every check before the first write to the volume is provisionInputs', so this one mark
@@ -128,27 +138,35 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		return workspace.OutsideVolume(err)
 	}
 
-	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
+	steps.Begin("stale-locks")
 	if err := workspace.RemoveStaleGitLocks(inputs.located, time.Now(), log); err != nil {
+		steps.Fail()
 		return err
 	}
 	// commandBudget is the slow-command budget of every command carrying no bound of its own, the
 	// commands that carry one being the exceptions workspace.CommandTimeout names, the issue's
 	// checkout among them (workspace.Provision, Request.CheckoutBound).
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
+	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
+	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
 	provisioned, err := workspace.Provision(ctx, run, workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
-		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, log), Log: log,
+		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log), Log: log,
+		Origin: inputs.origin,
+		Steps:  steps,
 	})
 	if err != nil {
+		steps.Fail()
 		return err
 	}
+	steps.End()
 	fmt.Fprintf(stdout, "workspace-init: %s on %s from %s\n", provisioned.Dir, provisioned.Bookmark, provisioned.DefaultBranch)
 	return nil
 }
 
 // provisionInput is what `provision` reads before it touches the volume: the repository, the
-// credentials, the tools it runs and the issue's workspace on the volume.
+// credentials, the tools it runs, the issue's workspace on the volume and the git origin the clone
+// reaches (workspace.GitOriginFrom over its environment).
 type provisionInput struct {
 	repository ghrepo.Repository
 	tools      map[string]string
@@ -156,11 +174,14 @@ type provisionInput struct {
 	token      func() (string, error)
 	cacheURL   string
 	cacheToken string
+	origin     workspace.GitOrigin
 }
 
 // provisionInputs is every check `provision` makes before it touches the volume, --repo first,
-// then the cache inputs, the readable provisioning token and the provisioner's tools. It writes
-// nothing, so no refusal of it has a cause on the volume.
+// then the cache inputs, the git origin (workspace.GitBaseURLVariable and the CA bundle's file,
+// workspace.GitOriginCAFileVariable, which must read and not be blank, as the token must:
+// config.ReadSecretPointer), the readable provisioning token and the provisioner's tools. It
+// writes nothing, so no refusal of it has a cause on the volume.
 func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string) (provisionInput, error) {
 	repository, err := ghrepo.Parse("--repo", repo)
 	if err != nil {
@@ -188,6 +209,14 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 			return provisionInput{}, errors.New(repocache.CacheTokenFileEnv + " is not set: a repository cache needs its token")
 		}
 		if inputs.cacheToken, err = config.ReadSecretPointer(repocache.CacheTokenFileEnv, tokenFile); err != nil {
+			return provisionInput{}, err
+		}
+	}
+	if inputs.origin, err = workspace.GitOriginFrom(ws.lookup); err != nil {
+		return provisionInput{}, err
+	}
+	if inputs.origin.CAFile != "" {
+		if _, err := config.ReadSecretPointer(workspace.GitOriginCAFileVariable, inputs.origin.CAFile); err != nil {
 			return provisionInput{}, err
 		}
 	}

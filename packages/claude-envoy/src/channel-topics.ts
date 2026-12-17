@@ -18,10 +18,8 @@ import { z } from "zod"
  */
 export type ChannelBrokerMessage = InboundMessage
 
-/** A subscription of the channel session's connection. */
 export type ChannelTopicSubscription = InboundSubscription
 
-/** A status event of the channel session's connection; only its `type` is read. */
 export type ChannelConnectionStatus = InboundStatus
 
 /**
@@ -40,11 +38,9 @@ export type ChannelConnection = InboundConnection
  * carries Envoy traffic is that consumer's relay subject.
  */
 export interface ChannelTopics {
-  /** Start following a topic; one already followed is left alone. */
   follow(topic: string): void
   /** Stop following the given topics, or every topic when the list is empty. */
   unfollow(topics: readonly string[]): void
-  /** Topics currently followed, in follow order. */
   topics(): readonly string[]
   /** True once the connection held now is closed for good. */
   isClosed(): boolean
@@ -53,7 +49,6 @@ export interface ChannelTopics {
 }
 
 export interface ChannelTopicsOptions {
-  /** How long close waits for a broker drain before closing outright. */
   readonly drainTimeoutMs?: number
 }
 
@@ -70,7 +65,6 @@ const DeliveryIdentity = DedupeIdentitySchema.extend({
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 1_000
 
-/** A frame's identity fields, each kept only when valid; undefined for a frame that is not JSON. */
 export function deliveryIdentity(raw: string): z.infer<typeof DeliveryIdentity> | undefined {
   let parsed: unknown
   try {
@@ -82,7 +76,6 @@ export function deliveryIdentity(raw: string): z.infer<typeof DeliveryIdentity> 
   return identity.success ? identity.data : undefined
 }
 
-/** A failed drain or close of the NATS connection, as a log may print it (`natsFailureReason`). */
 function report(what: string, error: unknown): void {
   process.stderr.write(`envoy-channel: ${what} — ${natsFailureReason(error)}\n`)
 }

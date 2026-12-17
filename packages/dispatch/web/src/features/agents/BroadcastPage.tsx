@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
-
+import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
+import { broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastExclusion,
@@ -10,8 +10,11 @@ import type {
   MessageDeliveryMode,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
+import { useNavigationState } from "../../lib/page-address";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -20,10 +23,9 @@ import {
   linkText,
   secondaryButtonBorder,
   secondaryButtonText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   capabilityLabel,
   deliveryMode,
@@ -35,10 +37,11 @@ import {
   DeliveryRetry,
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -78,7 +81,7 @@ function BroadcastRecipientRow({
   liveAgents: readonly Agent[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(recipient.session_id);
   const queryClient = useQueryClient();
   // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
   // names it, and the row's accessible name is the same name as text.
@@ -96,7 +99,11 @@ function BroadcastRecipientRow({
   useMarkShownRepliesRead(recipient.session_id, replies);
   const answer = replies.find((reply) => reply.author.kind === "session");
   const answeredBy = answer?.author;
-  const attempts = deliveryAttempts(recipient.message.deliveries ?? [], recipientAgent);
+  const attempts = deliveryAttempts(
+    recipient.message.deliveries ?? [],
+    recipientAgent,
+    recipient.message.target
+  );
   const latest = attempts.at(-1);
   // A pending attempt nobody has come back to. The server frees a claim after a minute
   // (`model.DeliveryClaimFreeSQL`), and it judges the claim; this reads the attempt's own
@@ -145,11 +152,12 @@ function BroadcastRecipientRow({
         // Outstanding, and nobody is carrying it. Only the attempt's own mode is offered: the
         // frame may already have reached the agent, and a repeat of the same mode is recognised
         // by its dedupe key while a different mode is a new key - that would be a second delivery.
+        // While the retry is out, Retry is held (`heldPress`), not disabled: it keeps the focus
+        // and its Tab stop, and a press of it sends nothing.
         <div className="mt-3">
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={retry.isPending}
-            onClick={() => retry.mutate(latest?.delivery ?? delivery)}
+            {...heldPress(retry.isPending, () => retry.mutate(latest?.delivery ?? delivery))}
             type="button"
           >
             Retry
@@ -167,10 +175,12 @@ function BroadcastRecipientRow({
           </p>
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
+              wholeText
             />
           </div>
         </div>
@@ -182,15 +192,9 @@ function BroadcastRecipientRow({
 /** One broadcast: what was sent, and where every recipient's copy of it got to. */
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
-  const location = useLocation();
-  const excluded = exclusionsFromState(location.state);
-  const { agents, current } = useAgents(true, true);
-  const broadcast = useQuery({
-    queryFn: () => api.getBroadcast(id),
-    // Keyed under ["broadcast"], the prefix every issue-less message event invalidates, so a
-    // recipient's delivery receipt or reply lands here without a poll.
-    queryKey: ["broadcast", id],
-  });
+  const excluded = exclusionsFromState(useNavigationState());
+  const { agents, current } = useAgentRows();
+  const broadcast = useQuery(broadcastQuery(id));
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
   if (broadcast.isError) {
@@ -228,7 +232,13 @@ export function BroadcastPage(): ReactNode {
         {/* No `source`: why a broadcast's own body is no record is the reading list's
             `broadcast-sent-body` (`DISPATCH_READING_SURFACES`). */}
         <div className={`mt-2 ${textPrimaryOnCanvas}`}>
-          <MarkdownBody markdown={sent.body} surface="broadcast-sent-body" tree={sent.body_tree} />
+          <MarkdownBody
+            markdown={sent.body}
+            surface="broadcast-sent-body"
+            taskComments={WHOLE_TEXT}
+            tree={sent.body_tree}
+            wholeText
+          />
         </div>
         {excluded.length === 0 ? null : (
           <p className={`mt-2 text-sm ${dangerText}`}>

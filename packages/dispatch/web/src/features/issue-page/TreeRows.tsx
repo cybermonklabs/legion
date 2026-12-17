@@ -3,7 +3,8 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg, pageQuietText } from "../../theme/classes";
+import { pageGuideLineBg } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { PointMark } from "./current-point";
@@ -89,7 +90,20 @@ export function TreeRows({
   // Each row's author by the page's one rule for naming one (`AgentText.author`), read once for
   // every row rather than once a row: a name and a shape for every node, the page's own words
   // where the model holds no author.
-  const agentText = useAgentText();
+  // The fold rebuilds row wrappers even when their authors and answerers stay the same.
+  const namingSource = JSON.stringify(
+    rows.flatMap((row) =>
+      row.kind === "node"
+        ? [
+            row.node.author?.kind,
+            row.node.author?.id,
+            row.node.answer?.by.kind,
+            row.node.answer?.by.id,
+          ]
+        : []
+    )
+  );
+  const agentText = useAgentText(namingSource);
   // The reader, whose own words carry the ink rule and whose name is drawn in the ink.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   // What each document's room last admitted the page to, read once for every row: a row of a
@@ -217,10 +231,9 @@ function BranchMore({
         type="button"
         {...pageChrome}
       >
-        {/* One run of text: below 1280 px a button is a flex box (`styles.css`), which lays the
-            count's own span and the words after it out as two boxes side by side, the space
-            that opens the words dropped at the start of theirs, and the line read
-            "21more rows below". */}
+        {/* One run of text: below 1280 px, where a pointer of the device is coarse, `styles.css`
+            makes the button a flex box. It lays the count's span and the following words side by
+            side and drops the space at the start of the words, yielding "21more rows below". */}
         <span>
           <span {...authorText}>{held}</span>{" "}
           {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}

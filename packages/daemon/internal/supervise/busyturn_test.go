@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// busyTurnBegunLine is the line the agent_start of a turn a busy answer recorded writes in place
-// of a second start line (busyTurnBegun).
-const busyTurnBegunLine = "supervise: the turn a busy answer recorded has begun"
+// busyTurnBegunLine is the line the agent_start of a turn recorded from the agent's word writes in
+// place of a second start line (busyTurnBegun).
+const busyTurnBegunLine = "supervise: the turn the agent reported has begun"
 
 // marks reads the machine's two marks of the turn it is in, under its lock: a send's goroutine
 // may be handling its outcome.
@@ -47,6 +47,7 @@ func (h *harness) busyRecorded() {
 // outright (refused), and the acknowledged prompt answered busy, by a late refusal (lateRefused) or
 // by its result (promptResulted), handled after the acknowledgement or before it.
 func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// answer delivers the task to the ready worker and has Oh My Pi answer its send busy. It
@@ -171,10 +172,13 @@ func codelessBusy() mintedRefusal {
 // the words: its own record holding the claim working — here the turn the stream saw start under
 // the prompt, which confirmed the task — or, where the record holds the claim ready, the agent
 // saying it is streaming when asked. Either way nothing is charged, the task goes back unconfirmed
-// and unread, a ready claim is recorded working, and the turn's end sends the task again. Where
-// neither fact holds — the agent says it is in no turn, or does not answer get_state — the answer
-// is charged as the stream minted it, and a result that ran no turn keeps the task's read mark.
+// and unread, a ready claim is recorded working, and the turn's end sends the task again. That
+// turn is the agent's own, so its end line names no delivery, though a start seen under the
+// prompt named the task it was taken for (disownTurn). Where neither fact holds — the agent says
+// it is in no turn, or does not answer get_state — the answer is charged as the stream minted it,
+// and a result that ran no turn keeps the task's read mark.
 func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
+	t.Parallel()
 	paths := []struct {
 		name string
 		// answer delivers the task to the ready worker and has Oh My Pi answer its prompt with the
@@ -278,6 +282,7 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 				conn.SetStreaming(false)
 				h.mustQuiet(StreamTurnEnd{Claim: testToken})
 				h.m.Wait()
+				wantTurnLine(t, h, endedLine, h.generation(), "")
 				if sent := conn.Prompts(); len(sent) != 2 || sent[1].Message != "the task" || sent[1].DeliveryID != h.pending().ID {
 					t.Fatalf("sends after the turn ended = %+v, want the task sent once more, under its pending id %s", sent, h.pending().ID)
 				}
@@ -301,7 +306,13 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 // Where a later prompt of the task is outstanding, the turn the agent is in is that prompt's
 // (Machine.outstanding): the claim is recorded working all the same, nothing more is sent, and that
 // turn's start confirms the task and its result settles it.
+//
+// Where the answer comes in a turn whose start was taken for that earlier prompt's, the busy
+// answer says that turn is the agent's own: the confirmation its start took goes back
+// (waitedOutAnswer, takeBackPending), the turn runs on and its end sends the task, and its end
+// line names no delivery (disownTurn).
 func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
+	t.Parallel()
 	// waitedOut delivers the task of run 7 to a ready worker whose agent is in a prompt, has Oh
 	// My Pi acknowledge it, and lets the wait for its turn run out. It returns the prompt's id.
 	waitedOut := func(t *testing.T, h *harness) string {
@@ -394,6 +405,43 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 		}
 		h.wantPrompts(2)
 	})
+
+	for _, tc := range []struct {
+		name   string
+		answer func(first string) Event
+	}{
+		{name: "its result answering busy in the turn taken for it", answer: func(first string) Event {
+			return StreamPromptResult{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy}
+		}},
+		{name: "a late refusal answering busy in the turn taken for it", answer: func(first string) Event {
+			return StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			first := waitedOut(t, h)
+			h.must(StreamTurnStart{Claim: testToken})
+			task := h.pending().ID
+			if p := h.pending(); p.ConfirmedAt.IsZero() {
+				t.Fatalf("pending in the late turn = %+v, want it confirmed for the outstanding prompt %s", p, first)
+			}
+			wantTurnLine(t, h, startedLine, h.generation(), task)
+
+			h.must(tc.answer(first))
+			if p := h.pending(); !p.ConfirmedAt.IsZero() {
+				t.Fatalf("pending after the busy answer = %+v, want the confirmation the turn took back", p)
+			}
+			h.wantState(StateWorking)
+
+			h.conn.SetStreaming(false)
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			wantTurnLine(t, h, endedLine, h.generation(), "")
+			if sent := h.prompts(); len(sent) != 2 || sent[1].DeliveryID != h.pending().ID {
+				t.Fatalf("sends after the turn ended = %+v, want the task sent once more, under its pending id %s", sent, h.pending().ID)
+			}
+		})
+	}
 }
 
 // The control: a worker in no turn is sent its task the moment it is delivered, and the
@@ -401,6 +449,7 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 // came, so nothing is recorded. That turn confirms the task and its end retires it, and the next
 // task the idle worker is given goes at once too.
 func TestAWorkerInNoTurnIsSentAtOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 
@@ -442,6 +491,7 @@ func TestAWorkerInNoTurnIsSentAtOnce(t *testing.T) {
 // acknowledged and never answered goes with the turn (Machine.outstanding), so it cannot hold the
 // task.
 func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T) {
+	t.Parallel()
 	t.Run("an agent still streaming stays working", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -471,7 +521,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)
 
-		if lines := h.logs.lines("the turn its busy answer recorded is over"); len(lines) != 1 {
+		if lines := h.logs.lines("the turn it reported is over"); len(lines) != 1 {
 			t.Fatalf("lines of the sweep's end = %v, want one", lines)
 		}
 		if ends := h.logs.lines(turnEndedLine); len(ends) != 1 {
@@ -498,7 +548,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		h.observe(runtime.Alive)
 		h.wantState(StateWorking)
 		h.wantPrompts(1)
-		if lines := h.logs.lines("did not say whether the turn its busy answer recorded is over"); len(lines) != 1 {
+		if lines := h.logs.lines("did not say whether the turn it reported is over"); len(lines) != 1 {
 			t.Fatalf("lines of the unanswered ask = %v, want one", lines)
 		}
 
@@ -543,6 +593,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 // The agent answers that it is still streaming, which disarms the question and leaves the claim
 // in the turn, and the turn's own end sends the task.
 func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	var mu sync.Mutex
@@ -590,6 +641,7 @@ func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
 // answers the record's question, so the sweep stops asking, and the turn's agent_end ends it. A
 // turn of the agent's own confirms nothing.
 func TestTheStartOfATurnABusyAnswerRecordedWritesNoSecondStartLine(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.busyRecorded()
@@ -652,6 +704,7 @@ func TestTheStartOfATurnABusyAnswerRecordedWritesNoSecondStartLine(t *testing.T)
 // end line names the task the start named. The prompt's own result settles the task, and nothing
 // is sent after it.
 func TestTheStartOfATurnABusyAnswerRecordedConfirmsAnOutstandingPromptsTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})

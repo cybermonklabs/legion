@@ -14,11 +14,11 @@ import { declinedAskLines, relatedCheckLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import {
   handBackApprovalCommand,
+  legionRunsPostedIssue,
   movedApprovalClauses,
   movedApprovalDocuments,
   otherAdviceLines,
   renderAdvice,
-  standingReviewLines,
 } from "./advice";
 import { leftOutWords } from "./as-of";
 import { askQuestionWithRef } from "./check";
@@ -37,7 +37,13 @@ import {
 import { anchor, resolveArtifact } from "./document-targets";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
-import { askOwnerDetails, documentTopic, followedAskDetails, followsAsk } from "./results";
+import {
+  askOwnerDetails,
+  documentTopic,
+  followedAskDetails,
+  followsAsk,
+  withWriteRecipients,
+} from "./results";
 
 function askUrgency(args: ToolArguments): AskUrgency | undefined {
   const value = args.urgency;
@@ -228,14 +234,14 @@ export async function readAskRef(
   ]);
 }
 
-/** The open asks this session authored: the read `dispatch_open_asks` reports. */
+/** The open asks this session authored: the read `dispatch_open_asks` reports. `sessionId` is the
+ *  context's `hostSession`, already trimmed as Dispatch trims it. */
 async function sessionOpenAsks(
   client: DispatchClient,
   sessionId: string | undefined
 ): Promise<readonly Pick<OpenAsk, "id" | "question">[]> {
-  const session = sessionId?.trim();
-  if (!session) throw new Error("host session id is required to read this session's open asks");
-  return (await client.openAsks(session)).asks ?? [];
+  if (!sessionId) throw new Error("host session id is required to read this session's open asks");
+  return (await client.openAsks(sessionId)).asks ?? [];
 }
 
 /** The asks a refused ask id can be corrected to, in the server's own hint shape. */
@@ -248,7 +254,27 @@ function openAskHints(asks: readonly Pick<OpenAsk, "id" | "question">[]): string
 }
 
 /**
- * The ask uuid `dispatch_edit_ask`, `dispatch_resolve_ask`, and `dispatch_follow` write to.
+ * Refuses `ask`, read by the id `reference` names, unless it is on the issue or document a
+ * `dispatch://` reference names; a bare id names no owner, so it passes. `argumentProblems`
+ * refused a dispatch:// value that is not an ask reference.
+ */
+export async function refuseAskOffRef(
+  tool: string,
+  client: DispatchClient,
+  reference: string,
+  ask: AskWithTrees
+): Promise<void> {
+  const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
+  if (ref === null) return;
+  await refuseItemOffRef(tool, "ask", ref, reference, ask, async () => {
+    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
+    return document.artifact.id;
+  });
+}
+
+/**
+ * The ask uuid `dispatch_edit_ask`, `dispatch_resolve_ask`, `dispatch_follow` and
+ * `dispatch_unfollow` write to.
  * A full uuid passes through; an 8+ hex prefix resolves against this session's own open asks;
  * anything else is refused before the write, naming those asks so the next call carries a real
  * id. An open-asks read that fails never masks that rule. An ask named by a dispatch:// reference
@@ -272,13 +298,9 @@ async function resolveAskArgument(
   );
   const reference = stringArg(args, "ask");
   // `argumentProblems` refused a dispatch:// value that is not an ask reference.
-  const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
-  if (ref === null) return { id: resolved };
+  if (!reference.startsWith("dispatch://")) return { id: resolved };
   const read = await client.getAsk(resolved);
-  await refuseItemOffRef(tool, "ask", ref, reference, read.ask, async () => {
-    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
-    return document.artifact.id;
-  });
+  await refuseAskOffRef(tool, client, reference, read.ask);
   return { id: resolved, read };
 }
 
@@ -287,7 +309,13 @@ async function resolveAskArgument(
 export async function openAsksCommand(
   context: ReadingContext<SessionContext>
 ): Promise<DispatchToolResult> {
-  const { input, linkBase, ownerArguments, newClient: dispatchClient, reading } = context;
+  const {
+    hostSession: sessionId,
+    linkBase,
+    ownerArguments,
+    newClient: dispatchClient,
+    reading,
+  } = context;
   const client = dispatchClient();
   const project = optionalString(ownerArguments.args, "project");
   const asOf = reading.cut?.asOf;
@@ -298,7 +326,6 @@ export async function openAsksCommand(
       details: { ...response },
     };
   }
-  const sessionId = input.sessionId?.trim();
   if (!sessionId) throw new Error("host session id is required for dispatch open-asks");
   const response = await client.openAsks(sessionId, undefined, reading.cut);
   return {
@@ -356,49 +383,51 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       : resolved === undefined
         ? issueTopic(issue())
         : documentTopic(resolved.artifact);
-  // The check's form sits right under the line naming the ask, the standing review under that,
-  // and the issue's declined asks under that; renderAdvice's cadence line must stay the result's
-  // last line.
+  // The check's form sits right under the line naming the ask, and the issue's declined asks
+  // under that; renderAdvice's cadence line must stay the result's last line.
   const checkLines = relatedCheckLines(ask.advice?.suggestions, {
     project: resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, ""),
     text: stringArg(args, "question"),
     linkBase,
   });
-  const reviewLines = await otherAdviceLines(() => standingReviewLines(ask.advice));
   // An ask on a project document stands on no issue, and the server sends declined asks only
   // for a write that does, so there is nothing to print there.
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
-  const adviceLines = await otherAdviceLines(() =>
-    renderAdvice(input.tool, askOwner.label, ask.advice, {})
+  const adviceLines = await otherAdviceLines(async () =>
+    renderAdvice(input.tool, askOwner.label, ask.advice, {
+      legionRunsIssue: await legionRunsPostedIssue(client, input.tool, ask.issue_key, ask.advice),
+    })
   );
   // The person the question reaches is on the line that names the ask, so an agent learns
   // who reads it without a second command.
   const asked = waitsOnPerson(ask);
-  return {
-    text: [
-      `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
-      ...checkLines,
-      ...reviewLines,
-      ...declinedLines,
-      await followsAsk(askOwner, input.subscriptions),
-      ...adviceLines,
-    ].join("\n"),
-    details: {
-      ...(await followedAskDetails(client, ask, resolved?.artifact)),
-      ...(ask.advice === undefined ? {} : { advice: ask.advice }),
+  return withWriteRecipients(
+    {
+      text: [
+        `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        ...checkLines,
+        ...declinedLines,
+        await followsAsk(askOwner, input.subscriptions),
+        ...adviceLines,
+      ].join("\n"),
+      details: {
+        ...(await followedAskDetails(client, ask, resolved?.artifact)),
+        ...(ask.advice === undefined ? {} : { advice: ask.advice }),
+      },
     },
-  };
+    ask
+  );
 }
 
 /** `dispatch edit-ask`: reword an open ask, or change its options, urgency or multiple. */
 export async function editAskCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
+  const { args, client, actor, input, hostSession } = context;
   const question = optionalString(args, "question");
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
-  const { id } = await resolveAskArgument(input.tool, args, client, input.sessionId);
+  const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
   const ask = await client.editAsk(id, {
     ...(question === undefined ? {} : { question }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
@@ -406,44 +435,56 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
     ...(urgency === undefined ? {} : { urgency }),
     actor,
   });
-  return {
-    text: `Ask edited: ${ask.question}`,
-    details: await askOwnerDetails(client, ask),
-  };
+  return withWriteRecipients(
+    {
+      text: `Ask edited: ${ask.question}`,
+      details: await askOwnerDetails(client, ask),
+    },
+    ask
+  );
 }
 
 /** `dispatch resolve-ask`: close an ask nobody needs to answer, with the reason. */
 export async function resolveAskCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
+  const { args, client, actor, input, hostSession } = context;
   const kind = stringArg(args, "kind") as "retracted" | "resolved";
-  const { id } = await resolveAskArgument(input.tool, args, client, input.sessionId);
+  const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
   const ask = await client.resolveAsk(id, {
     kind,
     reason: stringArg(args, "reason"),
     actor,
   });
   if (ask.resolution === undefined) throw new Error("resolved ask is missing its resolution");
-  return {
-    text: `${kind === "retracted" ? "Retracted" : "Resolved"} ask ${ask.id}: ${ask.resolution.reason}`,
-    details: await askOwnerDetails(client, ask),
-  };
+  return withWriteRecipients(
+    {
+      text: `${kind === "retracted" ? "Retracted" : "Resolved"} ask ${ask.id}: ${ask.resolution.reason}`,
+      details: await askOwnerDetails(client, ask),
+    },
+    ask
+  );
 }
 
-/** `dispatch follow`: have an ask's answer and replies reach this session, or stop them. */
-export async function followCommand(context: CommandContext): Promise<DispatchToolResult> {
+/** `dispatch follow --ask` and `dispatch unfollow --ask`: have an ask's answer and replies reach
+ *  this session, or stop them. `followCommand` and `unfollowCommand` (conversation.ts) read the
+ *  session and send a call that names a comment thread elsewhere. */
+export async function setAskFollow(
+  context: CommandContext,
+  sessionId: string,
+  follow: boolean
+): Promise<DispatchToolResult> {
   const { args, client, actor, input } = context;
-  const sessionId = input.sessionId?.trim();
-  if (!sessionId) throw new Error("host session id is required for dispatch follow");
   const { id: ask, read: refRead } = await resolveAskArgument(input.tool, args, client, sessionId);
-  const action = stringArg(args, "action");
-  if (action === "unfollow") {
-    await client.unfollowAsk(ask, sessionId, actor);
-    return { text: `Unfollowed ask ${ask}.`, details: { ask } };
+  if (!follow) {
+    const answer = await client.unfollowAsk(ask, sessionId, actor);
+    return withWriteRecipients({ text: `Unfollowed ask ${ask}.`, details: { ask } }, answer);
   }
   const read = refRead ?? (await client.getAsk(ask));
-  await client.followAsk(ask, sessionId, actor);
-  return {
-    text: `Following ask ${ask}: its answer and replies reach this session directly.`,
-    details: await followedAskDetails(client, read.ask),
-  };
+  const answer = await client.followAsk(ask, sessionId, actor);
+  return withWriteRecipients(
+    {
+      text: `Following ask ${ask}: its answer and replies reach this session directly.`,
+      details: await followedAskDetails(client, read.ask),
+    },
+    answer
+  );
 }

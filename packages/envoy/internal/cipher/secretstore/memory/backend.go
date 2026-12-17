@@ -29,6 +29,7 @@ type Backend struct{}
 
 func (Backend) Name() string                  { return Name }
 func (Backend) ID() string                    { return "memory" }
+func (Backend) ServiceSDKs() []string         { return nil }
 func (Backend) Development() bool             { return true }
 func (Backend) RereadBudget() ratelimit.Limit { return secretstore.DefaultRereadBudget }
 func (Backend) Variables() []string           { return []string{fileVariable} }
@@ -71,7 +72,7 @@ func (Backend) ParseConfig(prefix string, getenv func(string) string) (secretsto
 }
 
 // OpenStore opens the file cfg names (Open).
-func (Backend) OpenStore(_ context.Context, cfg secretstore.Config) (secretstore.Opened, error) {
+func (Backend) OpenStore(_ context.Context, cfg secretstore.Config, _ secretstore.OpenEnv) (secretstore.Opened, error) {
 	store, err := Open(cfg.(config).file)
 	if err != nil {
 		return secretstore.Opened{}, err

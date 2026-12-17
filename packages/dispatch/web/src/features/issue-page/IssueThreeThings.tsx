@@ -2,13 +2,8 @@ import { type ReactNode, useId, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import {
-  pageInkBg,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageStateText,
-} from "../../theme/classes";
+import { pageInkBg, pageStateText } from "../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
 import { presetPath } from "./issue-address";
@@ -39,7 +34,7 @@ const LABELS = [
 // A copy of `VerificationFilterBody.tsx`'s private `CHECK_STATES`, its doc included: that file
 // may export nothing but `CAP` in this change. The copy goes once that file exports its own,
 // which this file then imports.
-/** The seven states a check can be in, in the order the page declares them. */
+/** The states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 
 /** What the two rows under the sentences count (`briefCounts`). */
@@ -248,10 +243,10 @@ function BriefRow({
     <button
       aria-describedby={detail === undefined ? undefined : `${id}-counts`}
       aria-labelledby={`${id}-label`}
-      // Below 1280 px every button takes `styles.css`'s 44 px floor, in no layer. A row is two
-      // lines of 18 px, past the 24 px a target needs (WCAG 2.2's 2.5.8), so `min-h-0!` takes the
-      // height off, and `items-start!` keeps the column's left edge, which the floor's
-      // `align-items: center` would take.
+      // Below 1280 px, where a pointer of the device is coarse, the unlayered 44 px floor in
+      // `styles.css` applies to the button. A row is two lines of 18 px, past the 24 px a target
+      // needs (WCAG 2.2's 2.5.8), so `min-h-0!` takes the height off. `items-start!` keeps the
+      // column's left edge, which the floor's `align-items: center` would take.
       className={`group flex min-h-0! w-full flex-col items-start! text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageMutedText}`}
       data-brief-row={filter}
       onClick={() => navigate(presetPath(issueKey, filter))}
@@ -293,7 +288,7 @@ function PlanCount({ plan }: { plan: PresetSignal | undefined }): ReactNode {
 // `CAP` in this change, and the two rows colour a state as its legend does only while the two
 // stay the same. The copy goes once that file exports its own, which this file then imports.
 /** How a check's state is coloured, as the Verification view colours it: the passed green and the
- *  failed red, and the quiet grey for the five states that are neither. */
+ *  failed red, and the quiet grey for the states that are neither. */
 function stateTone(state: CheckState): string {
   if (state === "passed") return pageStateText.passed;
   return state === "failed" ? pageStateText.failed : pageStateText.quiet;

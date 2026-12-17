@@ -32,6 +32,7 @@ import (
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
@@ -43,8 +44,16 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	}{
 		{
 			name:  "the topic family and a session's subject, neither reached",
-			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: projectTopic}, {subject: s1}}},
 			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name: "the legacy subject reached but the project subject still owed",
+			event: batchEvent{
+				delivered:      map[string]struct{}{topic: {}},
+				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
+			},
+			want: []string{model.OwedTopicFamily},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",
@@ -147,7 +156,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 			ctx := context.Background()
 			rig := newRoleRig(t)
 			const role, stale, next = "reviewer", "ses_stale_holder", "ses_next_holder"
@@ -217,7 +225,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 					comment.ID, next, describeHolder(forNext), earlier.ID, next)
 			}
 			if tc.afterRecord {
-				t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
 				return
 			}
 			if got := recv.receivedNow(t, rig.client); len(got) != 0 {
@@ -227,7 +234,6 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			first := handedNow(t, recv, "the earlier event's retry")
 			t.Logf("%s first took event %s (earlier %d, comment %d)", next, first.SourceEventID, earlier.ID, comment.ID)
-			t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
 			if first.SourceEventID != fmt.Sprint(earlier.ID) {
 				t.Fatalf("control: %s first took event %s, want the earlier event %d forwarded on its retry", next, first.SourceEventID, earlier.ID)
 			}

@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"bytes"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -44,7 +43,7 @@ func newDevSignInRouterWithPeople(t *testing.T, serverURL string, sessions *memo
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler, people
 }
 
@@ -92,7 +91,7 @@ func whoamiAs(t *testing.T, handler http.Handler, cookie *http.Cookie) *httptest
 
 func TestDevSignInIssuesTheSessionCookieAndRecordsThePerson(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	// A generation other than the first proves the cookie carries the store's, not a constant.
@@ -375,7 +374,7 @@ func TestDevSignInIsNotMountedByDefault(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice"))
 	if response.Code != http.StatusNotFound || errorCodeOf(t, response) != "NOT_FOUND" {

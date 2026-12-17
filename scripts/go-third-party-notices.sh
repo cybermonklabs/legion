@@ -11,9 +11,8 @@
 # license file the nearest one whose license it can identify. It fails, writing nothing, when a
 # module has none, or when go-licenses classes its license as forbidden or of an unknown type. The
 # repository's own modules (every module `go list -m` names from here) are left out: they are this
-# repository's code. One package of that code is a port under another license, the hard rules of
-# ste-lint in internal/dispatch/specform/ste, so its MIT notice is written when the packages
-# compile it in.
+# repository's code. The script adds separate notices for the ste-lint rules and the NATS Helm
+# chart when the named packages include them.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -90,16 +89,13 @@ if ! "$tool" report "$@" --template "$scratch/report.tmpl" >"$scratch/report.tsv
   exit 1
 fi
 
-# Each replaced module the packages compile in, and what replaces it: `go.mod`'s `replace` makes the
-# build take a module's source from another path (a fork), so that path, not the module's own, is
-# where its source is.
+# deps.tsv columns: import path, directory, then (for replaced modules) module path and
+# replacement path[@version]. A replace changes the source the build uses, so the notice names it.
 # shellcheck disable=SC2086
-"$go_cmd" list -deps -f '{{with .Module}}{{with .Replace}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages |
-  awk 'NF' | LC_ALL=C sort -u >"$scratch/replacements.tsv"
+"$go_cmd" list -deps -f '{{.ImportPath}}{{"\t"}}{{.Dir}}{{with .Module}}{{with .Replace}}{{"\t"}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages >"$scratch/deps.tsv"
+awk -F "$tab" '$3 != "" { print $3 FS $4 }' "$scratch/deps.tsv" |
+  LC_ALL=C sort -u >"$scratch/replacements.tsv"
 
-# One row per module, the licenses its license file holds joined, and the replacement of the
-# module it belongs to (the longest replaced module path that is it or a parent of it), sorted by
-# module.
 awk -F "$tab" -v OFS="$tab" '
   FILENAME == ARGV[1] { replacement[$1] = $2; next }
   !($1 in path) { order[++n] = $1; version[$1] = $2; path[$1] = $4; licenses[$1] = $3; next }
@@ -128,20 +124,32 @@ section() {
   done
 }
 
-# The port of ste-lint's hard rules (internal/dispatch/specform/ste) is code of this repository
-# under ste-lint's MIT License, which go-licenses, reading modules, does not see. Its directory,
-# when the packages compile it in, holds that license.
-# shellcheck disable=SC2086
-ste_dir="$("$go_cmd" list -deps -f '{{if eq .ImportPath "github.com/sjawhar/envoy/internal/dispatch/specform/ste"}}{{.Dir}}{{end}}' $packages | awk 'NF')"
+# go-licenses reports modules, not third-party code or data embedded in our own packages.
+embedded_license_dir() {
+  dir="$(awk -F "$tab" -v pkg="$1" '$1 == pkg { print $2; exit }' "$scratch/deps.tsv")"
+  if [ -n "$dir" ] && [ ! -s "$dir/LICENSE" ]; then
+    echo "go-third-party-notices: missing license for $2 ($dir/LICENSE)" >&2
+    return 1
+  fi
+  printf '%s\n' "$dir"
+}
+ste_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
+chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
 
 {
   echo "Third-party software compiled into the Go programs these notices ship with, with each module's license."
+  echo "This file also lists third-party code or data in the repository that the programs include."
   echo "Each module's source is published at the version shown under its module path, or, where a"
   echo "Source line names a replacement, under that path instead."
   section "Go standard library and runtime $go_version" "BSD-3-Clause" "$goroot/LICENSE"
   if [ -n "$ste_dir" ]; then
     section "ste-lint hard rules, ported into internal/dispatch/specform/ste" "MIT" "$ste_dir/LICENSE" \
       "github.com/danyuchn/asd-ste100-skill@32511c6992ecb5f1971e46a2943f2e6adceedafe"
+  fi
+  if [ -n "$chart_dir" ]; then
+    # Update this source when replacing the archive embedded by infra/internal/natschart/chart.go.
+    section "NATS Helm chart" "Apache-2.0" "$chart_dir/LICENSE" \
+      "github.com/nats-io/k8s@f8d578086c4c44d011a5ff5a5285749e8f05f301"
   fi
   while IFS="$tab" read -r name version licenses path replaced; do
     section "$name@$version" "$licenses" "$path" "$replaced"

@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// UnownedIssue is one open P0 issue with neither a claim nor a route.
 type UnownedIssue struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
@@ -34,20 +34,11 @@ const (
 	// descent's done seeds repeat.
 	doneP0Predicate = `priority = 0 and status = 'done'`
 
-	// openP0Rule keeps, of the issues the descent reaches, the ones not done: the open P0 issues.
 	openP0Rule = `status <> 'done'`
 
-	// unownedP0Rule is the rule every unowned read below holds an issue to: an open P0, with no
-	// claim and no route.
 	unownedP0Rule = openP0Rule + ` and claimed_by is null and route is null`
 )
 
-// openP0Descent is the term every read of the open P0 issues starts with (here and openP0KeysQuery
-// in store.go): refs.IssueInheritingDescent, the one descent by the priority-resolution rule, from
-// two seeds, the open and the done issues whose own priority is 0. p0 holds each of them at depth
-// 0, and each issue under one of them that takes its P0, at its depth below it, with its key, which
-// the descent writes first, and the columns its readers read. The two seeds hold no issue in common,
-// so no row comes twice.
 var openP0Descent = `with recursive ` + refs.IssueInheritingDescent("p0",
 	`c.project_key, c.number, c.title, c.status, c.claimed_by, c.route`,
 	openP0Predicate, doneP0Predicate) + `
@@ -68,7 +59,7 @@ var (
 // The delivery measures read every project's. It follows neither the measures' window nor their
 // facets; how many there are is the length of the list. It reads in q, the pool or a transaction
 // whose snapshot an answer reads.
-func ListUnownedP0(ctx context.Context, q Querier, project string) ([]UnownedIssue, error) {
+func ListUnownedP0(ctx context.Context, q store.Queryer, project string) ([]UnownedIssue, error) {
 	query, arguments := unownedP0Query, []any{}
 	if project != "" {
 		query, arguments = projectUnownedP0Query, []any{project}
@@ -94,7 +85,7 @@ func ListUnownedP0(ctx context.Context, q Querier, project string) ([]UnownedIss
 // unlike ListUnownedP0's empty project, which lists every project's. Nothing in this tree calls it
 // yet: it is here because issues_open_p0's migration (20261117100010) and the plan test of this
 // package name its statement.
-func CountUnownedP0(ctx context.Context, q Querier, project string) (int, error) {
+func CountUnownedP0(ctx context.Context, q store.Queryer, project string) (int, error) {
 	var count int
 	err := q.QueryRow(ctx, projectUnownedP0CountQuery, project).Scan(&count)
 	return count, err

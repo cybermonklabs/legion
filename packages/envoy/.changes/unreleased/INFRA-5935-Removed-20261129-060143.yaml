@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The listener no longer serves `/webhook/ghostwispr`, and has no Ghost Wispr signature check or envelope normalizer: Ghost Wispr's recorder publishes its events through `POST /v1/messages/publish` with source `ghostwispr`. A listener whose `ENVOY_WEBHOOKS` names `ghostwispr` now refuses its start with `unknown webhook provider "ghostwispr" in ENVOY_WEBHOOKS`, so take `ghostwispr` out of that list before you deploy this release. `ENVOY_GHOSTWISPR_SIGNING_SECRET` is read nowhere, and an edge listener no longer refuses it.
+
+  The publish route still takes the source `ghostwispr`, and the stream still carries `notifications.ghostwispr.>`. envoy-infra's webhook publish failure and refusal filters no longer match a `ghostwispr` source, and a `ghostwispr.<delivery>` dedupe key no longer names its event, since no webhook mints one.
+time: 2026-11-29T06:01:43Z
+custom:
+    Issue: INFRA-5935

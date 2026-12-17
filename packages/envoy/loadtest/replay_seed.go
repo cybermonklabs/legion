@@ -140,7 +140,8 @@ func runReplaySeed(args []string) error {
 func withDatabase(pgURL, db string) (string, error) {
 	u, err := url.Parse(pgURL)
 	if err != nil {
-		return "", fmt.Errorf("postgres url: %w", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		return "", errors.New("postgres url: does not parse")
 	}
 	u.Path = "/" + db
 	return u.String(), nil
@@ -757,11 +758,14 @@ func (s *replaySeeder) adoptUnmapped(ctx context.Context, kind, query string, ar
 	return "", nil
 }
 
+// ensureFile maps a recorded file or image to its local artifact: one a killed seed already made
+// under the name the replay sends it as (replayFileName), else the one its upload makes now.
 func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArtifact) error {
 	if _, ok := s.ids.get(idArtifact, a.ID); ok {
 		return nil
 	}
-	local, err := s.adoptArtifact(ctx, key, a.Name)
+	name := replayFileName(a.Name)
+	local, err := s.adoptArtifact(ctx, key, name)
 	if err != nil {
 		return err
 	}
@@ -775,7 +779,7 @@ func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArti
 		}
 		// The upload form is built in one place (multipartFile): the boundary is the replay's,
 		// derived from the rng seed and the logged id, and the parts are the same bytes.
-		ct, body, err := multipartFile(s.rngSeed, &replayFile{Name: a.Name, MIME: mimeType, Seed: a.ID, Size: *a.Size,
+		ct, body, err := multipartFile(s.rngSeed, &replayFile{Name: name, MIME: mimeType, Seed: a.ID, Size: *a.Size,
 			Actor: sessionActor(replaySeedActorID)})
 		if err != nil {
 			return err
@@ -865,17 +869,21 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 			if err != nil {
 				return err
 			}
-			var later []askStep
+			stepsLater := false
 			for v, steps := range p.AskAt {
-				if v > n {
-					later = append(later, steps...)
+				if v > n && len(steps) > 0 {
+					stepsLater = true
+					break
 				}
 			}
-			want := stripAnswers(d.text, blockIDs(d.is, later))
-			if !sameMasked(got, want) {
-				return fmt.Errorf("history %s: the restored version %d has %d bytes and differs from the text at At less its later answers and resolves (%d bytes)", d.a.ID, n, len(got), len(want))
+			// The restored version is compared with the text at At as the text route serves both
+			// (servedText): a version this build writes holds no answer's words or selection and
+			// no open ask's state, so no block's answer is read off it; replay-check-seed compares
+			// the answers as the asks' nodes hold them.
+			if servedText(got) != servedText(d.text) {
+				return fmt.Errorf("history %s: the restored version %d has %d bytes and differs from the text at At (%d bytes) outside its ask blocks' server-owned attributes", d.a.ID, n, len(got), len(d.text))
 			}
-			if len(later) > 0 {
+			if stepsLater {
 				// Its size rests on the later answers' and resolves' changes matching
 				// production's; the check compares them.
 				continue
@@ -1022,12 +1030,6 @@ func headingAt(d *issueDoc, markdown string) (int, error) {
 	return best, nil
 }
 
-// sameMasked says whether two markdowns are equal once answered_at is masked.
-func sameMasked(a, b string) bool {
-	ma, _ := maskAnsweredAt(a)
-	mb, _ := maskAnsweredAt(b)
-	return ma == mb
-}
 func abs(x int) int {
 	if x < 0 {
 		return -x

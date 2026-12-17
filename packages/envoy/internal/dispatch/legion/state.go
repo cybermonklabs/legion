@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"time"
 )
 
 // The Go mirror of the part of a Legion daemon's `GET /legion/v1/state` Dispatch records. The
@@ -90,6 +91,31 @@ type Admission struct {
 	Trees []string `json:"trees,omitempty"`
 	// Blocked is each issue a blocker link holds, with the issues it waits on.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
+	// Rank is the last delivery rank read and whether the daemon can use it now.
+	Rank *AdmissionRank `json:"rank,omitempty"`
+}
+
+// AdmissionRank records the daemon's delivery rank for the waiting line.
+type AdmissionRank struct {
+	Setting string      `json:"setting,omitempty" enum:"priority_first,board_rank_alone"`
+	Order   []string    `json:"order" nullable:"false"`
+	ReadAt  *time.Time  `json:"readAt"`
+	Unread  *RankUnread `json:"unread"`
+}
+
+// MarshalJSON writes an empty order as an array even when no order was recorded.
+func (rank AdmissionRank) MarshalJSON() ([]byte, error) {
+	type wire AdmissionRank
+	if rank.Order == nil {
+		rank.Order = []string{}
+	}
+	return json.Marshal(wire(rank))
+}
+
+// RankUnread is why the waiting line lacks a current rank and when it stopped having one.
+type RankUnread struct {
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
 }
 
 // BlockedIssue is one entry of `admission.blocked`: the issue, and the issues nobody has finished
@@ -103,6 +129,9 @@ type BlockedIssue struct {
 type Issue struct {
 	Key   string `json:"key"`
 	Phase string `json:"phase"`
+	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
+	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
+	StepRole string `json:"stepRole,omitempty"`
 	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
 	// pointer so "the daemon sent no tree field" and "the daemon named a root" stay apart.
 	Tree *string `json:"tree,omitempty"`
@@ -137,6 +166,10 @@ const (
 	FieldPhase     = "phase"
 	FieldSlot      = "slot"
 	FieldWaitingOn = "waiting_on"
+	// FieldStepRole is the role of the step an issue at PhaseStep runs (Issue.StepRole), which
+	// metric 2 puts that step's hours on. It is observed on every issue, `null` where the issue
+	// runs no such step, so the role a step left is a change like a phase.
+	FieldStepRole = "step_role"
 	// FieldTree is the issue's tree root as the daemon named it (dispatch://INFRA-980). It is
 	// observed only for an issue carrying one: a daemon that sends none leaves the reader to the
 	// parent chain rather than to a guess.
@@ -155,12 +188,16 @@ const (
 )
 
 // The phases the daemon reports, which is what a FieldPhase observation holds
-// (packages/daemon/internal/phase). A reader of the board or of the metrics names them from
-// here, so the two never spell one of them differently. A daemon below API contract 86 serves
-// `awaiting_merge` and one at 86 or later never does (packages/daemon/internal/api/version.go,
-// 86), so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such
-// an earlier daemon. PhaseAwaitingChildren is a parent that an open Dispatch child of it holds
-// (dispatch://INFRA-3320, R11): no worker of it works, and it keeps no slot.
+// (packages/daemon/internal/phase). A reader of the board or of the metrics names them from here,
+// so the two never spell one of them differently. A daemon below API contract 86 serves
+// `awaiting_merge` and one at 86 or later never does (packages/daemon/internal/api/version.go, 86),
+// so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such an
+// earlier daemon. PhaseStep is the phase of a step whose role the deployment defines, of any type
+// its settings name, whose role the daemon reports as the issue's `stepRole`. PhaseAwaitingChildren
+// is a parent that an open Dispatch child of it holds (dispatch://INFRA-3320, R11): no worker of it
+// works, and it keeps no slot. PhaseVerifying is a merged issue whose close waits for the checks of
+// its Verification document: no worker of it works and it keeps no slot either, and unlike `done`
+// it is still in the workflow, so its hours are inside the work time.
 const (
 	PhaseAdmitted         = "admitted"
 	PhaseAwaitingPerson   = "awaiting_person"
@@ -169,10 +206,12 @@ const (
 	PhaseImplementing     = "implementing"
 	PhaseTesting          = "testing"
 	PhaseReviewing        = "reviewing"
+	PhaseStep             = "step"
 	PhaseAccepting        = "accepting"
 	PhaseRetro            = "retro"
 	PhaseMerging          = "merging"
 	PhaseAwaitingMerge    = "awaiting_merge"
+	PhaseVerifying        = "verifying"
 	PhaseDone             = "done"
 	PhaseHeld             = "held"
 )
@@ -206,9 +245,9 @@ type Observation struct {
 // AdmissionKey: the admission block and the settings the daemon reports, neither of which belongs
 // to an issue.
 //
-// Phase, slot and the wait are observed on every issue, `null` where the issue carries none, so a
-// slot released or a wait answered is a change like any other; a first `null` writes no row
-// (store.go's insert). A claim is observed for each role the read names — the architect and each
+// Phase, the step role, slot and the wait are observed on every issue, `null` where the issue
+// carries none, so a slot released, a wait answered or a step's role left is a change like any
+// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the read names — the architect and each
 // worker — and a tree only for an issue the daemon named one for. A field this list does not
 // carry is one the read no longer holds — an issue gone from the daemon's state, a role's claim
 // gone from an issue, a tree the daemon stopped naming — and the store writes it `null` where its
@@ -221,8 +260,8 @@ type Observation struct {
 // passes through too (state_message.go), so a read and an event never encode one value differently.
 func (s State) Observations() []Observation {
 	keys := slices.Sorted(maps.Keys(s.Issues))
-	// The three fields every issue carries and one claim each, and the project's two.
-	observations := make([]Observation, 0, len(keys)*4+2)
+	// The four fields every issue carries and one claim each, and the project's two.
+	observations := make([]Observation, 0, len(keys)*5+2)
 	observations = append(observations,
 		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
 		Observation{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(s.Settings)},
@@ -233,6 +272,7 @@ func (s State) Observations() []Observation {
 			observations = append(observations, Observation{IssueKey: key, Field: field, Value: value})
 		}
 		add(FieldPhase, phaseValue(issue.Phase))
+		add(FieldStepRole, stepRoleValue(issue.StepRole))
 		if issue.Tree != nil {
 			add(FieldTree, treeValue(issue.Tree))
 		}
@@ -255,6 +295,9 @@ func (s State) Observations() []Observation {
 
 // phaseValue is an issue's phase.
 func phaseValue(phase string) json.RawMessage { return encodeValue(phase) }
+
+// stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.
+func stepRoleValue(role string) json.RawMessage { return encodeValue(optional(role)) }
 
 // treeValue is an issue's tree root, `null` for none. An empty root is one the daemon left out:
 // the field is `omitempty` on the wire.

@@ -304,6 +304,7 @@ func (r *byIDRig) olderContract() int { return r.deps.PluginContract - 1 }
 // the claim still records the session (R1: "The daemon starts a fresh agent only for a claim that
 // records no session"). The runtime finds the session in every row, so no row forgets it.
 func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
+	t.Parallel()
 	storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 	type path struct {
 		// name tells two paths of one row apart, and is empty for a row of one path.
@@ -442,6 +443,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 // store and the hold table record the session and that file again, the file's names held to the
 // claim as every registration holds them (RecordedHolds).
 func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 
 	r.must(RequestRetry{Claim: testToken})
@@ -485,6 +487,7 @@ func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T)
 // told once, and the fresh agent's registration as a session of its own is accepted, since the
 // claim records no session by then. No Spawn runs while the claim still records the session.
 func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 
@@ -523,11 +526,14 @@ func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.
 	r.wantBudgets(Budgets{})
 }
 
-// The forget is told once, at the forget and before the fresh agent's spawn, so a first fresh spawn
-// that fails still leaves the issue, its architect and the controller told. The spawn's failure is
-// the one charge, as any refused start's is, and the retry's spawn is built with the same cause, so
-// the agent that does start is told in its own prompt that it does not continue the session.
+// The forget is told once, by the launch's next claim write, so a first fresh spawn that fails
+// still leaves the issue, its architect and the controller told: the retry's launching write is
+// the first to record the forget, and it is told once that write lands, before the retry's own
+// Spawn, never before a write that could be refused (afterRecord.lost). The spawn's failure is the
+// one charge, as any refused start's is, and the retry's spawn is built with the same cause, so the
+// agent that does start is told in its own prompt that it does not continue the session.
 func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
@@ -540,8 +546,8 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 	if len(starts) != 3 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" || starts[2].Method != "Spawn" {
 		t.Fatalf("the launch made %s; want a Resume of session %s by its id, the fresh Spawn the runtime refused, and its retry", startsText(starts), idSession)
 	}
-	if lost := r.wantLost(SessionLossGone); lost.spawns != 0 {
-		t.Errorf("the forget was told after %d Spawns; want it told at the forget, before the fresh agent's first Spawn", lost.spawns)
+	if lost := r.wantLost(SessionLossGone); lost.spawns != 1 {
+		t.Errorf("the forget was told after %d Spawns; want it told at the retry's launching write, after the fresh Spawn the runtime refused and before its retry", lost.spawns)
 	}
 	built := r.specs.last(t)
 	if built.Generation != starts[2].Spec.Generation {
@@ -560,6 +566,7 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 // agent it starts is told nothing of the first forget's cause, which says something of a session
 // that is no longer the one it replaces.
 func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.must(RequestRetry{Claim: testToken})
@@ -597,8 +604,11 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 // recording no session, and a retry in a new session — the controller's fresh_session, or
 // `legion claims retry --fresh-session` — drops nothing: the session the claim abandoned is still
 // the one the cause is about. So the spawn of that retry is built with the cause, and the agent it
-// starts is told in its own prompt that it does not continue that session.
+// starts is told in its own prompt that it does not continue that session. That retry is a
+// person's (RequestAskedRetry), which starts the hour of the claim's failed launches over, so it
+// launches the claim at once.
 func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
@@ -612,7 +622,7 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 	}
 	from := len(r.rt.Calls())
 
-	r.must(RequestRetry{Claim: testToken, FreshSession: true})
+	r.must(RequestAskedRetry{Claim: testToken, FreshSession: true, By: SuspendedByOperator})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -633,6 +643,7 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 // with the cause claude-no-file, spawns one fresh agent told so in its own prompt, tells the
 // workflow once, and charges nothing.
 func TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} })
 
 	r.must(RequestSpawn{Claim: testToken})
@@ -665,6 +676,7 @@ func TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup(t *testing
 // (resumeRefusal). The rows of a claim that records the file are today's, beside which the rows of
 // a claim that records the id alone are held.
 func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	records := []struct{ name, file string }{
 		{"a claim that records the session's file", idSessionFile},

@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -59,6 +60,58 @@ func TestPutStepRatingWritesTheRatingOnTheRatingRoute(t *testing.T) {
 		if raw, ok := body[name]; ok {
 			t.Errorf("the body writes %s as %s, want it left out", name, raw)
 		}
+	}
+}
+
+// A run's commits go to the record's commits route, PUT /api/v1/issues/{key}/steps/{id}/commit-set,
+// never to the step route, which ignores a member it does not declare and would answer 200 and
+// drop them. The body is the run's identity, which makes the record where its start and end have
+// not landed yet, and the commits under the names the route reads, and no other field of the
+// record's write: the start and the end are the step route's. A commit the run does not name is
+// left out, since Dispatch writes each once.
+func TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute(t *testing.T) {
+	t.Parallel()
+	const id = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
+	started, ended := time.Date(2026, 11, 23, 15, 0, 0, 0, time.UTC), time.Date(2026, 11, 23, 16, 0, 0, 0, time.UTC)
+	session, model, result, report, back := "ses-implementer", "anthropic/claude-opus-5", "passed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", 1
+	write := StepWrite{Task: "a", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
+		Agent: "legion-leg-leg-1-implementer", Generation: 2, Session: &session, Model: &model, StartedAt: &started,
+		EndedAt: &ended, Result: &result, ReturnedTo: &back, Report: &report}
+	for _, tc := range []struct {
+		name    string
+		commits StepCommits
+		want    map[string]string
+		absent  []string
+	}{
+		{name: "the end of a run", commits: StepCommits{StartCommit: "1111111111111111111111111111111111111111",
+			EndCommit: "2222222222222222222222222222222222222222"},
+			want: map[string]string{"start_commit": `"1111111111111111111111111111111111111111"`,
+				"end_commit": `"2222222222222222222222222222222222222222"`}},
+		{name: "a start that names its commit alone", commits: StepCommits{StartCommit: "1111111111111111111111111111111111111111"},
+			want: map[string]string{"start_commit": `"1111111111111111111111111111111111111111"`}, absent: []string{"end_commit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := putRecord(t, "/api/v1/issues/LEG-1/steps/"+id+"/commit-set", id, func(client *HTTPClient) error {
+				return client.PutStepCommits(context.Background(), "LEG-1", id, write, tc.commits)
+			})
+			want := map[string]string{
+				"task": `"a"`, "step": "1", "kind": `"step"`, "role": `"implementer"`, "type": `"implementation"`,
+				"agent": `"legion-leg-leg-1-implementer"`, "generation": "2", "actor": `{"kind":"session","id":"legion-daemon:LEG"}`,
+			}
+			maps.Copy(want, tc.want)
+			for name, value := range want {
+				if got := string(body[name]); got != value {
+					t.Errorf("the body writes %s as %q, want %s", name, got, value)
+				}
+			}
+			for _, name := range append([]string{"id", "session", "model", "started_at", "ended_at", "result", "returned_to",
+				"report", "rating", "rating_reason"}, tc.absent...) {
+				if raw, ok := body[name]; ok {
+					t.Errorf("the body writes %s as %s, want it left out", name, raw)
+				}
+			}
+		})
 	}
 }
 
@@ -175,6 +228,48 @@ func TestPutStepWritesAnEndUnderTheNamesTheRouteReads(t *testing.T) {
 		if got, ok := body[name]; !ok || string(got) != want {
 			t.Errorf("the body writes %s as %q (written: %t), want %s", name, got, ok, want)
 		}
+	}
+}
+
+// The end of a step names the model its role was set to and each model that answered, under the
+// names Dispatch's route reads. A write that does not know them leaves both out, so Dispatch keeps
+// what it holds: a null answers would read as a statement. A step with no call states an empty
+// list, which Dispatch keeps as one, apart from not knowing.
+func TestPutStepSendsAnswersOnlyWhereKnown(t *testing.T) {
+	const id = "2d3e4f5a-6b7c-5d8e-9f0a-1b2c3d4e5f6a"
+	ended := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
+	setModel := "anthropic/claude-opus-5"
+	end := func(setModel *string, answers *[]ModelCalls) StepWrite {
+		return StepWrite{Task: "default", Step: 4, Kind: "step", Role: "reviewer", Type: "review",
+			Agent: "legion-leg-leg-1-reviewer", Generation: 1, EndedAt: &ended, SetModel: setModel, Answers: answers}
+	}
+	for _, tc := range []struct {
+		name    string
+		write   StepWrite
+		present map[string]string
+		absent  []string
+	}{
+		{name: "a step whose answers are not known", write: end(nil, nil), absent: []string{"set_model", "answers"}},
+		{name: "a step with no call", write: end(&setModel, &[]ModelCalls{}),
+			present: map[string]string{"set_model": `"anthropic/claude-opus-5"`, "answers": `[]`}},
+		{name: "a step two models answered", write: end(&setModel,
+			&[]ModelCalls{{Model: "anthropic/claude-opus-5", Calls: 41}, {Model: "anthropic/claude-haiku-4-5", Calls: 3}}),
+			present: map[string]string{"set_model": `"anthropic/claude-opus-5"`,
+				"answers": `[{"model":"anthropic/claude-opus-5","calls":41},{"model":"anthropic/claude-haiku-4-5","calls":3}]`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := putStep(t, id, tc.write)
+			for name, want := range tc.present {
+				if got, ok := body[name]; !ok || string(got) != want {
+					t.Errorf("the body writes %s as %q (written: %t), want %s", name, got, ok, want)
+				}
+			}
+			for _, name := range tc.absent {
+				if raw, ok := body[name]; ok {
+					t.Errorf("the body writes %s as %s, want it left out", name, raw)
+				}
+			}
+		})
 	}
 }
 

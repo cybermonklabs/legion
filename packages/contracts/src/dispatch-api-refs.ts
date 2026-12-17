@@ -1,11 +1,13 @@
 import { z } from "zod";
+import type { GitHubSnippetAnswer } from "./dispatch-api.generated";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
+import type { GitHubSnippetMetadata } from "./dispatch-api-limits";
 
-/**
- * The shapes several payload families share: what a write moved in the reference graph, whose
- * Replies count it moved, and the block a reply answers. Each is one schema, and each family
- * spreads its fields into its own payload rather than re-typing them.
- */
+/** The typed client's snippet read. Only `snippet` is wire JSON. Metadata is read from the
+ * response headers and request start. Null metadata supplies no reusable authority. */
+export interface GitHubSnippetRead extends GitHubSnippetAnswer {
+  readonly metadata: GitHubSnippetMetadata | null;
+}
 
 export const changedReferenceFields = {
   kind: z.enum(["issue", "ask", "artifact", "block"]),

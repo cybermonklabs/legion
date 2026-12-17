@@ -4,8 +4,8 @@ package ompsessions
 type Kind string
 
 const (
-	// SetInOpening is an entry OpenRead and OpenWrite set, by SET LOCAL or by their last
-	// statement, set_config, which is SET LOCAL's function form.
+	// SetInOpening is an entry the four messages in open.go set, by SET LOCAL or by their set_config
+	// statement, which is SET LOCAL's function form.
 	SetInOpening Kind = "set in the opening message"
 	// SetByBegin is an entry the openings' BEGIN clause sets.
 	SetByBegin Kind = "set by the BEGIN clause"
@@ -22,7 +22,7 @@ type Form string
 const (
 	// SetLocal is a statement SET LOCAL <name> <value> of its own.
 	SetLocal Form = "SET LOCAL"
-	// SetConfig is a name in the IN list of the openings' last statement, SELECT
+	// SetConfig is a name in the IN list of the openings' set_config statement, SELECT
 	// pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name
 	// IN (…), which sets each parameter the server has as SET LOCAL … TO DEFAULT does, and sets
 	// nothing for one it lacks.
@@ -49,7 +49,7 @@ type LeftSetting struct {
 	Kind Kind
 	// Form is how the openings set a SetInOpening entry, and "" for an entry of another kind.
 	Form Form
-	// ReadValue and WriteValue are the text after SET LOCAL <Name> in OpenRead and in OpenWrite:
+	// ReadValue and WriteValue are the text after SET LOCAL <Name> in each read and write message:
 	// "TO DEFAULT" for a SetConfig entry, whose statement sets the parameter's reset value, and ""
 	// for an entry the openings do not set.
 	ReadValue, WriteValue string
@@ -180,22 +180,23 @@ func temporary(table string) LeftSetting {
 //
 // Each entry is one of four kinds:
 //
-//   - SetInOpening: OpenRead and OpenWrite set it, by SET LOCAL with its ReadValue or WriteValue,
-//     or, for a parameter some supported server lacks, by their last statement,
+//   - SetInOpening: the four opening messages set it, by SET LOCAL with its ReadValue or WriteValue,
+//     or, for a parameter some supported server lacks, by their set_config statement,
 //     set_config(s.name, s.reset_val, true), which sets it as SET LOCAL … TO DEFAULT does where
 //     the server has it and sets nothing where it does not. A SET LOCAL of a parameter the server
-//     lacks would fail the whole opening. The value ends with the transaction, so the next client
-//     of the connection does not get it, and TO DEFAULT keeps a default of the login or the
-//     database.
+//     lacks would fail the whole opening. Each is set before the openings' SAVEPOINT, so an error
+//     in the work does not set it back. The value ends with the transaction, so the next client of
+//     the connection does not get it, and TO DEFAULT keeps a default of the login or the database.
 //   - SetByBegin: the openings' BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY (READ WRITE in a
 //     write) sets it.
 //   - NoLongerADependency: a statement of the client once depended on it, and none does now.
 //   - Exempt: it cannot change a result, an error or the durability of a statement of the client,
 //     or it acts only while no transaction of the client runs on the connection. Its Reason starts
 //     with one of the two and says why it holds for the package's statements: notTables joins
-//     pg_class and pg_namespace, Read runs UNION ALL … ORDER BY, FindByID runs right() and ORDER
-//     BY … LIMIT 1, the writes run INSERT … ON CONFLICT, SELECT … FOR UPDATE, UPDATE and DELETE,
-//     and CreateTables runs CREATE TABLE IF NOT EXISTS.
+//     pg_class and pg_namespace, Read runs UNION ALL … ORDER BY, Titles runs UNION ALL of a JOIN
+//     of omp_session_files_parts with omp_session_files, with substr() and ORDER BY, FindByID runs
+//     right() and ORDER BY … LIMIT 1, the writes run INSERT … ON CONFLICT, SELECT … FOR UPDATE,
+//     UPDATE and DELETE, and CreateTables runs CREATE TABLE IF NOT EXISTS.
 //
 // A setting that changes how the server plans a statement of the client, how much memory it may
 // use and where it spills what does not fit, or how fast it reads, writes, flushes or compresses
@@ -355,7 +356,7 @@ var LeftSettings = []LeftSetting{
 		"clause.", "0.001"),
 	setLocal("restrict_nonsystem_relation_kind", "= 'view, foreign-table'", "It refuses each statement that would "+
 		"read or write a view or a foreign table, so a view another login made at a store table's name runs none of "+
-		"its code; PostgreSQL has it from 16.4 on, the oldest server the client supports.", "''"),
+		"its code; 16.4 is the first 16 release with it, and the opening for a server below 17 sets two settings that 16 added, so the oldest server the client supports is 16.4.", "''"),
 	{
 		Name: "row_security", Kind: SetInOpening, Form: SetLocal, ReadValue: "= off", WriteValue: "TO DEFAULT",
 		Reason: "Off in a read, a statement on a table with a row-security policy fails rather than run the policy's " +
@@ -374,7 +375,8 @@ var LeftSettings = []LeftSetting{
 		"the client reads one: the catalogs it reads are pg_class, pg_namespace and pg_settings.", "snapshot"),
 	exempt("synchronize_seqscans", "it changes only where a scan of a large table starts, and so the order of the "+
 		"rows the scan returns, and each statement of the client that returns more than one row of a table orders "+
-		"them all: Read by kind and start_offset, FindByID by mtime_ms and path, notTables by relname.", "off"),
+		"them all: Read by kind and start_offset, FindByID by mtime_ms and path, notTables by relname, "+
+		"Titles by path, kind and start_offset.", "off"),
 	setLocal("synchronous_commit", "= on", "Off, a commit returns before its WAL is flushed, so a write the client "+
 		"reports can be lost in a crash of the server.", "off"),
 	exempt("tcp_keepalives_count", tcpKeepalives, "1"),
@@ -452,19 +454,22 @@ var LeftSettings = []LeftSetting{
 		"google_ml_integration extension, and no statement of the client calls a function of it.", "off").on(CloudSQLOnly),
 
 	exempt("enable_distinct_reordering", "it plans only DISTINCT, and no statement of the client has one: Read's "+
-		"UNION ALL keeps every row.", "off").on(PostgreSQL18AndLater),
+		"and Titles' UNION ALL keep every row.", "off").on(PostgreSQL18AndLater),
 	exempt("enable_group_by_reordering", "it plans only GROUP BY, and no statement of the client has one.", "off").
 		on(PostgreSQL17AndLater),
-	exempt("enable_self_join_elimination", "it acts only on a join of a table with itself, and the one join of the "+
-		"client, notTables', joins pg_class with pg_namespace.", "off").on(PostgreSQL18AndLater),
+	exempt("enable_self_join_elimination", "it acts only on a join of a table with itself, and neither join of the "+
+		"client joins a table with itself: notTables' joins pg_class with pg_namespace, and Titles' joins "+
+		"omp_session_files_parts with omp_session_files.", "off").on(PostgreSQL18AndLater),
 	exempt("file_copy_method", "it acts only when a statement creates a database or moves one to another "+
 		"tablespace, and no statement of the client does either.", "clone").on(PostgreSQL18AndLater),
 	setConfig("io_combine_limit", ioReason, "1", PostgreSQL17AndLater),
 	exempt("md5_password_warnings", "it only adds a warning when CREATE ROLE or ALTER ROLE sets an MD5 password, and "+
 		"no statement of the client sets a password.", "off").on(PostgreSQL18AndLater),
 	setConfig("transaction_timeout", "It ends the session when a transaction of the client runs longer than this. "+
-		"BEGIN starts its timer with the session's value, and a new value stops a running timer only at 0, so the "+
-		"openings set it to 0 just before the set_config statement sets it back.", "'100ms'", PostgreSQL17AndLater),
+		"The capable openings stop the inherited timer with SET LOCAL transaction_timeout = 0 as their first "+
+		"SQL statement, before BEGIN or any pin executes; the final set_config restores its local reset value. "+
+		"The timer starts before the Query is parsed, so SQL cannot prevent a pre-execution timeout.",
+		"'100ms'", PostgreSQL17AndLater),
 	exempt("vacuum_max_eager_freeze_failure_rate", vacuumOnly, "0").on(PostgreSQL18AndLater),
 	exempt("vacuum_truncate", vacuumOnly, "off").on(PostgreSQL18AndLater),
 

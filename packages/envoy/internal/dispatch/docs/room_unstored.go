@@ -11,7 +11,6 @@ import (
 // writer of the room stores the room's not-yet-stored updates through the point it read the room
 // at, from the room's own queue, before an append of its own (flushThrough).
 
-// listUnstored lists class, an update only this instance holds, as unstored (roomInstance.unstored).
 func (instance *roomInstance) listUnstored(class *queuedClass) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()

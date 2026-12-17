@@ -1,14 +1,11 @@
 /** The split of a sharded run by measured row time (`e2e/shard-split.ts`), as the placement
  *  itself and as `e2e/shard-reporter.ts` applies it to the real config and to a fixture config.
  *
- *  The second half is what the shard job rests on. Each of its legs computes the placement on its
- *  own machine, and a leg that placed a row differently from the others would run it twice or
- *  leave it to nobody. So each selection is listed whole and then leg by leg through the reporter,
- *  at the leg count the shard job runs (`shardLegs`), and two things are held: every row of the whole listing is on exactly
- *  one leg (`legRowFaults`, e2e/leg-rows.ts, which names each row that is on none or on two), and
- *  each leg holds exactly the rows the placement of the whole listing gives it. The first catches
- *  a reporter that drops or doubles a row whichever leg it is placed on; the second is what tells
- *  this split from Playwright's own, whose count split is a partition too. Every row of the real
+ *  Each shard of a target computes the placement independently. The listings below hold every
+ *  row to exactly one shard (`legRowFaults`, e2e/leg-rows.ts), and check that each shard holds
+ *  exactly the rows the placement assigns it. The first catches a reporter that drops or
+ *  doubles a row; the second distinguishes this split from Playwright's own count split.
+ *  Every row of the real
  *  config is a unit of its own (`groupOf`, e2e/shard-reporter.ts), so its placement is computed
  *  here row by row; the fixture config holds the rows the reporter must keep together, which the
  *  real config has none of. That computation keys each row by its title in the listing, and the
@@ -32,9 +29,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
+  busProjectNames,
+  busSpecPattern,
   type Listing,
   pullRequestLaneProjects,
   rowsOfListing,
@@ -59,70 +57,8 @@ const weights = JSON.parse(
   readFileSync(new URL("../shard-weights.json", import.meta.url), "utf8")
 ) as ShardWeights;
 
-const browserWorkflowPath = fileURLToPath(
-  new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url)
-);
-
-/** The part of `.github/workflows/dispatch-browser.yaml` the leg count is read from: a part the
- *  file lacks reads as undefined, which `shardLegs` names. */
-type BrowserWorkflow = {
-  jobs?: { shard?: { strategy?: { matrix?: Record<string, unknown> | null } } };
-} | null;
-
-/** How many legs the shard job runs, read from its matrix. That is the count only while the
- *  matrix holds the one key `shard` listing 1 to N in order: an `include`, an `exclude` or a
- *  second key changes how many legs GitHub starts without changing the list, and a list with a
- *  hole leaves rows to a leg no job runs, since `--shard=N/M` numbers the legs 1 to M. Any other
- *  matrix is refused here rather than proved. */
-function shardLegs(workflow: BrowserWorkflow): number {
-  const matrix = workflow?.jobs?.shard?.strategy?.matrix;
-  if (typeof matrix !== "object" || matrix === null) {
-    throw new Error(`no jobs.shard.strategy.matrix in ${browserWorkflowPath}`);
-  }
-  const keys = Object.keys(matrix);
-  if (keys.length !== 1 || keys[0] !== "shard") {
-    throw new Error(
-      `the shard job's matrix in ${browserWorkflowPath} holds ${keys.join(", ")}, not the one key shard`
-    );
-  }
-  const listed = matrix.shard;
-  if (
-    !Array.isArray(listed) ||
-    listed.length === 0 ||
-    listed.some((leg, index) => leg !== index + 1)
-  ) {
-    throw new Error(
-      `the shard matrix of ${browserWorkflowPath} is ${JSON.stringify(listed)}, not 1 to N`
-    );
-  }
-  return listed.length;
-}
-
-const browserWorkflow = Bun.YAML.parse(
-  readFileSync(browserWorkflowPath, "utf8")
-) as BrowserWorkflow;
-const legs = shardLegs(browserWorkflow);
-
-test("the leg count is the shard matrix's one list of 1 to N", () => {
-  // The controls: each plants one fault in a parsed copy of the workflow. An `include` or a second
-  // key changes how many legs GitHub starts without changing the list; a hole or an empty list
-  // numbers the legs other than `--shard` does.
-  const planted = (change: (matrix: Record<string, unknown>) => void) => () => {
-    const copy = structuredClone(browserWorkflow);
-    const matrix = copy?.jobs?.shard?.strategy?.matrix;
-    if (typeof matrix !== "object" || matrix === null) throw new Error("no matrix to plant in");
-    change(matrix);
-    return shardLegs(copy);
-  };
-  expect(planted((matrix) => Object.assign(matrix, { include: [{ shard: legs + 1 }] }))).toThrow(
-    "not the one key shard"
-  );
-  expect(planted((matrix) => Object.assign(matrix, { browser: ["chromium", "webkit"] }))).toThrow(
-    "not the one key shard"
-  );
-  expect(planted((matrix) => Object.assign(matrix, { shard: [1, 3] }))).toThrow("not 1 to N");
-  expect(planted((matrix) => Object.assign(matrix, { shard: [] }))).toThrow("not 1 to N");
-});
+// Exercise the three-shard case with both real and fixture selections.
+const legs = 3;
 
 /** A table of three projects, one with a measured file and one measured row in it, for the
  *  placement's own rows. */
@@ -162,6 +98,62 @@ test("a row the table holds costs its own time, else its file's mean row, else i
     by: "project",
     seconds: 4,
   });
+});
+
+/** The nightly's leg count is written twice: the shard job's matrix
+ *  (.github/workflows/dispatch-browser.yaml), which starts one leg for each entry, and
+ *  `_NIGHTLY_LEGS` (packages/dispatch/BUILD.bazel), which builds one suite `e2e_full_leg_<k>` for
+ *  each k up to it. A matrix that names a leg with no suite fails the leg's `bazel query`, but one
+ *  shorter than the suites leaves the last suites' groups unrun, and no row reader can see it:
+ *  each reads the legs the run started. So each difference is a fault here, a sentence apiece. */
+function nightlyLegFaults(matrix: unknown, buildLegs: number): string[] {
+  if (typeof matrix !== "object" || matrix === null) return ["the shard job has no matrix"];
+  const keys = Object.keys(matrix);
+  if (keys.length !== 1 || !("shard" in matrix))
+    return [`the matrix holds ${keys.join(", ")}, not the one key shard`];
+  const shards = matrix.shard;
+  const want = Array.from({ length: buildLegs }, (_, index) => index + 1);
+  return JSON.stringify(shards) === JSON.stringify(want)
+    ? []
+    : [
+        `the matrix's shard list is ${JSON.stringify(shards)}; _NIGHTLY_LEGS builds ${buildLegs} suites`,
+      ];
+}
+
+/** The value at `path` in a parsed document, or undefined where a step of it is missing. */
+function at(value: unknown, path: readonly string[]): unknown {
+  let here = value;
+  for (const key of path) {
+    if (typeof here !== "object" || here === null || !(key in here)) return undefined;
+    here = Reflect.get(here, key);
+  }
+  return here;
+}
+
+const buildText = readFileSync(new URL("../../BUILD.bazel", import.meta.url), "utf8");
+const buildLegs = Number(/^_NIGHTLY_LEGS = (\d+)$/mu.exec(buildText)?.[1]);
+const shardMatrix = at(
+  Bun.YAML.parse(
+    readFileSync(
+      new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url),
+      "utf8"
+    )
+  ),
+  ["jobs", "shard", "strategy", "matrix"]
+);
+
+test("the shard job's matrix starts one leg for each nightly suite the BUILD file builds", () => {
+  expect(buildLegs).toBeGreaterThan(0);
+  expect(nightlyLegFaults(shardMatrix, buildLegs)).toEqual([]);
+  // The controls: a shorter list, a hole, a second key and no matrix are each named.
+  expect(nightlyLegFaults({ shard: [1, 2, 3, 4, 5] }, 6)).toEqual([
+    "the matrix's shard list is [1,2,3,4,5]; _NIGHTLY_LEGS builds 6 suites",
+  ]);
+  expect(nightlyLegFaults({ shard: [1, 2, 4] }, 3)).toHaveLength(1);
+  expect(nightlyLegFaults({ include: [{ shard: 7 }], shard: [1, 2] }, 2)).toEqual([
+    "the matrix holds include, shard, not the one key shard",
+  ]);
+  expect(nightlyLegFaults(undefined, 6)).toEqual(["the shard job has no matrix"]);
 });
 
 test("the heaviest unit goes first, each onto the leg with the least time so far", () => {
@@ -357,6 +349,44 @@ for (const [name, listed] of Object.entries(selections)) {
     rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
   );
 }
+
+/** The shard job's browser step's script, which this file holds to naming no bus project. */
+const shardSuiteScript = readFileSync(
+  new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+  "utf8"
+);
+
+// The bus project's row of the split, which is that it has none. Its rows read the frames their
+// stack's bus carried, and a shard leg's stacks have no bus: a run that selected the bus project
+// beside the lane's other projects would be refused before it started (`busRunOf`,
+// e2e/configurations.ts). So it is out of the default selection, every default project that
+// would see a bus file ignores it (`busSpecPattern`), and it runs on a leg of its own, the alone
+// job's `chromium-bus`; neither selection the legs above split holds a row of it or of its files,
+// and no lane of the shard job's script names it.
+test(
+  "no leg of the shard job holds a row of the bus project or of a bus file",
+  async () => {
+    for (const project of busProjectNames) {
+      expect(
+        shardSuiteScript.includes(`--project=${project}`),
+        `.github/scripts/dispatch-browser-shard-suite.sh names --project=${project}`
+      ).toBe(false);
+    }
+    for (const [name, listed] of Object.entries(selections)) {
+      const { whole } = await listed;
+      const rows = rowsOfListing(whole);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(
+        rows
+          .filter((row) => busProjectNames.includes(row.project) || busSpecPattern.test(row.file))
+          .map(rowKey),
+        `the rows of ${name} that are the bus project's or in a bus file`
+      ).toEqual([]);
+    }
+  },
+  // Both selections, started together above, each a listing per leg after its whole one.
+  rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
+);
 
 test(
   "a serial describe, a default-mode describe and a file of a project that is not fully parallel each stay on one leg, two serial describes of one title are placed apart, and free rows spread",

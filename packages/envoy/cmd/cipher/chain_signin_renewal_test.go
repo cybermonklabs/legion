@@ -16,10 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
 // helperEnrollment is the enrollment the fake helper's proofs name, so a broker records which
@@ -67,7 +65,7 @@ func withTheSignInsOwnClient(t *testing.T, r *chainRig) {
 // it took. Only a sign-in this machine cannot renew is checked, by one read signed with its own
 // box key; a live one, and one this machine can renew, serves as before.
 func TestASignInThisMachineCannotRenewGivesWay(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, main.startMetadataServer, t.Setenv at secret_gcp_order_test.go:136).
+	t.Parallel()
 	binary := chainBinary(t)
 	rows := []struct {
 		name string
@@ -170,7 +168,7 @@ func TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew(t *testi
 // the line still says why the sign-in was passed over, and which source was tried next, before
 // that source's own refusal: the person learns that their sign-in is the cause.
 func TestAPassedOverSignInIsNamedWhenTheNextSourceFails(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, main.startMetadataServer, t.Setenv at secret_gcp_order_test.go:136).
+	t.Parallel()
 	binary := chainBinary(t)
 	for _, row := range []struct {
 		name, source, want string
@@ -251,34 +249,28 @@ func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 	}
 }
 
-// TestRenewReportsASignInThisMachineCannotRenewAndActsAsNoOtherSession: `renew`'s contract is to
-// report the enrollment the broker no longer holds (exit 76), so its chain never passes over the
-// sign-in: beside a live helper session it renews the sign-in's own enrollment, is refused for
-// good, and registers nothing.
-func TestRenewReportsASignInThisMachineCannotRenewAndActsAsNoOtherSession(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, main.startMetadataServer, t.Setenv at secret_gcp_order_test.go:136).
+func plainRenewSignInRefusal(person string) string {
+	return "agent-secrets renew: this is " + person + "'s sign-in. Their own agent-secrets commands keep it renewed by starting agent-secrets renew --sign-in. agent-secrets renew is for agent boxes and pods.\n"
+}
+
+// TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession checks that plain renew refuses an ended
+// sign-in locally, without passing it over for a live helper session or contacting the broker.
+func TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession(t *testing.T) {
+	t.Parallel()
 	binary := chainBinary(t)
 	r, broker := signInRig(t, binary)
 	broker.endEnrollment("signin-enrollment")
 	r.withMetadata()
 	r.env["AGENT_SECRETS_HELPER_SOCK"] = liveHelperSession(t)
 
-	cmd := r.command("renew")
-	var out, errOut strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	c := startCall(t, r.command("renew"))
+	want := plainRenewSignInRefusal("ada@example.com")
+	if code, stderr := c.end(t), c.stderr.String(); code != 1 || stderr != want {
+		t.Fatalf("renew: exit %d, stderr %q; want exit 1 and %q", code, stderr, want)
 	}
-	stop := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
-	defer stop.Stop()
-	_ = cmd.Wait()
-	code, stderr := cmd.ProcessState.ExitCode(), errOut.String()
-	if code != exitRenewRefused || !strings.Contains(stderr, "enrollment signin-enrollment permanently refused") {
-		t.Fatalf("renew: exit %d, stdout %q, stderr %q; want exit %d and the sign-in's enrollment refused for good", code, out.String(), stderr, exitRenewRefused)
-	}
-	assertPassedOver(t, stderr, "")
-	if broker.enrolled() != 0 || len(broker.exchanged()) != 0 || broker.selfReadCount() != 0 {
-		t.Fatalf("renew made %d enrollments, %d exchanges and %d enrollment reads; it renews the sign-in's own and nothing else", broker.enrolled(), len(broker.exchanged()), broker.selfReadCount())
+	if calls := broker.callCount(); calls != 0 {
+		t.Fatalf("renew made %d broker calls, including %d enrollments, %d exchanges and %d self reads; want none",
+			calls, broker.enrolled(), len(broker.exchanged()), broker.selfReadCount())
 	}
 }
 
@@ -287,7 +279,7 @@ func TestRenewReportsASignInThisMachineCannotRenewAndActsAsNoOtherSession(t *tes
 // with the helper's session, else with the machine session the cache holds, writes no line about
 // it, and registers nothing.
 func TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at chain_signin_renewal_test.go:297); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at chain_signin_renewal_test.go:296); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	for _, row := range []struct {
 		name     string
 		signedBy string
@@ -301,27 +293,26 @@ func TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew(t *testing.T)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			local := awstest.NewLocal()
-			broker := startSecretBroker(t, servedBy(local))
-			withNoBrokerIdentity(t)
-			broker.endEnrollment("signin-enrollment")
-			writeSignInFixture(t, &chainRig{t: t, home: os.Getenv("HOME"), state: os.Getenv("XDG_STATE_HOME")}, "ada@example.com")
-			t.Setenv("AGENT_SECRETS_SIGNIN_CLIENT_ID", "")
-			t.Setenv("AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE", "")
-			row.setup(t, os.Getenv("XDG_STATE_HOME"))
-			useAWS(t, local, testAccount, adaSignIn)
-			useStdin(t, "v1")
+			onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+				withNoBrokerIdentity(t)
+				broker.endEnrollment("signin-enrollment")
+				writeSignInFixture(t, &chainRig{t: t, home: os.Getenv("HOME"), state: os.Getenv("XDG_STATE_HOME")}, "ada@example.com")
+				t.Setenv("AGENT_SECRETS_SIGNIN_CLIENT_ID", "")
+				t.Setenv("AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE", "")
+				row.setup(t, os.Getenv("XDG_STATE_HOME"))
+				useStdin(t, "v1")
 
-			stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "me", "--tier", "agent")
-			if code != 0 || !strings.Contains(stdout, "broker: serving NEW_KEY from ") {
-				t.Fatalf("create beside a dead sign-in: exit %d, stdout %q, stderr %q; want 0 and the broker serving NEW_KEY", code, stdout, stderr)
-			}
-			if signers, unsigned := broker.rereadSigners(), broker.rereadUnsigned(); !slices.Equal(signers, []string{row.signedBy}) || len(unsigned) != 0 {
-				t.Fatalf("the rereads were signed by %v, and %v went with no proof; want one, signed by %s", signers, unsigned, row.signedBy)
-			}
-			if strings.Contains(stderr, "; using the ") || strings.Contains(stderr, "; tried the ") {
-				t.Fatalf("stderr %q; the reread writes no line about the sign-in it passed over", stderr)
-			}
+				stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+				if code != 0 || !strings.Contains(stdout, "broker: serving NEW_KEY from ") {
+					t.Fatalf("create beside a dead sign-in: exit %d, stdout %q, stderr %q; want 0 and the broker serving NEW_KEY", code, stdout, stderr)
+				}
+				if signers, unsigned := broker.rereadSigners(), broker.rereadUnsigned(); !slices.Equal(signers, []string{row.signedBy}) || len(unsigned) != 0 {
+					t.Fatalf("the rereads were signed by %v, and %v went with no proof; want one, signed by %s", signers, unsigned, row.signedBy)
+				}
+				if strings.Contains(stderr, "; using the ") || strings.Contains(stderr, "; tried the ") {
+					t.Fatalf("stderr %q; the reread writes no line about the sign-in it passed over", stderr)
+				}
+			})
 		})
 	}
 }

@@ -116,6 +116,9 @@
 #                                         manifest's own `registry` under that name. A field
 #                                         the manifest leaves null reads as an empty string.
 #   ci_tools_digest <row>                 that row's pinned digest.
+#   ci_tools_check_quint_pairing <manifest>
+#                                         each Quint pairing mismatch as row, field and message,
+#                                         tab-separated; nonzero with a diagnostic on a read error.
 #   ci_tools_source_name <row>
 #                   <primary|second>      the one word that source is named by, for a call site
 #                                         that must write no source word of its own.
@@ -191,9 +194,8 @@
 #                                         primary bytes with it, which for a row whose `digest`
 #                                         is of a member is not the file ci_tools_fetch leaves.
 #   ci_tools_fetch_fallback <row> <dest>  the second source alone, for a row whose primary bytes a
-#                                         third party fetches: setup-bun fetches Bun's zip and
-#                                         mise fetches jj's tarball, so there is no primary here
-#                                         to try.
+#                                         third party fetches: setup-bun fetches Bun's zip, so
+#                                         there is no primary here to try.
 #
 # THE FIELDS OF A ROW THOSE FETCHES READ, beyond the `digest` and the `max_time` every row
 # carries:
@@ -212,13 +214,14 @@
 #   second_member      the member to take out of what `second_url` served, and "" to keep the
 #                      whole file. A `.whl` or a `.zip` is read with python3's zipfile and
 #                      anything else with `tar -xzO`, as the npm fetch reads its tarball.
-#   primary_digest     the sha256 of the bytes the PRIMARY URL serves, for the row whose own
+#   primary_digest     the sha256 of the bytes the PRIMARY URL serves, for a row whose own
 #                      `digest` is of something inside them: uv's `digest` is of the binary,
-#                      which PyPI's wheel and GitHub's tarball each hold, so the archive GitHub
-#                      serves has a digest of its own and this is it. A mismatch on it is the
-#                      supply-chain signal a mismatch on `digest` is, and the second source is
-#                      not read after one. "" where the primary serves exactly the bytes the row
-#                      pins, which is every other row.
+#                      which PyPI's wheel and GitHub's tarball each hold, and jj's is of the
+#                      binary its copy holds alone, so the archive GitHub serves has a digest of
+#                      its own and this is it. A mismatch on it is the supply-chain signal a
+#                      mismatch on `digest` is, and the second source is not read after one. ""
+#                      where the primary serves exactly the bytes the row pins, which is every
+#                      other row.
 #   primary_digest_of  the prose saying what `primary_digest` is of, which the refusal of a
 #                      mismatch on it says. "" where unused.
 #   primary_member     the member to take out of the primary's archive, by the suffix rule
@@ -255,7 +258,6 @@
 # .github/scripts/ci-tools.test.sh serves all four sources from a local HTTP origin through
 # those five seams, so every case runs this file's own code and no case reaches the network.
 
-# ci_tools__error <sentence>: a refusal, as a GitHub annotation on stderr.
 ci_tools__error() {
   printf '::error::ci-tools: %s\n' "$*" >&2
 }
@@ -271,9 +273,8 @@ ci_tools__damaged_archive=4
 
 # curl's CURLE_WRITE_ERROR: the exit it answers with where it could not write the file it was
 # given, which is the one cause of a fetch this file can prove. A runner with no room left is
-# the live shape of it — .github/workflows/ci.yaml samples disk space around the envoy-infra
-# live tests because runners fill up — and a fetch that meets it reads no second source, since
-# no other address serves a file this runner will not let it write.
+# the live shape of it, since runners fill up, and a fetch that meets it reads no second source,
+# since no other address serves a file this runner will not let it write.
 # ci_tools__curl_report below writes the one sentence for it and hands this number back, and
 # ci_tools_fetch, ci_tools__second_source and ci_tools_fetch_primary read it to refuse.
 ci_tools__write_error=23
@@ -368,8 +369,6 @@ ci_tools__read() {
   return 1
 }
 
-# ci_tools_field <row> <field>: one field of that row, printed. It is what a call site outside
-# this file reads a row with.
 ci_tools_field() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_field takes a row and a field, and this call gave $#"
@@ -380,11 +379,78 @@ ci_tools_field() {
   printf '%s\n' "$value"
 }
 
+ci_tools_check_quint_pairing() {
+  python3 -B - "$1" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+manifest = Path(sys.argv[1])
+try:
+    rows = {row["name"]: row for row in yaml.safe_load(manifest.read_text(encoding="utf-8"))["tools"]}
+except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError) as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
+
+
+def problem(row, field, message):
+    print(row, field, message, sep="\t")
+
+
+def check(name, version, pin):
+    if name not in rows:
+        problem(name, "version", f"the {name} row is missing, but {pin} requires version {version}")
+    elif rows[name].get("version") != version:
+        actual = rows[name].get("version")
+        problem(name, "version", f"the {name} row's version is {actual!r}, but {pin} pins {version}")
+
+release = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def is_release(version):
+    return isinstance(version, str) and release.fullmatch(version) is not None
+
+
+def compare_arm64(name, base):
+    version = rows.get(base, {}).get("version")
+    if is_release(version):
+        check(name, version, f"the {base} row")
+
+
+for quint, evaluator in (("quint", "quint-evaluator"), ("quint-aarch64", "quint-evaluator-aarch64")):
+    if quint not in rows:
+        problem(quint, "version", f"the {quint} row is missing from the Quint release pairing")
+        continue
+    version = rows[quint].get("version")
+    source = rows[quint].get("pairing_read_from")
+    if not is_release(version):
+        problem(quint, "version", f"the {quint} row's version must be a release version, got {version!r}")
+    if not is_release(source):
+        problem(quint, "pairing_read_from", f"the {quint} row's pairing_read_from must be a release version, got {source!r}")
+    elif is_release(version) and source != version:
+        problem(quint, "version", f"the {quint} row's version is {version!r}, but its pairing_read_from pins {source}; "
+                "read the evaluator and Apalache versions from the new Quint release")
+    if quint != "quint":
+        compare_arm64(quint, "quint")
+    for field, name in (("evaluator_version", evaluator), ("apalache_version", "apalache")):
+        expected = rows[quint].get(field)
+        pin = f"the {quint} row's {field}"
+        if not is_release(expected):
+            problem(quint, field, f"{pin} must be a release version, got {expected!r}")
+        else:
+            check(name, expected, pin)
+    if evaluator != "quint-evaluator":
+        compare_arm64(evaluator, "quint-evaluator")
+PY
+}
+
 # ci_tools_source_name <row> <primary|second>: the one word that source of that row is named by,
 # which is the word its log line and its refusal say.
-# It is what .github/actions/install-jj and .github/actions/setup-bun read their two source words
-# from, so no action holds a source word of its own and a row that moves to another second source
-# moves every sentence about it with one edit.
+# It is what .github/actions/setup-bun reads its two source words from, so that action holds no
+# source word of its own and a row that moves to another second source moves every sentence about
+# it with one edit.
 #
 # `second` is the row's own `second_source` and `primary` is its own `primary_source`, and a
 # word ci_tools__source_fetch below reads no source of that side with is refused rather than
@@ -393,11 +459,11 @@ ci_tools_field() {
 # the places ci_tools__source_fetch below names, which that one comment lists.
 #
 # Neither side is a constant. Most rows' primary is a GitHub release asset, the pulumi CLI's
-# is get.pulumi.com and helm's is get.helm.sh, and a third party fetches the primary bytes of jj
-# (mise) and of Bun (oven-sh/setup-bun), which is why those rows carry an empty `primary` and a
-# `primary_source` all the same: the word is what their action says about bytes it did not fetch
-# here. The row is read either way, so a call site that names no row of the manifest is refused
-# here rather than answered with a word about a tool this file knows nothing of.
+# is get.pulumi.com and helm's is get.helm.sh, and a third party fetches the primary bytes of Bun
+# (oven-sh/setup-bun), which is why the bun rows carry an empty `primary` and a `primary_source`
+# all the same: the word is what that action says about bytes it did not fetch here. The row is
+# read either way, so a call site that names no row of the manifest is refused here rather than
+# answered with a word about a tool this file knows nothing of.
 ci_tools_source_name() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_source_name takes a row and primary or second, and this call gave $#"
@@ -414,13 +480,10 @@ ci_tools_source_name() {
       return 1
       ;;
   esac
-  # The word is printed only where a fetch of that side answers to it, and which function that
-  # is has no use here: reading it is the whole check.
   ci_tools__source_fetch "$row" "$which" "$word" fetch || return 1
   printf '%s\n' "$word"
 }
 
-# ci_tools_digest <row>: that row's pinned digest.
 ci_tools_digest() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_digest takes a row, and this call gave $#"
@@ -510,8 +573,6 @@ ci_tools_verify() {
   ci_tools__verify_as "$row" "$file" "$source" "$want" ''
 }
 
-# ci_tools__tempfile <row>: a file under the runner's own temporary directory. Every path below
-# that does not move it to the destination removes it.
 ci_tools__tempfile() {
   local row=$1 directory
   directory=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
@@ -534,7 +595,7 @@ ci_tools__tempfile() {
 # `--max-time`, and curl starts no attempt after it.
 # What it buys is the hang. Without it a host that accepts and sends nothing costs the whole
 # ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s —
-# which is about ten minutes for one row, while many jobs of .github/workflows/ci.yaml carry
+# which is about ten minutes for one row, while many CI jobs of this repository carry
 # `timeout-minutes: 10`.
 # Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it buys almost
 # nothing: the back-off alone reaches the minute, so the ladder is one attempt shorter.
@@ -542,12 +603,13 @@ ci_tools__tempfile() {
 # that refuses at once, as a 504 does, the bound makes 7 attempts. Their back-off is
 # 1+2+4+8+16+32, so that ladder costs 63 s. Without the bound the same source makes 8 attempts,
 # which is that back-off plus 64 s, or 127 s. The 63 s was measured twice. One such ladder
-# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408 of
-# .github/workflows/ci.yaml the two kinds of step are apart by a factor of two: seven of the
+# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408, the
+# tool-fallback job of a run of ci.yaml then, the two kinds of step are apart by a factor of two: seven of the
 # eight negative controls each drive two ladders, because their primary meets the fault and
 # their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
 # installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
+# and 72 s for jj, whose install then ran mise as well, 10 s of it). So 126 s is two ladders and
+# not one.
 # The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
 # through this function: its negative control drives one ladder, against the dead port, after
 # that action's own failed download, and measured 104 s, while its head install and its
@@ -555,7 +617,7 @@ ci_tools__tempfile() {
 # The hang is the other shape. It costs 124 s with the bound, where the ladder without the
 # bound costs about ten minutes. So a row's primary costs about one minute before the second
 # source is read against a source that refuses at once, and about two minutes against a host
-# that hangs. Both are inside every ci.yaml budget.
+# that hangs. Both are inside every CI job's budget.
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
@@ -616,9 +678,6 @@ ci_tools__store_proto() {
   fi
 }
 
-# ci_tools__store_address <address>: whether a registry's redirect names a store this file reads,
-# which is an address `--proto` above admits. The request after the redirect checks it before it
-# is made, so a refused one makes no request at all and the refusal names the scheme.
 ci_tools__store_address() {
   case $1 in
     https://*) return 0 ;;
@@ -648,9 +707,6 @@ ci_tools__curl_report() {
   return 1
 }
 
-# ci_tools_github_url <url>: that URL with the CI_TOOLS_GITHUB_BASE seam in place of its
-# https://github.com prefix. .github/scripts/mirror-ci-tools.sh reads a row's `mirror_from`
-# through it, so both readers of a row's URL apply that seam the one way.
 ci_tools_github_url() {
   local url=$1
   case "$url" in
@@ -703,10 +759,6 @@ ci_tools__place() {
   return 0
 }
 
-# ci_tools_token_of <file>: the `.token` of the JSON a registry's token endpoint answered, and
-# nothing where that file holds no readable one. One reader of a token response: this file asks
-# for an anonymous pull token and .github/scripts/mirror-ci-tools.sh for a pull,push one, and
-# both read the answer here.
 ci_tools_token_of() {
   PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
@@ -797,8 +849,6 @@ ci_tools__registry() {
   ci_tools__read "$__variable" "$first" registry
 }
 
-# ci_tools_registry: the package every ghcr copy lives in, printed. It is what a call site says
-# in the one line that names the package it read or wrote.
 ci_tools_registry() {
   if [ "$#" -ne 0 ]; then
     ci_tools__error "ci_tools_registry takes no argument, and this call gave $#"
@@ -809,11 +859,6 @@ ci_tools_registry() {
   printf '%s\n' "$registry"
 }
 
-# ci_tools__ghcr <base variable> <path variable>: the CI_TOOLS_GHCR_BASE seam and the package's
-# path under it, which is the manifest's `registry:` with its host taken off, into those two
-# variables. It is the one place either is written: the token request above and the address
-# below are built from it, so no reader of the package holds a spelling of its own for where
-# that package is.
 ci_tools__ghcr() {
   local __base=$1 __path=$2 registry
   ci_tools__registry registry || return 1
@@ -821,10 +866,6 @@ ci_tools__ghcr() {
   printf -v "$__path" '%s' "${registry#*/}"
 }
 
-# ci_tools_registry_url: the registry API address of that package, <base>/v2/<path>. Every URL
-# of the package is this address and what follows it: ci_tools_blob_url below is this and the
-# row's digest, and .github/scripts/mirror-ci-tools.sh's uploads, manifests and read-backs are
-# this and theirs, so the filler of a copy and every reader of one address one package.
 ci_tools_registry_url() {
   if [ "$#" -ne 0 ]; then
     ci_tools__error "ci_tools_registry_url takes no argument, and this call gave $#"
@@ -835,10 +876,6 @@ ci_tools_registry_url() {
   printf '%s/v2/%s\n' "$base" "$path"
 }
 
-# ci_tools_blob_url <row>: the row's blob in the package the manifest's `registry:` names. It is
-# the address of a ghcr-mirror row's second source, which is the row's own pinned digest: the
-# fetch below reads it, and .github/scripts/mirror-ci-tools.sh writes it and reads it back, so
-# neither of the two can address a blob the other does not.
 ci_tools_blob_url() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_blob_url takes a row, and this call gave $#"
@@ -855,7 +892,7 @@ ci_tools_blob_url() {
 # ci_tools_registry_head <token> <headers> <url> [curl argument…]: the HTTP status of one HEAD of
 # the package, with <token> as its bearer and the answer's headers in the file <headers>. It is
 # the HEAD .github/scripts/mirror-ci-tools.sh reads a blob and a tag with, and the one the
-# tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) reads each copy with. The curl
+# tool-fallback job (.github/workflows/tool-fallback.yaml) reads each copy with. The curl
 # arguments, an `Accept` header for a manifest, carry no credential.
 # The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
 # process's command line, and it goes with the first request alone, which follows no redirect.
@@ -1172,15 +1209,10 @@ ci_tools__fetch_address() {
   return 0
 }
 
-# ci_tools__fetch_release <row> <side> <max_time> <file>: the `github-release` word on either
-# side, which is a release asset read through the CI_TOOLS_GITHUB_BASE seam.
 ci_tools__fetch_release() {
   ci_tools__fetch_address "$1" "$2" "$3" "$4" ci_tools_github_url
 }
 
-# ci_tools__fetch_url <row> <side> <max_time> <file>: the `pypi`, `pulumi-releases` and
-# `helm-releases` words on either side, which is the whole address the row writes, read through
-# the CI_TOOLS_URL_BASE seam.
 ci_tools__fetch_url() {
   ci_tools__fetch_address "$1" "$2" "$3" "$4" ci_tools__seamed_url
 }
@@ -1254,8 +1286,6 @@ ci_tools__second_source() {
     rm -f -- "$file"
     [ -n "$report" ] || report="the fetch failed (exit $status)"
     if [ "$status" -eq "$ci_tools__write_error" ]; then
-      # This run is what failed, so the refusal names no source. A primary that was read and
-      # did not serve has its own line above this one.
       ci_tools__error "$row: $report — refusing"
       return 1
     fi
@@ -1434,8 +1464,8 @@ ci_tools_fetch_primary() {
 }
 
 # ci_tools_fetch_fallback <row> <dest>: the second source alone, for the rows whose primary bytes a
-# third party fetches. .github/actions/setup-bun and .github/actions/install-jj call it when their
-# own install did not land the file.
+# third party fetches. .github/actions/setup-bun calls it when oven-sh/setup-bun did not land the
+# file.
 ci_tools_fetch_fallback() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_fetch_fallback takes a row and a destination, and this call gave $#"

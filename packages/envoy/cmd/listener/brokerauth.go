@@ -23,11 +23,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -53,19 +56,39 @@ const (
 	// instead.
 	EnvBrokerGoogleAudience = "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"
 	// EnvPublicURL is this listener's own public origin: the absolute http(s) URL, with no path,
-	// that a caller reaches /v1 at. A proof's 'htu' is checked against it plus the request's
-	// path and never against a forwarded header, so a caller behind a proxy cannot choose the
-	// URL its proof names.
+	// that a caller reaches /v1 at. A proof's 'htu' is checked against it, or against an origin
+	// EnvProofOrigins adds, plus the request's path and never against a forwarded header, so a
+	// caller behind a proxy cannot choose the URL its proof names.
 	EnvPublicURL = "ENVOY_PUBLIC_URL"
+	// EnvProofOrigins is the other origins a caller reaches /v1 at, comma-separated
+	// (proofOriginEntries): a client signs the URL it calls, so a listener reached at two names,
+	// as while its callers move from one to the other, takes a proof naming either.
+	EnvProofOrigins = "ENVOY_PROOF_ORIGINS"
 )
 
-// listenerBrokerConfig is what the four variables above say. The zero value is a listener that
+// listenerBrokerConfig is what the five variables above say. The zero value is a listener that
 // takes no broker token.
 type listenerBrokerConfig struct {
 	BrokerURL        string
 	AccountTokenFile string
 	GoogleAudience   string
 	Origin           string
+	// ProofOrigins is EnvProofOrigins read (proofOriginEntries), each scheme://host; nil when it is
+	// unset.
+	ProofOrigins []string
+}
+
+// origins is every origin a proof's 'htu' may name: Origin first, the one a proof naming none of
+// them is checked against (ciphertoken.Options.Origins), then each of ProofOrigins not already
+// there, compared without case, so an entry that repeats Origin or another entry is taken once.
+func (c listenerBrokerConfig) origins() []string {
+	origins := []string{strings.TrimSuffix(c.Origin, "/")}
+	for _, origin := range c.ProofOrigins {
+		if !slices.ContainsFunc(origins, func(taken string) bool { return strings.EqualFold(taken, origin) }) {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
 }
 
 // configured reports whether this listener takes broker access tokens at all.
@@ -81,10 +104,11 @@ func (c listenerBrokerConfig) account() ciphertoken.Account {
 	return ciphertoken.NewGoogleAccount(c.GoogleAudience)
 }
 
-// resolveListenerBrokerConfig binds the listener's four variable names to one all-or-nothing
+// resolveListenerBrokerConfig binds the listener's five variable names to one all-or-nothing
 // rule, as resolveListenerOIDCConfig binds its pair: none of them set is a listener that takes no
 // broker token, and any of them set requires the broker URL, the origin, and exactly one account
-// identity. Each refusal names the variable that is missing or the two that cannot both be set.
+// identity. Each refusal names the variable that is missing or the two that cannot both be set,
+// and an EnvProofOrigins entry proofOriginEntries refuses is named by its position.
 //
 // The account identity is one or the other because the two are different platforms' answers to
 // the same question — which service is calling — and a listener that read both would have to
@@ -97,12 +121,13 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 		GoogleAudience:   strings.TrimSpace(getenv(EnvBrokerGoogleAudience)),
 		Origin:           strings.TrimSpace(getenv(EnvPublicURL)),
 	}
-	if config == (listenerBrokerConfig{}) {
+	proofOrigins := strings.TrimSpace(getenv(EnvProofOrigins))
+	if config.BrokerURL == "" && config.AccountTokenFile == "" && config.GoogleAudience == "" && config.Origin == "" && proofOrigins == "" {
 		return listenerBrokerConfig{}, nil
 	}
 	if config.BrokerURL == "" {
-		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s or %s asks for",
-			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL)
+		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
+			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
 	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
@@ -115,7 +140,38 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 	if config.Origin == "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin", EnvPublicURL, EnvBrokerURL)
 	}
+	var err error
+	if config.ProofOrigins, err = proofOriginEntries(proofOrigins); err != nil {
+		return listenerBrokerConfig{}, err
+	}
 	return config, nil
+}
+
+// proofOriginEntries reads EnvProofOrigins, trimmed, as Dispatch reads DISPATCH_PROOF_ORIGINS:
+// each comma-separated entry as the bare origin it is, written scheme://host; nil for "". An entry
+// that is not a bare origin - empty, a scheme other than http or https, no host, a path, a query, a
+// fragment or user info - is refused, naming the entry by its position and by its value where
+// redact.URL prints it.
+func proofOriginEntries(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	origins := make([]string, 0, len(entries))
+	for i, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return nil, fmt.Errorf("%s entry %d of %d is empty", EnvProofOrigins, i+1, len(entries))
+		}
+		parsed, err := url.Parse(entry)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
+			parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entry, "?#") {
+			return nil, fmt.Errorf("%s entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
+				EnvProofOrigins, i+1, len(entries), redact.URL(entry))
+		}
+		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
+	}
+	return origins, nil
 }
 
 // errBrokerTokensStarting is a DPoP presentation that reaches apiAuth before the spent-proof
@@ -143,6 +199,63 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 	return &brokerTokens{config: config}
 }
 
+// spentProofRequestWait is the JetStream MaxWait of the spent-proof bucket's handle unless a test
+// sets another (withSpentProofRequestWait), which no deployment does: the bucket's open
+// (ensureSpentProofBucket) and every proof's record and give-back through that handle, which their
+// callers' own contexts bound besides (bus.BoundedOn).
+const spentProofRequestWait = 10 * time.Second
+
+// spentProofOption configures the spent-proof bucket's open (brokerTokens.open).
+type spentProofOption func(*spentProofOpts)
+
+type spentProofOpts struct {
+	// requestWait is the JetStream MaxWait open gives the bucket's handle, spentProofRequestWait
+	// unless a test sets it (withSpentProofRequestWait).
+	requestWait time.Duration
+	// givesBack is whether the listener gives a proof back on a 503 (withProofsGivenBack), and so
+	// reads its spent-proof bucket from the stream's leader (spentProofHandle).
+	givesBack bool
+}
+
+// withSpentProofRequestWait sets the JetStream MaxWait open gives the spent-proof bucket's handle,
+// which bounds the bucket's open and every proof's record and give-back made on it,
+// spentProofRequestWait (10 s) unless a test sets it: a test whose rows need each call answered
+// sets the time left to its shared give-up where it opens the bucket in its own process, and
+// main.go passes storeRequestWait, the wait a test build sets for the listener processes its rigs
+// start, so a call the server answers late is not ended at 10 s. A d of zero or less keeps
+// spentProofRequestWait; storeRequestWait is 0 in every deployed build, so no deployment sets it.
+func withSpentProofRequestWait(d time.Duration) spentProofOption {
+	return func(o *spentProofOpts) {
+		if d > 0 {
+			o.requestWait = d
+		}
+	}
+}
+
+// withProofsGivenBack tells open that the listener gives a body-less request's proof back on a 503
+// (proofReleasingWriter) to a peer in ENVOY_TRUSTED_PROXY_RANGES, which main.go passes when that
+// setting names any range. An edge listener gives proofs back too, and its client reads every
+// bucket from the stream's leader already (bus.WithStreamMessageReads).
+func withProofsGivenBack(givesBack bool) spentProofOption {
+	return func(o *spentProofOpts) { o.givesBack = givesBack }
+}
+
+// spentProofHandle is the handle the spent-proof store writes through (spentProofs): kv, made to
+// read every key from the bucket's stream leader (bus.KeyValue.ReadingFromLeader) on a listener
+// that gives proofs back. The retry the load balancer sends after such a 503 creates the proof's
+// key again over the release's delete marker, and a copy of a replicated bucket
+// (ENVOY_NATS_REPLICAS) that has not applied the release yet would answer the record it deleted:
+// the create would read the retry as a replay and refuse the request the release was for. The
+// leader answers the marker, the create writes over it at the marker's revision, and a proof
+// presented again after that is still refused, by the leader's answer of the record the retry
+// wrote. A listener that gives no proof back keeps its client's reads.
+func spentProofHandle(kv bus.KeyValue, givesBack bool) (bus.KeyValue, error) {
+	if !givesBack {
+		return kv, nil
+	}
+	return kv.ReadingFromLeader()
+}
+
 // open opens the spent-proof bucket on conn's JetStream (ensureSpentProofBucket) and, on a listener
 // that takes broker tokens, builds the verifier over it. Every listener opens the bucket at its
 // start, whether or not it takes broker tokens: an edge listener's grant creates no bucket
@@ -150,9 +263,16 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 // none and cannot open it refuses to start as every listener refuses a bucket of its own; one
 // that takes broker tokens on a bus with no JetStream fails here, naming EnvBrokerURL, rather than
 // falling back to a store in its own memory, which would let one replica accept a proof another
-// replica had already spent. ctx is the start's (bus.EnsureKeyValue).
-func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int) error {
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+// replica had already spent. ctx is the start's (bus.EnsureKeyValue), and options are a test's
+// own or main.go's: withSpentProofRequestWait(storeRequestWait()), which carries 0 and changes
+// nothing in a deployed build, and withProofsGivenBack, which makes the store read the bucket from
+// its leader (spentProofHandle).
+func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
+	opts := spentProofOpts{requestWait: spentProofRequestWait}
+	for _, o := range options {
+		o(&opts)
+	}
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
 	if err != nil {
 		if b == nil {
 			return fmt.Errorf("JetStream for the spent-proof bucket %s: %w", bus.DPoPProofBucket, err)
@@ -169,16 +289,19 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int) 
 	if err != nil {
 		return fmt.Errorf("%s needs the spent-proof bucket %s, which this bus did not open: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
+	if kv, err = spentProofHandle(kv, opts.givesBack); err != nil {
+		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
+	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: b.config.BrokerURL,
 		Account:   b.config.account(),
-		Origins:   []string{strings.TrimSuffix(b.config.Origin, "/")},
+		Origins:   b.config.origins(),
 		Replay:    spentProofs{kv: kv},
-		// The listener trusts a forwarding header for this only where it is the edge behind
-		// Google's load balancer, and only from that balancer's own proxies (edgeCallerAddress,
-		// which apiAuth reads): a bucket keyed on a header any caller writes bounds nothing.
-		// Everywhere else the connection is what is left, which is right for the listener's other
-		// deployments, where /v1 is reached directly.
+		// The listener trusts a forwarding header for this only from a forwarding proxy
+		// (forwardingProxies: ENVOY_TRUSTED_PROXY_RANGES, and Google's front ends at the edge),
+		// which apiAuth's readForwardedCaller reads: a bucket keyed on a header any caller writes
+		// bounds nothing. Everywhere else the connection is what is left, which is right for a
+		// listener reached directly.
 		Address: listenerSourceAddress,
 	})
 	if err != nil {
@@ -232,7 +355,8 @@ func (b *brokerTokens) retryAfter() int {
 
 // describeBrokerTokens names this credential for the boot line: the broker it asks, through
 // redact.URL, and the identity it asks as, the token file by the setting that names it, and nothing
-// of either credential's bytes or of the file's path, where a token pasted in its place would be.
+// of either credential's bytes or of the file's path, where a token pasted in its place would be;
+// and the origins EnvProofOrigins adds, which proofOriginEntries holds to bare origins with no user.
 func (b *brokerTokens) describe() string {
 	if b == nil {
 		return ""
@@ -241,12 +365,16 @@ func (b *brokerTokens) describe() string {
 	if b.config.AccountTokenFile != "" {
 		identity = "the projected token " + EnvBrokerAccountTokenFile + " names"
 	}
-	return "broker tokens at " + redact.URL(b.config.BrokerURL) + " as " + identity
+	described := "broker tokens at " + redact.URL(b.config.BrokerURL) + " as " + identity
+	if len(b.config.ProofOrigins) > 0 {
+		described += ", their proofs naming " + EnvPublicURL + " or " + strings.Join(b.config.ProofOrigins, " or ")
+	}
+	return described
 }
 
-// listenerSourceAddress is the address one introspection bucket is keyed on: the address an edge
-// listener read for the caller from Google's load balancer (withCallerAddress), and otherwise the
-// connection's own, with its port dropped so a caller's every connection shares one bucket.
+// listenerSourceAddress is the address one introspection bucket is keyed on: the address a
+// forwarding proxy forwarded for the caller (withCallerAddress), and otherwise the connection's
+// own, with its port dropped so a caller's every connection shares one bucket.
 func listenerSourceAddress(r *http.Request) string {
 	if address, ok := r.Context().Value(callerAddressKey{}).(string); ok {
 		return address
@@ -285,13 +413,14 @@ type spentProofs struct {
 // (bus.IsCASConflict), and the key is gone once the bucket's TTL has outlived the proof's window.
 // Two listeners creating one key at the same moment therefore see one success and one conflict,
 // as two Dispatch pods see one insert and one conflict. A key whose last record is the delete
-// marker a release leaves (proofSpend.release), which only an edge listener makes, is created
-// again over that marker: the edge's bucket handles read with stream message gets
-// (bus.WithStreamMessageReads), so its create reads the marker from the stream's leader and
-// writes against the marker's revision, and of two such creates the one that loses gets the
-// server's wrong-last-sequence error, the second write's own answer, 10071 on a bucket of one copy
-// and 10164 on a replicated one; it is the same answer, that another presentation holds the proof
-// (bus.IsCASConflict reads both codes).
+// marker a release leaves (proofSpend.release), which an edge listener and a listener behind a
+// trusted proxy make, is created again over that marker. Both read the bucket from its stream's
+// leader, the edge through its client (bus.WithStreamMessageReads) and the other through its
+// handle (spentProofHandle), so the create reads the marker from the leader, never from a copy
+// that has not applied the release, and writes against the marker's revision. Of two such
+// creates the one that loses gets the server's wrong-last-sequence error, the second write's own
+// answer, 10071 on a bucket of one copy and 10164 on a replicated one; it is the same answer, that
+// another presentation holds the proof (bus.IsCASConflict reads both codes).
 //
 // The key is the proof's 'jti' and normalized target URI hashed together, for the reason
 // Dispatch's store keys on the same two: jkt, nonce and htm only ever widen the key, and this
@@ -311,12 +440,16 @@ type spentProofs struct {
 func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
 	sum := sha256.Sum256([]byte(jti + "\x00" + htu))
 	key := hex.EncodeToString(sum[:])
-	// Bounded ends the wait with the request, as every other bucket call this listener makes
-	// does, and waits within it for a connection nats.go is reconnecting; the abandoned create
-	// may still land once sent, which is the right way round for a record whose whole purpose is
-	// to be there.
-	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) {
-		return s.kv.Create(key, nil)
+	// BoundedOn ends the wait with the request, or with the connection the create went out on, as
+	// the session, interest and role-claim bucket calls a request makes do, and waits within it for
+	// a connection nats.go is reconnecting. The create is sent under the request's context
+	// (bus.KeyValue.CreateWithin), so none of it is sent once the request has ended, while the lag
+	// of a deadline's timer stays under 100 ms: a create that landed after the request answered
+	// would read the proof as spent when its client presents it again after a 503. A create
+	// already on the wire may still land, which is the right way round for a record whose whole
+	// purpose is to be there.
+	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
+		return s.kv.CreateWithin(ctx, key, nil)
 	})
 	if bus.IsCASConflict(err) {
 		return true, nil
@@ -359,27 +492,31 @@ func withProofSpend(ctx context.Context, spend *proofSpend) context.Context {
 // release gives the proof back: it deletes the record this request's create made, and no other,
 // since the delete is made against that create's revision. The proof can then be presented once
 // more inside its window, as the first presentation could. It runs on a context the request's own
-// end does not cancel, bounded by proofReleaseBudget, and a spend with no record is no call.
+// end does not cancel, bounded by proofReleaseBudget and by the connection the delete went out on
+// (bus.BoundedOn), and a spend with no record is no call. The delete is sent under that context
+// (bus.KeyValue.DeleteWithin), so none of it is sent once the budget has run out, while the lag of
+// a deadline's timer stays under 100 ms.
 func (s *proofSpend) release(ctx context.Context) error {
 	if s.key == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReleaseBudget)
 	defer cancel()
-	_, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (struct{}, error) {
-		return struct{}{}, s.kv.Delete(s.key, nats.LastRevision(s.revision))
+	_, _, err := bus.BoundedOn(ctx, s.kv, func() (struct{}, error) {
+		return struct{}{}, s.kv.DeleteWithin(ctx, s.key, jetstream.LastRevision(s.revision))
 	})
 	s.key = ""
 	return err
 }
 
-// proofReleasingWriter is the writer a body-less request an edge listener admitted on a broker
-// token is served through. The first status it writes, when that status is 503, releases the
-// request's proof (proofSpend.release) before the status is written, so the balancer in front of
-// the edge cannot send its retry before the record is gone. Every other status keeps the proof
-// spent: the request was served, or refused, and a proof reused after that is a replay. No other
-// listener has that balancer in front of it, so no other listener releases a proof: there a
-// release would gain nothing and would leave the proof good for one more request.
+// proofReleasingWriter is the writer a body-less request admitted on a broker token is served
+// through, by an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES. The first status it
+// writes, when that status is 503, releases the request's proof (proofSpend.release) before the
+// status is written, so the load balancer in front of the listener cannot send its retry before
+// the record is gone. Every other status keeps the proof spent: the request was served, or
+// refused, and a proof reused after that is a replay. A peer that reaches the listener directly
+// has no such balancer in front of it, so its proof is not released: there a release would gain
+// nothing and would leave the proof good for one more request.
 //
 // A 503 says the listener cannot tell whether it acted, and a client may ask again: a route
 // answers it for a fault it met before it served the request (a list copy refilling, a bus that
@@ -414,7 +551,7 @@ func (s *proofSpend) release(ctx context.Context) error {
 //     flight) or the request ran past the backend timeout, so no 503 of this listener released it;
 //   - the retry's create met the release's delete marker and its read of the key from the stream's
 //     leader got no answer, so the create could not tell the marker from a live record and
-//     reported the key held (nats.ErrKeyExists, bus's streamMessageReads.Create): the retry reads
+//     reported the key held (nats.ErrKeyExists, bus's createFromLeader): the retry reads
 //     as a replay, failing closed.
 //
 // A copy of a replicated bucket that has not applied the release's delete marker plays no part:
@@ -487,6 +624,41 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
+// daemonCaller reports whether r presented a Legion daemon's own broker token: a token whose
+// session is legion-daemon:<P> (ciphertoken.LegionDaemonSessionPrefix), whose scope is the named
+// project scope, whose one project is P, and which carries the broker's Legion status
+// (ciphertoken.Caller.LegionStatus, the scope word legion-status), the mark Dispatch reads a
+// daemon's token by (internal/dispatch/api's brokerTokenActor).
+//
+// No token but the daemon's own meets all four conditions, for three reasons:
+//   - The broker grants the Legion status to a daemon's own account entry alone: an entry that
+//     names a project P and fixes the session legion-daemon:P (the kubernetes identity
+//     provider's isLegionDaemon). Another entry that fixes such a session, a Google machine's or
+//     a workflow's, mints a token of that session in the named scope with its one project and no
+//     status, and so does an older broker for a session that named itself legion-daemon:<P>.
+//   - The broker refuses a request that names a legion-daemon: session for itself, at a trade
+//     and at a pod-session registration (exchange.DaemonNamed). So a person's token, and a
+//     restricted member's machine login, whose token is in the named scope with one project
+//     too, carry a session of their own, never a daemon's.
+//   - This listener's verifier serves no read-only token (brokerTokens.open sets no
+//     ciphertoken.Options.ServesReadOnly), so a token narrowed to reading, which keeps the
+//     projects of the same trade, reaches no route.
+//
+// What it lets a daemon do beyond its own session is what the shared bearer it replaces did, and
+// no more: make the clean stop of another session's registration (deleteSessionHandler), and send
+// its notices uncounted by the sender limit (senderLimit.take), since they have no sender. It also
+// takes something away: a daemon's publish gets no recipient count, and costs none
+// (publishHandler), since the daemon reads only the holder of its answer. Each route that reads it
+// says which of the three it is.
+func daemonCaller(r *http.Request) bool {
+	caller, proved := brokerCaller(r)
+	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
+		return false
+	}
+	project := caller.Projects[0]
+	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+}
+
 // sessionNotBound is the refusal a write that acts as session gets from the credential the
 // request presented: empty when the request presented no broker token, or when the token names
 // this very session, and otherwise the message the route answers 403 with. It logs that refusal
@@ -509,7 +681,9 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 // (packages/envoy-client/src/broker-credential.ts). So the handoff's DELETE names the session its
 // own token names, and no rule beyond this one is needed to keep it working. The
 // client_instance_id that DELETE carries decides something else and keeps deciding it: which
-// client instance's registration under that one session id may be removed.
+// client instance's registration under that one session id may be removed. The one request a
+// route makes for another session without asking here is a Legion daemon's clean stop
+// (daemonCaller, deleteSessionHandler).
 //
 // An empty session is no refusal: the body names no session, so the request acts as none, and
 // nothing is recorded under another session's name. The two message routes alone allow that, and

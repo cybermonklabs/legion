@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -25,7 +27,6 @@ const RetryInterval = 30 * time.Second
 // Run's goroutine and must not block, and reading the store blocks. RegisterWake is the whole of
 // what the server registers on the hub.
 type Installer struct {
-	// Store is read for the schema's nodes, in one transaction of its own (Read).
 	Store Beginner
 	// Wake is signalled when a supertag write announces itself. An installer with no wake
 	// reads the store once.
@@ -33,6 +34,9 @@ type Installer struct {
 	// Retry is how soon a failed read, or a value the install refused, is read again; zero is
 	// RetryInterval.
 	Retry time.Duration
+	// Clock is what the retry timer runs on: clock.Real() when nil, as in the server, and a
+	// test's clocktest.Fake, which fires the retry only when the test moves it.
+	Clock clock.Clock
 	// OnSwitch runs after a read that moved the schema this process serves: the installed
 	// value changed, its version or any element of it. The server refreshes its row of the
 	// server process registry there and closes its document sockets
@@ -69,28 +73,18 @@ func InstallFromStore(ctx context.Context, db Beginner) error {
 }
 
 // Run installs the store's schema at once, then each time the wake is signalled, until ctx ends.
-// A read that fails, and a value the install refuses, is read again after the retry interval
-// unless a wake comes first.
+// A read that fails, and a value the install refuses, is read again the retry interval after that
+// read ended, on the installer's clock, unless a wake comes first. It is a woken loop with no
+// lease and no least gap between reads: a wake that comes while a read runs earns a read after it,
+// and so does one already waiting at the start, after the boot read; a read it installed asks for
+// nothing more, so the loop then holds no timer and waits for its wake alone.
 func (i *Installer) Run(ctx context.Context) {
-	for {
-		var retry <-chan time.Time
-		var timer *time.Timer
-		if !i.reload(ctx) {
-			timer = time.NewTimer(i.retryInterval())
-			retry = timer.C
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: i.Wake, Clock: i.clock(), Pass: func(ctx context.Context) time.Time {
+		if i.reload(ctx) {
+			return time.Time{}
 		}
-		select {
-		case <-ctx.Done():
-		case <-i.Wake:
-		case <-retry:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
+		return i.clock().Now().Add(i.retryInterval())
+	}})
 }
 
 // reload reads the store and installs what it read. It reports false for a read that failed and
@@ -123,4 +117,11 @@ func (i *Installer) retryInterval() time.Duration {
 		return i.Retry
 	}
 	return RetryInterval
+}
+
+func (i *Installer) clock() clock.Clock {
+	if i.Clock != nil {
+		return i.Clock
+	}
+	return clock.Real()
 }

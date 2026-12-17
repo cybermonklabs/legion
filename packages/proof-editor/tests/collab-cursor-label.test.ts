@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { EditorState } from "@milkdown/kit/prose/state";
-import { type DecorationSet, EditorView } from "@milkdown/kit/prose/view";
+import { EditorState, Plugin } from "@milkdown/kit/prose/state";
+import { Decoration, DecorationSet, EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
 import {
   absolutePositionToRelativePosition,
@@ -12,13 +12,12 @@ import {
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { collabCursorPlugin } from "../src/collab-cursor-plugin";
+import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 
 const INWARD = "proof-collab-cursor__label--inward";
 
-/** The width of the box the editor scrolls in, until a step changes it, and of every caret's
- *  label, in px. */
 const BOX_WIDTH = 350;
 const LABEL_WIDTH = 60;
 
@@ -83,6 +82,29 @@ function inward(view: EditorView, name: string): boolean {
   return label.classList.contains(INWARD);
 }
 
+// y-prosemirror queues its document and awareness updates in 0 ms timeouts. A timeout queued
+// now runs after those tasks, including the ones its last update queued before teardown.
+// No fake clock can stand in: the task is y-prosemirror's own.
+function queuedSoFar(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, 0);
+  return promise;
+}
+
+async function yieldUntil(drawn: () => boolean, what: string): Promise<void> {
+  for (let task = 0; !drawn(); task++) {
+    if (task > 100) throw new Error(`y-prosemirror never drew ${what}`);
+    await queuedSoFar();
+  }
+}
+
+/** The next animation frame, which the labels are decided in. */
+async function nextFrame(window: Window): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  window.requestAnimationFrame(() => resolve());
+  await promise;
+}
+
 // Upstream's label hangs from a collaborator's caret toward the line's end. With the caret near a
 // line's end it passed the end of the box the editor scrolls in, and the box scrolled sideways
 // while the caret stood there. Here bob's caret stands 20 px from the end of a 350 px box and
@@ -145,32 +167,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
             schema,
           }),
         });
-        // y-prosemirror draws the shared document, and each awareness change, in a task it
-        // queues (`setTimeout(0)`). Timeouts of one delay run in the order they were set, so a
-        // 0 ms timeout set now runs after every task queued so far. No fake clock can stand in:
-        // the task is y-prosemirror's own.
-        const queuedSoFar = () => {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          setTimeout(resolve, 0);
-          return promise;
-        };
-        // Each pass yields to every task queued so far, rather than waiting out a duration. Each
-        // pass was a `Bun.sleep(0)`, and about once in a hundred runs a hundred of those ended
-        // before y-prosemirror's task had run.
-        const yieldUntil = async (drawn: () => boolean, what: string) => {
-          for (let task = 0; !drawn(); task++) {
-            if (task > 100) throw new Error(`y-prosemirror never drew ${what}`);
-            await queuedSoFar();
-          }
-        };
-        // The next animation frame, which the labels are decided in.
-        const nextFrame = async () => {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          window.requestAnimationFrame(() => resolve());
-          await promise;
-        };
-        // Puts each peer's caret at its position and waits until the editor draws it there,
-        // then for the animation frame after that draw.
         const putCarets = async (carets: [Awareness, number][]) => {
           const { mapping } = ySyncPluginKey.getState(view.state).binding;
           for (const [peer, at] of carets) {
@@ -185,7 +181,7 @@ test("a caret label that would pass the end of its box hangs back from the caret
                 drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1
             );
           }, "the carets where they were put");
-          await nextFrame();
+          await nextFrame(window);
         };
         try {
           await yieldUntil(
@@ -222,10 +218,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
             "carol's label, moved 20 px from the box's end, still hangs toward the line's end"
           ).toBe(true);
 
-          // Room on neither side: carol's caret 29 px from the start of an 80 px box, where her
-          // label would pass its end hanging toward the line's end and its start hanging back,
-          // so it keeps upstream's way, though it hung back before; bob's 59 px from its start,
-          // where hanging back fits.
           boxWidth = 80;
           barAt.bob = 59;
           barAt.carol = 29;
@@ -242,8 +234,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
             "bob's label, with room behind his caret in the 80 px box, still hangs toward its end"
           ).toBe(true);
 
-          // The box resizes with no caret moved: bob's label, which hung back 20 px from the
-          // end of a 350 px box, has room ahead of it once the box is 700 px wide.
           boxWidth = BOX_WIDTH;
           barAt.bob = BOX_WIDTH - 20;
           await putCarets([[bob, textEnd]]);
@@ -253,7 +243,7 @@ test("a caret label that would pass the end of its box hangs back from the caret
           ).toBe(true);
           boxWidth = 2 * BOX_WIDTH;
           for (const resize of resizes) resize();
-          await nextFrame();
+          await nextFrame(window);
           expect(
             inward(view, "bob"),
             "bob's label still hangs back after the box widened to 700 px around his caret"
@@ -275,5 +265,100 @@ test("a caret label that would pass the end of its box hangs back from the caret
     awareness.destroy();
     bob.destroy();
     carol.destroy();
+  }
+});
+
+test("a peer caret inside a hidden block reads no box on remote updates", async () => {
+  const { parseMarkdown, schema } = await createHeadlessProof();
+  const ydoc = new Y.Doc();
+  const fragment = ydoc.getXmlFragment("prosemirror");
+  prosemirrorToYXmlFragment(parseMarkdown("Visible words\n\nHidden words\n"), fragment);
+  const awareness = new Awareness(ydoc);
+  const peerDoc = new Y.Doc();
+  const peer = new Awareness(peerDoc);
+  peer.setLocalStateField("user", { color: "#b45309", name: "bob" });
+  // Draw the second block as the outliner's node decoration does, so its caret and label both
+  // have a hidden ancestor even as y-prosemirror redraws them on each awareness update.
+  const hiddenBlock = new Plugin({
+    props: {
+      decorations(state) {
+        const from = state.doc.firstChild?.nodeSize;
+        const block = from === undefined ? null : state.doc.nodeAt(from);
+        return from === undefined || block === null
+          ? null
+          : DecorationSet.create(state.doc, [
+              Decoration.node(from, from + block.nodeSize, {
+                hidden: "until-found",
+                [OUTLINE_HIDDEN_ATTR]: "",
+              }),
+            ]);
+      },
+    },
+  });
+  try {
+    await withDomWindow(async (window) => {
+      const root = window.document.body.appendChild(window.document.createElement("div"));
+      await withCaretLayout(window, { bob: BOX_WIDTH - 20 }, async () => {
+        const view = new EditorView(root as unknown as HTMLElement, {
+          state: EditorState.create({
+            plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness), hiddenBlock],
+            schema,
+          }),
+        });
+        const prototype = window.HTMLElement.prototype;
+        const measure = prototype.getBoundingClientRect;
+        const boxes: Element[] = [];
+        Object.defineProperty(prototype, "getBoundingClientRect", {
+          configurable: true,
+          value(this: Element) {
+            boxes.push(this);
+            return measure.call(this);
+          },
+        });
+        const putCaret = async (at: number) => {
+          boxes.length = 0;
+          const { mapping } = ySyncPluginKey.getState(view.state).binding;
+          const position = absolutePositionToRelativePosition(at, fragment, mapping);
+          peer.setLocalStateField("cursor", { anchor: position, head: position });
+          applyAwarenessUpdate(awareness, encodeAwarenessUpdate(peer, [peer.clientID]), "peer");
+          await yieldUntil(() => {
+            const drawn: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
+            return drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1;
+          }, "the peer caret");
+          await nextFrame(window);
+        };
+        try {
+          await yieldUntil(
+            () => ySyncPluginKey.getState(view.state).binding.mapping.size > 0,
+            "the shared document"
+          );
+          await putCaret(2);
+          expect(boxes.some((element) => element.classList.contains("proof-collab-cursor"))).toBe(
+            true
+          );
+          const hidden = view.dom.querySelector(`[${OUTLINE_HIDDEN_ATTR}]`);
+          if (hidden === null) throw new Error("the second paragraph is not hidden");
+          for (const at of [view.state.doc.content.size - 2, view.state.doc.content.size - 3]) {
+            await putCaret(at);
+            expect(hidden.querySelector(".proof-collab-cursor__label")?.textContent).toBe("bob");
+            expect(boxes.filter((element) => hidden.contains(element)).length).toBe(0);
+            expect(inward(view, "bob")).toBe(false);
+          }
+        } finally {
+          Object.defineProperty(prototype, "getBoundingClientRect", {
+            configurable: true,
+            value: measure,
+          });
+          await queuedSoFar();
+          view.destroy();
+          await queuedSoFar();
+        }
+      });
+    });
+  } finally {
+    awareness.destroy();
+    peer.destroy();
+    peerDoc.destroy();
+    ydoc.destroy();
   }
 });

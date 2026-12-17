@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A database that `dispatch-seed` writes no longer stops the keyword fill at its first event. The
+  seed's filler events took the types `issue.created`, `issue.updated`, `comment.created` and
+  `message.created` with a payload that only said it was seeded, and the keyword fill refused the
+  first of them (`the keyword rules cannot read this event's payload: it has no title`). The filler
+  events now take types the fill passes over, the status moves keep their whole `issue.updated`
+  payloads, and the seed person's filler messages carry an id of their own, so the fill reads a
+  seeded log to its newest event. The seed also runs the server's `document_search` fill and
+  drains the search table's queue before it ends, so a server started on a seeded database
+  rewrites no `document_search` row and writes no search table row.
+time: 2026-12-01T16:10:00Z
+custom:
+    Issue: seed-log-the-keyword-fill-reads

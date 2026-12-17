@@ -7,30 +7,38 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // stop sends sessionID's clean stop as every normal end of a session does, DELETE
 // /v1/sessions/<session_id> with query, which carries the stop's conditions or is empty for a stop
-// that names none, and returns what the route answered.
+// that names none, and returns what the route answered once the consumer delete the stop started
+// has ended (awaitConsumerDeletes).
 func (rig *sessionConsumerReapRig) stop(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
-	return stopSession(t, rig.mux, sessionID, query)
+	recorder := stopSession(t, rig.mux, sessionID, query)
+	awaitConsumerDeletes(t, rig.delivery, "the stop of "+sessionID+" returns")
+	return recorder
 }
 
 // stopSession sends sessionID's clean stop to the routes mux holds, with query carrying the stop's
-// conditions or empty for a stop that names none, and returns what the route answered. It is a
-// func of its own because the rows below drive the same route over two rigs: the one that reads
-// the stream's consumers, and the one that relays them to a session.
+// conditions or empty for a stop that names none, and returns what the route answered. Its callers
+// are the stops of two rigs: the one that reads the stream's consumers (sessionConsumerReapRig.stop,
+// a rig with no deregister of its own) and the known-session rig (knownSessionRig.stop).
+//
+// It does not wait for the consumer delete the stop starts, which runs on after the answer
+// (sessionDelivery.deleteAfterAnswer): each of its two callers waits for that delete itself.
 func stopSession(t *testing.T, mux *http.ServeMux, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	path := "/v1/sessions/" + sessionID
@@ -45,6 +53,37 @@ func stopSession(t *testing.T, mux *http.ServeMux, sessionID, query string) *htt
 	return recorder
 }
 
+// awaitConsumerDeletes waits, within the shared give-up, until no consumer delete that delivery
+// started off a deregistration's goroutine is still running (sessionDelivery.deleteAfterAnswer,
+// which counts each one in delivery.deletes), and fails the test naming before, what the test was
+// about to do, when one still runs at the give-up. A stop answers before its delete of the
+// consumer ends, and that delete reads the session registry's bucket handle, the delivery's repair
+// hooks and its connection (deleteConsumer, repairRegistered), so a test that swaps the handle,
+// sets a hook back or closes the connection after a stop has to wait for it first: the race
+// detector reports a write that no synchronization orders after the delete's read, however long
+// before the write that read was made. Every read such a delete made is ordered before the wait
+// returns, since the count is kept under a mutex and its end closes a channel (inflight.wait), so
+// a write the test makes after it cannot race the delete. It never calls
+// sessionDelivery.awaitDeletes, which also stops later deletes from starting. A nil delivery, or
+// one with no session consumers, starts no delete, so the wait returns at once.
+func awaitConsumerDeletes(t testing.TB, delivery *sessionDelivery, before string) {
+	t.Helper()
+	if delivery != nil && !delivery.deletes.wait(testwait.Context(t)) {
+		t.Fatalf("a consumer delete of the listener was still running at the shared give-up, before %s", before)
+	}
+}
+
+// awaitConsumerDeletesAtEnd registers, as a cleanup of t, the wait for delivery's consumer deletes
+// (awaitConsumerDeletes) that has to come before the close of its session-consumer connection: the
+// deletes run on that connection, and one still running when it closes would outlive its test and
+// read the connection the close writes. Cleanups run last in, first out, so a rig calls this after
+// it registers t.Cleanup(delivery.close), and the wait then runs ahead of that close and after
+// every cleanup the test registers later, the release of a read or a lock a delete waits on among
+// them.
+func awaitConsumerDeletesAtEnd(t testing.TB, delivery *sessionDelivery) {
+	t.Cleanup(func() { awaitConsumerDeletes(t, delivery, "the session-consumer connection closes") })
+}
+
 // requireNoConsumer fails the test unless the stream holds no consumer for sessionID, when
 // saying when it was read. It waits for a consumer that is still there rather than reading
 // once: the stop answers before its delete runs, off the handler's goroutine
@@ -52,19 +91,7 @@ func stopSession(t *testing.T, mux *http.ServeMux, sessionID, query string) *htt
 // before the delete.
 func (rig *sessionConsumerReapRig) requireNoConsumer(t *testing.T, sessionID, when string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	for {
-		info, err := rig.consumers.Info(ctx, sessionID)
-		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-			return
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("the consumer of %s %s: %+v, %v; want it deleted with the session's record",
-				sessionID, when, info, err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitConsumerGone(t, rig.consumers, sessionID, when)
 }
 
 // A clean stop takes the session's consumer with the record it deletes. Every normal end of a
@@ -107,7 +134,7 @@ func TestACleanStopReportsNoFilterLeftOnTheSessionItTookAway(t *testing.T) {
 	const sessionID = "ses_clean_stop_restore"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.issue.CLEANSTOPRESTORE.>"))
 
-	stopSession(t, rig.mux, sessionID, "")
+	rig.deregister(t, sessionID, "")
 
 	rig.awaitNoConsumer(t, sessionID)
 	if _, err := rig.deps.sessions.Refresh(context.Background(), sessionID); !errors.Is(err, nats.ErrKeyNotFound) {
@@ -166,15 +193,6 @@ func stopAnswer(t *testing.T, recorder *httptest.ResponseRecorder) listenerwire.
 	return answer
 }
 
-// keptStopSilence is how long the session of a kept stop is watched for a frame it must not
-// receive: one it already holds, sent to it again. A stop that deleted the consumer leaves the
-// relay pulling one the stream no longer holds, and the relay restarts at the ack floor
-// relayRetryFirst after that pull failed, so this window is several times that wait. Nothing
-// sends the session a frame inside it otherwise: the frame it holds is answered, so the relay
-// does not take it for unreachable (relayReceiptWait), and the consumer's ack wait is a minute
-// (bus.SessionConsumerAckWait).
-const keptStopSilence = 4 * relayRetryFirst
-
 // A conditional stop that keeps the session's record leaves that session's consumer exactly as it
 // found it, whichever of the stop's conditions kept the record. The record stands, so the session
 // is still there, and the consumer is what it receives through: the stream must hold the very
@@ -217,16 +235,16 @@ func TestAConditionalStopThatKeepsTheRecordLeavesTheConsumerAlone(t *testing.T) 
 		},
 	} {
 		t.Run(kept.name, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig, fake := newRelayRigOnFakeClock(t)
 			sessionID := "ses_kept_stop_" + id.New()
 			agent := contracts.LegacyAgentSubject(sessionID)
 			standIn := startSessionStandIn(t, rig.url, sessionID, answerReceived)
 			rig.subscribe(t, kept.registration(t, sessionID))
 			held, _ := rig.storeEvent(t, agent)
-			requireFrames(t, standIn.collect(t, 1, 10*time.Second), held)
+			requireFrames(t, standIn.receive(t, 1), held)
 			created := consumerCreatedAt(t, rig, sessionID, "before the stop")
 
-			answer := stopAnswer(t, stopSession(t, rig.mux, sessionID, kept.query(rig.entry(t, sessionID))))
+			answer := stopAnswer(t, rig.deregister(t, sessionID, "?"+kept.query(rig.entry(t, sessionID))))
 
 			if answer.Deleted == nil || *answer.Deleted || answer.Reason != kept.reason {
 				t.Fatalf("answer = %+v, want the registration kept for the reason %q", answer, kept.reason)
@@ -234,11 +252,11 @@ func TestAConditionalStopThatKeepsTheRecordLeavesTheConsumerAlone(t *testing.T) 
 			if _, err := rig.harness.sessions.Get(sessionID); err != nil {
 				t.Fatalf("the kept registration of %s is gone: %v", sessionID, err)
 			}
-			standIn.none(t, keptStopSilence)
-
-			next, _ := rig.storeEvent(t, agent)
-
-			requireFrames(t, standIn.collect(t, 1, 10*time.Second), next)
+			// The same consumer must deliver the next frame without replaying the held one.
+			rig.noneThroughMarker(t, standIn, sessionID)
+			if retry := fake.Now().Add(relayRetryFirst); slices.ContainsFunc(fake.Armed(), retry.Equal) {
+				t.Fatalf("the relay has a retry armed for %s after a stop that kept its consumer", retry)
+			}
 			if again := consumerCreatedAt(t, rig, sessionID, "after the stop that kept its record"); !again.Equal(created) {
 				t.Fatalf("the consumer of %s was created at %s and the stop that kept its record left one created at %s; want the session's own consumer untouched",
 					sessionID, created, again)
@@ -265,22 +283,25 @@ func TestACleanStopDeletesTheConsumerOfACallerThatHungUpOnceItsRecordWasGone(t *
 	const sessionID = "ses_hung_up"
 	rig.register(t, sessionID)
 	rig.requireConsumer(t, sessionID, "after its registration")
+	freezeRegistrationBudgets(rig.deps)
+
 	hangUp, hungUp := context.WithCancel(context.Background())
 	defer hungUp()
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+sessionID, nil).WithContext(hangUp)
-	unlock := rig.delivery.locks.lock(sessionID)
+	release := sync.OnceFunc(rig.delivery.locks.lock(sessionID))
+	defer release()
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
 		rig.mux.ServeHTTP(recorder, request)
 	}()
-	awaitDeleteWaitingOrDone(t, &rig.delivery.locks, sessionID, served, 2*time.Second)
+	awaitLockWaitOrDone(t, &rig.delivery.locks, sessionID, served, "the consumer delete")
 	rig.waitForRecordDeleted(t, sessionID)
 
 	hungUp()
-	unlock()
-	<-served
+	release()
+	testwait.Receive(t, "the clean stop to answer", served)
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("the stop of %s answered %d: %s", sessionID, recorder.Code, recorder.Body.String())
@@ -309,7 +330,7 @@ func TestACleanStopsRelayHandOverNeverPromisesAFurtherDelivery(t *testing.T) {
 	t.Parallel()
 	rig, sessionID, _, _ := relayHoldingOneMessage(t, "ses_stopped_handover_")
 
-	stopSession(t, rig.mux, sessionID, "")
+	rig.deregister(t, sessionID, "")
 
 	// The promises are read from the log the hand-over line was read from, taken once that line
 	// is in it: before that the run has written no line at all, and a missing promise of a
@@ -324,19 +345,7 @@ func TestACleanStopsRelayHandOverNeverPromisesAFurtherDelivery(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	for {
-		info, err := rig.consumers.Info(ctx, sessionID)
-		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-			break
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("the consumer of %s after the stop: %+v, %v; want it deleted with the session's record, which is why nothing delivers the naked messages",
-				sessionID, info, err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitConsumerGone(t, rig.consumers, sessionID, "after the clean stop")
 }
 
 // handOverLineNaming is the one hand-over record of sessionID in logs, whatever level it was
@@ -372,17 +381,16 @@ const handOverRecordGoneLine = "session relay stopped; the session has no record
 // relay holding one message delivered and unacked, which is where both hand-over rows start: the
 // session's record goes next, and that one message is what the hand-over line counts returned.
 // A nil answer leaves the stand-in silent, so the frame stays outstanding and its message stays
-// delivered and unacked, and the rig's receipt wait is longer than either row, so the relay
-// cannot pause, and so forget the frame it holds, before the record goes. It returns the rig, the
-// session, its stand-in and the message the relay holds.
+// delivered and unacked. The relay's clock does not move, so its receipt deadline cannot pass
+// before the record goes. It returns the rig, the session, its stand-in and the message held.
 func relayHoldingOneMessage(t *testing.T, prefix string) (*relayRig, string, *sessionStandIn, contracts.Envelope) {
 	t.Helper()
-	rig := newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, 30*time.Second)
+	rig, _ := newRelayRigOnFakeClock(t)
 	sessionID := prefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), stored)
+	requireFrames(t, standIn.receive(t, 1), stored)
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 	return rig, sessionID, standIn, stored
 }
@@ -394,7 +402,7 @@ func relayHoldingOneMessage(t *testing.T, prefix string) (*relayRig, string, *se
 // in it, so a row reads what else the run wrote from the same log.
 func requireHandOverOfAGoneSession(t *testing.T, rig *relayRig, sessionID, went string) string {
 	t.Helper()
-	awaitLogLine(t, rig, "session relay stopped;", 15*time.Second)
+	awaitLogLine(t, rig, "session relay stopped;")
 	logs := rig.harness.logs.String()
 	report := handOverLineNaming(t, logs, sessionID)
 	if report["msg"] != handOverRecordGoneLine {
@@ -438,9 +446,7 @@ func instanceRegistration(t *testing.T, sessionID, epoch, instanceID string) str
 // consumer changes it.
 func consumerCreatedAt(t *testing.T, rig *relayRig, sessionID, when string) time.Time {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	info, err := rig.consumers.Info(ctx, sessionID)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("the consumer of %s %s: %v; want the stream holding it", sessionID, when, err)
 	}

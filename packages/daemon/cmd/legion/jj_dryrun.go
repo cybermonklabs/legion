@@ -39,7 +39,7 @@ var (
 // nor `Nothing changed.`.
 func parseJJDryRun(stderr string) ([]string, error) {
 	var sends []string
-	heading, placed := "", 0 // the heading of the block a line is in ("" outside one), and its lines
+	heading, placed := "", 0
 	blocks, nothing := 0, false
 	// end ends the block a line was in, where it was in one.
 	end := func() error {

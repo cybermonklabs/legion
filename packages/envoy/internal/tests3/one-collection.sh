@@ -3,16 +3,23 @@
 # and the checks that say it held. This is the one implementation of that rule, and both places
 # that start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
 # browser suite's file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
-# inside the Go tests' SeaweedFS container. So the order of its steps, its waits and its checks
-# cannot drift apart between the two.
+# for the Go tests' SeaweedFS server. So the order of its steps, its waits and its checks cannot
+# drift apart between the two.
 #
-#   one-collection.sh prepare <collection> <server log>   once the S3 port answers, before any write
-#   one-collection.sh check <collection> <server log>     after writes
+#   one-collection.sh prepare <collection> <server log> [<master> [<filer>]]
+#       once the S3 port answers, before any write
+#   one-collection.sh check <collection> <server log> [<master> [<filer>]]
+#       after writes
 #
-# It drives the `weed server` on this machine's default ports (master 127.0.0.1:9333, filer
-# 127.0.0.1:8888) with `weed shell` and `wget`, which both images carry (busybox's in the
-# SeaweedFS image), and reads that server's log from the file named. It stays POSIX: the
-# SeaweedFS image's sh is busybox's, and the shard job runs its steps with `sh -e`. On a failure
+# It drives the `weed server` whose master and filer are at the addresses given. Without positional
+# addresses, SEAWEED_MASTER_PORT and SEAWEED_FILER_PORT select their loopback HTTP ports and the
+# corresponding SEAWEED_*_GRPC_PORT variables select gRPC ports; unset variables retain the defaults
+# master 127.0.0.1:9333 and filer 127.0.0.1:8888. Positional addresses take precedence.
+# An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
+# an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
+# It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
+# and reads the server's log from the file named. It stays POSIX: SeaweedFS's image uses busybox,
+# and the shard job runs its steps with `sh -e`. On a failure
 # it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
 # and exits 1.
 #
@@ -33,22 +40,33 @@
 # its own, and TestOneCollectionFailsWhenTheRuleDoesNotHold (one_collection_test.go) has a case
 # that ends in each.
 #
-# The log lines this reads are SeaweedFS 3.97's, which .github/ci-images.yaml pins by digest for
-# both images; whoever moves that row reads them again.
+# The log lines this reads are SeaweedFS 3.97's: the images .github/ci-images.yaml pins by digest,
+# and the release archives MODULE.bazel pins for opted-in Go tests; whoever moves either reads
+# them again.
 set -eu
 
 usage() {
-  echo "::error::usage: one-collection.sh prepare|check <collection> <server log>; it was given: $*" >&2
+  echo "::error::usage: one-collection.sh prepare|check <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
   exit 1
 }
-[ $# -eq 3 ] || usage "$@"
+[ $# -ge 3 ] && [ $# -le 5 ] || usage "$@"
 step=$1
 collection=$2
 log=$3
+master_default=127.0.0.1:${SEAWEED_MASTER_PORT:-9333}
+filer_default=127.0.0.1:${SEAWEED_FILER_PORT:-8888}
+[ -z "${SEAWEED_MASTER_GRPC_PORT:-}" ] || master_default=$master_default.$SEAWEED_MASTER_GRPC_PORT
+[ -z "${SEAWEED_FILER_GRPC_PORT:-}" ] || filer_default=$filer_default.$SEAWEED_FILER_GRPC_PORT
+master=${4:-$master_default}
+filer=${5:-$filer_default}
+# The master's HTTP address, which wget asks: the address without a .<gRPC port> after its port.
+case $master in
+  *:*.*) master_http=${master%.*} ;;
+  *) master_http=$master ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# fail <message> [file...]: the message as an error, each file read, the end of the server's log.
 fail() {
   echo "::error::$1"
   shift
@@ -61,8 +79,8 @@ fail() {
   exit 1
 }
 
-# shell <file> <command>...: one `weed shell` running the commands, its output into file. It runs
-# under timeout(1), which both images carry (busybox's in the SeaweedFS image), and each one runs
+# shell <seconds> <file> <command>...: one `weed shell` running the commands, its output into file.
+# It runs under timeout(1), which both images carry (busybox's in the SeaweedFS image), and its calls
 # after registered below has seen a volume server, where it is quick: in each of CI's four shard
 # legs every shell took under 0.2 s by the master's log, and with the
 # store held to a tenth of a CPU on a dev box the slowest took 1.8 s. A shell still running at 60 s
@@ -70,11 +88,14 @@ fail() {
 # at the shard job's timeout-minutes or go test's -timeout. It is ended by KILL: weed shell catches
 # TERM and exits 0, and busybox's timeout answers its program's own exit, so a shell ended by TERM
 # read as one that succeeded in the SeaweedFS image.
+run_shell() {
+  shell_seconds=$1 out=$2
+  shift 2
+  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master="$master" -filer="$filer" > "$out" 2>&1
+}
+
 shell() {
-  out=$1
-  shift
-  printf '%s\n' "$@" | timeout -s KILL 60 weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1 ||
-    fail "weed shell could not run" "$out"
+  run_shell "$@" || fail "weed shell could not run" "$2"
 }
 
 # master <path> <file>: one request to the master's HTTP port, its answer and any error into file.
@@ -85,7 +106,7 @@ shell() {
 # as for a shell, and the file says so; the wait that sent it tries again until its own seconds
 # run out.
 master() {
-  timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1" > "$2" 2>&1 || {
+  timeout -s KILL 10 wget -q -O - "http://$master_http$1" > "$2" 2>&1 || {
     status=$?
     echo "(no answer: exit $status; 137 is the 10 s bound ending it)" >> "$2"
     return "$status"
@@ -148,14 +169,14 @@ grow() {
 # it. Then a directory under /etc/seaweedfs, made after the rule, which step 5 waits for.
 configure() {
   marker="rule-in-force-$$"
-  shell "$work/rule.txt" "fs.configure -locationPrefix=/ -collection=$collection -apply" "fs.mkdir /etc/seaweedfs/$marker"
+  shell 60 "$work/rule.txt" "fs.configure -locationPrefix=/ -collection=$collection -apply" "fs.mkdir /etc/seaweedfs/$marker"
 }
 
 # 4. The rule, read back. `weed shell` exits 0 when a command inside it fails, and fs.configure
 # returns success on a flag it cannot parse, so neither says whether the rule was stored. The
 # filer's configuration as fs.configure prints it must hold the rule instead.
 read_back() {
-  shell "$work/configuration.txt" fs.configure
+  shell 60 "$work/configuration.txt" fs.configure
   tr -d ' \t\n' < "$work/configuration.txt" | grep -qF "{\"locationPrefix\":\"/\",\"collection\":\"$collection\"," ||
     fail "the filer holds no rule putting every path into $collection" "$work/rule.txt" "$work/configuration.txt"
 }
@@ -165,17 +186,31 @@ read_back() {
 # each one (filer_on_meta_event.go's "procesing", spelt so). Measured on a dev box, that came
 # 0.2 s after a readiness write that had started at once, so the write grew a collection of its
 # bucket's name. Once the marker's line is logged, the rule before it is in force.
+# SeaweedFS 3.97 can append an event between the subscription's empty read and its wait, missing
+# the reader's wakeup. Reissue mkdir each poll while the marker is absent: updating the same
+# directory emits another event without growing volumes or rewriting the rule. Cap the command
+# at the remaining wait. If it fails or is killed, let the marker wait report its own failure.
+marker_logged() {
+  grep -q "procesing.*name:\"$marker\"" "$log"
+}
+marker_in_force() {
+  marker_logged && return 0
+  remaining=$(( deadline - $(date +%s) ))
+  [ "$remaining" -gt 0 ] || return 1
+  run_shell "$remaining" "$work/marker.txt" "fs.mkdir /etc/seaweedfs/$marker" || :
+  marker_logged
+}
+
 wait_in_force() {
-  within 60 "the filer did not put the rule for $collection in force within a minute" "$work/rule.txt" grep -q "procesing.*$marker" "$log"
+  within 60 "the filer did not put the rule for $collection in force within a minute" "$work/rule.txt" marker_in_force
 }
 
 # collection.list into collections.txt: one line per collection, `collection:"<name>"` and then
 # its counts, after the shell's prompt.
 list() {
-  shell "$work/collections.txt" collection.list
+  shell 60 "$work/collections.txt" collection.list
 }
 
-# alone <pattern>: collections.txt lists one collection, and its line matches pattern.
 alone() {
   [ "$(grep -c 'collection:"' "$work/collections.txt")" = 1 ] && grep -q "$1" "$work/collections.txt"
 }

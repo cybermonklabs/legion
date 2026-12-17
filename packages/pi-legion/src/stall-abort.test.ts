@@ -169,8 +169,8 @@ function ladder(options: { abortsTurn: boolean; exitsRead?: number }): LadderRig
       recordStep: (record) => {
         steps.push(record);
       },
-      tellStopped: (call, reason) => {
-        stopped.push({ call, reason });
+      tellStopped: (call, stop) => {
+        stopped.push({ call, reason: stop.reason });
       },
     },
     aborter: createStallAborter({
@@ -213,7 +213,7 @@ function ladder(options: { abortsTurn: boolean; exitsRead?: number }): LadderRig
 function running(watchdog: StallWatchdog, toolCallId = "toolu_stuck"): void {
   const input = { command: "sleep 100000", pty: true };
   watchdog.callRequested({ toolName: "bash", toolCallId, input });
-  watchdog.executionStarted({ toolName: "bash", toolCallId, input });
+  watchdog.executionStarted({ toolName: "bash", toolCallId, args: input });
 }
 
 test("the second step ends the turn and sends the session a message naming the ended call", async () => {

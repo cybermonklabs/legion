@@ -6,6 +6,7 @@ import {
   isParallelWorker,
   markRow,
   psCommandLine,
+  restartRowGuard,
   runnerFrom,
   useRowGuard,
 } from "./deadline";
@@ -69,7 +70,6 @@ test("a plain bun test with no --timeout takes the package's declared guard", ()
     inBunTest: true,
     guardMs: 300_000,
   });
-  // No declared guard still falls back to Bun's default.
   expect(runnerFrom(["bun", "test", "./a.test.ts"])).toEqual({ inBunTest: true, guardMs: 5_000 });
 });
 
@@ -92,7 +92,6 @@ test("a --parallel worker's injected --timeout=5000 does not override the declar
     "--max-concurrency=20",
   ];
   expect(runnerFrom(worker, 300_000)).toEqual({ inBunTest: true, guardMs: 300_000 });
-  // With no declared guard the worker's command line still gives its guard.
   expect(runnerFrom(worker)).toEqual({ inBunTest: true, guardMs: 5_000 });
 });
 
@@ -121,14 +120,28 @@ test("a package declares its guard only inside a --parallel worker, not a non-pa
 });
 
 test("useRowGuard gives a row its own deadline; a row without it gets the command's guard", () => {
-  // deadlineFor reads live module state: the row-deadline preload's markRow reset the row guard
-  // before this row, this row sets and then forgets it, and the last mark leaves the next row bare.
   expect(deadlineFor(performance.now(), "a bare row").source).toContain("(bun test --timeout)");
   useRowGuard(123_456);
   expect(deadlineFor(performance.now(), "a cold row").source).toContain("123456 ms (useRowGuard)");
   markRow();
   expect(deadlineFor(performance.now(), "the next row").source).toContain("(bun test --timeout)");
   expect(() => useRowGuard(0)).toThrow("useRowGuard needs whole milliseconds above zero");
+});
+
+test("restartRowGuard counts a guard of its own from the call, not from the row's mark", () => {
+  markRow();
+  useRowGuard(25_000);
+  const fromMark = deadlineFor(performance.now(), "a row's setup").at;
+  const called = performance.now();
+  restartRowGuard(25_000);
+  const { at, source } = deadlineFor(performance.now(), "the row's subject");
+  expect(source).toContain("1250 ms before the row's guard of 25000 ms (useRowGuard)");
+  expect(at).toBeGreaterThan(fromMark);
+  expect(at).toBeGreaterThanOrEqual(called + 25_000 - 1_250);
+  expect(at).toBeLessThanOrEqual(performance.now() + 25_000 - 1_250);
+  markRow();
+  expect(deadlineFor(performance.now(), "the next row").source).toContain("(bun test --timeout)");
+  expect(() => restartRowGuard(0)).toThrow("restartRowGuard needs whole milliseconds above zero");
 });
 
 // `psCommandLine` is the reading of a host with no `/proc` (macOS). Here it asks a stand-in for

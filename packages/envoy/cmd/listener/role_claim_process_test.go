@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +12,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -33,7 +33,7 @@ const (
 // refused claimant reads to see which process holds the role.
 type roleClaimProcessRig struct {
 	deps *listenerDeps
-	logs *bytes.Buffer
+	logs *logtest.Buffer
 	set  http.Handler
 }
 
@@ -44,9 +44,10 @@ type roleClaimProcessRig struct {
 func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
 	registerInstance(t, sessions, sessionID, holdingProcess)
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	return &roleClaimProcessRig{
 		deps: deps,
 		logs: logs,
@@ -83,12 +84,11 @@ func (r *roleClaimProcessRig) lookup(role string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// holdingProcessOf is the process the stored claim names, read from the bucket itself.
+// holdingProcessOf is the process the stored claim names, read from the bucket itself with the
+// test binary's deadline as the read's only bound (testwait.Context).
 func (r *roleClaimProcessRig) holdingProcessOf(t *testing.T, role string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	claim, err := r.deps.registry.RoleClaim(ctx, role)
+	claim, err := r.deps.registry.RoleClaim(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
@@ -140,6 +140,32 @@ func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenew
 		if !strings.Contains(logged, want) {
 			t.Fatalf("refusal log = %q, want a line carrying %s", logged, want)
 		}
+	}
+}
+
+// The rig judges a claim on the clock that stamped it (setupSessionsTest): the route stamps a claim
+// with the registration time the session registry wrote, and the interest registry weighs that
+// claim's renewal, so the claim it has just written reads renewed however long the row ran before
+// it. The row lets wall time pass between the rig's opening and the claim, as a loaded row does, and
+// requires the claim to read renewed within that same span: a rig whose interest registry read the
+// wall clock while its session registry stood at its opening would read the claim at least that old,
+// and the 409 the test above holds would last only until the row had run one live window.
+func TestTheProcessRigJudgesAClaimOnTheClockThatStampedIt(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_one_clock"
+		role      = "one-clock-role"
+		ran       = 20 * time.Millisecond
+	)
+	rig := newRoleClaimProcessRig(t, sessionID)
+	testwait.Span(t, ran, "the row needs wall time to pass before its claim, and no state of the test or action of the routes moves the wall clock")
+	rig.seed(t, sessionID, role, holdingProcess)
+	claim, err := rig.deps.registry.RoleClaim(testwait.Context(t), role)
+	if err != nil {
+		t.Fatalf("read %s's claim: %v", role, err)
+	}
+	if !rig.deps.registry.ClaimRenewedWithin(claim, ran) {
+		t.Fatalf("the claim the route just wrote, renewed at %d, reads older than %s on the interest registry's clock: the rig's two registries run on different clocks", claim.RenewedAt, ran)
 	}
 }
 
@@ -386,7 +412,7 @@ func TestTheRoleLookupAnswersALapsedHoldersProcess(t *testing.T) {
 	)
 	rig := newRoleClaimProcessRig(t, sessionID)
 	rig.seed(t, sessionID, role, holdingProcess)
-	if err := rig.deps.sessions.Delete(context.Background(), sessionID); err != nil {
+	if err := rig.deps.sessions.Delete(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("end %s's session: %v", sessionID, err)
 	}
 
@@ -428,8 +454,10 @@ func TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut(t *testi
 		{name: "a gone holder whose record still stands", elapsed: 3 * time.Minute, state: session.Gone},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			ctx := context.Background()
+			t.Parallel()
+			ctx := testwait.Context(t)
 			d, now := stalledSessionsRig(t)
+			holdRouteBounds(d)
 			register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, ClientInstanceID: holdingProcess})
 			claimRoles(t, d.registry, sessionID, role)
 			if claim, err := d.registry.RoleClaim(ctx, role); err != nil || claim.ClientInstanceID != "" {

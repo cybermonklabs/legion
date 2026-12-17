@@ -19,7 +19,7 @@ import (
 // whose repository state holds a read of acme/widgets and of zeta/tools at main, as earlier
 // preparations would have kept them (repositories.fill), and whose GitHub is github and whose
 // installations are installs. Its Dispatch counts the reads a preparation makes of the issue's
-// detail, which for a recorded issue is none.
+// row (IssueRow), which for a recorded issue is none.
 func recordedIssueRuntime(t *testing.T, github string, installs *installations) (*workflowRuntime, *detailDispatch) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)

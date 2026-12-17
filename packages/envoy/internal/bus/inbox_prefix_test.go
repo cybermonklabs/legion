@@ -26,6 +26,7 @@ const testInboxPrefix = "_INBOX_bus_test"
 // (nats.go keeps it as the connection's last error). After it no reply can reach the ask, so the
 // ask is then cancelled, and an ask answered before that fails the subtest.
 func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, testInboxPrefix+".>"), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)

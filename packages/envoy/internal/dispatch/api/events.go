@@ -16,9 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,10 +29,11 @@ const (
 	// and its default.
 	maxEventPage = 200
 	// maxEventReplay is the most events one page of the global event log holds: the relay's read
-	// (readEventsAfterIDOnLog) and GET /api/v1/events/log (readEventsAfterID) each page through the
-	// log at it, and it is that route's default. An events subscription's catch-up pages
-	// readEventsAfterID at maxLiveReplay instead, the bound its resume is replayed within
-	// (replayThrough in live_events.go).
+	// (readEventsAfterIDOnLog) and GET /api/v1/events/log (readEventsAfterID) page through the log
+	// at it, GET /api/v2/events through a read of its own (listEventLogV2), and it is both routes'
+	// default and largest limit (parseEventLimit, and the List of route_api_v2_events+get.go). An
+	// events subscription's catch-up pages readEventsAfterID at maxLiveReplay instead, the bound its
+	// resume is replayed within (replayThrough in live_events.go).
 	maxEventReplay = 1000
 )
 
@@ -101,7 +104,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	options, err := parseEventListOptions(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
@@ -111,7 +114,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if !atCut {
 		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
@@ -126,11 +129,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// One pass over the page: the reader takes each payload's texts as the shaping registers
@@ -140,7 +143,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if atCut {
@@ -161,7 +164,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // apart: a reader of the new issue would be answered 304, or written the bytes this server kept
 // for the old one. That is what the browser harness does between scenarios - it empties `issues`
 // and restarts each project's numbering, so every scenario's issues take the keys of the last
-// one's (packages/dispatch/e2e/seed.ts) - and it is the reading a restored database gives a
+// one's (packages/dispatch/e2e/reset.ts) - and it is the reading a restored database gives a
 // process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
 // the comment list's validator hashes it beside its own counters, which a new issue under the key
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
@@ -223,34 +226,34 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	after, err := parseNonNegativeInt(query.Get("after"), "after")
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	limit, err := parseEventLimit(query.Get("limit"), maxEventReplay)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		newest, err := s.newestEventIDAtTheCut(r.Context())
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		through = min(through, newest)
 	}
 	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, events)
@@ -260,7 +263,7 @@ func parseEventListOptions(r *http.Request) (eventListOptions, error) {
 	query := r.URL.Query()
 	hasBefore := query.Has("before")
 	if hasBefore && strings.TrimSpace(query.Get("before")) == "" {
-		return eventListOptions{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "before must be an integer from 0 to %d", maxIntegerColumn)
+		return eventListOptions{}, errorf(apicode.InvalidQuery, "before must be an integer from 0 to %d", maxIntegerColumn)
 	}
 	after, err := parseEventPosition(query.Get("after"), "after")
 	if err != nil {
@@ -287,7 +290,7 @@ func parseEventListOptions(r *http.Request) (eventListOptions, error) {
 		return eventListOptions{}, err
 	}
 	if query.Has("after") && (hasBefore || descending) {
-		return eventListOptions{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "after cannot be combined with before or order=desc")
+		return eventListOptions{}, errorf(apicode.InvalidQuery, "after cannot be combined with before or order=desc")
 	}
 	return eventListOptions{
 		after:        after,
@@ -333,7 +336,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	case owner.ArtifactID != nil:
 		predicate, ownerValue = "e.artifact_id = $1", *owner.ArtifactID
 	default:
-		return nil, errorf(http.StatusBadRequest, "OWNER_INVALID", "owner requires exactly one issue or artifact")
+		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
@@ -377,7 +380,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
 // it read with created_at afterAt (0 and the zero time before the first): the page holds rows only
 // while that row still carries that created_at, in the statement's own snapshot. A reset of the log
-// (e2e/seed.ts's delete with the table's sequence restarted, or `truncate events restart
+// (e2e/reset.ts's delete with the table's sequence restarted, or `truncate events restart
 // identity`) holds an ACCESS EXCLUSIVE lock on events until it commits, and the statement holds its
 // ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
@@ -409,8 +412,23 @@ func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 
 // eventFeedHeadWait bounds how long eventFeedHead waits on a process that has proven no horizon
 // yet, while no mark it keeps counts (an event insert of this database open since before every
-// mark). It waits nowhere else.
-const eventFeedHeadWait = 2 * time.Second
+// mark), measured on the server's poll clock (Deps.PollClock). It waits nowhere else.
+//
+// While it waits it marks again after each wait of eventFeedHeadBackoff: eventFeedHeadFirstWait,
+// doubling up to eventFeedHeadLongestWait. eventFeedHeadFirstWait is how soon a whoami held by an
+// insert that ends at once marks again, so such a hold costs it about 10 ms;
+// eventFeedHeadLongestWait bounds what a held whoami costs the database, one mark and the reads
+// that judge it every 250 ms until the insert ends or eventFeedHeadWait has passed, and how late
+// past the insert's end it answers.
+const (
+	eventFeedHeadWait        = 2 * time.Second
+	eventFeedHeadFirstWait   = 10 * time.Millisecond
+	eventFeedHeadLongestWait = 250 * time.Millisecond
+)
+
+// eventFeedHeadBackoff is eventFeedHead's schedule of waits between its marks, read by the wait it
+// last used (Next).
+var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: eventFeedHeadLongestWait}
 
 // ErrEventHeadUnproven is eventFeedHead's answer when it has no id it can vouch for: GET
 // /auth/whoami answers it, and only it, 503 EVENT_HEAD_UNAVAILABLE, which the page asks again for
@@ -431,17 +449,19 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 //
 // It never answers 0 for a log it cannot vouch for: a process with no mark counting and no horizon
 // proven or persisted (a first boot, a reset log) would send its page to replay the whole log. That
-// one waits, eventFeedHeadWait at most, marking again, and past it answers ErrEventHeadUnproven,
-// which is logged and which the page asks again for.
+// one waits, eventFeedHeadWait at most, marking again after each wait of eventFeedHeadBackoff, and
+// past it answers ErrEventHeadUnproven, which is logged and which the page asks again for. The
+// waits and their bound run on the server's poll clock (Deps.PollClock).
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err
 	}
-	deadline := time.Now().Add(eventFeedHeadWait)
-	for wait := 10 * time.Millisecond; time.Now().Before(deadline); wait = min(2*wait, 250*time.Millisecond) {
-		if !waitFor(ctx, wait) {
-			return 0, ctx.Err()
+	polls := s.pollClock()
+	deadline := polls.Now().Add(eventFeedHeadWait)
+	for wait := eventFeedHeadBackoff.Next(0); polls.Now().Before(deadline); wait = eventFeedHeadBackoff.Next(wait) {
+		if err := polls.Sleep(ctx, wait); err != nil {
+			return 0, err
 		}
 		if floor, ok, _, err = s.writerFloor(ctx); err != nil || ok || floor > 0 {
 			return floor, err
@@ -457,7 +477,12 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		return nil, err
 	}
 	defer rows.Close()
+	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
+	// holds the statement, and the pooled connection under it, until the last row is read, so
+	// work done inside the loop keeps the connection from the pool and counts as database time
+	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
+	actors := [][]byte{}
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
@@ -475,14 +500,17 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(actor, &event.Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
-		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
+		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
 		return nil, err
@@ -505,9 +533,9 @@ var askEventKinds = func() map[string]bool {
 
 // postBodyEventKinds is the kind of post each event kind's payload is about: the kind whose
 // table the payload's `id` names, and whose own body the payload carries under `body`. They are
-// what attachPostMarks marks: every other kind of either post carries no body of its own. The
-// receipts carry no text of the post at all (comment.delivery, message.delivery, message.accepted,
-// whose payload names the message under message_id and holds no text of it), and a delete event
+// what attachPostMarks marks: every other kind of either post carries no body of its own.
+// Receipts carry no text of the post (comment.delivery, message.delivery, message.accepted and
+// message.withdrawn). The message receipts name the message under message_id. A delete event
 // (comment.deleted, message.deleted) is built from the post with its body cleared and carries no
 // text of the post a reply answers either (deleteEventReplyBlock). The other events of a reply
 // also carry the text of the post it answers, which the event log keeps (reply_body and
@@ -802,7 +830,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-// askEventShell is the ask attachAskPartIDs matches the stored parts against: its id and the
+// askEventShell is the ask refs.QueueAskPartIDs matches the stored parts against: its id and the
 // options and the answer this payload itself carries, as the write recorded them. Their text is
 // what identifies a part, so a payload the ask has moved past - an ask.opened whose options an
 // edit has since replaced, an ask.answered superseded by another answer - matches no part of the
@@ -819,11 +847,11 @@ func askEventShell(askID string, raw json.RawMessage) (model.Ask, error) {
 	return model.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
 }
 
-// attachAskEventPartIDs writes the part ids attachAskPartIDs read onto the payload's own options
+// attachAskEventPartIDs writes the part ids refs.QueueAskPartIDs read onto the payload's own options
 // and answer, with the ask's part revision beside them, so a payload names each option it shows
 // as every other read of the ask names it. An option or an answer no part of the ask stands for
 // now - an ask.opened of an ask whose options an edit has since replaced, a superseded answer -
-// carries no id, and an ask whose parts are not indexed yet no revision either: attachAskPartIDs
+// carries no id, and an ask whose parts are not indexed yet no revision either: that read
 // filled neither.
 func attachAskEventPartIDs(payload map[string]any, ask model.Ask) {
 	if ask.Revision > 0 {
@@ -953,7 +981,7 @@ func parseNonNegativeInt(raw, field string) (int64, error) {
 	}
 	value, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || value < 0 {
-		return 0, errorf(http.StatusBadRequest, "INVALID_QUERY", "%s must be a non-negative integer", field)
+		return 0, errorf(apicode.InvalidQuery, "%s must be a non-negative integer", field)
 	}
 	return value, nil
 }
@@ -966,7 +994,7 @@ func parseNonNegativeInt(raw, field string) (int64, error) {
 func parseEventPosition(raw, field string) (int64, error) {
 	value, err := parseNonNegativeInt(raw, field)
 	if err != nil || !fitsIntegerColumn(value) {
-		return 0, errorf(http.StatusBadRequest, "INVALID_QUERY", "%s must be an integer from 0 to %d", field, maxIntegerColumn)
+		return 0, errorf(apicode.InvalidQuery, "%s must be an integer from 0 to %d", field, maxIntegerColumn)
 	}
 	return value, nil
 }
@@ -978,7 +1006,7 @@ func parseEventLimit(raw string, most int) (int, error) {
 	}
 	limit, err := strconv.Atoi(raw)
 	if err != nil || limit < 1 || limit > most {
-		return 0, errorf(http.StatusBadRequest, "INVALID_QUERY", "limit must be between 1 and %d", most)
+		return 0, errorf(apicode.InvalidQuery, "limit must be between 1 and %d", most)
 	}
 	return limit, nil
 }
@@ -990,7 +1018,7 @@ func parseEventOrder(raw string) (bool, error) {
 	case "desc":
 		return true, nil
 	default:
-		return false, errorf(http.StatusBadRequest, "INVALID_QUERY", "order must be asc or desc")
+		return false, errorf(apicode.InvalidQuery, "order must be asc or desc")
 	}
 }
 
@@ -1000,13 +1028,13 @@ func parseEventIDs(raw string) ([]int64, error) {
 	}
 	parts := strings.Split(raw, ",")
 	if len(parts) > 50 {
-		return nil, errorf(http.StatusBadRequest, "INVALID_QUERY", "ids must include at most 50 values")
+		return nil, errorf(apicode.InvalidQuery, "ids must include at most 50 values")
 	}
 	ids := make([]int64, len(parts))
 	for index, part := range parts {
 		id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
 		if err != nil || id < 1 {
-			return nil, errorf(http.StatusBadRequest, "INVALID_QUERY", "ids must be positive integers")
+			return nil, errorf(apicode.InvalidQuery, "ids must be positive integers")
 		}
 		ids[index] = id
 	}
@@ -1024,17 +1052,17 @@ func parseEventExcludeTypes(raw string) ([]string, error) {
 	}
 	parts := strings.Split(raw, ",")
 	if len(parts) > 50 {
-		return nil, errorf(http.StatusBadRequest, "INVALID_QUERY", "exclude_types must include at most 50 values")
+		return nil, errorf(apicode.InvalidQuery, "exclude_types must include at most 50 values")
 	}
 	kinds := make([]string, len(parts))
 	for index, part := range parts {
 		kind := strings.TrimSpace(part)
 		if kind == "" {
-			return nil, errorf(http.StatusBadRequest, "INVALID_QUERY", "exclude_types must not hold an empty value")
+			return nil, errorf(apicode.InvalidQuery, "exclude_types must not hold an empty value")
 		}
 		// contracts.DispatchEventTypes is sorted, which a binary search needs.
 		if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known {
-			return nil, errorf(http.StatusBadRequest, "INVALID_QUERY", "exclude_types must be event types Dispatch writes: %q is not one", kind)
+			return nil, errorf(apicode.InvalidQuery, "exclude_types must be event types Dispatch writes: %q is not one", kind)
 		}
 		kinds[index] = kind
 	}

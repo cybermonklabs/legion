@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,7 +24,6 @@ type anchoredMark struct {
 	pending *PendingAnchor
 }
 
-// markRef is the mark identity the row anchors to.
 func (m anchoredMark) markRef() pmdoc.MarkRef {
 	return pmdoc.MarkRef{Type: m.markType, ID: m.anchor.MarkID}
 }
@@ -45,32 +45,42 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 // openAnchoredMarks lists artifactID's open anchors - the open anchored asks, then the unresolved
 // anchored comments, each by creation time and id, so a refresh announces its rows, and an upload
 // re-anchors them, in the same order every time it runs over the same rows - as the transaction
-// sees them: the rows source holds, with the anchored rows the transaction has queued writes of
+// sees them: the rows tx holds, with the anchored rows the transaction has queued writes of
 // and registered (RegisterPendingAnchor) merged in as they will stand. A stored row so registered
 // is read as registered, in its place, or left out once closed; a registered row the table does
-// not list follows the stored rows of its table, in the order it was registered.
-func (s *Service) openAnchoredMarks(ctx context.Context, source Queryer, artifactID string) ([]anchoredMark, error) {
+// not list follows the stored rows of its table, in the order it was registered. The reads of the
+// tables (anchorTargets) go out in one batch, one round trip, and none depends on another; their
+// results are read in order, and the first that fails is the error answered.
+func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
+	tables := make([][]anchoredMark, len(anchorTargets))
+	b := &pgx.Batch{}
+	for index, target := range anchorTargets {
+		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var mark anchoredMark
+				var encoded []byte
+				if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
+					return fmt.Errorf("scan %s anchor: %w", target.table, err)
+				}
+				if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
+					return fmt.Errorf("decode %s anchor: %w", target.table, err)
+				}
+				tables[index] = append(tables[index], mark)
+			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("list %s anchors: %w", target.table, err)
+			}
+			return nil
+		})
+	}
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return nil, err
+	}
 	var marks []anchoredMark
-	for _, target := range anchorTargets {
-		rows, err := source.Query(ctx, openAnchoredMarksQuery(target), artifactID)
-		if err != nil {
-			return nil, fmt.Errorf("list %s anchors: %w", target.table, err)
-		}
-		listed := make(map[string]struct{})
-		for rows.Next() {
-			var mark anchoredMark
-			var encoded []byte
-			var typeFromRow string
-			if err := rows.Scan(&mark.id, &encoded, &typeFromRow); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan %s anchor: %w", target.table, err)
-			}
-			if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("decode %s anchor: %w", target.table, err)
-			}
-			mark.markType = typeFromRow
+	for index, target := range anchorTargets {
+		listed := make(map[string]struct{}, len(tables[index]))
+		for _, mark := range tables[index] {
 			listed[mark.id] = struct{}{}
 			if row := pendingAnchor(pending, mark.id); row != nil {
 				if !row.Open {
@@ -80,11 +90,6 @@ func (s *Service) openAnchoredMarks(ctx context.Context, source Queryer, artifac
 			}
 			marks = append(marks, mark)
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("list %s anchors: %w", target.table, err)
-		}
-		rows.Close()
 		for _, row := range pending {
 			if _, stored := listed[row.ID]; stored || !row.Open || anchorTable(string(row.Kind)) != target.table {
 				continue
@@ -95,7 +100,6 @@ func (s *Service) openAnchoredMarks(ctx context.Context, source Queryer, artifac
 	return marks, nil
 }
 
-// pendingAnchor is the registration of row id among pending, nil when it has none.
 func pendingAnchor(pending []*PendingAnchor, id string) *PendingAnchor {
 	for _, row := range pending {
 		if row.ID == id {
@@ -105,7 +109,6 @@ func pendingAnchor(pending []*PendingAnchor, id string) *PendingAnchor {
 	return nil
 }
 
-// anchorTable is the table whose rows carry a mark of markType.
 func anchorTable(markType string) string {
 	if markType == string(MarkComment) || markType == string(MarkSuggestion) {
 		return "comments"
@@ -120,9 +123,6 @@ func commentMarkType(table string) string {
 	return `'dispatchAsk'`
 }
 
-// changedAnchor is an open anchor whose quote or orphaned flag its current tree mark changes.
-// comment is whether its row is a comment's (a comment or a suggestion) rather than an ask's, and
-// event builds the row's refresh event once the write phase reaches it.
 type changedAnchor struct {
 	mark      anchoredMark
 	refreshed model.Anchor
@@ -130,8 +130,6 @@ type changedAnchor struct {
 	event     func() (model.Event, error)
 }
 
-// refreshedAnchors is the changed anchors of one table as the columns its update writes, one
-// entry per anchor, in the order found.
 type refreshedAnchors struct {
 	table    string
 	ids      []string
@@ -180,7 +178,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 		refreshed := mark.anchor
 		if hit, ok := found[mark.markRef()]; ok {
-			refreshed.Quote = hit.Quote
+			refreshed.Quote = anchorQuote(hit.Quote)
 			refreshed.Orphaned = false
 		} else {
 			refreshed.Orphaned = true
@@ -214,7 +212,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 			*stored = append(*stored, anchor.mark.id)
 		}
 	}
-	asks, err := loadAnchorRefreshedAsks(ctx, tx, storedAskIDs)
+	asks, scopes, err := loadAnchorRefreshedAsks(ctx, tx, storedAskIDs)
 	if err != nil {
 		return err
 	}
@@ -225,7 +223,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	ledger := queueFor(ctx, tx)
 	for index := range changed {
 		anchor := &changed[index]
-		if anchor.event, err = s.anchorRefreshEvent(ctx, tx, *anchor, asks, comments, actor); err != nil {
+		if anchor.event, err = s.anchorRefreshEvent(ctx, tx, *anchor, asks, scopes, comments, actor); err != nil {
 			return err
 		}
 		if ledger != nil {
@@ -273,12 +271,15 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 // row with the quote and orphaned flag that update writes. A row the transaction registered with
 // an event of its own (PendingAnchor.Event) prepares it now, in the read phase, and builds it when
 // the write phase reaches it; any other is taken from the rows read by id here, where the refresh
-// is worked out, and given the two fields the update writes.
+// is worked out, and given the two fields the update writes. An ask's event names the ask's scope
+// read with its row (scopes): the document its block is on where it is on one, which is not the
+// anchor's document this refresh rewrites, else that anchor's document.
 func (s *Service) anchorRefreshEvent(
 	ctx context.Context,
 	tx pgx.Tx,
 	anchor changedAnchor,
 	asks map[string]model.Ask,
+	scopes map[string]string,
 	comments map[string]model.CommentEventPayload,
 	actor model.Actor,
 ) (func() (model.Event, error), error) {
@@ -301,7 +302,7 @@ func (s *Service) anchorRefreshEvent(
 			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Type:    "ask.anchor_refreshed",
 			Actor:   actor,
-			Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+			Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopes[ask.ID]),
 		}
 	} else {
 		payload := comments[anchor.mark.id]
@@ -317,22 +318,25 @@ func (s *Service) anchorRefreshEvent(
 }
 
 // loadAnchorRefreshedAsks reads each ask of ids as its refresh event carries it, by id, in one
-// read of the rows and one of their opened events. Every id must name an ask.
-func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Ask, error) {
+// read of the rows and one of their opened events, and each one's scope, read with its row
+// (refs.AskScopeColumn). Every id must name an ask.
+func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Ask, map[string]string, error) {
 	asks := make(map[string]model.Ask, len(ids))
+	scopes := make(map[string]string, len(ids))
 	if len(ids) == 0 {
-		return asks, nil
+		return asks, scopes, nil
 	}
 	rows, err := tx.Query(ctx, `
 		select `+AskColumns+`, ba.id::text, ba.slug, ba.is_primary,
-			aa.project_key, aa.slug, aa.name, aa.is_primary
+			aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
 		from asks a
 		left join artifacts ba on ba.id = a.block_artifact_id
 		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
+		`+refs.AskScopeJoin("a", "sp")+`
 		where a.id = any($1::uuid[])
 	`, ids)
 	if err != nil {
-		return nil, fmt.Errorf("load refreshed asks: %w", err)
+		return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -340,9 +344,10 @@ func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[
 		var blockArtifactPrimary *bool
 		var anchorProject, anchorSlug, anchorName *string
 		var anchorPrimary *bool
-		ask, err := ScanAsk(rows, &blockArtifactID, &blockArtifactSlug, &blockArtifactPrimary, &anchorProject, &anchorSlug, &anchorName, &anchorPrimary)
+		var scope *string
+		ask, err := ScanAsk(rows, &blockArtifactID, &blockArtifactSlug, &blockArtifactPrimary, &anchorProject, &anchorSlug, &anchorName, &anchorPrimary, &scope)
 		if err != nil {
-			return nil, fmt.Errorf("load refreshed asks: %w", err)
+			return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
 		}
 		if blockArtifactID != nil {
 			ask.BlockArtifact = &model.AskBlockArtifact{
@@ -355,36 +360,35 @@ func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[
 			}
 		}
 		asks[ask.ID] = ask
+		if scope != nil {
+			scopes[ask.ID] = *scope
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load refreshed asks: %w", err)
+		return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
 	}
 	rows.Close()
 	for _, id := range ids {
 		if _, found := asks[id]; !found {
-			return nil, fmt.Errorf("load refreshed ask %q: %w", id, pgx.ErrNoRows)
+			return nil, nil, fmt.Errorf("load refreshed ask %q: %w", id, pgx.ErrNoRows)
 		}
 	}
 	openedEventIDs, err := events.OpenedEventIDs(ctx, tx, ids)
 	if err != nil {
-		return nil, fmt.Errorf("load refreshed asks' opened events: %w", err)
+		return nil, nil, fmt.Errorf("load refreshed asks' opened events: %w", err)
 	}
 	for _, id := range ids {
 		openedEventID, ok := openedEventIDs[id]
 		if !ok {
-			return nil, fmt.Errorf("load refreshed ask %q opened event: ask has no event", id)
+			return nil, nil, fmt.Errorf("load refreshed ask %q opened event: ask has no event", id)
 		}
 		ask := asks[id]
 		ask.OpenedEventID = &openedEventID
 		asks[id] = ask
 	}
-	return asks, nil
+	return asks, scopes, nil
 }
 
-// loadAnchorRefreshedCommentPayloads reads each comment of ids as its refresh event carries it,
-// with the name and place of the artifact its anchor is on, by id: one read each of the rows with
-// their anchors' artifacts, their mentions and their deliveries. Every id must name an anchored
-// comment.
 func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {
 	payloads := make(map[string]model.CommentEventPayload, len(ids))
 	if len(ids) == 0 {
@@ -415,7 +419,6 @@ func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []st
 	return payloads, nil
 }
 
-// anchorArtifactPlace is the name and place of the artifact a comment's anchor is on.
 type anchorArtifactPlace struct{ name, projectKey, slug string }
 
 // loadAnchorRefreshedComments reads each comment of ids with its mentions and deliveries, by id,
@@ -507,8 +510,6 @@ func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (
 	return comments, places, nil
 }
 
-// loadAnchorRefreshedCommentMentions appends each mention of the comments of ids to its comment
-// in comments, in target order.
 func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text, target, delivery, resolved_session_id
@@ -536,8 +537,6 @@ func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []st
 	return nil
 }
 
-// loadAnchorRefreshedCommentDeliveries appends each delivery of the comments of ids to its
-// comment in comments, in target and attempt order.
 func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at

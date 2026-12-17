@@ -5,6 +5,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
@@ -16,15 +17,15 @@ import (
 // the denial. Only its message is at stake (it exits 1 either way); "expired" would send them
 // looking for a timeout that never happened.
 func TestADeniedReLoginSaysDeniedWhenTheOldCredentialIsRefusedMeanwhile(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.serveRealHelper, main.serveRealHelperWith, (*Server).Serve, (*Server).handle, (*Server).unenrollSessionKey, (*Broker).Revoke, (*Broker).signingAuthority, (*SignInAuthority).Current, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.serveRealHelper, main.serveRealHelperWith, (*Server).Serve, (*Server).handle, (*Server).unenrollSessionKey, (*Broker).Revoke, (*Broker).signingAuthority, (*SignInAuthority).Current, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	srv, sock := serveRealHelper(t, rig.URL, rig.Operator)
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
 
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("approved machine login (code %s): exit %d, stderr %q; want 0", code, exit, stderr)
 	}
-	code, exit, stderr := machineLoginThen(t, rig, binary, sock, "deny", func() { refuseTheHeldCredential(t, rig, srv, sock) })
+	code, exit, stderr := machineLoginAround(t, rig, binary, h, "deny", func() { refuseTheHeldCredential(t, rig, h.srv, h.sock) })
 	if exit != 1 || stderr != "agent-secrets machine login: denied\n" {
 		t.Fatalf("re-login denied after the old credential was refused (code %s): exit %d, stderr %q; want 1, %q",
 			code, exit, stderr, "agent-secrets machine login: denied\n")

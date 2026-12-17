@@ -14,19 +14,13 @@ import (
 type AskTextField uint8
 
 const (
-	// AskQuestionText is the ask's question.
 	AskQuestionText AskTextField = iota
-	// AskOptionLabelText is the label of the option AskText.Option names.
 	AskOptionLabelText
-	// AskOptionDescriptionText is the description of that same option.
 	AskOptionDescriptionText
-	// AskAnswerText is the text a human wrote with their answer.
 	AskAnswerText
-	// AskResolutionReasonText is why the ask no longer needs an answer.
 	AskResolutionReasonText
 )
 
-// AskText is one stored text of an ask-shaped object, as VisitAskTexts answers it.
 type AskText struct {
 	Field AskTextField
 	// Option is the index of the option Field stands in, and -1 for every field that is no
@@ -64,8 +58,6 @@ type AskContent struct {
 	Resolution *model.AskResolution
 }
 
-// AskContentOf is everything a reader of ask is shown: its question, its options, the answer it
-// carries and the reason it was resolved with.
 func AskContentOf(ask model.Ask) AskContent {
 	return AskContent{
 		Question:   ask.Question,
@@ -107,7 +99,6 @@ func VisitAskTexts(content AskContent, visit func(AskText)) {
 	}
 }
 
-// visitAskText visits one text where there is something in it.
 func visitAskText(visit func(AskText), text AskText) {
 	if text.Text == "" {
 		return
@@ -115,9 +106,6 @@ func visitAskText(visit func(AskText), text AskText) {
 	visit(text)
 }
 
-// AppendAskTexts appends every stored text of content to texts, for a caller that needs the texts
-// and not where they stand: the background fill, which stores the tree of each, and the writes
-// below.
 func AppendAskTexts(texts []string, content AskContent) []string {
 	VisitAskTexts(content, func(text AskText) { texts = append(texts, text.Text) })
 	return texts
@@ -125,9 +113,10 @@ func AppendAskTexts(texts []string, content AskContent) []string {
 
 // AskWrittenTexts appends to texts every stored text a write of an ask writes: its question, and
 // the label and description of each of its answer options. The ask's answer and the reason it was
-// resolved with are not among them - they are written by the transitions, which store their own
-// (api's closeAsk) - and a rewording's replaced question and labels are this same list over what
-// the edit carried away (api's askEditReads).
+// resolved with are not among them - they are written by the transitions, whose published event
+// carries them and stores their trees (api's closeAsk, storeEventDisplayTrees) - and a rewording's
+// replaced question and labels are this same list over what the edit carried away (api's
+// askEditReads).
 func AskWrittenTexts(texts []string, question string, options []model.AskOption) []string {
 	return AppendAskTexts(texts, AskContent{Question: question, Options: options})
 }

@@ -17,7 +17,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The plan of an issue's run and the rating of its retro, as the Legion daemon writes them
@@ -86,6 +88,16 @@ func readPlans(t *testing.T, handler http.Handler, project, query string) model.
 		t.Fatalf("read the plans of %s: status=%d body=%s, want 200", project, response.Code, response.Body.String())
 	}
 	return decodeBody[model.ProjectPlans](t, response)
+}
+
+// closeIssueAt closes key through the route a person uses and then sets its close to closed in the
+// database, so a test orders the closes the plans read sorts by.
+func closeIssueAt(t *testing.T, handler http.Handler, database *store.Store, key string, closed time.Time) {
+	t.Helper()
+	closeIssue(t, handler, key)
+	if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", key, closed); err != nil {
+		t.Fatalf("close %s at %s: %v", key, closed, err)
+	}
 }
 
 // run is one run of one step as the daemon records it: its start and its end, either nil where the
@@ -159,13 +171,6 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	// The closes, oldest first: fitted, hurried, reviewed. So the read lists reviewed, hurried,
 	// fitted: issues 0, 2, 1, which is neither ascending nor descending by key or by title.
 	fittedClosed, hurriedClosed, reviewedClosed := at(1000), at(2000), at(3000)
-	closeAt := func(key string, closed time.Time) {
-		t.Helper()
-		closeIssue(t, handler, key)
-		if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", key, closed); err != nil {
-			t.Fatalf("close %s at %s: %v", key, closed, err)
-		}
-	}
 
 	putPlanRecordOK(t, handler, reviewed, reviewedPlan.ID, defaultPlanBody(daemon, 1))
 	runs := recordRuns(t, handler, "LEG", reviewed,
@@ -211,9 +216,9 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	hurriedRetro := runs[7]
 	rateRetro(t, handler, "LEG", hurried, hurriedRetro, 1, 2, "The tests came last and failed twice.")
 
-	closeAt(fitted, fittedClosed)
-	closeAt(hurried, hurriedClosed)
-	closeAt(reviewed, reviewedClosed)
+	closeIssueAt(t, handler, database, fitted, fittedClosed)
+	closeIssueAt(t, handler, database, hurried, hurriedClosed)
+	closeIssueAt(t, handler, database, reviewed, reviewedClosed)
 
 	putPlanRecordOK(t, handler, running, uuid.NewString(), defaultPlanBody(daemon, 1))
 	recordRuns(t, handler, "LEG", running, run{"step", "reviewer", 4, new(at(200)), new(at(205)), "failed"})
@@ -286,13 +291,13 @@ func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 	rating := map[string]any{"rating": 3, "rating_reason": "The plan was late."}
 
 	step := putRating(t, handler, issue, uuid.NewString(), withFields(stepIdentity(daemon), rating))
-	expectRefusal(t, "a rating of a step", step, http.StatusBadRequest, codeStepInput, "rating")
+	expectRefusal(t, "a rating of a step", step, http.StatusBadRequest, contracts.StepInputCode, "rating")
 	merge := putRating(t, handler, issue, uuid.NewString(), withFields(retroIdentity(daemon, 1), withFields(rating, map[string]any{"kind": "merge"})))
-	expectRefusal(t, "a rating of a merge", merge, http.StatusBadRequest, codeStepInput, "rating")
+	expectRefusal(t, "a rating of a merge", merge, http.StatusBadRequest, contracts.StepInputCode, "rating")
 	held := uuid.NewString()
 	putStepOK(t, handler, issue, held, implementerStart(daemon))
 	asRetro := putRating(t, handler, issue, held, withFields(retroIdentity(daemon, 1), rating))
-	expectRefusal(t, "a rating of a record held as a step", asRetro, http.StatusBadRequest, codeStepInput, "rating")
+	expectRefusal(t, "a rating of a record held as a step", asRetro, http.StatusBadRequest, contracts.StepInputCode, "rating")
 
 	unrated := uuid.NewString()
 	written := putStepOK(t, handler, issue, unrated, withFields(retroIdentity(daemon, 1), withFields(rating, map[string]any{"started_at": stepStart})))
@@ -353,14 +358,14 @@ func TestARatingWriteRefusesItsBadValues(t *testing.T) {
 		{"a reason of 2,001 code points", withFields(retro, map[string]any{"rating": 3, "rating_reason": strings.Repeat("é", 2001)}), "rating_reason holds 2001 characters"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			expectRefusal(t, row.name, putRating(t, handler, issue, uuid.NewString(), row.body), http.StatusBadRequest, codeStepInput, row.refusal)
+			expectRefusal(t, row.name, putRating(t, handler, issue, uuid.NewString(), row.body), http.StatusBadRequest, contracts.StepInputCode, row.refusal)
 		})
 	}
 	if steps := stepsOf(t, handler, issue); len(steps) != 0 {
 		t.Fatalf("the refused ratings left %d records, want none", len(steps))
 	}
 	fromAgent := putRating(t, handler, issue, uuid.NewString(), withFields(retroIdentity(map[string]any{"kind": "session", "id": "ses_agent"}, 1), map[string]any{"rating_reason": "Why."}))
-	expectRefusal(t, "no rating from an agent's session", fromAgent, http.StatusForbidden, codeStepWriter, "legion-daemon:LEG", issue)
+	expectRefusal(t, "no rating from an agent's session", fromAgent, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
 	missing := putRating(t, handler, "LEG-999", uuid.NewString(), noReason)
 	expectRefusal(t, "a rating with no reason of LEG-999", missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
 	if written := putStepOK(t, handler, issue, uuid.NewString(), retro); written.Kind != "retro" || written.Rating != nil {
@@ -690,11 +695,7 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
-	closeIssue(t, handler, issue)
-	closed := time.Date(2026, time.November, 3, 0, 0, 0, 123456000, time.UTC)
-	if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", issue, closed); err != nil {
-		t.Fatalf("close %s at %s: %v", issue, closed, err)
-	}
+	closeIssueAt(t, handler, database, issue, time.Date(2026, time.November, 3, 0, 0, 0, 123456000, time.UTC))
 	const (
 		stored = "2026-11-03T00:00:00.123456Z"
 		after  = "2026-11-03T00:00:00.123456001Z"
@@ -716,6 +717,142 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 		if got := readPlanKeys(t, handler, "LEG", query); !slices.Equal(got, window.want) {
 			t.Errorf("%s lists %v, want %v", query, got, window.want)
 		}
+	}
+}
+
+// plannedOrRatedProject writes seven issues of LEG and closes them in key order, each a thousand
+// minutes after the one before, so the last is the newest close: the second has a plan alone, the
+// fourth a rated retro alone, the sixth a plan and a rated retro, and the other four, the newest
+// among them, neither a plan nor a rating. It answers the keys in order.
+func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
+	t.Helper()
+	handler, database := newTestHandlerWithStore(t)
+	issues := createListedIssues(t, handler, "LEG", 7)
+	daemon := daemonSessionOf("LEG")
+	putPlanRecordOK(t, handler, issues[1], uuid.NewString(), defaultPlanBody(daemon, 1))
+	retro := recordRuns(t, handler, "LEG", issues[3], run{"retro", "implementer", 0, new(at(10)), new(at(11)), "passed"})
+	rateRetro(t, handler, "LEG", issues[3], retro[0], 1, 2, "The plan left the tests out.")
+	putPlanRecordOK(t, handler, issues[5], uuid.NewString(), defaultPlanBody(daemon, 1))
+	retro = recordRuns(t, handler, "LEG", issues[5], run{"retro", "implementer", 0, new(at(20)), new(at(21)), "passed"})
+	rateRetro(t, handler, "LEG", issues[5], retro[0], 1, 5, "The plan fit the work.")
+	for index, key := range issues {
+		closeIssueAt(t, handler, database, key, at(1000*(index+1)))
+	}
+	return handler, issues
+}
+
+// ?planned_or_rated=true&limit=2 lists the two newest of a project's finished issues that have a
+// plan or a rating, the sixth issue and the fourth, each with its plan and its rating, and with
+// ?limit= the answer counts beside them total, the three issues ?planned_or_rated= keeps, and
+// finished_total, the seven finished issues. The newest finished issue has neither a plan nor a
+// rating, so a read that cut the issues to the limit before it kept them lists it.
+func TestTheReadOfPlansKeepsTheNewestPlannedOrRatedIssuesUpToItsLimit(t *testing.T) {
+	t.Parallel()
+	handler, issues := plannedOrRatedProject(t)
+
+	read := readPlans(t, handler, "LEG", "?planned_or_rated=true&limit=2")
+	listed := []string{}
+	for _, issue := range read.Issues {
+		listed = append(listed, fmt.Sprintf("%s plan %t ratings %d", issue.Issue, issue.Plan != nil, len(issue.Ratings)))
+	}
+	if want := []string{issues[5] + " plan true ratings 1", issues[3] + " plan false ratings 1"}; !slices.Equal(listed, want) {
+		t.Fatalf("the read lists %v, want %v: the two newest with a plan or a rating", listed, want)
+	}
+	if read.Total == nil || *read.Total != 3 || read.FinishedTotal == nil || *read.FinishedTotal != 7 {
+		t.Fatalf("the read counts total %s and finished_total %s, want 3 and 7", asJSON(t, read.Total), asJSON(t, read.FinishedTotal))
+	}
+}
+
+// GET /api/v2/projects/{key}/plans takes planned_or_rated=true as /api/v1 does: its page lists the
+// three finished issues with a plan or a rating, newest close first, and its total counts those
+// three alone; its limit is the page's, so limit=1 answers the newest of them with the same total.
+// With planned_or_rated=false, or with none, it lists all seven.
+func TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues(t *testing.T) {
+	t.Parallel()
+	handler, issues := plannedOrRatedProject(t)
+
+	for _, read := range []struct {
+		query string
+		want  []string
+		total int
+	}{
+		{"?planned_or_rated=true", []string{issues[5], issues[3], issues[1]}, 3},
+		{"?planned_or_rated=true&limit=1", []string{issues[5]}, 3},
+		{"?planned_or_rated=false", []string{issues[6], issues[5], issues[4], issues[3], issues[2], issues[1], issues[0]}, 7},
+		{"", []string{issues[6], issues[5], issues[4], issues[3], issues[2], issues[1], issues[0]}, 7},
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans"+read.query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2/projects/LEG/plans%s: status=%d body=%s", read.query, response.Code, response.Body.String())
+		}
+		listed := decodeBody[page[model.FinishedIssue]](t, response)
+		keys := []string{}
+		for _, issue := range listed.Items {
+			keys = append(keys, issue.Issue)
+		}
+		if !slices.Equal(keys, read.want) || listed.Total != read.total {
+			t.Errorf("GET /api/v2/projects/LEG/plans%s lists %v of %d, want %v of %d", read.query, keys, listed.Total, read.want, read.total)
+		}
+	}
+	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans?planned_or_rated=yes", nil, "alice")
+	expectRefusal(t, "the v2 plans of LEG with planned_or_rated=yes", refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
+}
+
+// The read with neither ?planned_or_rated= nor ?limit= answers as it did before the two: every
+// finished issue of the project, newest close first, and no member but project and issues; a read
+// of a window answers the same members.
+func TestTheReadOfPlansWithoutItsFilterOrLimitAnswersAsBefore(t *testing.T) {
+	t.Parallel()
+	handler, issues := plannedOrRatedProject(t)
+
+	newestFirst := slices.Clone(issues)
+	slices.Reverse(newestFirst)
+	if got := readPlanKeys(t, handler, "LEG", ""); !slices.Equal(got, newestFirst) {
+		t.Fatalf("the read lists %v, want every finished issue, newest close first, %v", got, newestFirst)
+	}
+	for _, query := range []string{"", "?since=" + strings.ReplaceAll(at(3000).Format(time.RFC3339), ":", "%3A")} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans"+query, nil, "alice")
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("the read%s: status=%d body=%s: %v", query, response.Code, response.Body.String(), err)
+		}
+		if names := slices.Sorted(maps.Keys(members)); !slices.Equal(names, []string{"issues", "project"}) {
+			t.Errorf("the read%s answers the members %v, want issues and project alone", query, names)
+		}
+	}
+}
+
+// A ?limit= that is no whole number from 1 to projectPlansLimitMax is refused 400 INVALID_QUERY
+// naming limit, and 1 and projectPlansLimitMax are each taken.
+func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestIssue(t, handler, "LEG", "A run of steps")
+
+	for _, limit := range []string{"0", "-1", strconv.Itoa(projectPlansLimitMax + 1), "many", "2.5"} {
+		refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans?planned_or_rated=true&limit="+limit, nil, "alice")
+		expectRefusal(t, "the plans of LEG with limit "+limit, refused, http.StatusBadRequest, "INVALID_QUERY", "limit")
+	}
+	for _, limit := range []int{1, projectPlansLimitMax} {
+		readPlans(t, handler, "LEG", "?planned_or_rated=true&limit="+strconv.Itoa(limit))
+	}
+}
+
+// A ?planned_or_rated= other than true or false is refused 400 INVALID_QUERY naming
+// planned_or_rated, as GET /api/v2/projects/{key}/plans refuses it, rather than read as false,
+// which would answer every finished issue of the project with no bound; true and false are each
+// taken.
+func TestTheReadOfPlansRefusesAPlannedOrRatedOtherThanTrueOrFalse(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestIssue(t, handler, "LEG", "A run of steps")
+
+	for _, value := range []string{"yes", "1", "True"} {
+		refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans?planned_or_rated="+value, nil, "alice")
+		expectRefusal(t, "the plans of LEG with planned_or_rated="+value, refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
+	}
+	for _, value := range []string{"true", "false"} {
+		readPlans(t, handler, "LEG", "?planned_or_rated="+value)
 	}
 }
 
@@ -809,14 +946,14 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := putPlanRecord(t, handler, issues[0], uuid.NewString(), row.body)
-			expectRefusal(t, row.name, response, http.StatusBadRequest, codePlanInput, row.field)
+			expectRefusal(t, row.name, response, http.StatusBadRequest, contracts.PlanInputCode, row.field)
 		})
 	}
 	over := strings.Repeat("r", 33)
 	for _, step := range []string{over, over + ":owner"} {
 		response := putPlanRecord(t, handler, issues[0], uuid.NewString(),
 			withFields(plan, map[string]any{"tasks": []map[string]any{{"id": "default", "steps": []string{"planner", step}}}}))
-		expectRefusal(t, "a step of "+step, response, http.StatusBadRequest, codePlanInput, strconv.Quote(step), strconv.Quote(over))
+		expectRefusal(t, "a step of "+step, response, http.StatusBadRequest, contracts.PlanInputCode, strconv.Quote(step), strconv.Quote(over))
 	}
 	request := httptest.NewRequest(http.MethodPut, "/api/v1/issues/"+issues[0]+"/plans/"+uuid.NewString(),
 		bytes.NewReader([]byte(`{"actor":{"kind":"session","id":"legion-daemon:LEG"},"generation":1,"source":"default","tasks":"planner"}`)))
@@ -832,7 +969,7 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	id := uuid.NewString()
 	putPlanRecordOK(t, handler, issues[0], id, plan)
 	other := putPlanRecord(t, handler, issues[1], id, plan)
-	expectRefusal(t, "the plan id of "+issues[0]+" on "+issues[1], other, http.StatusConflict, codePlanOtherIssue, issues[0], issues[1])
+	expectRefusal(t, "the plan id of "+issues[0]+" on "+issues[1], other, http.StatusConflict, contracts.PlanOtherIssueCode, issues[0], issues[1])
 }
 
 // holdsPlan closes issue, which the read of a project lists only once it is finished, and answers

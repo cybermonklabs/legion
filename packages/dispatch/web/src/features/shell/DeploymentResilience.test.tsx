@@ -1,18 +1,34 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
+import { runningPage } from "../../__tests__/running-page";
+import { api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
+import { composerNameOf } from "../conversation/composer-names";
+import { MentionComposer } from "../conversation/MentionComposer";
+import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
+import { setAnswerDraft } from "../inbox/answer-drafts";
+import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
+import { setReplyDraft } from "../inbox/reply-drafts";
+import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { entryNames } from "../writes/tab-storage";
+import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
 import {
   DeploymentResilience,
   importWhenOnline,
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
+import { KeymapProvider } from "./KeymapProvider";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -462,15 +478,6 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
-/** The tab's running page: a script naming its entry chunk, as the built page's module script does. */
-function runningPage(entry: string): HTMLScriptElement {
-  const script = document.createElement("script");
-  script.type = "application/json";
-  script.src = entry;
-  document.head.append(script);
-  return script;
-}
-
 /** Answers GET /api/v1/dashboard/builds with `builds` (a status and a body, or a network failure),
  *  `/healthz` with 200, and `/` with a page naming `pageEntry`, so a check that still read `/`
  *  would see another build there. */
@@ -523,6 +530,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
+      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
       signal: expect.any(AbortSignal),
     });
 
@@ -535,6 +543,573 @@ test("shows a reloadable update notice when one build other than the tab's is li
     view.unmount();
   }
 });
+
+test("an unknown event offers Reload without a build check or automatic reload", async () => {
+  const user = userEvent.setup();
+  const fetch = spyOn(globalThis, "fetch");
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireEventReload());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    act(() => {
+      requireEventReload();
+      requireEventReload();
+    });
+    expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    reload.mockRestore();
+    fetch.mockRestore();
+  }
+});
+
+/** Appends `element` to the page as the reader left it, and returns what takes it away again. */
+function onThePage(element: HTMLElement): () => void {
+  document.body.append(element);
+  return () => element.remove();
+}
+
+/** A field of `tag` holding `value`, as a reader typed it. */
+function typedField(tag: "input" | "textarea", value: string): HTMLElement {
+  const field = document.createElement(tag);
+  field.value = value;
+  return field;
+}
+
+// Dispatch closes the live socket of a retired build (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`). A tab in
+// the background that holds nothing the reader would lose loads the current build at once, so it
+// stops its old reads with no one to disturb, and spends one of the tab's recovery reloads, so a
+// page that comes back retired cannot reload for ever. A field that holds nothing is nothing to
+// lose.
+test("a retired build reloads a hidden page that holds nothing the reader would lose", () => {
+  const pages: [string, () => () => void][] = [
+    ["a page with no field", () => () => undefined],
+    ["a page whose only field is empty", () => onThePage(typedField("input", ""))],
+  ];
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    const seen = pages.map(([name, arrange]) => {
+      window.sessionStorage.clear();
+      reload.mockClear();
+      const undo = arrange();
+      const view = render(<DeploymentResilience />);
+      try {
+        setPageHidden(true);
+        act(() => requireBuildReload());
+        const spent = storedChunkReloads();
+        return {
+          name,
+          reloads: reload.mock.calls.length,
+          spent: Array.isArray(spent) ? spent.length : 0,
+        };
+      } finally {
+        restorePageVisibility();
+        view.unmount();
+        undo();
+      }
+    });
+    expect(seen).toEqual(pages.map(([name]) => ({ name, reloads: 1, spent: 1 })));
+  } finally {
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// Any other page offers Reload and reloads nothing: one the reader is looking at, and one in the
+// background that holds what a reload would throw away - a write still out (the reload would ask
+// to confirm leaving), a field with text in it that no store keeps, or an open dialog - or whose
+// recovery reloads are spent.
+test("a retired build offers Reload on a visible page, or on a hidden one holding a write, a typed field, an open dialog, or no reload left", () => {
+  const start = 1_800_000_000_000;
+  const pages: [string, "visible" | "hidden", () => () => void][] = [
+    ["a visible page", "visible", () => () => undefined],
+    [
+      "a hidden page holding an unconfirmed write",
+      "hidden",
+      () => {
+        writeStorage().keepNothing({
+          key: "write-out",
+          presentation: "indicator",
+          state: { status: "sending" },
+        });
+        return () => writeStorage().forget("write-out");
+      },
+    ],
+    [
+      "a hidden page whose field holds typed text",
+      "hidden",
+      () => onThePage(typedField("textarea", "A draft")),
+    ],
+    [
+      "a hidden page with a dialog open",
+      "hidden",
+      () => {
+        const dialog = document.createElement("div");
+        dialog.setAttribute("role", "dialog");
+        return onThePage(dialog);
+      },
+    ],
+    [
+      "a hidden page with its recovery reloads spent",
+      "hidden",
+      () => {
+        window.sessionStorage.setItem(
+          "dispatch.chunk-reloads",
+          JSON.stringify([start, start, start])
+        );
+        return () => undefined;
+      },
+    ],
+  ];
+  const dateNow = spyOn(Date, "now").mockReturnValue(start + minute);
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    const seen = pages.map(([name, visibility, arrange]) => {
+      window.sessionStorage.clear();
+      const undo = arrange();
+      const view = render(<DeploymentResilience />);
+      try {
+        if (visibility === "hidden") setPageHidden(true);
+        act(() => requireBuildReload());
+        return {
+          name,
+          offered: screen.queryByRole("button", { name: "Reload" }) !== null,
+          reloads: reload.mock.calls.length,
+        };
+      } finally {
+        restorePageVisibility();
+        view.unmount();
+        undo();
+      }
+    });
+    expect(seen).toEqual(pages.map(([name]) => ({ name, offered: true, reloads: 0 })));
+  } finally {
+    reload.mockRestore();
+    dateNow.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// The create-issue dialog keeps its title and spec in its own fields, which no draft store keeps,
+// so a reader who typed one and switched tabs finds it there when they come back: the retired
+// build offers Reload instead of reloading the hidden page under them.
+test("a retired build leaves a hidden page whose create dialog holds a typed title, and offers Reload", async () => {
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
+    outcome: "none",
+    related: [],
+    search: "keywords_only",
+  });
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  window.sessionStorage.clear();
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <CreateIssueDialog
+            createIssue={() => new Promise(() => undefined)}
+            onClose={() => undefined}
+          />
+          <DeploymentResilience />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("textbox", { name: "Title" }));
+    await user.paste("Ship the widgets");
+    setPageHidden(true);
+    act(() => requireBuildReload());
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Ship the widgets");
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    queryClient.clear();
+    reload.mockRestore();
+    relatedItems.mockRestore();
+    listProjects.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// A reader who dismissed the notice - which the build check raises up to an hour before Dispatch
+// retires the build - would otherwise be left on a page whose live updates have stopped with no
+// sign of it: the retired build offers Reload again, whatever was dismissed before.
+test("a retired build offers Reload on a page whose reader dismissed the notice", async () => {
+  const user = userEvent.setup();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    act(() => requireBuildReload());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    reload.mockRestore();
+  }
+});
+
+// A browser can refuse the page its storage (a full quota, a storage it denies the origin). The
+// tab's recovery reload is then neither recorded nor taken, so a page that comes back retired
+// cannot reload for ever, and the retired build offers Reload instead of leaving the page silent.
+test("a hidden retired page whose storage refuses the write offers Reload and reloads nothing", () => {
+  const real = window.sessionStorage;
+  real.clear();
+  // The tab's storage as a browser that refuses the page its writes answers: every read as before,
+  // every write refused.
+  const refusing: Storage = {
+    clear: () => real.clear(),
+    getItem: (name) => real.getItem(name),
+    key: (index) => real.key(index),
+    get length() {
+      return real.length;
+    },
+    removeItem: (name) => real.removeItem(name),
+    setItem: () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    },
+  };
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: refusing });
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    expect(spendChunkReload(Date.now())).toBe(false);
+    setPageHidden(true);
+    act(() => requireBuildReload());
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    reload.mockRestore();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+    real.clear();
+  }
+});
+
+// An unknown event never reloads by itself, hidden or not: its page may hold reads a reload of the
+// same build would only repeat, and the notice offers Reload for it instead.
+test("an unknown event on a hidden page offers Reload and reloads nothing", () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    setPageHidden(true);
+    act(() => requireEventReload());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    reload.mockRestore();
+  }
+});
+
+// What the tab keeps for a reload outlives a retired build's page, whichever way the
+// page goes - it reloads by itself (the rule above), or offers Reload for the reader to
+// press. Every write the tab keeps (`dispatch.write:`) and every draft (`dispatch.draft:`) stays in
+// it byte for byte, for the build the next load serves to take up. Each row keeps its entries as
+// the app does: a write through the page's write storage, in the format the write store keeps it
+// in (`KeptWrite`), and drafts through the draft stores' own APIs, for the reader signed in. A
+// refused write is settled (`WriteStorage`), so it holds no hidden page back; one still sending
+// does, as does a box with typed text in it. The last row keeps one draft in each store the app
+// has (`STORE_NAMES`), so a store added later is in it.
+
+/** The reader every kept entry is kept for. */
+const KEPT_LOGIN = "alice";
+
+/** When the kept write was pressed, and the start of the recovery reloads a spent tab recorded:
+ *  each row reads the clock a minute later, inside the budget's window. */
+const KEPT_AT = 1_800_000_000_000;
+
+/** The key the kept write goes under, which names its entry (`dispatch.write:<key>`). */
+const KEPT_WRITE_KEY = "kept-write-1";
+
+/** A status change of CORE-1 the reader pressed, kept in `state` as the write store keeps it. */
+function keptWrite(state: KeptState): KeptWrite {
+  return {
+    carried: "PATCH",
+    detail: null,
+    issue: "CORE-1",
+    key: KEPT_WRITE_KEY,
+    keyed: true,
+    kind: "write",
+    label: "CORE-1 set to done",
+    login: KEPT_LOGIN,
+    made: "made",
+    presentation: "indicator",
+    pressedAt: KEPT_AT,
+    request: { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
+    sent: true,
+    state,
+    target: null,
+  };
+}
+
+/** A write Dispatch refused with a 4xx, and one still out. */
+const REFUSED: KeptState = {
+  refusal: {
+    code: "INPUT_REFUSED",
+    kind: "api",
+    message: "Dispatch refused the change",
+    status: 400,
+  },
+  status: "refused",
+};
+const SENDING: KeptState = { status: "sending" };
+
+/** The issue the composers write on. */
+const KEPT_OWNER = { issueKey: "CORE-1", kind: "issue" } as const;
+
+/** The Inbox column's standing box on a thread, which keeps what the reader types there under
+ *  its send name (`unsent`), and the Conversation's docked composer, which keeps a draft by the
+ *  address it was written at (`away`). */
+const STANDING_KEY: MutationKey = ["inbox-thread", "thread-1"];
+const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
+
+/** The session whose live view keeps a draft (`live`), which names its entry. */
+const KEPT_SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
+
+/** One draft for each of the app's draft stores, kept through that store's own API, and the key
+ *  its entry is named by (`dispatch.draft:<store>:<key>`). */
+const KEPT_DRAFTS: Readonly<
+  Record<StoreName, { readonly key: string; readonly keep: (client: QueryClient) => void }>
+> = {
+  answer: { key: "ask-1", keep: () => setAnswerDraft("ask-1", "An answer the reader typed") },
+  away: {
+    key: composerNameOf(DOCKED_KEY),
+    keep: (client) =>
+      unsentDraftsOf(client).keepAway(composerNameOf(DOCKED_KEY), {
+        draft: { body: "A comment the reader typed", replacement: "" },
+        owner: KEPT_OWNER,
+        replyTo: null,
+      }),
+  },
+  // The live views are signed in apart from `draftStoresSignedIn`, as the shell signs them in
+  // (`AuthGate`), and keep a draft only for an open view (`LiveViews.setDraft`).
+  live: {
+    key: KEPT_SESSION,
+    keep: (client) => {
+      liveViewsSignedIn(client, KEPT_LOGIN);
+      const views = liveViewsOf(client);
+      views.keepOpen(KEPT_SESSION);
+      views.setDraft(KEPT_SESSION, "A message to a session the reader typed");
+    },
+  },
+  reply: {
+    key: "ask-1",
+    keep: () => setReplyDraft("ask-1", { text: "A reply the reader typed", writtenSettled: true }),
+  },
+  unsent: {
+    key: composerNameOf(STANDING_KEY),
+    keep: (client) =>
+      unsentDraftsOf(client).write(composerNameOf(STANDING_KEY), {
+        body: "A thread reply the reader typed",
+        replacement: "",
+      }),
+  },
+};
+
+/** One row of the table: the page as the retired build finds it, and what the build does. */
+interface KeptRow {
+  /** The page, in the row's title. */
+  readonly page: string;
+  readonly hidden: boolean;
+  /** The write the tab keeps, in the state it is kept in, or none. */
+  readonly write: KeptState | undefined;
+  /** Whether the Inbox column's box on the page holds text the reader typed. */
+  readonly typed: boolean;
+  /** Whether the tab keeps a draft in each of the app's draft stores (`KEPT_DRAFTS`). */
+  readonly drafts: boolean;
+  /** Whether the tab's recovery reloads are spent. */
+  readonly spent: boolean;
+  /** Whether the build reloads the page by itself, once, rather than offering Reload. */
+  readonly reloads: boolean;
+}
+
+const KEPT_ROWS: readonly KeptRow[] = [
+  {
+    drafts: false,
+    hidden: false,
+    page: "a visible page holding a refused kept write",
+    reloads: false,
+    spent: false,
+    typed: false,
+    write: REFUSED,
+  },
+  {
+    drafts: false,
+    hidden: false,
+    page: "a visible page holding a kept write still sending",
+    reloads: false,
+    spent: false,
+    typed: false,
+    write: SENDING,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a refused kept write",
+    reloads: true,
+    spent: false,
+    typed: false,
+    write: REFUSED,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a kept write still sending",
+    reloads: false,
+    spent: false,
+    typed: false,
+    write: SENDING,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a refused kept write and text typed in a composer",
+    reloads: false,
+    spent: false,
+    typed: true,
+    write: REFUSED,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a refused kept write, its recovery reloads spent",
+    reloads: false,
+    spent: true,
+    typed: false,
+    write: REFUSED,
+  },
+  {
+    drafts: true,
+    hidden: true,
+    page: "a hidden page holding no write and one kept draft in each draft store",
+    reloads: true,
+    spent: false,
+    typed: false,
+    write: undefined,
+  },
+];
+
+/** Every entry the tab keeps for a reload - each kept write and each draft - by its name, as the
+ *  text the tab holds. */
+function keptEntries(): Record<string, string> {
+  const storage = window.sessionStorage;
+  return Object.fromEntries(
+    [...entryNames(storage, "dispatch.write:"), ...entryNames(storage, "dispatch.draft:")].map(
+      (name) => [name, storage.getItem(name) ?? ""]
+    )
+  );
+}
+
+/** The names of the entries `row` keeps in the tab, sorted. */
+function keptEntryNames(row: KeptRow): string[] {
+  return [
+    ...(row.write === undefined ? [] : [`dispatch.write:${KEPT_WRITE_KEY}`]),
+    ...(row.typed ? [`dispatch.draft:unsent:${KEPT_DRAFTS.unsent.key}`] : []),
+    ...(row.drafts
+      ? STORE_NAMES.map((name) => `dispatch.draft:${name}:${KEPT_DRAFTS[name].key}`)
+      : []),
+  ].sort();
+}
+
+for (const row of KEPT_ROWS) {
+  test(`${row.page}: a retired build ${row.reloads ? "reloads it once" : "offers Reload"}, and every kept entry stays as it was`, async () => {
+    window.sessionStorage.clear();
+    const dateNow = spyOn(Date, "now").mockReturnValue(KEPT_AT + minute);
+    const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    draftStoresSignedIn(queryClient, KEPT_LOGIN);
+    if (row.write !== undefined) writeStorage().keep(keptWrite(row.write));
+    if (row.drafts) {
+      for (const name of STORE_NAMES) KEPT_DRAFTS[name].keep(queryClient);
+    }
+    if (row.spent) {
+      window.sessionStorage.setItem(
+        "dispatch.chunk-reloads",
+        JSON.stringify([KEPT_AT, KEPT_AT, KEPT_AT])
+      );
+    }
+    const view = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <QueryClientProvider client={queryClient}>
+          {row.typed ? (
+            <MentionComposer
+              box="inbox-thread-reply"
+              inline
+              kind="comment"
+              mutationKey={STANDING_KEY}
+              onClose={() => undefined}
+              onSent={() => undefined}
+              owner={KEPT_OWNER}
+              replyTo={{
+                actor: { id: "bob", kind: "user" },
+                excerpt: "",
+                id: "comment-1",
+                parentKind: "comment",
+              }}
+              standing
+            />
+          ) : null}
+          <DeploymentResilience />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      if (row.typed) {
+        const user = userEvent.setup();
+        await user.click(screen.getByLabelText("Reply"));
+        await user.paste("A thread reply the reader typed");
+      }
+      const before = keptEntries();
+      if (row.hidden) setPageHidden(true);
+      act(() => requireBuildReload());
+      const reloads = reload.mock.calls.length;
+      // A page that reloads goes, and what the tab holds as it goes is all the next load finds.
+      if (reloads > 0) {
+        act(() => {
+          window.dispatchEvent(new Event("pagehide"));
+        });
+      }
+      const spent = storedChunkReloads();
+      expect({
+        entries: keptEntries(),
+        kept: Object.keys(before).sort(),
+        offered: screen.queryByRole("button", { name: "Reload" }) !== null,
+        reloads,
+        spent: Array.isArray(spent) ? spent.length : 0,
+      }).toEqual({
+        entries: before,
+        kept: keptEntryNames(row),
+        offered: !row.reloads,
+        reloads: row.reloads ? 1 : 0,
+        spent: row.spent ? 3 : row.reloads ? 1 : 0,
+      });
+    } finally {
+      restorePageVisibility();
+      view.unmount();
+      queryClient.clear();
+      reload.mockRestore();
+      dateNow.mockRestore();
+      window.sessionStorage.clear();
+    }
+  });
+}
 
 const noNotice: [string, { status: number; body: unknown } | "network failure"][] = [
   [
@@ -582,6 +1157,7 @@ for (const [when, builds] of noNotice) {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
         cache: "no-store",
+        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
         signal: expect.any(AbortSignal),
       });
     } finally {
@@ -618,6 +1194,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     ).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
+      headers: { "Dispatch-Web-Build": "dev-build" },
       signal: expect.any(AbortSignal),
     });
   } finally {

@@ -65,6 +65,7 @@ func otherXKey(t *testing.T) string {
 // user's key in auth_users in the users' order: the session user's last, since the hub renders it
 // last; the clustered hub's auth.conf is the VM hub's text for the same users.
 func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
+	t.Parallel()
 	conf, err := gcp.NatsHubAuthConf(calloutNatsHub())
 	require.NoError(t, err)
 	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)
@@ -80,6 +81,7 @@ func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
 // configuration and every other value hold no callout line (R9). The goldens the other tests pin
 // (cloud-config.golden, the chart values) are that text, unchanged.
 func TestAHubWithoutTheCalloutRendersNoCalloutLine(t *testing.T) {
+	t.Parallel()
 	conf, err := gcp.NatsHubAuthConf(exampleArgs())
 	require.NoError(t, err)
 	require.NotContains(t, conf, "auth_callout")
@@ -119,15 +121,18 @@ func clusteredListenerPlacements() []struct {
 // admits every static user, without asking the auth service. That holds for gcp:NatsHub's
 // listener and for gcp:ClusteredNatsHub's session listener wherever it is declared
 // (clusteredListenerPlacements). The clustered hub's pods then carry the callout's annotation,
-// whose digest covers auth_users, and the hub registers. dispatch://INFRA-840's t-e-13, which moves
-// the listener to a service identity that connects through the auth service, takes the listener's
-// seeded user out of auth_users and replaces this test.
+// whose digest covers auth_users, and the hub registers. This seeded mode stays beside the
+// clustered hub's token mode (natsAudience), in which the listener connects by a projected token
+// through the auth service and the hub renders no user for it, so no key of it in auth_users
+// (TestAClusteredHubsTokenListenerHasNoStaticUser): a hub that sets no natsAudience renders what
+// this test holds, as before.
 //
 // Controls: put back the refusal of a listener beside authCallout (gcp/clusteredhub.go, before
 // newClusteredHubTailnet; gcp/natshub.go, before hubListener) and every subtest fails with that
 // refusal; drop the listener's user from auth_users (core/nats_callout.go block: skip a user whose
 // Label is "listener") and each subtest fails on the listener's key.
 func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
+	t.Parallel()
 	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener, keySessions)
 	t.Run("gcp:NatsHub", func(t *testing.T) {
 		args := calloutNatsHub()
@@ -158,6 +163,7 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 
 // core's refusals of the callout reach the consumer as a core.InputError naming authCallout.
 func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		edit func(c *nats.AuthCalloutArgs)
@@ -197,6 +203,7 @@ func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
 // lines); the first two rows fail. Write the server tag's lines after the callout's tail, outside
 // CalloutLines; the privateProjects row fails, since the annotation no longer changes with it.
 func TestClusteredNatsHubRollsThePodsForACalloutChange(t *testing.T) {
+	t.Parallel()
 	annotation := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) any {
 		t.Helper()
 		return podAnnotations(chartValues(t, runClusteredHub(t, args)))["envoy-infra.sjawhar.dev/auth-callout"]
@@ -246,6 +253,7 @@ func TestClusteredNatsHubRollsThePodsForACalloutChange(t *testing.T) {
 //
 // Control: drop the merge from the cluster block; the first row fails.
 func TestClusteredNatsHubPinsTheRoutesPingBesideACallout(t *testing.T) {
+	t.Parallel()
 	cluster := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) map[string]any {
 		t.Helper()
 		return chartValues(t, runClusteredHub(t, args))["config"].(map[string]any)["cluster"].(map[string]any)
@@ -266,6 +274,7 @@ func TestClusteredNatsHubPinsTheRoutesPingBesideACallout(t *testing.T) {
 // Control: make core's Render write its own block and CalloutLines leave out the last user's key;
 // every row fails.
 func TestClusteredNatsHubHashesTheRenderedCalloutBlock(t *testing.T) {
+	t.Parallel()
 	withXKey := calloutClusteredHub()
 	withXKey.AuthCallout.XKey = otherXKey(t)
 	_, added := testnats.User(t)

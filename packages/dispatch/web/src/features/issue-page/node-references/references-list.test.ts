@@ -3,8 +3,8 @@ import { beforeAll, expect, test } from "bun:test";
 import { graphNode } from "../../../__tests__/graph-fixture";
 import type { DisplayTree, GraphEdge, GraphReferences, ReferenceTarget } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import type { KnownReferences } from "../../refs/reference-names";
 import { buildDispatchReference } from "../../refs/routes";
+import type { LineNames } from "../one-line";
 import { NODE_REFERENCES_WORDS } from "../page-words";
 import { nodeLineOf } from "../projection-fixture";
 import { issueItemWords, referenceRows } from "./references-list";
@@ -29,8 +29,19 @@ const NO_WORDS: ReadonlyMap<string, string> = new Map();
 /** The page's batched names read has answered for no citing block. */
 const NO_TARGETS: readonly ReferenceTarget[] = [];
 
-/** No known reference names or edited marks: passed explicitly by cases that need neither. */
-const NO_KNOWN = { edited: new Set<string>(), names: new Map<string, string>() };
+/** No known reference names, posts, lines or marks, and an author named by their id: passed
+ *  explicitly by cases that need none of them, and spread under what a case does need. */
+const NO_KNOWN: LineNames = {
+  ambiguous: new Set(),
+  author: (actor) => actor?.id ?? "",
+  cited: new Map(),
+  deleted: new Map(),
+  edited: new Set<string>(),
+  issue: "LAY-2",
+  issues: [],
+  lines: new Map(),
+  names: new Map<string, string>(),
+};
 
 /** One run of words of a reading, with the marks the server read around it. */
 function run(text: string, ...marks: DisplayTree[]): DisplayTree {
@@ -61,10 +72,7 @@ function commentWords(
 
 /** The rows of the tasks `tasks`, with the names read's member of each, for a statement of
  *  `LAY-2`: no item of the issue holds words the page holds. */
-function taskRows(
-  tasks: readonly ServingTask[],
-  known: Pick<KnownReferences, "edited" | "names"> = NO_KNOWN
-) {
+function taskRows(tasks: readonly ServingTask[], known: LineNames = NO_KNOWN) {
   return referenceRows(
     NO_WORDS,
     tasks.map((task) => task.edge),
@@ -341,7 +349,7 @@ test("a citing item whose words cite a named node and one with no name draws all
       }),
     ],
     NO_TARGETS,
-    { edited: new Set(), names: new Map([[named, "The rail follows the statement"]]) },
+    { ...NO_KNOWN, names: new Map([[named, "The rail follows the statement"]]) },
     undefined
   );
   const line = rows[0]?.words ?? "";
@@ -370,12 +378,152 @@ test("a citing item's words name a reference whose post its author edited with i
       }),
     ],
     NO_TARGETS,
-    { edited: new Set([named]), names: new Map([[named, "The rail follows the statement"]]) },
+    {
+      ...NO_KNOWN,
+      edited: new Set([named]),
+      names: new Map([[named, "The rail follows the statement"]]),
+    },
     "LAY-2"
   );
   expect(rows[0]?.words, "the row names the edited comment without its edited mark").toBe(
     "Compare The rail follows the statement · edited before the review."
   );
+});
+
+// Details' list holds no markup, so a citing node's words write an issue they cite by its key
+// alone, with no status mark and no title, where the outline's row draws the mark before the key:
+// one the page's batched read named, by its own address, a tab of its page or a bare key, and one
+// it named nothing for, since the list never writes an address. An item of the issue and a citing
+// block's line write it alike.
+test("a citing node's words write an issue by its key alone, named or not, with no title", () => {
+  const title = "The rail follows the statement";
+  const known = { ...NO_KNOWN, names: new Map([["dispatch://LAY-7", title]]) };
+  const text = "Compare dispatch://LAY-7, dispatch://LAY-7/plan, LAY-7 and dispatch://LAY-9 first.";
+  const [item] = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    known,
+    "LAY-2"
+  );
+  const [block] = taskRows(
+    [servingTask("t1", "Answer dispatch://LAY-7 and dispatch://LAY-9 first. Then draw the panel.")],
+    known
+  );
+  expect(item?.words).toBe("Compare LAY-7, LAY-7, LAY-7 and LAY-9 first.");
+  expect(block?.words).toBe("Answer LAY-7 and LAY-9 first.");
+  for (const line of [item?.words ?? "", block?.words ?? ""]) {
+    expect(line, "the row writes the issue's title").not.toContain(title);
+    expect(line, "the row writes an address").not.toContain("dispatch://");
+  }
+});
+
+// The page's batched read names nothing for an issue that is gone or that the reader cannot see.
+// An address of its plan or verification tab reads as the issue itself, so a citing node's words
+// write it by the issue's key alone, as they write the issue's own address, never by the word for
+// a document. Its spec is the issue's document, which they still write by the word for a document.
+test("a citing node's words write an unnamed issue's plan and verification tabs by its key alone, and its spec by the word for a document", () => {
+  const text =
+    "Compare dispatch://LAY-9/plan, dispatch://LAY-9/verification and dispatch://LAY-9/spec first.";
+  const [item] = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    NO_KNOWN,
+    "LAY-2"
+  );
+  const document = NODE_REFERENCES_WORDS.kinds.artifact;
+  const words = item?.words ?? "";
+  expect(words).toBe(`Compare LAY-9, LAY-9 and ${document} first.`);
+  expect(words, "the row writes an address").not.toContain("dispatch://");
+  expect(
+    words.split(document).length - 1,
+    "the row writes a plan or verification tab by the word for a document"
+  ).toBe(1);
+});
+
+// A citing comment's words cite a comment a session wrote, which the agent registry lists under a
+// title. The outline's row names a post by its citation, its author named by the page's rule for
+// an author (`rowReferenceNames`, `AgentText.author`), from what the page's read answered of the
+// post (`KnownReferences.cited`), and so does Details' row of what references the focused node,
+// never by the store's name, which names the author as no registry knows them.
+test("a citing item's words name a cited post's author as the page names an author, as the outline's row does", () => {
+  const named = buildDispatchReference({ id: "c-2", key: "LAY-2", kind: "comment" });
+  const planner = { id: "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d", kind: "session" };
+  const text = `Compare ${named} before the review.`;
+  const rows = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    {
+      ...NO_KNOWN,
+      author: (actor) => (actor?.id === planner.id ? "Release planner" : ""),
+      cited: new Map([[named, { author: planner }]]),
+      names: new Map([[named, "LAY-2 · comment by session:7a8b9c0d…"]]),
+    },
+    "LAY-2"
+  );
+  expect(rows[0]?.words).toBe("Compare LAY-2 · comment by Release planner before the review.");
+});
+
+// A citing comment's words cite a whole document and a block of one. Beside each published name
+// the page's store holds the line a chip names it by (`KnownReferences.lines`): the page's word
+// for the document and the block's first block of words. Details' row names both by the names the
+// page published, as a link to each reads them, and never by a chip's line.
+test("a citing item's words name a whole document and a block of one by their published names, never by a chip's line", () => {
+  const document = "dispatch://LAY-2/artifact/plan-md";
+  const block = "dispatch://LAY-2/spec#b-r2";
+  const text = `Read ${document} and ${block} first.`;
+  const rows = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    {
+      ...NO_KNOWN,
+      lines: new Map([
+        [document, "Plan"],
+        [block, "R2. Addresses"],
+      ]),
+      names: new Map([
+        [document, "plan.md"],
+        [block, "Every address reads as a name"],
+      ]),
+    },
+    "LAY-2"
+  );
+  expect(rows[0]?.words).toBe("Read plan.md and Every address reads as a name first.");
 });
 
 // A citing comment's words cite a question of a project document by its bare address, which the
@@ -638,10 +786,8 @@ test("a citing block's line is cut as the outline cuts a row's one line", () => 
 
 // The names read answers a task with the server's reading of its own content, whose top-level
 // blocks are the task's heading and the paragraph under it, as the outline reads a typed block
-// (`tree-drafts.ts`'s `TreeContext.treeOf`). The outline draws its line from the first block of it
-// that holds a word (`lineReading`), so the row names the task by its heading's words alone. It ran
-// the heading into the paragraph: "Draw the history Each entry keeps its day."; and a task whose
-// opening line passes the excerpt was named by its markup.
+// (`target-naming.ts`'s `TreeContext.treeOf`). The outline draws its line from the first block
+// of it that holds a word (`lineReading`), so the row names the task by its heading's words alone.
 test("a task whose words open on a heading is named by the heading's words alone, as the outline names it", () => {
   const rows = taskRows([
     servingTask(
@@ -717,10 +863,7 @@ test("a citing block's line names each reference it writes, never by its address
   const unnamed = buildDispatchReference({ id: "a-3", key: "LAY-2", kind: "ask" });
   const rows = taskRows(
     [servingTask("t1", `Answer ${unnamed} as ${named} asks. Then draw the panel.`)],
-    {
-      edited: new Set(),
-      names: new Map([[named, "The rail follows the statement"]]),
-    }
+    { ...NO_KNOWN, names: new Map([[named, "The rail follows the statement"]]) }
   );
   const line = rows[0]?.words ?? "";
   expect(line).toBe(
@@ -751,7 +894,7 @@ test("a code block that quotes the row is named by its code's first line, as typ
       }),
     ],
     [blockTarget(ref, [{ content: [run(code)], type: "code_block" }], `\`\`\`\n${code}\n\`\`\``)],
-    { edited: new Set(), names: new Map([[task, "Draw the history in Details."]]) },
+    { ...NO_KNOWN, names: new Map([[task, "Draw the history in Details."]]) },
     "LAY-2"
   );
   expect(more).toHaveLength(0);

@@ -1,3 +1,5 @@
+/** @stack real the trap is asserted while a send is out; asserts the project document's live editor
+ *  content */
 import { setLiveSessions } from "./agents";
 
 import {
@@ -24,6 +26,7 @@ import {
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
+import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
 import { refPicker } from "./ref-picker";
 import { insertExternalLink } from "./seed";
@@ -197,7 +200,11 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
   }
 });
 
-test("a phone thread trap skips a held composer's disabled controls @phone", async ({
+// While the comment composer holds a send, Tab from the margin sheet's last control wraps inside
+// the sheet and never leaves it. The send holds the composer's controls by `aria-disabled` and
+// disables none of them, so each keeps its Tab stop: the held body and the held Send are in the
+// sheet's Tab cycle. Enter on the held Send sends nothing.
+test("a phone thread trap keeps Tab inside the sheet while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -218,47 +225,74 @@ test("a phone thread trap skips a held composer's disabled controls @phone", asy
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
     const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
+    const sends = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
     await body.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
+    // The send holds the composer's controls: each is `aria-disabled`, which `toBeDisabled`
+    // reads, and none matches `:disabled`.
+    const send = form.getByRole("button", { exact: true, name: "Sending…" });
     await expect(body).toBeDisabled();
+    await expect(body).toHaveAttribute("aria-disabled", "true");
+    await expect(send).toHaveAttribute("aria-disabled", "true");
+    await expect(form.locator(":disabled")).toHaveCount(0);
 
-    const focused = await sheet.evaluate((container) => {
+    // The composer's hold is awaited above, so the sheet's controls are settled, and one read
+    // finds the last of them and counts them.
+    const start = await sheet.evaluate((container) => {
       const controls = [
         ...container.querySelectorAll<HTMLElement>(
           'a[href], button, textarea, input, select, [tabindex]:not([tabindex="-1"])'
         ),
-      ];
-      const last = controls.filter((control) => !control.matches(":disabled")).at(-1);
-      if (last === undefined) throw new Error("expected an enabled focus target");
+      ].filter((control) => !control.matches(":disabled"));
+      const last = controls.at(-1);
+      if (last === undefined) throw new Error("expected a focus target");
       last.focus();
-      return {
-        focused: document.activeElement === last,
-        hasDisabledControlAfter: controls
-          .slice(controls.indexOf(last) + 1)
-          .some((control) => control.matches(":disabled")),
-      };
+      return { focused: document.activeElement === last, stops: controls.length };
     });
-    expect(focused).toEqual({ focused: true, hasDisabledControlAfter: true });
-    await page.keyboard.press("Tab");
-    expect(await activeElementInside(page, '[data-testid="margin-sheet"]')).toBe(true);
+    expect(start.focused, "the sheet's last control did not take the focus").toBe(true);
+    // One Tab more than the sheet has controls takes the focus from its last control round the
+    // whole sheet. Each press records where the focus is.
+    const reached: string[] = [];
+    for (let press = 0; press <= start.stops; press += 1) {
+      await page.keyboard.press("Tab");
+      reached.push(
+        await sheet.evaluate((container) => {
+          const active = document.activeElement;
+          if (!(active instanceof HTMLElement) || !container.contains(active)) {
+            return "outside the sheet";
+          }
+          return `${active.localName} ${active.getAttribute("aria-label") ?? active.textContent?.trim() ?? ""}`;
+        })
+      );
+    }
     expect(
-      await sheet.evaluate(
-        (container) =>
-          document.activeElement instanceof HTMLElement &&
-          container.contains(document.activeElement) &&
-          !document.activeElement.matches(":disabled")
-      )
-    ).toBe(true);
+      reached.filter((stop) => stop === "outside the sheet"),
+      `Tab left the sheet: ${reached.join("; ")}`
+    ).toEqual([]);
+    expect(
+      reached,
+      `Tab did not stop on the held body and the held Send: ${reached.join("; ")}`
+    ).toEqual(expect.arrayContaining(["textarea Comment", "button Sending…"]));
+
+    // Enter on the held Send sends nothing: once the send is refused, it is still the one send.
+    await send.focus();
+    await expect(send).toBeFocused();
+    await page.keyboard.press("Enter");
     refuse();
+    await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
+    expect(distinctKeys(sends), "Enter on the held Send sent the comment again").toEqual([
+      expect.any(String),
+    ]);
+    await expect(body).toHaveValue("Keep this draft");
   } finally {
     await alice.close();
   }
 });
 
-// The wrap's other end. Shift+Tab from the sheet's first control goes to its last enabled one,
-// past the held composer's disabled controls, which a trap that read the `disabled` attribute
-// counted as the last and could not focus, leaving focus where it was.
-test("a phone sheet trap wraps Shift+Tab from its first control past a held composer @phone", async ({
+// The wrap's other end. While the comment composer holds a send, Shift+Tab from the margin
+// sheet's first control wraps to the sheet's last control. The composer keeps the draft, and
+// keeps it once the send is refused.
+test("a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -315,7 +349,10 @@ test("a phone sheet trap wraps Shift+Tab from its first control past a held comp
 });
 
 /** The selection bar's bottom edge and the expanded sheet's top edge, in viewport px. */
-async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetTop: number }> {
+type BarAndSheetEdges = { barBottom: number; sheetTop: number };
+
+/** The selection bar's bottom edge and the expanded sheet's top edge, read once each. */
+async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
   // Each caller has seen the bar and the sheet drawn first, so one reading of each box is enough.
   const bar = await actionBar(page).boundingBox();
   // The sheet, which each caller has seen expanded, is read once by the same rule as the bar.
@@ -324,11 +361,48 @@ async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetT
   return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
 }
 
+/**
+ * Grows the expanded sheet by a block `height` px tall, as content that arrives in it does, and
+ * answers the selection bar's bottom edge and the sheet's top edge, in viewport px, read in a
+ * ResizeObserver of the row's own on the sheet. The sheet's own observer (`MarginSheet.tsx`)
+ * publishes the height that places the bar, and this one is made after it, so the browser calls
+ * the two in that order, in the frame that lays the grown sheet out and before that frame paints:
+ * the reading is of the bar where the newly published height puts it, as the painted frame
+ * shows it.
+ */
+function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAndSheetEdges> {
+  return page.getByTestId("margin-sheet").evaluate(
+    (sheet, grow) =>
+      new Promise<BarAndSheetEdges>((resolve, reject) => {
+        const reading = new ResizeObserver(() => {
+          reading.disconnect();
+          const bar = document.querySelector(".dispatch-action-bar");
+          // A bar the page hid (`display: none`) has a box at 0, which no edge rule refuses.
+          if (bar === null || !bar.checkVisibility()) {
+            reject(new Error("the selection bar is not on screen"));
+            return;
+          }
+          resolve({
+            barBottom: bar.getBoundingClientRect().bottom,
+            sheetTop: sheet.getBoundingClientRect().top,
+          });
+        });
+        reading.observe(sheet);
+        const block = document.createElement("div");
+        block.style.height = `${grow}px`;
+        sheet.append(block);
+      }),
+    height
+  );
+}
+
 // With the review panel open, the selection bar docks above the sheet's top edge by the height
 // the sheet publishes (`MarginSheet.tsx`, `styles.css`). The sheet's height follows its content
 // with no render of the sheet - here a block that arrives in it, as a picture loading would - and
 // the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
 // (dispatch://INFRA-5200).
+// SLOW(>=2s): it seeds an issue with a spec, signs in, loads the issue at 390 px, opens the review
+// panel and selects a word in the editor, then grows the sheet and reads both edges again.
 test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
   browser,
 }) => {
@@ -352,15 +426,8 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
 
-    await sheet.evaluate((element) => {
-      const block = document.createElement("div");
-      block.style.height = "240px";
-      element.append(block);
-    });
-    await expect
-      .poll(async () => (await barAndSheetEdges(page)).sheetTop)
-      .toBeLessThan(before.sheetTop - 100);
-    const after = await barAndSheetEdges(page);
+    const after = await growTheSheetAndReadTheEdges(page, 240);
+    expect(after.sheetTop).toBeLessThan(before.sheetTop - 100);
     expect(after.barBottom).toBeLessThanOrEqual(after.sheetTop + 0.5);
   } finally {
     await alice.close();
@@ -740,12 +807,12 @@ test("an inline link keeps its line and grows its hit box without covering its n
     //    second.
     expect(measured.onFirstLowerEdge).toBe("First choice");
     expect(measured.firstBottom).toBeLessThanOrEqual(measured.secondTop);
-    // 5. Two choices a hard break puts on consecutive lines of the card's 15px text on 24.375px
-    //    lines (`text-[15px] leading-relaxed`): the lower one's padded box starts at or below
-    //    the upper one's own text.
+    // 5. Two choices a hard break puts on consecutive lines of a paragraph after the question's
+    //    first, which the card sets at 14px on 24px lines (`askQuestionProse`'s `text-sm
+    //    leading-6`): the lower one's padded box starts at or below the upper one's own text.
     await expectConsecutiveLinksClear(card, "Upper choice", "Lower choice", {
-      fontSize: 15,
-      lineHeight: 24.375,
+      fontSize: 14,
+      lineHeight: 24,
     });
   } finally {
     await context.close();
@@ -960,11 +1027,20 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     const roleOption = refPicker(composer).getByRole("option", {
       name: /^legion-implementer\b/,
     });
-    await expectEllipsis(roleOption);
-    // The row's own text column: its kind's icon sits beside it rather than above its words
-    // (`RefPickerList`), so what stacks is the column the words and the detail share.
-    await expectStacked(roleOption.locator("> span"));
+    const name = roleOption.getByText("legion-implementer", { exact: true });
     const detail = roleOption.getByText(new RegExp(`^${longTitle} · /w/legion · `));
+    await expectEllipsis(detail);
+    await expect(name).toBeVisible();
+    const nameBox = await name.evaluate((node) => {
+      const { bottom, left } = node.getBoundingClientRect();
+      return { bottom, left };
+    });
+    const detailBox = await detail.evaluate((node) => {
+      const { left, top } = node.getBoundingClientRect();
+      return { left, top };
+    });
+    expect.soft(Math.abs(nameBox.left - detailBox.left)).toBeLessThanOrEqual(1);
+    expect.soft(detailBox.top).toBeGreaterThanOrEqual(nameBox.bottom - 1);
     await expect.soft(detail).toHaveAttribute("title", (await detail.textContent()) ?? "");
 
     // A label picker row.

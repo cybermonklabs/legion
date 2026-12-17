@@ -10,14 +10,15 @@
  * `Remove Project INFRA` control: that chip says which items are searched, this one says what the
  * bar acts on. They sit on either side of the box, and only the filter chip can be removed.
  */
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { cutText } from "@legion/contracts/text-cut";
+
+import { BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
-  type ProjectDocumentRoute,
   parseIssuePath,
   parseProjectPath,
   routeProjectOf,
   unknownToShell,
-} from "../refs/routes";
+} from "../refs/page-routes";
 
 /** How much of a block's own text the chip names it by. */
 const BLOCK_TEXT_MAX = 60;
@@ -56,7 +57,7 @@ function blockText(text: string): string {
   if (collapsed.length <= BLOCK_TEXT_MAX) {
     return collapsed;
   }
-  const cut = collapsed.slice(0, BLOCK_TEXT_MAX);
+  const cut = cutText(collapsed, BLOCK_TEXT_MAX);
   const lastSpace = cut.lastIndexOf(" ");
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }
@@ -78,7 +79,7 @@ export function scopeAtCursor(): string | undefined {
   const anchor = window.getSelection()?.anchorNode ?? null;
   const from = anchor instanceof Element ? anchor : (anchor?.parentElement ?? focused);
   const inside = focused.contains(from) ? from : focused;
-  const block = inside.closest<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`);
+  const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);
   const text = block === null ? "" : blockText(block.textContent ?? "");
   return text === "" ? undefined : `the block “${text}”`;
 }
@@ -157,13 +158,4 @@ export function barTargets(level: BarScopeLevel, page: BarTargets): BarTargets {
     issue: level === "project" ? undefined : page.issue,
     project: page.project,
   };
-}
-
-/** The project document the page shows, whose name the chip reads it by. */
-export function documentRouteOf(
-  pathname: string,
-  search: string
-): ProjectDocumentRoute | undefined {
-  const route = parseProjectPath(pathname, search);
-  return route?.kind === "document" ? route : undefined;
 }

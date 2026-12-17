@@ -24,20 +24,20 @@ type abandoningCall struct {
 	cancel context.CancelFunc
 }
 
-func (s *abandoningCall) Read(ctx context.Context, source string) (string, error) {
+func (s *abandoningCall) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	if s.cut == "Read" {
 		s.cancel()
 		return "", fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
 	}
-	return s.Store.Read(ctx, source)
+	return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
-func (s *abandoningCall) Describe(ctx context.Context, id string) (secretstore.Listing, error) {
+func (s *abandoningCall) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	if s.cut == "Describe" {
 		s.cancel()
 		return secretstore.Listing{}, fmt.Errorf("operation error Secrets Manager: DescribeSecret, %w", ctx.Err())
 	}
-	return s.Store.Describe(ctx, id)
+	return s.Store.Describe(ctx, id, opts)
 }
 
 // TestAPeersRereadThatMergedTheTagsItReadRan: the reread listener's Refresh (peerReread) answers
@@ -51,6 +51,7 @@ func (s *abandoningCall) Describe(ctx context.Context, id string) (secretstore.L
 // The named revert: peerReread returns RefreshOne's error whole; the value-read row then answers
 // ErrValueUnchecked and this test fails.
 func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
+	t.Parallel()
 	driven := 0
 	for _, row := range []struct {
 		name string
@@ -110,6 +111,7 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 // source is behind a kind (policytest.Proxied), so its profiles are behind it too, as the names the
 // proxy holds values of are.
 func TestAPeersRereadDropsEveryNameServedFromTheValueItRead(t *testing.T) {
+	t.Parallel()
 	local := memory.New(policytest.Proxied(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v1"), "example"))
 	loader := policytest.Loader(local)
 	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(
@@ -146,6 +148,7 @@ func TestAPeersRereadDropsEveryNameServedFromTheValueItRead(t *testing.T) {
 // The named revert: peerReread drops current.RereadNames(name) whatever the version did; the two
 // rows of an unmoved github-app source then drop its names and this test fails.
 func TestAPeersRereadDropsAMintedSourcesNamesOnlyWhenItMovedTheValueVersion(t *testing.T) {
+	t.Parallel()
 	local := memory.New(
 		policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 		policytest.Proxied(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v1"), "example"))

@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // installedOnBoth is namedTokens with the App installed on both accounts of the configured pair:
@@ -27,19 +29,20 @@ func (installedOnBoth) InstalledOwners(context.Context, appauth.AppRole) ([]stri
 }
 
 // bothInstalledBundle writes the bundle appauth.GitHubCredential builds for an implementer whose
-// issue is recorded on sjawhar/legion, in a project that serves cybermonklabs/legion with the pair
-// sjawhar/legion -> cybermonklabs/legion configured and the App installed on both owners.
+// issue is recorded on sjawhar/legion and whose claim works sjawhar/ygo too, in a project that
+// serves cybermonklabs/legion with the pair sjawhar/legion -> cybermonklabs/legion configured and
+// the App installed on both owners.
 func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	served := servesOneOf([]ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")})
-	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, slog.Default())
-	bundle, err := credential(context.Background(), legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
+	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, appauth.RoleApps{}, claimsSjawharYgo, slog.Default())
+	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
 	}
 	root = filepath.Join(t.TempDir(), "gh")
-	if _, err := ghconfig.WriteBundle(root, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, bundle.Default)
@@ -193,9 +196,9 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 			t.Fatal(err)
 		}
 	}
-	write("legion", "#!/bin/sh\n"+testMainEnv+"=1 exec '"+legionCopy(t)+"' \"$@\"\n")
-	write("gh", "#!/bin/sh\nexec '"+filepath.Join(bin, "legion")+"' gh \"$@\"\n")
-	write("real-gh", "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --help|-h|help|--version) exec '"+gh+"' \"$@\";; esac; done\n"+
+	write("legion", "#!/bin/sh\n"+testMainEnv+"=1 exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n")
+	write("gh", "#!/bin/sh\nexec "+shellprefix.Literal(filepath.Join(bin, "legion"))+" gh \"$@\"\n")
+	write("real-gh", "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --help|-h|help|--version) exec "+shellprefix.Literal(gh)+" \"$@\";; esac; done\n"+
 		"case \"$*\" in *'--jq .visibility'*) echo private; exit 0;; esac\n"+
 		"sed -n 's/^    oauth_token: //p' \"$GH_CONFIG_DIR/hosts.yml\"\n")
 	home := t.TempDir()
@@ -216,9 +219,9 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 			"GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root, "LEGION_GH_PATH=" + filepath.Join(bin, "real-gh"),
 			"PUBLIC_LEAK_CHECK=" + check,
 		}
-		// This binary's deadline, which bounds what the `legion gh` the wrapper runs waits for
-		// (boundByTheDeadline).
-		cmd.Env = append(cmd.Env, testDeadlineEnviron()...)
+		// What a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what
+		// the `legion gh` the wrapper runs waits for (boundByTheDeadline), and GORACE.
+		cmd.Env = append(cmd.Env, legionCopyEnviron()...)
 		out, err := cmd.CombinedOutput()
 		if exit, ok := err.(*exec.ExitError); ok {
 			return exit.ExitCode(), string(out)

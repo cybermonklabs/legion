@@ -85,11 +85,14 @@ func TestNoRefusalPathPrintsACanary(t *testing.T) {
 // TestNoRefusalFormatsAPersonsValueItself until it joins this table, which is where a reviewer
 // reads it. internal/ghroute's places are held to its own table, by its own test of that name.
 var ghFormattedValues = map[string]string{
+	"ghRelayTransport: %w err":                                      "a read error of the SSL_CERT_FILE in gh's child environment, a configured trust-store path",
+	"ghRelay.failed: errors.New(cause)":                             "the upstream transport error after URL credentials are redacted, passed to the proxy credential redactor",
+	"ghRelay.failed: %s request.URL.Host":                           "the host of gh's upstream request, with no path or query",
+	"ghRelay.failed: %s strings.Join(strings.Fields(cause), \" \")": "the upstream transport error after credential and query redaction, reduced to one line",
 	"ghConfigShape: %w err":                                         "a read error of a file of the gh directory GH_CONFIG_DIR names, a configured path",
 	"ghWrapperPath: %w err":                                         "a read error of the wrapper's own path on PATH",
-	"runGhChild: %w cause":                                          "the cause of a stop: a signal or a deadline",
-	"runGhChild: %w err (2 places)":                                 "exec's error of starting LEGION_GH_PATH, a configured path",
-	"ghCallLogValue: strconv.Quote(value)":                          "the call log's fields (role, issue, a placed repository, gh's command path, a visibility), no refusal",
+	"ghRunError: %w err":                                            "exec's error of starting or waiting for LEGION_GH_PATH, a configured path, or the cause of a stop: a signal or a deadline",
+	"ghCallLogValue: strconv.Quote(ghCallLogCut(value))":            "the call log's fields (role, issue, a placed repository, gh's command path, a visibility), no refusal",
 	"appendGhCallLog: %s ghCallLogValue(commandPath)":               "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ISSUE\"])":     "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ROLE\"])":      "the call log's field, quoted by ghCallLogValue",
@@ -107,9 +110,18 @@ var ghFormattedValues = map[string]string{
 	"ghWrapperPath: %v err":                                         "the error of resolving that path",
 	"refuseLegionGhAsRealGh: %q gh":                                 "LEGION_GH_PATH, a configured path, no argument of the call",
 	"refuseLegionGhAsRealGh: %s gh":                                 "LEGION_GH_PATH, a configured path, no argument of the call",
-	"runGh: %s ghUsage":                                             "this command's usage, a literal",
-	"runGh: %s name":                                                "the name of an environment variable",
-	"runGhChild: %s gh (3 places)":                                  "LEGION_GH_PATH, a configured path",
+	"ghUnsetRefusal: %s name":                                       "the name of an environment variable",
+	"ghRunError: %s gh":                                             "LEGION_GH_PATH, a configured path",
+	"ghKeyedWrites.prepare: %v err":                                 "an error of the session's write journal, a file under the state home, or of the random source of an attempt's id",
+	"ghKeyedWrites.update: %v err (2 places)":                       "an error of removing the journal of a session that has ended, or the lock file of an attempt no call holds, files under the state home",
+	"ghKeyedWrites.update: %s filepath.Join(w.dir, name)":           "the session's own journal file, a path under the state home that legion gh makes from the session id",
+	"ghKeyedWrite.settle: %v err":                                   "an error of the session's write journal, a file under the state home",
+	"ghKeyedWrite.resending: %v err":                                "an error of the session's write journal, a file under the state home",
+	"ghKeyedWrite.recover: %v err":                                  "errGhKeyedRead, errGhKeyedRefused or the HTTP status GitHub answered a keyed write's read with, which name no path, subject or body",
+	"ghKeyedWrite.readDispatch: %v err":                             "an error of the session's write journal, errGhKeyedRead, or the HTTP status GitHub answered the read of a workflow's file with, which name no path, ref or input",
+	"ghUnknownDispatch: fmt.Sprintf format ghUnknownDispatchText":   "GitHub's own message in its 422 to the dispatch, which gh is handed in GitHub's place as any answer of GitHub's is, and the relay's own words for what became of its send again; the workflow is named by its place, <w>",
+	"ghUnfoundDispatch: fmt.Sprintf format ghUnfoundDispatchText":   "the attempt's id, 16 random hex digits the relay made, which the run's title would hold; the workflow is named by its place, <w>",
+	"ghKeyedWrite.staleKey: %v err (2 places)":                      "an error of the session's write journal, errGhKeyedRead, or the HTTP status GitHub answered the read of a workflow's file with, which name no path, ref or input",
 }
 
 // No refusal of legion gh formats a person's value itself: every place in this package's gh*.go

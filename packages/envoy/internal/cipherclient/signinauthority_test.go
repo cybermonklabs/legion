@@ -16,15 +16,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // signInRig is a box: an issuer a person signs in at, a broker that mints their launcher
@@ -39,14 +43,18 @@ type signInRig struct {
 }
 
 // newSignInRig is that box, with the broker answering credential ids in turn
-// (credential-1, credential-2, …) unless answer says otherwise.
+// (credential-1, credential-2, …) unless answer says otherwise. Its device flow and its authority
+// hold one client of the test's own transport (ownTransport) from before their first call, so every
+// request of the rig goes on it: the flow's to the issuer, and the broker trades of each client
+// Current builds, which takes the authority's HTTP.
 func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[string]any)) *signInRig {
 	t.Helper()
 	const clientID, clientSecret = "ex" + "ample-device-client", "example-device-secret"
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
 	issuer.EnableDeviceFlow(key, clientID, clientSecret)
-	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret}
+	client := &http.Client{Transport: ownTransport(t)}
+	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret, HTTP: client}
 	if answer == nil {
 		answer = func(n int, _ url.Values) (int, map[string]any) { return 200, mintedToken(n + 1) }
 	}
@@ -59,6 +67,7 @@ func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[st
 			Machine:   &scriptedSource{token: "this-machine's-identity-token", tokenType: oauthwire.SubjectTokenTypeGoogle, describe: "this machine"},
 			Flow:      flow,
 			BrokerURL: broker.Address(),
+			HTTP:      client,
 		},
 	}
 }
@@ -74,19 +83,34 @@ func mintedToken(n int) map[string]any {
 
 // signIn is a person signing in on this box as `agent-secrets login` does: the device grant at
 // the rig's issuer, and the record it leaves, with a box key and a thumbprint of its own —
-// signing in again makes a key of its own, which is what makes it another sign-in.
+// signing in again makes a key of its own, which is what makes it another sign-in. The person
+// approves the code before the rig asks for the token, so the rig redeems the approved code with
+// one token request, the device-code grant DeviceFlow.Wait's poll sends, and reads the answer as
+// Wait does (DeviceFlow.signIn). Wait sends its first poll only once the issuer's interval has
+// passed, LeastDeviceInterval at least, which here would only wait on a code already approved. A
+// test whose subject is DeviceFlow.Wait calls Wait itself.
 func (r *signInRig) signIn(t *testing.T, person string) SignInRecord {
 	t.Helper()
+	ctx := context.Background()
 	r.issuer.SignInByDefault(map[string]any{"sub": person, "email": person, "email_verified": true})
-	authorization, err := r.flow.Start(context.Background())
+	authorization, err := r.flow.Start(ctx)
 	if err != nil {
 		t.Fatalf("start %s's sign-in: %v", person, err)
 	}
 	if err := r.issuer.ApproveDeviceCode(authorization.UserCode); err != nil {
 		t.Fatalf("%s types the code in: %v", person, err)
 	}
-	authorization.Interval = 1
-	granted, err := r.flow.Wait(context.Background(), authorization)
+	config, err := r.flow.discover(ctx)
+	if err != nil {
+		t.Fatalf("read the issuer of %s's sign-in: %v", person, err)
+	}
+	token, err := config.Exchange(r.flow.context(ctx), "",
+		oauth2.SetAuthURLParam("grant_type", deviceCodeGrantType),
+		oauth2.SetAuthURLParam("device_code", authorization.DeviceCode))
+	if err != nil {
+		t.Fatalf("redeem %s's approved code: %v", person, err)
+	}
+	granted, err := r.flow.signIn(token, true)
 	if err != nil {
 		t.Fatalf("%s's sign-in: %v", person, err)
 	}
@@ -105,6 +129,7 @@ func (r *signInRig) signIn(t *testing.T, person string) SignInRecord {
 // answers nothing at all — no error and no trade — and the caller enrols under its own machine
 // credential.
 func TestNobodySignedInLeavesTheMachinesOwnAuthority(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, nil)
 	authority, err := rig.authority.Current(context.Background())
 	if authority != nil || err != nil {
@@ -120,6 +145,7 @@ func TestNobodySignedInLeavesTheMachinesOwnAuthority(t *testing.T) {
 // thumbprint once the person signs in again, which makes a key of its own; the refusal Current
 // gives for two people with nothing naming which; and the one PersonVar names. None of it trades.
 func TestSignedInNamesTheSignInCurrentWouldActUnderWithNoTrade(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, nil)
 	if person, thumbprint, err := rig.authority.SignedIn(); person != "" || thumbprint != "" || err != nil {
 		t.Fatalf("with nobody signed in SignedIn = %q, %q, %v; want nobody and no error", person, thumbprint, err)
@@ -150,6 +176,7 @@ func TestSignedInNamesTheSignInCurrentWouldActUnderWithNoTrade(t *testing.T) {
 // credential is the person's, and the trade carried their identity token with this machine's as
 // the actor.
 func TestASignInMadeWhileTheProcessRunsIsTakenAtTheNextEnrolment(t *testing.T) {
+	t.Parallel()
 	const person = "ada@example.com"
 	rig := newSignInRig(t, nil)
 	if authority, err := rig.authority.Current(context.Background()); authority != nil || err != nil {
@@ -201,6 +228,7 @@ func TestASignInMadeWhileTheProcessRunsIsTakenAtTheNextEnrolment(t *testing.T) {
 // the store, never a trade of its own, so a box registering sessions all day signs one person in
 // once.
 func TestTheTokenInHandServesEveryEnrolmentUntilItLapses(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, nil)
 	rig.signIn(t, "ada@example.com")
 	for i := range 3 {
@@ -220,6 +248,7 @@ func TestTheTokenInHandServesEveryEnrolmentUntilItLapses(t *testing.T) {
 // broker's words, which the log redaction does not read: here they plant a credential in a URL. It
 // adds no command of its own either: the broker's words say what ends a refusal where a login does.
 func TestARevokedSignInFallsBackToTheMachine(t *testing.T) {
+	t.Parallel()
 	const refusal = "sign in again at https://not-a-secret-user:not-a-secret-password@issuer.example/?access_token=not-a-secret-token"
 	rig := newSignInRig(t, func(int, url.Values) (int, map[string]any) {
 		return 400, map[string]any{"error": "invalid_grant", "error_description": refusal}
@@ -261,6 +290,7 @@ func TestARevokedSignInFallsBackToTheMachine(t *testing.T) {
 // refused, and `agent-secrets login` writes a record with a box key of its own, so the box works
 // again with no restart.
 func TestSigningInAgainAfterARevokeIsANewSignIn(t *testing.T) {
+	t.Parallel()
 	const person = "ada@example.com"
 	refuse := true
 	rig := newSignInRig(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -290,6 +320,7 @@ func TestSigningInAgainAfterARevokeIsANewSignIn(t *testing.T) {
 // rather than presenting the same credential again — which is how one enrolment settles in one
 // call instead of failing for the caller to retry.
 func TestARefusedCredentialIsTradedAgain(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, nil)
 	rig.signIn(t, "ada@example.com")
 	first, err := rig.authority.Current(context.Background())
@@ -333,6 +364,7 @@ func TestARefusedCredentialIsTradedAgain(t *testing.T) {
 // The named revert: put a sync.Mutex back as mu, and each wait runs until the trade is let go,
 // which this test does only once it has failed.
 func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
+	t.Parallel()
 	trading, release := make(chan struct{}), make(chan struct{})
 	rig := newSignInRig(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n == 0 {
@@ -352,11 +384,7 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 		_, err := rig.authority.Current(context.Background())
 		traded <- err
 	}()
-	select {
-	case <-trading:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first call never reached the broker with its trade")
-	}
+	testwait.Receive(t, "the first call's trade to reach the broker", trading)
 
 	const bound = 200 * time.Millisecond
 	waiters := []struct {
@@ -388,7 +416,7 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 	}
 
 	letGo.Do(func() { close(release) })
-	if err := <-traded; err != nil {
+	if err := testwait.Receive(t, "the trade the waits stood behind to answer once it was let go", traded); err != nil {
 		t.Fatalf("the trade the waits stood behind: %v", err)
 	}
 	if n := len(rig.broker.Requests()); n != 1 {
@@ -403,6 +431,7 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 // which Current's own contract promises. It is remembered, which the issuer honouring the token
 // again proves: the box does not ask it.
 func TestARefreshTokenTheIssuerNoLongerHonoursFallsBackToTheMachine(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, nil)
 	rig.signIn(t, "ada@example.com")
 	rig.issuer.FailToken(400, "invalid_grant")
@@ -427,6 +456,7 @@ func TestARefreshTokenTheIssuerNoLongerHonoursFallsBackToTheMachine(t *testing.T
 // machine for the life of the process, silently giving each one less authority than its person
 // has; so it is an error the caller sees, and the next enrolment trades again.
 func TestARefusalARetryCanCureIsNotTheSignInEnding(t *testing.T) {
+	t.Parallel()
 	const person = "ada@example.com"
 	rig := newSignInRig(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n == 0 {
@@ -452,6 +482,7 @@ func TestARefusalARetryCanCureIsNotTheSignInEnding(t *testing.T) {
 // has because one call timed out. (The enrolment it would have signed goes to the same broker,
 // so nothing is lost by failing here.)
 func TestABrokerThatDoesNotAnswerIsNoAnswerAboutWhoIsSignedIn(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, func(int, url.Values) (int, map[string]any) {
 		return 503, map[string]any{"error": "unavailable"}
 	})
@@ -470,6 +501,7 @@ func TestABrokerThatDoesNotAnswerIsNoAnswerAboutWhoIsSignedIn(t *testing.T) {
 // authority refuses by name rather than picking one or quietly dropping to the machine, and
 // AGENT_SECRETS_PERSON settles it.
 func TestTwoPeopleOnOneBoxAreRefusedUntilToldWhich(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, nil)
 	rig.signIn(t, "ada@example.com")
 	rig.signIn(t, "grace@example.com")
@@ -497,6 +529,7 @@ func TestTwoPeopleOnOneBoxAreRefusedUntilToldWhich(t *testing.T) {
 // process was given — this user's key directory — so a sign-in in another user's directory, who
 // has a helper of their own, is no authority of this one's.
 func TestOneUsersSignInIsNeverAnothersAuthority(t *testing.T) {
+	t.Parallel()
 	ada := newSignInRig(t, nil)
 	ada.signIn(t, "ada@example.com")
 
@@ -523,6 +556,7 @@ func TestOneUsersSignInIsNeverAnothersAuthority(t *testing.T) {
 // its actor, so a box that proves no identity of its own can trade no sign-in at all. The
 // helper builds no authority there; this is the guard against one built anyway.
 func TestAnAuthorityWithNoMachineIdentityTradesNothing(t *testing.T) {
+	t.Parallel()
 	rig := newSignInRig(t, nil)
 	rig.signIn(t, "ada@example.com")
 	rig.authority.Machine = nil
@@ -543,6 +577,7 @@ func TestAnAuthorityWithNoMachineIdentityTradesNothing(t *testing.T) {
 // and said its failure at INFO. The ask is SignInAskEvery itself, so a change of it or of
 // CredentialRenewBefore that leaves fewer than three asks inside the window fails here.
 func TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife(t *testing.T) {
+	t.Parallel()
 	const ask = SignInAskEvery
 	for _, row := range []struct {
 		name  string

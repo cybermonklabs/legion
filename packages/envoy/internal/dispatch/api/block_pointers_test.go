@@ -75,13 +75,46 @@ func readChecks(t *testing.T, database *store.Store, issueKey string) checksStat
 	return state
 }
 
+// TestTheBlockSchemaWhoseClaimServesRequirements runs, beside each other, the tests that read and
+// write by one block schema for their whole run: the schema in use with a test type claim whose
+// serves attribute points only at requirements (pmdoctest.BlockPointerSchema(nil)). The block
+// schema is the process's, so this test installs it once, before any subtest builds a server or
+// service, and puts the one in use before back only once every subtest has ended:
+// pmdoctest.UseBlockSchema's cleanup is this test's, and a test's cleanups run after its parallel
+// subtests. A test that installs another block schema, or this one for part of its run, is not
+// one of them.
+func TestTheBlockSchemaWhoseClaimServesRequirements(t *testing.T) {
+	// Not parallel: it installs pmdoctest.BlockPointerSchema(nil) as pmdoc's block schema for the whole process
+	// (pmdoctest.UseBlockSchema) while its subtests run beside each other under it.
+	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"TestAWriteRefusesABlockPointerToADisallowedType", testAWriteRefusesABlockPointerToADisallowedType},
+		{"TestANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock", testANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock},
+		{"TestAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped", testAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped},
+		{"TestARebuildFromMarkdownRefusesABlockPointerToADisallowedType", testARebuildFromMarkdownRefusesABlockPointerToADisallowedType},
+		{"TestAWriteRefusesABlockPointerOutsideItsIssueOrDocument", testAWriteRefusesABlockPointerOutsideItsIssueOrDocument},
+		{"TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved", testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved},
+		{"TestALiveRoomWriteRefusesABlockPointerItMayNotHold", testALiveRoomWriteRefusesABlockPointerItMayNotHold},
+		{"TestASavedBlockPointerIsALinkNamedByItsAttribute", testASavedBlockPointerIsALinkNamedByItsAttribute},
+		{"TestABlockPointerAttributeLinksEachDistinctTargetOnce", testABlockPointerAttributeLinksEachDistinctTargetOnce},
+		{"TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType", testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			test.run(t)
+		})
+	}
+}
+
 // An agent's or API write introducing a pointer to a block of a type the attribute does not allow
 // is refused, naming the attribute, the target's type and the allowed type, and writes nothing,
 // whether it creates the document, replaces it or edits it. A target the same write adds is read
-// as the write leaves it, and a target no document holds is refused too.
-func TestAWriteRefusesABlockPointerToADisallowedType(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// as the write leaves it, and a target no document holds is refused too. It runs under
+// TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testAWriteRefusesABlockPointerToADisallowedType(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	issue, paragraph := pointerSpec(t, handler)
 	spec := "dispatch://" + issue.Key + "/spec"
@@ -138,10 +171,9 @@ func TestAWriteRefusesABlockPointerToADisallowedType(t *testing.T) {
 // The document an upload creates has no artifacts row to read until the upload commits, and a
 // pointer at a block of that same document is still resolved from the blocks the upload writes:
 // a claim pointing at a callout the new document adds is refused and nothing is written, while
-// one pointing at a requirement it adds is created.
-func TestANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// one pointing at a requirement it adds is created. It runs under
+// TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	issue, _ := pointerSpec(t, handler)
 	checks := "dispatch://" + issue.Key + "/artifact/checks-md"
@@ -159,10 +191,9 @@ func TestANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock(t *testing.T) {
 
 // A pointer a write leaves as it was is never refused, so retyping its target elsewhere to a type
 // the attribute does not allow blocks neither the retype nor an unrelated edit of the citing
-// document, while a new pointer to the retyped target is refused.
-func TestAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// document, while a new pointer to the retyped target is refused. It runs under
+// TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped(t *testing.T) {
 	handler, _ := blockIndexHandler(t)
 	issue, _ := pointerSpec(t, handler)
 	r1 := "dispatch://" + issue.Key + "/spec#b-r1"
@@ -185,10 +216,9 @@ func TestAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped(t *testing.T) {
 
 // A rebuild from supplied markdown writes that markdown, so a pointer it introduces to a block of
 // a type the attribute does not allow is refused before anything is written, and one to an
-// allowed block is rebuilt.
-func TestARebuildFromMarkdownRefusesABlockPointerToADisallowedType(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// allowed block is rebuilt. It runs under TestTheBlockSchemaWhoseClaimServesRequirements's block
+// schema.
+func testARebuildFromMarkdownRefusesABlockPointerToADisallowedType(t *testing.T) {
 	handler, database, broken := newBrokenTestServer(t)
 	issue, _ := pointerSpec(t, handler)
 	if response := uploadChecks(t, handler, issue.Key, "Before.\n"); response.Code != http.StatusCreated {
@@ -215,10 +245,8 @@ func TestARebuildFromMarkdownRefusesABlockPointerToADisallowedType(t *testing.T)
 // A pointer names a block of the writing document's own issue or of an issue above it; one in a
 // sibling tree is refused, as is a needs naming a plan task of another document, and a document
 // its project holds points only inside itself. Every refusal names the reference and writes
-// nothing.
-func TestAWriteRefusesABlockPointerOutsideItsIssueOrDocument(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// nothing. It runs under TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testAWriteRefusesABlockPointerOutsideItsIssueOrDocument(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	requirement := ":::requirement{#r1}\nA requirement.\n:::\n"
@@ -343,10 +371,9 @@ func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 
 // A browser's write is never refused: a settled browser tree whose pointer names a block no
 // document holds writes its version and stores the pointer, which stays an unresolved reference,
-// as any citation of an absent block is.
-func TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// as any citation of an absent block is. It runs under
+// TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
 	documents, handler, database := browserDocumentService(t)
 	issue, _ := pointerSpec(t, handler)
 	if response := uploadChecks(t, handler, issue.Key, "Before.\n"); response.Code != http.StatusCreated {
@@ -383,12 +410,11 @@ func TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
 }
 
-// setBlockAttributes writes typed-block state through the live room's own service call, as the
-// answer route does (answerAsk's WriteBlock): inside a transaction joined with Docs.Join, the
-// only way a document write runs, committed when the write succeeds. It returns
-// SetBlockAttributes' own error, which a caller testing a refusal asserts on;
-// setLiveBlockAttributes is the same write for a caller that wants it to succeed.
-func setBlockAttributes(database *store.Store, documentService docs.API, artifactID, blockID string, attributes map[string]any, actor model.Actor) error {
+// insertLiveBlocks inserts markdown at the end of the document through the live room's own
+// service call, as the edits route does (ApplyOps): inside a transaction joined with Docs.Join, the
+// only way a document write runs, committed when the write succeeds. It returns ApplyOps' own
+// error, which a caller testing a refusal asserts on.
+func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -397,22 +423,22 @@ func setBlockAttributes(database *store.Store, documentService docs.API, artifac
 	defer tx.Rollback(ctx)
 	joined, ledger := documentService.Join(ctx, tx)
 	defer ledger.Discard()
-	if err := documentService.SetBlockAttributes(joined, artifactID, blockID, attributes, actor); err != nil {
+	if _, err := documentService.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
 		return err
 	}
 	return ledger.Commit(ctx)
 }
 
-// The server's own write of a typed block's state (Docs.SetBlockAttributes) meets both refusals a
-// `block[]` value is held to in the live room: one naming a block of a type the attribute's
-// targets do not allow, refused against the block index (refuseBlockPointers), and one naming a
-// part of an ask, which is no block of a document, refused as the write validates the tree it
-// writes (validateBlockPointerValues, which pmdoc.SetBlockAttributes and pmdoc.Update both
-// reach). The room keeps nothing of a refused write, and the block carries an allowed pointer
-// afterwards.
-func TestSetBlockAttributesRefusesABlockPointerInTheLiveRoom(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// A server write of a typed block's `block[]` value into the live room - an edit's insert, the
+// write that remains now that no route writes a block's attributes on their own - meets both
+// refusals such a value is held to there: one naming a block of a type the attribute's targets do
+// not allow, refused against the block index (refuseBlockPointers), and one naming a part of an
+// ask, which is no block of a document, refused as the write reads the value
+// (validateBlockPointerValues). The room keeps nothing of a refused write, and a pointer at an
+// allowed block is taken. A browser's write is never refused
+// (testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved). It runs under
+// TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 	// newTestServer, not blockIndexHandler: the document service this test calls is the
 	// dependencies', the very one the handlers write through. Its documents never settle during
 	// the test, as blockIndexHandler's do not.
@@ -442,7 +468,7 @@ func TestSetBlockAttributesRefusesABlockPointerInTheLiveRoom(t *testing.T) {
 		{name: "a pointer at a pinned part of an ask", serves: ask + "@v1", wants: []string{`"serves"`, ask + "@v1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := setBlockAttributes(database, deps.Docs, saved.ID, "c1", map[string]any{"serves": []string{test.serves}}, actor)
+			err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", test.serves), actor)
 			if err == nil {
 				t.Fatal("the write was accepted, want it refused")
 			}
@@ -451,10 +477,13 @@ func TestSetBlockAttributesRefusesABlockPointerInTheLiveRoom(t *testing.T) {
 					t.Fatalf("error = %v, want a block pointer refusal", err)
 				}
 			} else {
-				// The value is refused where the write sets it, so the room never records it
-				// and then answers for its own document as one outside the schema.
-				if !errors.Is(err, pmdoc.ErrSchema) || errors.Is(err, docs.ErrDocSchema) {
-					t.Fatalf("error = %v, want the value refused (%v), not the document (%v)", err, pmdoc.ErrSchema, docs.ErrDocSchema)
+				// The value is refused where the write reads it: the caller's markdown
+				// (docs.ErrInvalidMarkdown), which the edit reports as an invalid operation on its
+				// markdown, so the room never records it and then answers for its own document as
+				// one outside the schema.
+				var invalid *docs.ErrInvalidOp
+				if !errors.As(err, &invalid) || invalid.Field != "markdown" || !errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, docs.ErrDocSchema) {
+					t.Fatalf("error = %v, want the markdown refused (%v), not the document (%v)", err, docs.ErrInvalidMarkdown, docs.ErrDocSchema)
 				}
 				const sentence = "is a block of an ask: a block[] attribute points only at a block of a document"
 				if !strings.HasSuffix(err.Error(), sentence) {
@@ -475,10 +504,10 @@ func TestSetBlockAttributesRefusesABlockPointerInTheLiveRoom(t *testing.T) {
 		})
 	}
 
-	if err := setBlockAttributes(database, deps.Docs, saved.ID, "c1", map[string]any{"serves": []string{checks + "#b-r2"}}, actor); err != nil {
+	if err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", checks+"#b-r2"), actor); err != nil {
 		t.Fatalf("a pointer at a requirement: %v, want the write accepted", err)
 	}
-	want := ":::requirement{#r2}\nOurs.\n:::\n\n" + claimMarkdown("c1", checks+"#b-r2")
+	want := before + "\n" + claimMarkdown("c2", checks+"#b-r2")
 	if after := documentMarkdown(t, handler, saved.ID); after != want {
 		t.Fatalf("the room after the accepted write = %q, want %q", after, want)
 	}

@@ -17,7 +17,6 @@ export function namesWhole(text: string, name: string): boolean {
   return new RegExp(`${start}${escaped}${end}`, "u").test(text);
 }
 
-/** The names of `names` that `text` does not hold whole, in their order: empty when it holds all. */
 export function namesMissing(text: string, names: readonly string[]): string[] {
   return names.filter((name) => !namesWhole(text, name));
 }

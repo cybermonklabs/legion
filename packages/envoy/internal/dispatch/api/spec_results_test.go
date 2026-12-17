@@ -13,18 +13,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -37,6 +43,9 @@ const (
 	specResultsCommit = "0123456789abcdef0123456789abcdef01234567"
 	// specResultsOtherCommit is a commit the token does not name.
 	specResultsOtherCommit = "89abcdef0123456789abcdef0123456789abcdef"
+	// specResultsWorkflowCommit is a commit of the workflow file other than the run's own: the
+	// default branch's commit whose file a run of another branch called, and whose jobs it ran.
+	specResultsWorkflowCommit = "fedcba9876543210fedcba9876543210fedcba98"
 	// specResultsCheckRun is the check run of the job the default token was minted in.
 	specResultsCheckRun = 97
 )
@@ -142,20 +151,20 @@ failing_example:
 
 // specPaddingFile is a spec file of size bytes that the graph logic takes (specgraph.Judge finds
 // no problem in it): one term, padding-term<n>, as print writes it, whose definition is a run of
-// letters as long as the size needs. A size below the shortest such file fails the test.
-func specPaddingFile(t *testing.T, n, size int) string {
-	t.Helper()
+// letters as long as the size needs. A size below the shortest such file is an error, as is a
+// printed file of another size.
+func specPaddingFile(n, size int) (string, error) {
 	term := specgraph.Term{ID: fmt.Sprintf("padding-term%04d", n), Name: "padding", Definition: "a"}
 	shortest, err := term.Print()
 	if err != nil || size < len(shortest) {
-		t.Fatalf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
+		return "", fmt.Errorf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
 	}
 	term.Definition = strings.Repeat("a", size-len(shortest)+1)
 	printed, err := term.Print()
 	if err != nil || len(printed) != size {
-		t.Fatalf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
+		return "", fmt.Errorf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
 	}
-	return printed
+	return printed, nil
 }
 
 // specResultsWorkflowPath is the workflow file of the default run, the path its workflow_ref names.
@@ -348,15 +357,16 @@ type specResultsRig struct {
 	tokens int
 }
 
+// newSpecResultsRig is a server whose GitHub App answers specGitHub's run, files and workflow. The
+// project's default repository is set as a person sets it, through PUT
+// /api/v1/projects/{key}/default-repository.
 func newSpecResultsRig(t *testing.T) *specResultsRig {
 	t.Helper()
 	return newSpecResultsRigOn(t, testServerOptions{})
 }
 
-// newSpecResultsRigOn is newSpecResultsRig on a server built from serving, for a test that gives
-// the server a store of its own and the rename pairs read from it (renamedRepositoryStore). The
-// project's default repository is set as a person sets it, through PUT
-// /api/v1/projects/{key}/default-repository.
+// newSpecResultsRigOn is newSpecResultsRig on a server built from serving, for a test that reads
+// the server's own log lines (serverLog).
 func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
 	t.Helper()
 	github := &specGitHub{
@@ -403,11 +413,11 @@ func passOf(check string) map[string]any {
 	return map[string]any{"commit": specResultsCommit, "check": check, "verdict": "pass", "observed": "ok  \texample.com/m/p\t0.01s"}
 }
 
-// read is every stored result of project ACME at commit, of check when it is not empty, as the
-// route answers a person.
-func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCheckResult {
+// getResults is GET /api/v1/projects/{key}/results of project at commit, of check when it is not
+// empty, as a person reads it, failing the test unless the status is 200.
+func (r *specResultsRig) getResults(t *testing.T, project, commit, check string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
-	path := "/api/v1/projects/" + specResultsProject + "/results?commit=" + commit
+	path := "/api/v1/projects/" + project + "/results?commit=" + commit
 	if check != "" {
 		path += "&check=" + check
 	}
@@ -415,6 +425,14 @@ func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCh
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
+	return path, response
+}
+
+// read is every stored result of project ACME at commit, of check when it is not empty, as the
+// route answers a person.
+func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCheckResult {
+	t.Helper()
+	_, response := r.getResults(t, specResultsProject, commit, check)
 	return decodeBody[struct {
 		Results []model.SpecCheckResult `json:"results"`
 	}](t, response).Results
@@ -505,13 +523,14 @@ func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 // CI log, the read's answer and the write's access-log line each name the run and no person,
 // and the line names the run's session as the caller.
 func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog).
-	rig := newSpecResultsRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newSpecResultsRigOn(t, testServerOptions{logger: logger})
 	person := resultsOnlyToken(rig.caller.jkt, specResultsProject).Person
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 	written := rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck))
 	result := stored201(t, written)
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	read := rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("the read: status=%d body=%s", read.Code, read.Body.String())
@@ -570,6 +589,83 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 				t.Fatalf("the read answered %+v, want the one row with the recorder %+v", read, want)
 			}
 		})
+	}
+}
+
+// TestAResultDispatchsReadWroteIsReadWithItsRecorder: a result Dispatch's own read of a run wrote
+// (specresults.RecordRead) is answered by the read with that read as its recorder: its session,
+// the principal of the run's workflow and the run and attempt read. A token's result beside it
+// keeps its recorder exactly, with no read member, and a reader that knows only the session and
+// the principal reads both of every result.
+func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newSpecResultsRig(t)
+	token := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
+	workflow := ".github/workflows/ci-results.yaml"
+	read := specresults.RunRead{
+		RunKey:  specresults.RunKey{Repository: specResultsRepository, RunID: 8, Attempt: 1},
+		Project: specResultsProject, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: specResultsCommit,
+	}
+	row := specresults.Row{
+		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
+		Run: oauthwire.Run{
+			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
+			Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsWorkflowCommit, EventName: "push",
+			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 8, Attempt: 1, CheckRun: 98,
+		},
+		Verdict: "pass", Test: model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
+	}
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	written, alreadyRead, err := specresults.RecordRead(ctx, tx, read, []specresults.Row{row})
+	if err != nil || alreadyRead || len(written) != 1 {
+		t.Fatalf("the read = %d results, already read %v, %v: want its one result written", len(written), alreadyRead, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	byRead := model.SpecCheckRecorder{
+		Session: specresults.ReadSession, Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+		Read: model.SpecCheckRead{Repository: specResultsRepository, RunID: "8", Attempt: 1},
+	}
+	byToken := model.SpecCheckRecorder{
+		Session:   "ci-results:" + specResultsRepository + "/" + workflow,
+		Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+	}
+	results := rig.read(t, specResultsCommit, probeCheck)
+	if len(results) != 2 || results[0].ID != written[0].ID || results[0].Attestation.Predicate.Recorder != byRead ||
+		results[1].ID != token.ID || results[1].Attestation.Predicate.Recorder != byToken {
+		t.Fatalf("the read answered %+v, want the read's result with recorder %+v, then the token's with %+v", results, byRead, byToken)
+	}
+	if tokens := storedRow(t, rig, token.ID); strings.Contains(tokens, `"read"`) {
+		t.Fatalf("the token's stored row names a read: %s", tokens)
+	}
+
+	response := rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read: status=%d body=%s", response.Code, response.Body.String())
+	}
+	type knownRecorder struct {
+		Session   string `json:"session"`
+		Principal string `json:"principal"`
+	}
+	known := decodeBody[struct {
+		Results []struct {
+			Attestation struct {
+				Predicate struct {
+					Recorder knownRecorder `json:"recorder"`
+				} `json:"predicate"`
+			} `json:"attestation"`
+		} `json:"results"`
+	}](t, response).Results
+	if len(known) != 2 || known[0].Attestation.Predicate.Recorder != (knownRecorder{byRead.Session, byRead.Principal}) ||
+		known[1].Attestation.Predicate.Recorder != (knownRecorder{byToken.Session, byToken.Principal}) {
+		t.Fatalf("a reader of the session and principal alone reads %+v, want each result's own two", known)
 	}
 }
 
@@ -683,16 +779,35 @@ func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	t.Parallel()
 	// Each row builds the files it hands GitHub in its own subtest, so the four rows build theirs
-	// at the same time. Each builds all of its own, the files that the two padded sets and the two
-	// summed sets hold in common included: sharing the fifteen files of notes.MaxFileSize that the
-	// summed sets hold in common would save a few seconds of a leaf whose time is mostly the judging
-	// of 16 MiB of files, at the cost of a lock and an order of building that a reader must follow.
-	//
+	// at the same time. The two rows at each bound hand GitHub the same padding files but the last
+	// (the 999 small files the padded sets share, and the fifteen files of notes.MaxFileSize the
+	// summed sets share). Printing those files is most of what building a set costs, and nearly
+	// all of what a row whose set the listing refuses costs, so each padding file is printed once,
+	// by the first row that asks for it: a row that asks for a file another row is printing waits
+	// for that print, and takes it.
+	type paddingKey struct{ n, size int }
+	var mu sync.Mutex
+	prints := map[paddingKey]func() (string, error){}
+	paddingFile := func(t *testing.T, n, size int) string {
+		t.Helper()
+		mu.Lock()
+		printOnce, ok := prints[paddingKey{n, size}]
+		if !ok {
+			printOnce = sync.OnceValues(func() (string, error) { return specPaddingFile(n, size) })
+			prints[paddingKey{n, size}] = printOnce
+		}
+		mu.Unlock()
+		file, err := printOnce()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
 	// The probe spec and padding files up to count files in all, each a file the graph logic takes.
 	padded := func(t *testing.T, count int) map[string]string {
 		files := maps.Clone(specResultsFiles)
 		for i := 0; len(files) < count; i++ {
-			files[fmt.Sprintf("n%04d.yaml", i)] = specPaddingFile(t, i, 100)
+			files[fmt.Sprintf("n%04d.yaml", i)] = paddingFile(t, i, 100)
 		}
 		return files
 	}
@@ -702,7 +817,7 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 		left := total - len(files["probe.yaml"])
 		for i := 0; left > 0; i++ {
 			size := min(left, notes.MaxFileSize)
-			files[fmt.Sprintf("padding-%02d.yaml", i)] = specPaddingFile(t, i, size)
+			files[fmt.Sprintf("padding-%02d.yaml", i)] = paddingFile(t, i, size)
 			left -= size
 		}
 		return files
@@ -786,16 +901,6 @@ func TestASpecDirectoryGitHubCannotListWholeIsRefused(t *testing.T) {
 				t.Errorf("GitHub was asked for %d files, want none", rig.github.blobReads)
 			}
 		})
-	}
-}
-
-// TestTheSetBoundFitsTheChecksCache: notes.MaxSetSize is the bytes of the checks cache, which
-// keeps no entry larger than itself, so the judged files of a set within the bound are kept and
-// read once for each commit (notes.MaxSetSize's doc).
-func TestTheSetBoundFitsTheChecksCache(t *testing.T) {
-	t.Parallel()
-	if notes.MaxSetSize != specChecksCacheBytes {
-		t.Fatalf("notes.MaxSetSize is %d and the checks cache holds %d bytes: change the two together", notes.MaxSetSize, specChecksCacheBytes)
 	}
 }
 
@@ -884,8 +989,8 @@ func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 	})
 }
 
-// TestALegOfAMatrixJobWritesItsJobsCheck: the job build has a matrix in the workflow file of the
-// run at the run's commit, so its check run `build (<values>)` is the leg <values> of build and
+// TestALegOfAMatrixJobWritesItsJobsCheck: the job build has a matrix in the workflow file the
+// run's job ran, so its check run `build (<values>)` is the leg <values> of build and
 // writes the check that names the job build. The leg is all that the parentheses after
 // `build (` hold, a matrix value that holds parentheses of its own included. GitHub is asked for
 // the workflow file once for the commit, at the path the run's workflow_ref names, and a matrix
@@ -929,7 +1034,7 @@ const linuxMatrix = "    strategy:\n      matrix:\n        os: [linux]\n"
 
 // TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt: GitHub does not keep a name that ends in
 // parentheses for the legs of a matrix. A check run named `build (linux)` is a leg of the job
-// build only where the workflow file of the run at its commit makes build a matrix job, so the
+// build only where the workflow file the job ran makes build a matrix job, so the
 // check of the job build is refused 409 CHECK_NOT_THIS_JOBS, saying why, where build has no
 // matrix or an empty one, where no job is named build, where the job's name is an expression,
 // where a job named `build (linux)` with no matrix makes a check run of that very name, and where
@@ -968,13 +1073,13 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 	}
 }
 
-// TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg: legOf reads the check run `build (linux) (x64)`
-// as the leg `linux) (x64` of the matrix job build, and the matrix job named `build (linux)` can
-// make that same name for its leg x64; a second matrix job named build can make `build (linux)`
-// for its own leg linux. Dispatch reads no matrix values, so in each case the name does not say
-// which job ran, and the check of the job build is refused 409 CHECK_NOT_THIS_JOBS, saying which
-// other matrix job can make the name. The control is the same name with build the one matrix job
-// that can make it: the leg writes build's check.
+// TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg: specresults' legOf reads the check run
+// `build (linux) (x64)` as the leg `linux) (x64` of the matrix job build, and the matrix job named
+// `build (linux)` can make that same name for its leg x64; a second matrix job named build can
+// make `build (linux)` for its own leg linux. Dispatch reads no matrix values, so in each case the
+// name does not say which job ran, and the check of the job build is refused 409
+// CHECK_NOT_THIS_JOBS, saying which other matrix job can make the name. The control is the same
+// name with build the one matrix job that can make it: the leg writes build's check.
 func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 	t.Parallel()
 	const at = " in " + specResultsWorkflowPath + " at " + specResultsCommit
@@ -1014,6 +1119,134 @@ func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 			t.Fatalf("the result is of job %q, leg %q; want the job build and the leg %q", p.Job, p.Leg, "linux) (x64")
 		}
 	})
+}
+
+// TestTheWorkflowFileReadIsTheOneTheJobRan: a run of a branch that calls the default branch's
+// workflow file runs the jobs of that file at the commit its token's job_workflow_sha names, and
+// tests the branch's commit, whose own copy of the file can differ. Here the copy at the run's
+// commit has the job envoy-go and not go-checks, and the copy that ran has go-checks and not
+// envoy-go. So go-checks's check run writes its check, and envoy-go's check run is refused 409
+// CHECK_NOT_THIS_JOBS, naming the commit of the copy that ran. GitHub is asked for that copy alone.
+func TestTheWorkflowFileReadIsTheOneTheJobRan(t *testing.T) {
+	t.Parallel()
+	rigOf := func(t *testing.T) *specResultsRig {
+		rig := newSpecResultsRig(t)
+		rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = "jobs:\n" + job("envoy-go", "")
+		rig.github.workflows[specResultsWorkflowCommit] = map[string]string{specResultsWorkflowPath: "jobs:\n" + job("go-checks", "")}
+		return rig
+	}
+	ranThere := func(answer *ciphertoken.Introspection) { answer.CI.JobWorkflowSHA = specResultsWorkflowCommit }
+	t.Run("a job of the copy that ran", func(t *testing.T) {
+		t.Parallel()
+		rig := rigOf(t)
+		result := stored201(t, rig.post(t, specResultsProject, rig.token(ranThere), passOf(probeCheck)))
+		if p := result.Attestation.Predicate; p.Job != "go-checks" || p.Leg != "" {
+			t.Fatalf("the result is of job %q, leg %q; want the job go-checks and no leg", p.Job, p.Leg)
+		}
+		if asked, want := rig.workflowsAsked(), []string{specResultsWorkflowCommit + " " + specResultsWorkflowPath}; !slices.Equal(asked, want) {
+			t.Fatalf("GitHub was asked for the workflow files %q, want %q, once", asked, want)
+		}
+	})
+	t.Run("a job of the run's commit's copy alone", func(t *testing.T) {
+		t.Parallel()
+		rig := rigOf(t)
+		rig.github.checkRuns[specResultsCheckRun] = specCheckRunAnswer{name: "envoy-go", headSHA: specResultsCommit}
+		refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(ranThere), passOf(otherJobsCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+		if says := "no job with no matrix in " + specResultsWorkflowPath + " at " + specResultsWorkflowCommit + ` is named "envoy-go"`; !strings.Contains(refusal.Error, says) {
+			t.Fatalf("the refusal %q does not say %q", refusal.Error, says)
+		}
+	})
+}
+
+// TestAJobOfACalledWorkflowWritesItsCheck: GitHub names the check run of a job of a called
+// workflow `<calling job> / <job>`, where <job> is the name of the check run the called job makes
+// on its own, its name or a leg of it. The calling job's name is the calling file's to choose and
+// may hold a leg or " / " itself, and a leg's matrix values may hold " / " too, so the route reads
+// the name whole and after each " / ", and each of these check runs writes the check of the job
+// the one reading the file can make names. The whole name is a reading too: the leg
+// `build (linux / arm64)` of a job that was not called writes build's check.
+func TestAJobOfACalledWorkflowWritesItsCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, checkRun, workflow, check, job, leg string
+	}{
+		{name: "a job", checkRun: "push / go-checks", check: probeCheck, job: "go-checks"},
+		{name: "a job called by a leg of a matrix job", checkRun: "push (linux) / go-checks", check: probeCheck, job: "go-checks"},
+		{name: `a job called by a job whose name holds " / "`, checkRun: "ci / push / go-checks", check: probeCheck, job: "go-checks"},
+		{
+			name:     "a leg of a matrix job",
+			checkRun: "push / go-checks (1.25)",
+			workflow: "jobs:\n" + job("go-checks", "    strategy:\n      matrix:\n        go: ['1.25']\n"),
+			check:    probeCheck, job: "go-checks", leg: "1.25",
+		},
+		{name: `a leg whose matrix value holds " / "`, checkRun: "push / build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
+		{name: `a leg whose matrix value holds " / ", of a job that was not called`, checkRun: "build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSpecResultsRig(t)
+			if row.workflow != "" {
+				rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
+			}
+			result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(81, row.checkRun), passOf(row.check)))
+			if p := result.Attestation.Predicate; p.Job != row.job || p.Leg != row.leg {
+				t.Fatalf("the result is of job %q, leg %q; want the job %q and the leg %q", p.Job, p.Leg, row.job, row.leg)
+			}
+		})
+	}
+}
+
+// TestANameThatReadsAsTwoCheckRunsSaysNoJob: a check run's name that holds " / " reads whole and
+// after each " / ", and where a job of the file that ran can make a second reading, the name does
+// not say which job ran. `p / a / go-checks` is the job go-checks called by the job `p / a`, and
+// the job `a / go-checks` called by the job p. `caller / build (x / m (q)` is the leg q of the
+// matrix job m called by the job `caller / build (x`, and the leg `x / m (q` of the matrix job
+// build called by the job caller. Each is refused 409 CHECK_NOT_THIS_JOBS, naming the other
+// reading and the job that can make it. The controls are each name against the file without that
+// job, and a name with no " / " against the file with the job `a / go-checks`: each writes the
+// check.
+func TestANameThatReadsAsTwoCheckRunsSaysNoJob(t *testing.T) {
+	t.Parallel()
+	const at = " in " + specResultsWorkflowPath + " at " + specResultsCommit
+	plain := "jobs:\n" + job("go-checks", "")
+	slashed := plain + job("other", "    name: a / go-checks\n")
+	for _, row := range []struct {
+		name, workflow, checkRun, check, says string
+	}{
+		{
+			name: `a job named "a / go-checks"`, workflow: slashed, checkRun: "p / a / go-checks", check: probeCheck,
+			says: `it reads too as "a / go-checks", called by the job "p", which the job of that name` + at + " makes",
+		},
+		{
+			name: `a matrix job build, whose leg can hold " / "`, workflow: specResultsWorkflow, checkRun: "caller / build (x / m (q)", check: matrixCheck,
+			says: `it reads too as "build (x / m (q)", called by the job "caller", which the matrix job "build"` + at + ` can make for its leg "x / m (q"`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSpecResultsRig(t)
+			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
+			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.checkRunNamed(91, row.checkRun), passOf(row.check)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			if !strings.Contains(refusal.Error, row.says) {
+				t.Fatalf("the refusal %q does not say %q", refusal.Error, row.says)
+			}
+		})
+	}
+	for _, row := range []struct{ name, workflow, checkRun, check, job, leg string }{
+		{name: `the control: no job named "a / go-checks"`, workflow: plain, checkRun: "p / a / go-checks", check: probeCheck, job: "go-checks"},
+		{name: `the control: a name with no " / "`, workflow: slashed, checkRun: "go-checks", check: probeCheck, job: "go-checks"},
+		{name: "the control: no matrix job build", workflow: "jobs:\n" + job("m", linuxMatrix), checkRun: "caller / build (x / m (q)", check: matrixCheck, job: "m", leg: "q"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSpecResultsRig(t)
+			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
+			result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(91, row.checkRun), passOf(row.check)))
+			if p := result.Attestation.Predicate; p.Job != row.job || p.Leg != row.leg {
+				t.Fatalf("the result is of job %q, leg %q; want the job %q and the leg %q", p.Job, p.Leg, row.job, row.leg)
+			}
+		})
+	}
 }
 
 // TestACheckRunOfAnotherCommitIsRefused: GitHub names another commit for the token's check run,
@@ -1056,7 +1289,7 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 	t.Run("a public project", func(t *testing.T) {
 		t.Parallel()
 		rig := newSpecResultsRig(t)
-		rig.refusedWith(t, rig.post(t, "OTHER", rig.token(nil), passOf(probeCheck)), http.StatusForbidden, codeProjectScope)
+		rig.refusedWith(t, rig.post(t, "OTHER", rig.token(nil), passOf(probeCheck)), http.StatusForbidden, apicode.ProjectScope.Name())
 	})
 	t.Run("a public project whose default repository is the run's", func(t *testing.T) {
 		t.Parallel()
@@ -1066,7 +1299,7 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 				t.Fatalf("set %s's default repository to %s: status=%d body=%s", set.project, set.repository, written.Code, written.Body.String())
 			}
 		}
-		rig.refusedWith(t, rig.post(t, "OTHER", rig.token(nil), passOf(probeCheck)), http.StatusForbidden, codeProjectScope)
+		rig.refusedWith(t, rig.post(t, "OTHER", rig.token(nil), passOf(probeCheck)), http.StatusForbidden, apicode.ProjectScope.Name())
 	})
 }
 
@@ -1076,11 +1309,7 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 // repository takes the result of no run, and the refusal says the run's repository is not the
 // project's default. The run's repository being another project's default makes it no repository
 // of the token's project: OTHER's default is the run's repository, ACME's is another, and the
-// token names ACME. A run named by the name the project's default was renamed away from is a run
-// of a repository made under that name since, as GitHub names a renamed repository's runs by the
-// new name: with the pair old-repo → new-repo and the default new-repo, a run of old-repo, in any
-// case, is refused (the rename row of TestARepositorySpelledWithCapitalsIsTheProjectsRepository,
-// a default stored under the old name and a run of the new, is its control).
+// token names ACME.
 func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("another repository", func(t *testing.T) {
@@ -1116,72 +1345,26 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 			t.Fatalf("the refusal reads %q, want it to say %q", refusal.Error, want)
 		}
 	})
-	t.Run("the name the project's default repository was renamed away from", func(t *testing.T) {
-		t.Parallel()
-		for _, repository := range []string{"example-org/old-repo", "Example-Org/OLD-REPO"} {
-			t.Run(repository, func(t *testing.T) {
-				t.Parallel()
-				database, renames := renamedRepositoryStore(t, "RENM", "example-org/old-repo", "example-org/new-repo")
-				rig := newSpecResultsRigOn(t, testServerOptions{store: database, renames: renames})
-				if written := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+specResultsProject+"/default-repository", map[string]any{"repo": "example-org/new-repo"}); written.Code != http.StatusOK {
-					t.Fatalf("set %s's default repository to example-org/new-repo: status=%d body=%s", specResultsProject, written.Code, written.Body.String())
-				}
-				token := rig.token(func(answer *ciphertoken.Introspection) {
-					answer.Session = "ci-results:" + repository + "/.github/workflows/ci-results.yaml"
-					answer.CI.Repository = repository
-					answer.CI.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
-				})
-				refusal := rig.refusedWith(t, rig.post(t, specResultsProject, token, passOf(probeCheck)), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
-				if want := repository + ", the repository of this token's run, is not the default repository of project " + specResultsProject; !strings.Contains(refusal.Error, want) {
-					t.Fatalf("the refusal reads %q, want it to say %q", refusal.Error, want)
-				}
-			})
-		}
-	})
 }
 
 // TestARepositorySpelledWithCapitalsIsTheProjectsRepository: GitHub spells a run's repository as
 // its owner does (`Example-Org/Example-Repo`), and Dispatch stores a project's default repository
 // lowercased (parseIssueRepo). The check reads both sides lowercased, as every comparison of a
-// repository does (refs.CanonicalRepoSQL), so the run of the project's default repository writes
-// its result whatever the case of its name. A default stored under the name its repository was
-// renamed away from is read under the new name, the name GitHub names the run's repository by
-// (refs.Renames, over the pairs the server was given). The pair is seeded by SQL and handed to the
-// server, as no route writes one (renamedRepositoryStore). The default is written under the old
-// name by SQL, as a build before this one writes it during a roll: PUT
-// /api/v1/projects/{key}/default-repository stores the new name, and the next boot's rename pass
-// rewrites the old one (store.RewriteRenamedRepositories). The row is stored under the repository
-// as the run names it. The lowercase run of every other test is the control.
+// repository does, so the run of the project's default repository writes its result whatever the
+// case of its name. The row is stored under the repository as the run names it. The lowercase run
+// of every other test is the control.
 func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, repository string
-		// storedDefault, where set, is the project's default as the row holds it, written by SQL.
-		storedDefault string
-	}{
-		{name: "the project's default repository", repository: "Example-Org/Example-Repo"},
-		{name: "the name the project's default repository was renamed to", repository: "Example-Org/New-Repo", storedDefault: "example-org/old-repo"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			database, renames := renamedRepositoryStore(t, "RENM", "example-org/old-repo", "example-org/new-repo")
-			rig := newSpecResultsRigOn(t, testServerOptions{store: database, renames: renames})
-			if row.storedDefault != "" {
-				if tag, err := rig.database.Pool.Exec(context.Background(),
-					`update projects set default_repo = $2 where key = $1`, specResultsProject, row.storedDefault); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("store %s's default repository as %s, as a build before this one would: %v (%d rows)", specResultsProject, row.storedDefault, err, tag.RowsAffected())
-				}
-			}
-			token := rig.token(func(answer *ciphertoken.Introspection) {
-				answer.Session = "ci-results:" + row.repository + "/.github/workflows/ci-results.yaml"
-				answer.CI.Repository = row.repository
-				answer.CI.WorkflowRef = row.repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
-			})
-			result := stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
-			if got := result.Attestation.Predicate.Run.Repository; got != row.repository {
-				t.Fatalf("the result is stored under the repository %q, want %q as the run names it", got, row.repository)
-			}
-		})
+	const repository = "Example-Org/Example-Repo"
+	rig := newSpecResultsRig(t)
+	token := rig.token(func(answer *ciphertoken.Introspection) {
+		answer.Session = "ci-results:" + repository + "/.github/workflows/ci-results.yaml"
+		answer.CI.Repository = repository
+		answer.CI.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
+	})
+	result := stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
+	if got := result.Attestation.Predicate.Run.Repository; got != repository {
+		t.Fatalf("the result is stored under the repository %q, want %q as the run names it", got, repository)
 	}
 }
 
@@ -1282,15 +1465,19 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	workflow := ".github/workflows/ci-results.yaml"
 	run := oauthwire.Run{
 		Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/topic",
-		Ref: "refs/heads/topic", SHA: specResultsCommit, EventName: "push", RunnerEnvironment: "github-hosted",
+		Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push", RunnerEnvironment: "github-hosted",
 		Workflow: workflow, ID: 7, Attempt: 1, CheckRun: specResultsCheckRun,
 	}
 	for range 2 {
-		row := specCheckRow{
-			project: specResultsProject, check: probeCheck, procedureDigest: specCheckDigest(t, probeCheck),
-			job: "go-checks", run: run, verdict: "pass", session: "ci-results:" + specResultsRepository + "/" + workflow,
+		row := specresults.Row{
+			Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck),
+			Job: "go-checks", Run: run, Verdict: "pass",
+			Recorder: model.SpecCheckRecorder{
+				Session:   "ci-results:" + specResultsRepository + "/" + workflow,
+				Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+			},
 		}
-		stored, err := insertSpecCheckResult(ctx, tx, row)
+		stored, err := specresults.Insert(ctx, tx, row)
 		if err != nil {
 			t.Fatalf("insert in one transaction: %v", err)
 		}
@@ -1307,6 +1494,189 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 		if want := wrote[len(wrote)-1-i]; result.Seq != want {
 			t.Fatalf("row %d of the read is seq %d, want %d: the rows newest first are %v", i, result.Seq, want, wrote)
 		}
+	}
+}
+
+// runReadMembers are the members of each entry of run_reads that GET
+// /api/v1/projects/{key}/results writes, sorted.
+var runReadMembers = []string{"attempt", "event", "outcome", "read_at", "reason", "reason_code", "repository", "results", "run_id", "workflow_path"}
+
+// wireRunRead is one entry of run_reads as the route writes it, read_at as its text.
+type wireRunRead struct {
+	Repository   string `json:"repository"`
+	RunID        string `json:"run_id"`
+	Attempt      int    `json:"attempt"`
+	WorkflowPath string `json:"workflow_path"`
+	Event        string `json:"event"`
+	Outcome      string `json:"outcome"`
+	ReasonCode   string `json:"reason_code"`
+	Reason       string `json:"reason"`
+	Results      int    `json:"results"`
+	ReadAt       string `json:"read_at"`
+}
+
+// readWhole is GET /api/v1/projects/{key}/results of project at commit, of check when it is not
+// empty, as a person reads it: the answer's members as written, its results and its run_reads,
+// failing the test unless the answer holds results and run_reads alone and each entry of
+// run_reads every member of runReadMembers and no other.
+func (r *specResultsRig) readWhole(t *testing.T, project, commit, check string) (map[string]json.RawMessage, []model.SpecCheckResult, []wireRunRead) {
+	t.Helper()
+	path, response := r.getResults(t, project, commit, check)
+	members := decodeBody[map[string]json.RawMessage](t, response)
+	if names := slices.Sorted(maps.Keys(members)); !slices.Equal(names, []string{"results", "run_reads"}) {
+		t.Fatalf("GET %s answers the members %v, want results and run_reads: %s", path, names, response.Body.String())
+	}
+	var results []model.SpecCheckResult
+	var entries []map[string]json.RawMessage
+	var reads []wireRunRead
+	for _, member := range []struct {
+		raw  json.RawMessage
+		into any
+	}{{members["results"], &results}, {members["run_reads"], &entries}, {members["run_reads"], &reads}} {
+		if err := json.Unmarshal(member.raw, member.into); err != nil {
+			t.Fatalf("GET %s: decode %s: %v", path, member.raw, err)
+		}
+	}
+	for index, entry := range entries {
+		if names := slices.Sorted(maps.Keys(entry)); !slices.Equal(names, runReadMembers) {
+			t.Fatalf("GET %s: run_reads[%d] has the members %v, want %v", path, index, names, runReadMembers)
+		}
+	}
+	return members, results, reads
+}
+
+// TestTheReadAnswersEachRecordedReadOfTheCommit: beside its results, the read answers in
+// run_reads every read Dispatch recorded of a run of the project at the commit: a recorded read
+// with the count of the results it wrote and no reason, and a refused read with its code and its
+// words, each under the repository in lower case and with read_at as the record holds it, in UTC.
+// They come newest first by read_at, then the higher run, then the higher attempt: the three
+// refusals share one later read_at and were written in another order, and the recorded read, of
+// the highest run, has an earlier read_at. A read of the project at another commit and one of
+// another project at the commit are not answered; ?check= narrows the results and never the
+// reads; and a commit with no read answers run_reads []. The read at the other commit, and the
+// other project's read at this one, each answering its own read alone, are the control: the
+// reads are kept apart by project and commit, not left out.
+func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newSpecResultsRig(t)
+	const pushWorkflow, code = ".github/workflows/ci-results-push.yaml", "CALLER_NOT_THE_SHAPE"
+	words := func(run, attempt int64) string {
+		return fmt.Sprintf("run %d attempt %d: ci-results-push.yaml holds 2 jobs, and the caller holds one job, ci-results", run, attempt)
+	}
+	readOf := func(project, repository, commit string, run, attempt int64) specresults.RunRead {
+		return specresults.RunRead{
+			RunKey:  specresults.RunKey{Repository: repository, RunID: run, Attempt: attempt},
+			Project: project, WorkflowPath: pushWorkflow, Event: "push", HeadSHA: commit,
+		}
+	}
+	committed := func(write func(tx pgx.Tx)) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+			write(tx)
+			return nil
+		}); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+	}
+
+	workflow := ".github/workflows/ci-results.yaml"
+	recorded := readOf(specResultsProject, specResultsRepository, specResultsCommit, 9, 1)
+	row := specresults.Row{
+		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
+		Run: oauthwire.Run{
+			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
+			Ref: "refs/heads/main", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push",
+			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 9, Attempt: 1, CheckRun: 99,
+		},
+		Verdict: "pass", Test: model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
+	}
+	var written []model.SpecCheckResult
+	committed(func(tx pgx.Tx) {
+		results, alreadyRead, err := specresults.RecordRead(ctx, tx, recorded, []specresults.Row{row})
+		if err != nil || alreadyRead || len(results) != 1 {
+			t.Fatalf("the recorded read = %d results, already read %v, %v: want its one result written", len(results), alreadyRead, err)
+		}
+		written = results
+	})
+	refused := []specresults.RunRead{
+		readOf(specResultsProject, specResultsRepository, specResultsCommit, 3, 1),
+		readOf(specResultsProject, specResultsRepository, specResultsCommit, 8, 1),
+		readOf(specResultsProject, "Example-Org/Example-Repo", specResultsCommit, 8, 2),
+	}
+	elsewhere := readOf(specResultsProject, specResultsRepository, specResultsOtherCommit, 6, 1)
+	otherProjects := readOf("OTHER", specResultsRepository, specResultsCommit, 5, 1)
+	committed(func(tx pgx.Tx) {
+		for _, read := range append(slices.Clone(refused), elsewhere, otherProjects) {
+			if alreadyRead, err := specresults.RefuseRead(ctx, tx, read, code, words(read.RunID, read.Attempt)); err != nil || alreadyRead {
+				t.Fatalf("refuse run %d attempt %d = already read %v, %v: want it recorded", read.RunID, read.Attempt, alreadyRead, err)
+			}
+		}
+	})
+
+	setReadAt := func(read specresults.RunRead, at time.Time) {
+		t.Helper()
+		tag, err := rig.database.Pool.Exec(ctx,
+			`update spec_check_run_reads set read_at = $1 where repository = $2 and run_id = $3 and attempt = $4`,
+			at, strings.ToLower(read.Repository), read.RunID, read.Attempt)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set read_at of %+v: rows=%d err=%v, want 1 row updated", read.RunKey, tag.RowsAffected(), err)
+		}
+	}
+	recordedAt := time.Date(2026, 12, 3, 10, 0, 0, 500_000_000, time.UTC)
+	refusedAt := time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC)
+	elsewhereAt := time.Date(2026, 12, 3, 10, 10, 0, 0, time.UTC)
+	otherProjectsAt := time.Date(2026, 12, 3, 10, 15, 0, 0, time.UTC)
+	setReadAt(recorded, recordedAt)
+	for _, read := range refused {
+		setReadAt(read, refusedAt)
+	}
+	setReadAt(elsewhere, elsewhereAt)
+	setReadAt(otherProjects, otherProjectsAt)
+
+	entry := func(read specresults.RunRead, outcome, reasonCode, reason string, results int, at time.Time) wireRunRead {
+		return wireRunRead{
+			Repository: specResultsRepository, RunID: strconv.FormatInt(read.RunID, 10), Attempt: int(read.Attempt),
+			WorkflowPath: pushWorkflow, Event: "push", Outcome: outcome, ReasonCode: reasonCode, Reason: reason, Results: results,
+			ReadAt: at.UTC().Format(time.RFC3339Nano),
+		}
+	}
+	refusal := func(read specresults.RunRead, at time.Time) wireRunRead {
+		return entry(read, specresults.ReadRefused, code, words(read.RunID, read.Attempt), 0, at)
+	}
+	want := []wireRunRead{
+		refusal(refused[2], refusedAt), refusal(refused[1], refusedAt), refusal(refused[0], refusedAt),
+		entry(recorded, specresults.ReadRecorded, "", "", 1, recordedAt),
+	}
+
+	_, results, reads := rig.readWhole(t, specResultsProject, specResultsCommit, "")
+	if !slices.Equal(reads, want) {
+		t.Fatalf("run_reads at the commit is\n%+v\nwant\n%+v", reads, want)
+	}
+	if len(results) != 1 || results[0].ID != written[0].ID || results[0].Seq != written[0].Seq ||
+		results[0].Attestation.Predicate.Check != probeCheck {
+		t.Fatalf("results at the commit is %+v, want the recorded read's one result %s", results, written[0].ID)
+	}
+	for _, check := range []struct {
+		name    string
+		results int
+	}{{probeCheck, 1}, {otherJobsCheck, 0}} {
+		_, narrowed, narrowedReads := rig.readWhole(t, specResultsProject, specResultsCommit, check.name)
+		if len(narrowed) != check.results || !slices.Equal(narrowedReads, want) {
+			t.Fatalf("?check=%s answers %d results and run_reads\n%+v\nwant %d results and every read\n%+v", check.name, len(narrowed), narrowedReads, check.results, want)
+		}
+	}
+
+	if _, _, others := rig.readWhole(t, specResultsProject, specResultsOtherCommit, ""); !slices.Equal(others, []wireRunRead{refusal(elsewhere, elsewhereAt)}) {
+		t.Fatalf("run_reads at the other commit is %+v, want its one read, run %d", others, elsewhere.RunID)
+	}
+	if _, _, others := rig.readWhole(t, "OTHER", specResultsCommit, ""); !slices.Equal(others, []wireRunRead{refusal(otherProjects, otherProjectsAt)}) {
+		t.Fatalf("run_reads of OTHER at the commit is %+v, want its one read, run %d", others, otherProjects.RunID)
+	}
+
+	members, none, noReads := rig.readWhole(t, specResultsProject, strings.Repeat("c", 40), "")
+	if string(members["run_reads"]) != "[]" || len(noReads) != 0 || len(none) != 0 {
+		t.Fatalf("a commit with no read answers run_reads %s and %d results, want [] and none", members["run_reads"], len(none))
 	}
 }
 
@@ -1482,7 +1852,7 @@ func TestTheReadIsRefusedToAResultsToken(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
 	response := rig.serve(rig.caller.presenting(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, rig.token(nil), nil))
-	if why := notTheGatesRefusal(response, codeResultsOnlyToken, ""); why != "" {
-		t.Fatalf("the read %s, want 403 %s", why, codeResultsOnlyToken)
+	if why := notTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
+		t.Fatalf("the read %s, want 403 %s", why, apicode.ResultsOnlyToken.Name())
 	}
 }

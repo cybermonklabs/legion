@@ -14,7 +14,7 @@ import (
 // errSevered is the answer to every dial of a connection Sever has ended.
 var errSevered = errors.New("bus: the connection was severed")
 
-// severableDialer is the nats.CustomDialer of every connection the bus dials (connectWithContext).
+// severableDialer is the nats.CustomDialer of every connection the bus dials (connectTrying).
 // It dials as that connection would otherwise, directly or through the SOCKS5 proxy, and keeps a
 // weak reference to the socket of each net.Conn it hands nats.go, so that sever can end the
 // connection without nats.go's connection lock (Client.Sever). It keeps every socket it handed out
@@ -216,8 +216,9 @@ type severableConnection struct {
 }
 
 // noteSeverable records nc, which the caller is making c.Conn under c.mu, as the connection Sever
-// ends. CustomDialer is set before the connection is made and never written after (natscred's
-// probe reads it the same way), so the read takes no lock of nats.go's.
+// ends and the one clientOwning finds c by (Client.severable). CustomDialer is set before the
+// connection is made and never written after (natscred's probe reads it the same way), so the read
+// takes no lock of nats.go's.
 func (c *Client) noteSeverable(nc *nats.Conn) {
 	dialer, _ := nc.Opts.CustomDialer.(*severableDialer)
 	c.severable.Store(&severableConnection{conn: nc, dialer: dialer})
@@ -256,11 +257,12 @@ func (c *Client) Sever() {
 // (ConfirmMarked), each socket of the connection -- the one it has, and each one nats.go dials to
 // reconnect -- is reset rather than closed (severableConn): at Close, and when nats.go declares the
 // connection stale and reconnects. So the write is either confirmed, or discarded with the socket that
-// still held it in its kernel send queue, and never sent after the caller went on. The mark on a
-// socket dialed to reconnect is a safeguard: a bus connection refuses a publish while it reconnects
-// (ReconnectBufSize -1), and nats.go drops what it had buffered for the old socket as it binds the new
-// one, so a write marked before the reconnect never reaches the new socket. A client with no
-// connection marks nothing.
+// still held it in its kernel send queue, and never sent after the caller went on. A socket dialed
+// to reconnect needs the mark too: a bus connection refuses a publish made while it reconnects
+// (ReconnectBufSize -1), and nats.go drops what it had buffered for the old socket as it binds the
+// new one, but a publish that waits for nats.go's lock while a reconnect attempt holds it is written
+// on the new socket once that attempt succeeds. Marked, that socket is reset in its turn unless a
+// flush confirms the write. A client with no connection marks nothing.
 func (c *Client) MarkUnconfirmed() (written func()) {
 	current := c.severable.Load()
 	if current == nil || current.dialer == nil {

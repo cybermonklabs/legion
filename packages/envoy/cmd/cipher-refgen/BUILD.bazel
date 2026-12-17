@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "cipher-refgen_lib",
+    srcs = [
+        "bodies.go",
+        "codes.go",
+        "config.go",
+        "main.go",
+        "pages.go",
+        "providers.go",
+        "recorder.go",
+        "routes.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/cipher-refgen",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "cipher-refgen",
+    embed = [":cipher-refgen_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cipher-refgen_test",
+    srcs = [
+        "auth_test.go",
+        "codes_test.go",
+        "config_test.go",
+        "providers_test.go",
+        "recorder_test.go",
+        "routes_test.go",
+    ],
+    data = [
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":cipher-refgen_lib"],
+)

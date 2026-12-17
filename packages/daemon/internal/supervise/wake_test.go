@@ -116,7 +116,7 @@ func (h *harness) machineUnder(ctx context.Context, c Claim) *Machine {
 func (h *harness) postTo(m *Machine, ev Event) error {
 	h.t.Helper()
 	err := m.Handle(h.ctx, ev)
-	m.Wait()
+	h.settle(m)
 	return err
 }
 
@@ -184,6 +184,7 @@ func (h *harness) wantWakeDueAt(want WakeWaiting) {
 // A daemon that has woken nobody holds nobody back: the first launch runs as it is raised, inside
 // the decision that raised it.
 func TestALoneWakeLaunchesAtOnce(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 
 	h.must(RequestSpawn{Claim: h.token})
@@ -196,6 +197,7 @@ func TestALoneWakeLaunchesAtOnce(t *testing.T) {
 // is one shape whether the wake waited or not: the claim, what kind of wake it was, whether the
 // pacing held it and for how long, whether it was paced at all, and the pace it was held to.
 func TestTheLineAWakeWritesNamesTheWaitAndThePace(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
@@ -215,6 +217,7 @@ func TestTheLineAWakeWritesNamesTheWaitAndThePace(t *testing.T) {
 // launches: that wait is the whole of what keeps a restart's launches inside the organization's
 // per-minute cap.
 func TestASecondClaimsWakeWaitsOneIntervalAndAPart(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
@@ -244,6 +247,7 @@ func TestASecondClaimsWakeWaitsOneIntervalAndAPart(t *testing.T) {
 // burst. The places are taken here as the boot takes them, from the harness's own pacer, before the
 // spawns are posted.
 func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -271,8 +275,8 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 	h.wantStarts(h.token, 1)
 	h.wantWakeLine(h.token, "paced=true", "queue=other", "turnsWaited=0")
 	h.wantStarts(secondToken, 0)
-	if held := second.View().WakeWaiting; held == nil || !held.At.Equal(turn.Add(wakeInterval)) {
-		t.Fatalf("the spawn whose place was let out two and a half intervals ago holds wake %+v, want one joined afresh, due one interval after the place that waits", held)
+	if held := second.View().WakeWaiting; held == nil || !held.At.Equal(turn.Add(wakeInterval+wakePart)) {
+		t.Fatalf("the spawn whose place was let out two and a half intervals ago holds wake %+v, want one joined afresh, due one turn of the pace (an interval and its part) after the place that waits", held)
 	}
 	if late := h.logs.lines("reached the wake gate an interval or more after the pacing let out the place its caller took"); len(late) != 1 ||
 		!strings.Contains(late[0], "claim="+string(secondToken)) {
@@ -290,6 +294,7 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 // another goroutine's park, which failed it with "timed out waiting for the launch of … at its
 // turn" (awaitLaunchAtItsTurn).
 func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) {
+	t.Parallel()
 	const moved = time.Second
 	var h *harness
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
@@ -328,6 +333,7 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 // The fake clock arms a moment it has passed, by either arm, for its own time: it fires at the
 // clock's next move and never moves the clock back.
 func TestTheFakeClockFiresAPassedMomentAtItsOwnTime(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		arm  func(c *fakeClock, passed time.Time, f func())
@@ -352,6 +358,7 @@ func TestTheFakeClockFiresAPassedMomentAtItsOwnTime(t *testing.T) {
 // A start request repeated against a claim whose wake is still waiting starts no second launch and
 // takes no second token: the claim behind it keeps the turn it already holds.
 func TestASecondStartOfAWaitingClaimTakesNoSecondToken(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -379,6 +386,7 @@ func TestASecondStartOfAWaitingClaimTakesNoSecondToken(t *testing.T) {
 // dropped wake's token stayed spent and the claim behind it kept its own later moment; a waiting
 // place has drawn no token, so the turn now goes to the next head (wakepace.Place.Leave).
 func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -412,6 +420,7 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 // turn goes to the next head (wakepace.Place.Leave), where before this test read the dropped
 // token left spent.
 func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -448,6 +457,7 @@ func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T)
 // joins behind it takes the turn that place would have taken. Before the place-based pacing the
 // dropped wake's token stayed spent and the claim behind waited a turn later.
 func TestAnExemptResumeOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -475,6 +485,7 @@ func TestAnExemptResumeOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
 // dropped, or after it. A message wake let out sooner writes the line as any paced wake does. Both
 // name the message queue and the one turn they waited behind the first claim's launch.
 func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		marked time.Duration
@@ -512,6 +523,7 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 // the claim comes up at the moment it was given, spawning fresh rather than resuming the session
 // the operator dropped.
 func TestAnOperatorsForgetSessionOfAWaitingClaimIsDecidedAndTheWakeKeepsItsTurn(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 
@@ -550,6 +562,7 @@ func TestAnOperatorsForgetSessionOfAWaitingClaimIsDecidedAndTheWakeKeepsItsTurn(
 // nothing out, and the claim that joins behind it takes the turn that place would have taken,
 // where before the place-based pacing it waited behind the dropped wake's spent token.
 func TestAnOperatorsRetryOfAClaimWaitingFromQueuedLaunchesAtOnce(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -588,6 +601,7 @@ func TestAnOperatorsRetryOfAClaimWaitingFromQueuedLaunchesAtOnce(t *testing.T) {
 // queued, and the refusal names queued; with runDroppedLaunchForRetry taking every retry as well,
 // the agent launches at once, and this test reads that at the runtime's starts.
 func TestAControllersRetryOfAnAgentWhoseLaunchWaitsItsTurnKeepsTheTurn(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
@@ -623,6 +637,7 @@ func TestAControllersRetryOfAnAgentWhoseLaunchWaitsItsTurnKeepsTheTurn(t *testin
 // claim: a person waiting on the claim is not made to know which state a launching claim was in
 // before the pacing took it.
 func TestAnOperatorsRetryOfAClaimWaitingFromSuspendedResumesItAtOnce(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 
@@ -654,6 +669,7 @@ func TestAnOperatorsRetryOfAClaimWaitingFromSuspendedResumesItAtOnce(t *testing.
 // this launch as it holds every other. The retry is refused naming the state the gate found, and
 // the wake keeps the turn it held, for that turn to hand the launch to the pause's gate.
 func TestAnOperatorsRetryOfAWaitingClaimAPauseHoldsLaunchesNothing(t *testing.T) {
+	t.Parallel()
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
@@ -683,6 +699,7 @@ func TestAnOperatorsRetryOfAWaitingClaimAPauseHoldsLaunchesNothing(t *testing.T)
 // person retrying a claim just after a resume is not answered "a queued claim is spawned, not
 // retried". It runs once, and no stop of the pause's gate is left armed after it.
 func TestAnOperatorsRetryOfALaunchThePausesGateHeldRunsItOnceThePauseHasEnded(t *testing.T) {
+	t.Parallel()
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	flag.set(7)
@@ -715,6 +732,7 @@ func TestAnOperatorsRetryOfALaunchThePausesGateHeldRunsItOnceThePauseHasEnded(t 
 // has ended runs a fresh try of that launch, once, with no second wake line and the gate's stop
 // disarmed.
 func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
+	t.Parallel()
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	ahead := h.machineFor(wakeClaim(secondToken, StateQueued))
@@ -723,7 +741,7 @@ func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
 	h.wantStarts(h.token, 0)
 	var paused sync.Once
 	h.store.onPut = func(c Claim) {
-		if c.Token == h.token && c.State == StateLaunching && c.Generation > 0 {
+		if c.Token == h.token && c.State == StateLaunching && c.Launched() {
 			paused.Do(func() { flag.set(7) })
 		}
 	}
@@ -755,6 +773,7 @@ func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
 // refused as that state refuses it — a queued claim is spawned, not resumed — and the refusal costs
 // the claim nothing: the wake it dropped is taken up again and runs at the moment it already held.
 func TestAnOperatorsResumeRefusedByTheParkedClaimLeavesItsWakeItsTurn(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
@@ -790,6 +809,7 @@ func TestAnOperatorsResumeRefusedByTheParkedClaimLeavesItsWakeItsTurn(t *testing
 // through whoever names it, as it did: the controller's rows then launch at once, and this test
 // reads that at the runtime's starts.
 func TestOnlyTheOperatorsResumeAndRetryAreLetPastThePacing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		state       ClaimState
@@ -841,6 +861,7 @@ func TestOnlyTheOperatorsResumeAndRetryAreLetPastThePacing(t *testing.T) {
 // its locator — so a restart meanwhile finds a running claim rather than a launch with no process.
 // The relaunch happens at the wake's turn.
 func TestAWakeOverARunningProcessLeavesTheClaimAlone(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	running := h.locator()
@@ -865,6 +886,7 @@ func TestAWakeOverARunningProcessLeavesTheClaimAlone(t *testing.T) {
 // outbox's start delivers its task after the launch call, and a claim left failed would be a named
 // ignore for that task while a claim left suspended would launch a second time.
 func TestAProcesslessWakeParksTheClaimLaunchingAndWritesIt(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
@@ -887,6 +909,7 @@ func TestAProcesslessWakeParksTheClaimLaunchingAndWritesIt(t *testing.T) {
 // once, and each line says the pacing could not have held it (paced=false), which is what the
 // operator counts a minute's wakes against the rate from (wakeRan).
 func TestRateZeroLaunchesEveryClaimAtOnce(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, 0)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -909,6 +932,7 @@ func TestRateZeroLaunchesEveryClaimAtOnce(t *testing.T) {
 // displaced pod reaches its launch with no request to mark exempt, and the controller is the one
 // session the operator's own read of a running wave relies on.
 func TestTheControllersClaimLaunchesAtOnce(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	token := claim.ControllerToken("legion")
 	controller := h.machineFor(Claim{Token: token, Project: "legion", Role: claim.RoleController, State: StateQueued})
@@ -948,6 +972,7 @@ func stalePluginClaim(c Claim, contract int) Claim {
 // ask at all: the lane relaunches the process onto this daemon's plugin, so the wave goes out at
 // the spacing every wave of launches does, one claim's process replaced at each turn.
 func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
 	const wave = 40
@@ -982,6 +1007,7 @@ func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
 // returns having taken no token and raised no second relaunch. What the limiter did is read
 // through the claim behind it — one that waits two turns rather than sixty-two.
 func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
 	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract))
@@ -1016,6 +1042,7 @@ func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testin
 // token every launch takes, at the gate every launch passes (launchAfter). One token, one wake
 // line, and the claim behind it waits two turns rather than three.
 func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
 	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract-1))
@@ -1047,6 +1074,7 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 // no issue workspace, so it has nothing to push and no turn to wait out — and the relaunch takes
 // no token, since the operator's own read of a running wave is this one session's.
 func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateReady, StateWorking} {
 		t.Run(string(state), func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
@@ -1073,12 +1101,14 @@ func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
 // What a machine tells a reader of every claim about the wake it is holding
 // (ClaimView.WakeWaiting, which the daemon's state is built from): its kind and the moment the
 // pacer estimates for its place, for as long as it waits, and nothing at all once its turn has run
-// it. The estimate is the pending turn, which carries its jitter, and one interval for each place
-// ahead (wakepace.Place.Estimate): the jitter of the turns behind the pending one is not drawn
-// yet, so a place two back is estimated one part early. The wake travels on the published view
-// rather than behind the machine's lock because the reader asking is asking about every claim at
-// once, and a claim mid-relaunch holds its lock for as long as the runtime waits out its pods.
+// it. The estimate is the pending turn, which carries its jitter, and one turn of the limiter's
+// pace for each place ahead, the interval and the mean of the jitter drawn so far
+// (wakepace.Place.Estimate, Limiter.Pace): the harness draws the same part every time, so a place
+// two back is estimated exactly. The wake travels on the published view rather than behind the
+// machine's lock because the reader asking is asking about every claim at once, and a claim
+// mid-relaunch holds its lock for as long as the runtime waits out its pods.
 func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
 	launching := h.machineFor(wakeClaim(secondToken, StateQueued))
@@ -1101,7 +1131,7 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 		{stale, WakePluginRefresh, 2},
 	} {
 		held := waiting.m.View().WakeWaiting
-		at := reserved.Add(wakePart + time.Duration(waiting.turns)*wakeInterval)
+		at := reserved.Add(wakePart + wakeInterval + time.Duration(waiting.turns-1)*(wakeInterval+wakePart))
 		if held == nil || held.Kind != waiting.kind || !held.At.Equal(at) {
 			t.Fatalf("%s names wake %+v, want a %s wake due at %s", waiting.m.View().Token, held, waiting.kind, at)
 		}
@@ -1138,6 +1168,7 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 // The negative control is the guard reverted (sendPending's launchWaits): the task is then handed
 // to the process the launch replaces, which this test reads at the prompts.
 func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStarts(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
@@ -1204,6 +1235,7 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 // The negative control is that take-back reverted (wakeNow's interrupted): the task is then gone
 // from the claim at its turn, which this test reads where it asks for the pending task.
 func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.T) {
+	t.Parallel()
 	const task = "implement the plan"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -1252,6 +1284,7 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 // moved above the write): the settlement that follows the turn then retires the task, which this
 // test reads where it asks the claim for it.
 func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
+	t.Parallel()
 	const task = "implement the plan"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -1303,6 +1336,7 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 // and the re-registration takes the charged path, which this test reads at the mark and at the
 // budgets.
 func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 
@@ -1376,6 +1410,7 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 // launch failures against the one death, and the claim behind waits a turn longer, both of
 // which this test reads.
 func TestASecondReportOfTheOneDeathOverAWaitingRelaunchChargesNothing(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	behind := h.machineFor(wakeClaim(secondToken, StateQueued))
 	h.reach(StateWorking)
@@ -1416,6 +1451,7 @@ func TestASecondReportOfTheOneDeathOverAWaitingRelaunchChargesNothing(t *testing
 // read it — judge's guard answers whatever that probe reports — so the probes are where the two
 // guards are told apart.
 func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	behind := h.machineFor(wakeClaim(secondToken, StateQueued))
 	h.reach(StateWorking)
@@ -1459,6 +1495,7 @@ func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
 // stopped by judge's — so the disarm is what keeps the timer from firing at all, and those two
 // are what keep a timer that did fire from charging the one death a second time.
 func TestTheBootIntervalOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateShimConnected)
 
@@ -1512,6 +1549,7 @@ func TestTheBootIntervalOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t *testing
 // judge's — so the disarm is what keeps the deadline from firing at all, and those two are what
 // keep one that did fire from retiring a process already gone.
 func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateRegistered)
 
@@ -1559,6 +1597,7 @@ func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t 
 // The negative control is that guard reverted: the replay then reserves again and the claim's
 // wake moves to a later turn, which wantWakeDueAt reads.
 func TestARecordedDeathWhoseReportCameFirstTakesNoSecondWake(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	queueAhead(h, 1)
@@ -1588,6 +1627,7 @@ func TestARecordedDeathWhoseReportCameFirstTakesNoSecondWake(t *testing.T) {
 // without its deathLaunchFailureCharged guard): the restart reads the stored count with the first
 // charge in it and adds a second.
 func TestARestartChargesADeathWhoseRelaunchWaitedNoSecondLaunchFailure(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		again func(h *harness, dead runtime.Locator)
@@ -1630,6 +1670,7 @@ func TestARestartChargesADeathWhoseRelaunchWaitedNoSecondLaunchFailure(t *testin
 // in the state its process died in — shim_connected or registered for a role that died before it
 // was ready, which is where most roles of a pod killed during its relaunch stand.
 func TestTheBootsReplayRelaunchesARecordedDeathInEveryStateItCanBeStoredIn(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateShimConnected, StateRegistered, StateReady, StateWorking} {
 		t.Run(string(state), func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
@@ -1658,6 +1699,7 @@ func TestTheBootsReplayRelaunchesARecordedDeathInEveryStateItCanBeStoredIn(t *te
 // and a replay that relaunched anyway would end a running worker's turn for a death the runtime
 // has just said did not happen.
 func TestTheBootsReplayOfADeathTheRuntimeSinceFoundRunningRelaunchesNothing(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	queueAhead(h, 1)
@@ -1686,6 +1728,7 @@ func TestTheBootsReplayOfADeathTheRuntimeSinceFoundRunningRelaunchesNothing(t *t
 // The death's relaunch is refused before the restart, so the claim is stored working over its dead
 // process with the death charged, which is what the replay reads (relaunchRecordedDeath).
 func TestTheBootsReplayLeavesARecordedDeathWithAHeldSuspensionToItsReport(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -1720,6 +1763,7 @@ func TestTheBootsReplayLeavesARecordedDeathWithAHeldSuspensionToItsReport(t *tes
 // relaunch is the later death's, which its own report raises, and the death the replay names was
 // relaunched already.
 func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	refusing := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -1750,7 +1794,7 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 }
 
 // firstAhead joins n places in pacer's first queue, none bound to a machine: the places the boot's
-// pass takes for the other recorded deaths it relaunches, which wait in the first queue ahead of
+// pass takes for the other charged deaths it relaunches, which wait in the first queue ahead of
 // whatever joins it after them (WakeQueue, dispatch://INFRA-5682 R2).
 func firstAhead(pacer *wakepace.Pacer, n int) {
 	for range n {
@@ -1771,6 +1815,7 @@ func firstAhead(pacer *wakepace.Pacer, n int) {
 // The negative control is the replay deciding nothing over the waiting wake, as it does for a
 // relaunch it finds parked at an earlier place: the wake stays at the report's later place.
 func TestTheBootsReplayMovesARelaunchItsReportParkedLaterToTheReplaysPlace(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	queueAhead(h, 1)
@@ -1809,6 +1854,7 @@ func TestTheBootsReplayMovesARelaunchItsReportParkedLaterToTheReplaysPlace(t *te
 // has no place to move, and moved would run while the project is paused. The carried place the
 // replay does not take is given up (Machine.handle).
 func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		paused bool
@@ -1882,6 +1928,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 // probes the process, the runtime's error arms the interval, and the probe at that interval asks
 // about the process again, which this test reads at the runtime's probes.
 func TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	firstAhead(h.deps.WakePace.Pacer, 4)
@@ -1966,6 +2013,7 @@ func (h *harness) advanceToTurn(m *Machine) {
 // The negative control is the recheck reverted (wakeNow's checkLaunch): the turn then starts a
 // process in a tree whose cleanup is reserved, which this test reads at the runtime's starts.
 func TestAWakeWhoseTreeCleanupWasReservedWhileItWaitedLaunchesNothing(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 
@@ -2021,6 +2069,7 @@ func (s *unansweredCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) e
 // nothing has retired that process and nothing is charged, which this test reads at the timers
 // and at the runtime's suspends.
 func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateShimConnected)
 	booting := h.locator()
@@ -2076,6 +2125,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 // acknowledged prompt, so the task keeps its id past the wait and nothing is charged, which
 // this test reads at the pending task and the budgets.
 func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	store := &unansweredCheckLaunchStore{memStore: h.store}
@@ -2164,6 +2214,7 @@ func workingOverTheProcessItsRefusedRelaunchKept(t *testing.T) (*harness, runtim
 // The negative control is the record reverted (reportedProcess's gone verdict dropped): a
 // suspension of such a claim is then held for a turn that will never end.
 func TestARelaunchRefusedAtItsTurnLeavesTheClaimRecordingWhatBecameOfItsProcess(t *testing.T) {
+	t.Parallel()
 	h, dead := workingOverTheProcessItsRefusedRelaunchKept(t)
 
 	view := h.m.View()
@@ -2191,6 +2242,7 @@ func TestARelaunchRefusedAtItsTurnLeavesTheClaimRecordingWhatBecameOfItsProcess(
 // process gone while the runtime has just found it alive, at a stale address, or replaced by
 // the launch the row's turn ran.
 func TestWhatTheRuntimeLastReportedOfTheKeptProcessGoesWithEveryPathThatChangesIt(t *testing.T) {
+	t.Parallel()
 	for _, path := range []struct {
 		name string
 		// run takes the refused claim to the path's end, and want is what the claim reports of
@@ -2250,6 +2302,7 @@ func TestWhatTheRuntimeLastReportedOfTheKeptProcessGoesWithEveryPathThatChangesI
 // claim then reports its process running after a death the park dropped, and a suspension of
 // it is held for a turn nothing is running until the next sweep reports the death again.
 func TestADeathReportedWhileALaunchWaitsItsTurnIsRecordedForTheClaimItMayLeave(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	dead := h.locator()
@@ -2304,6 +2357,7 @@ func TestADeathReportedWhileALaunchWaitsItsTurnIsRecordedForTheClaimItMayLeave(t
 // (relaunchRefused's first branch): the boot interval is then armed over the dead process and
 // fires again, which this test reads at the timer and at the runtime's probes.
 func TestARefusalOutsideAWakeArmsNoTimerTheFenceHasFired(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateShimConnected)
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -2349,6 +2403,7 @@ func TestARefusalOutsideAWakeArmsNoTimerTheFenceHasFired(t *testing.T) {
 // checkLaunch): the claim then names this daemon's contract for a relaunch that started no
 // process, which this test reads at the mark.
 func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = 25
@@ -2410,6 +2465,7 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 // (relaunchRefused's first branch): the third stale registration is then relaunched for free
 // and the budgets read no launch failure, which this test reads at the mark and at the budgets.
 func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = 25
@@ -2472,6 +2528,7 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 // (relaunchRefused's first branch): the failed claim is then left marked for nothing, which
 // this test reads at the mark.
 func TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	failed := wakeClaim(secondToken, StateFailed)
 	failed.Failure = "launch failures ran out"
@@ -2503,6 +2560,7 @@ func TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark(t *testing.T) {
 // The negative control is the exemption reverted (deliverResuming's revive and dropsWaitingWake):
 // both claims then wait for a turn of the queue, which this test reads at the runtime's starts.
 func TestAnOperatorsDeliveryNeverWaitsForATurn(t *testing.T) {
+	t.Parallel()
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	suspended := h.machineFor(wakeClaim(secondToken, StateSuspended))
@@ -2560,6 +2618,7 @@ func TestAnOperatorsDeliveryNeverWaitsForATurn(t *testing.T) {
 // that records a process, with no run in its place): the task is then read by the process the
 // launch was to replace, which this test reads at the prompts, and nothing replaces it at all.
 func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
+	t.Parallel()
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	behind := h.machineFor(wakeClaim(waveToken(0), StateQueued))
@@ -2629,6 +2688,7 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 // request that was answered with nothing, which this test reads at the state and the runtime's
 // starts.
 func TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	dead := h.locator()
@@ -2687,6 +2747,7 @@ func TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch(t *testing.T) {
 // operator's task then replaces the owed one and waits out the paced turn, which this test
 // reads at the state and the runtime's starts.
 func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *testing.T) {
+	t.Parallel()
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateWorking)
@@ -2747,6 +2808,7 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 // process's connection, which this test reads at the prompts, and the sweep's next report of
 // that same death charges a second launch failure.
 func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *testing.T) {
+	t.Parallel()
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -2788,6 +2850,7 @@ func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *tes
 // a booting process with no timer armed for it and nothing charged, past the deadline and four
 // boot intervals, which this test reads at the state and the runtime's starts.
 func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testing.T) {
+	t.Parallel()
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateShimConnected)
@@ -2834,6 +2897,7 @@ func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testi
 // run inside the hold, which relaunches the claim and drops with the process the suspension the
 // operator is waiting on (letGo), where this test reads the claim still working.
 func TestAnOperatorsDeliveryOverAHeldSuspensionLeavesTheLaunchParked(t *testing.T) {
+	t.Parallel()
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -2872,6 +2936,7 @@ func TestAnOperatorsDeliveryOverAHeldSuspensionLeavesTheLaunchParked(t *testing.
 // the task, so the request is answered with no refusal at all, which this test reads at the
 // answer.
 func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 
@@ -2905,6 +2970,7 @@ func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
 // with one due a whole interval later and takes a second token for the launch that wake was
 // already going to make, which this test reads at the wake the claim still holds.
 func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = 25
@@ -2956,6 +3022,7 @@ func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testi
 // relaunch started is relaunched free, which this test reads at the mark, at the stored claim
 // and at the budgets.
 func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = 25
@@ -3008,6 +3075,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 // suspended claim then carries the mark of a relaunch that replaced nothing, which this test
 // reads at the mark.
 func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.m.deps.PluginContract = 25

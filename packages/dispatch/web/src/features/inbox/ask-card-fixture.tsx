@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, jest, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -8,10 +8,10 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Ask, AskAnswer, AskRead } from "../../api/types";
 
-// The card `AskCard.test.tsx` and `AskCard.stopped-writes.test.tsx` both render, and the reads
-// every render of it answers.
+// The card `AskCard.test.tsx`, `AskCard.stopped-writes.test.tsx` and `AskCard.r7.test.tsx`
+// render, and the reads every render of it answers.
 
-/** Installs the mocks both files' cards read through: call once at module scope. */
+/** Installs the mocks each file's cards read through: call once at module scope. */
 export function installAskCardApiMocks() {
   let whoAmI: Mock<typeof api.whoAmI>;
   let getReferences: Mock<typeof api.getReferences>;
@@ -91,12 +91,20 @@ export function thread(
   };
 }
 
+/** A card `renderCard` drew: its view, the query client it reads through, and the way to draw
+ *  the next ask in its place. */
+export interface DrawnCard {
+  readonly queryClient: QueryClient;
+  readonly rerender: (next: ReactNode) => void;
+  readonly view: RenderResult;
+}
+
 export function renderCard(
   node: ReactNode,
   queryClient: QueryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
-) {
+): DrawnCard {
   const drawn = (card: ReactNode) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>{card}</QueryClientProvider>

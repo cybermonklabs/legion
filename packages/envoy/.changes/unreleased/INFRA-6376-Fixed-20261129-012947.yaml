@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An identity token signed by a key that a cached key set (`oidc.Keys`) does not hold is now
+  judged by the key set held when the miss is decided. Before, a key-set read that landed between
+  the token's lookup and that decision left the token refused by the older set, although the new
+  set held its key. Every Envoy binary that verifies identity tokens through `oidc.Keys` takes the
+  fix: the listener (the service-account and Google identity tokens of its `/v1` routes), Dispatch
+  (service tokens, and IAP assertions through `oidc.NewKeysAt`) and the broker, `cipherd`, for
+  every token it verifies through `oidc.Keys`. Every production duration, the listener's identity
+  budget (4 s) and discovery retry spacing (5 s) among them, is unchanged.
+time: 2026-11-29T01:29:47Z
+custom:
+    Issue: INFRA-6376

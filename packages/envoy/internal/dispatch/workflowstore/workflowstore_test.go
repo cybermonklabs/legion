@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // daemon is the one writer of a step record: the session of the project's Legion daemon.
 var daemon = model.Actor{Kind: "session", ID: "legion-daemon:LEG"}
@@ -662,6 +662,35 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 	if !slices.Equal(order, wantOrder) {
 		t.Errorf("the read answers the records in the order %v, want generation then start: %v", order, wantOrder)
 	}
+
+	// The read of many issues (IssuesSteps, which the metrics' fallback timeline reads) answers
+	// each issue's runs in the same order, and an issue Legion never ran with none. Its count of
+	// each issue's run tuples is the revision of the issue's runs, 0 for the issue never ran.
+	runs, err := IssuesSteps(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
+	if err != nil {
+		t.Fatalf("read the steps of three issues: %v", err)
+	}
+	batched := make([]string, 0, len(runs["LEG-1"].Steps))
+	for _, step := range runs["LEG-1"].Steps {
+		batched = append(batched, step.ID)
+	}
+	other, never := runs["LEG-2"].Steps, runs["LEG-3"].Steps
+	if !slices.Equal(batched, wantOrder) || len(other) != 1 || other[0].ID != elsewhere.ID || len(never) != 0 {
+		t.Errorf("the read of three issues answers LEG-1 %v, LEG-2 %+v and LEG-3 %+v; want %v, the one run %s, and none",
+			batched, other, never, wantOrder, elsewhere.ID)
+	}
+	for _, issue := range []string{"LEG-1", "LEG-2", "LEG-3"} {
+		revision, err := IssueRunsRevision(context.Background(), pool, issue)
+		if err != nil {
+			t.Fatalf("read the runs' revision of %s: %v", issue, err)
+		}
+		if runs[issue].Tuples != revision {
+			t.Errorf("the read of three issues counts %d tuples of %s's runs, and their revision is %d", runs[issue].Tuples, issue, revision)
+		}
+	}
+	if runs["LEG-1"].Tuples == 0 || runs["LEG-3"].Tuples != 0 {
+		t.Errorf("the read of three issues counts %d tuples of LEG-1's runs and %d of LEG-3's, want some and none", runs["LEG-1"].Tuples, runs["LEG-3"].Tuples)
+	}
 }
 
 // Within one generation a run whose start never arrived comes before every run whose start did,
@@ -745,7 +774,7 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 
 // The two tables are the priority's node and tuple tables under another name: the same columns
 // with the same types, nullability and defaults, the same primary keys, and the same three read
-// indexes. So the day the graph store lands, the rows copy into it column for column.
+// indexes. Both sets of tables use graphstore's vocabulary.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {

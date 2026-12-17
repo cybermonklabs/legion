@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -27,6 +27,16 @@ func replyBlockOwner(nodeID string) refs.ItemKind {
 		return kind
 	}
 	return refs.ItemComment
+}
+
+// itemBodyBlock reports whether a block of an item of kind is cut from inside the item's body
+// (itemblocks.Split), a comment's or a message's, so that its text read alone is a piece whose
+// leading U+FEFF is read as text (pmdoc.PieceMarkdown): content where a later block stands, and in
+// the first block the mark the body starts with, which the block index keeps there. A part of an
+// ask is its question, an option or its answer whole, a whole text whose leading U+FEFF a read
+// drops as a byte order mark, as the reads of the ask's own texts drop it.
+func itemBodyBlock(kind refs.ItemKind) bool {
+	return kind == refs.ItemComment || kind == refs.ItemMessage
 }
 
 // namedBlock is the block of its parent a reply names (reply_to_block, in_reply_to_block): the
@@ -161,7 +171,7 @@ type replyRowPlan struct {
 // first indexing (refs.PlanItemIndex) and none after it, and either way it is no new fact of this
 // request.
 func (s *server) planReplyBlock(
-	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID, blockID, field, code string,
+	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *namedBlock, error) {
 	repair, err := refs.PlanItemIfOwed(ctx, tx, kind, itemID, s.deps.Origins)
@@ -175,7 +185,7 @@ func (s *server) planReplyBlock(
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
-		return refs.ItemRepair{}, nil, errorf(http.StatusBadRequest, code, "%s %s is not a block of %s %s", field, blockID, kind, itemID)
+		return refs.ItemRepair{}, nil, errorf(code, "%s %s is not a block of %s %s", field, blockID, kind, itemID)
 	}
 	block := &namedBlock{kind: kind, node: node, item: itemID, id: blockID, excerpt: excerpt}
 	if quote == nil {
@@ -199,28 +209,38 @@ func (s *server) planReplyBlock(
 // the reply names, so neither stands without the other; a quote holds some text, as an anchor's
 // does (resolveAnchor); and an occurrence counts from 0. Each message opens with the field it is
 // about. It is nil for a request that may name them.
-func replyQuoteRefusal(code, field string, block, quote *string, occurrence *int) error {
+func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, occurrence *int) error {
 	switch {
 	case occurrence != nil && quote == nil:
-		return errorf(http.StatusBadRequest, code, "occurrence requires quote, the words whose matches it counts")
+		return errorf(code, "occurrence requires quote, the words whose matches it counts")
 	case quote != nil && block == nil:
-		return errorf(http.StatusBadRequest, code, "quote requires %s, the block whose words it quotes", field)
+		return errorf(code, "quote requires %s, the block whose words it quotes", field)
 	case quote != nil && *quote == "":
-		return errorf(http.StatusBadRequest, code, "quote must not be empty")
+		return errorf(code, "quote must not be empty")
 	case occurrence != nil && *occurrence < 0:
-		return errorf(http.StatusBadRequest, code, "occurrence must be 0 or more: it counts the quote's matches from 0")
+		return errorf(code, "occurrence must be 0 or more: it counts the quote's matches from 0")
 	}
 	return nil
 }
 
 // setQuote checks quote against text, the block's whole markdown read as its plain text
 // (pmdoc.QuoteFinder.FindPlain), and keeps on the block the quote with the occurrence the reply
-// stores with it: the one sent, or 0 for a quote the text holds once. A quote the text does not
+// stores with it: the one sent, or 0 for a quote the text holds once. A block of a comment's or a
+// message's body is a piece of that body, so a U+FEFF its text starts with is read as text
+// (itemBodyBlock); a part of an ask is read as the whole text it is. A quote the text does not
 // hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more
 // than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's quote is answered
 // (handler_errors.go), but with no candidates: a position inside the tree of one block means
 // nothing to the reply's writer. A refused quote leaves the block as it was.
+//
+// The quote is matched as sent, against plain text that holds a carriage return where the block's
+// markdown spelled one as &#13;, and kept with line feeds alone (pmdoc.LineFeeds), as every text
+// a write stores is: every reply's row, answer and event take the quote from here, and nothing
+// matches a stored quote against the block again.
 func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
+	if itemBodyBlock(block.kind) {
+		text = pmdoc.PieceMarkdown(text)
+	}
 	doc, err := pmdoc.Parse(text)
 	if err != nil {
 		return fmt.Errorf("read the text of block %s of %s %s: %w", block.id, block.kind, block.item, err)
@@ -229,22 +249,22 @@ func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) e
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	var missing *pmdoc.ErrQuoteNotFound
 	switch {
-	case err == nil && occurrence == nil:
-		block.quote, block.occurrence = quote, new(0)
-		return nil
 	case err == nil:
-		block.quote, block.occurrence = quote, occurrence
+		if occurrence == nil {
+			occurrence = new(0)
+		}
+		block.quote, block.occurrence = lineFeedsOf(quote), occurrence
 		return nil
 	case errors.As(err, &ambiguous):
-		return errorf(http.StatusConflict, "TARGET_AMBIGUOUS",
+		return errorf(apicode.TargetAmbiguous,
 			"quote %q matches %d places in block %s of %s %s; send occurrence, counted from 0, to name one",
 			*quote, len(ambiguous.Candidates), block.id, block.kind, block.item)
 	case errors.As(err, &missing) && missing.Matches > 0:
-		return errorf(http.StatusNotFound, "TARGET_NOT_FOUND",
+		return errorf(apicode.TargetNotFound,
 			"occurrence %d is past the last of the %d matches of quote %q in block %s of %s %s, counted from 0",
 			*occurrence, missing.Matches, *quote, block.id, block.kind, block.item)
 	case errors.As(err, &missing):
-		return errorf(http.StatusNotFound, "TARGET_NOT_FOUND", "quote %q is not in the text of block %s of %s %s", *quote, block.id, block.kind, block.item)
+		return errorf(apicode.TargetNotFound, "quote %q is not in the text of block %s of %s %s", *quote, block.id, block.kind, block.item)
 	}
 	return fmt.Errorf("find the quote in block %s of %s %s: %w", block.id, block.kind, block.item, err)
 }

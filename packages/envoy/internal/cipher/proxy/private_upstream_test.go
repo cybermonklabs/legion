@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The private destination of every row here: Dispatch's public host, which the rules bind, and
@@ -195,7 +196,7 @@ func newPrivateRig(t *testing.T, at netip.Addr, ranges []netip.Prefix) (*rig, *d
 // with no answer.
 func (r *rig) writeMinted() (*http.Response, string, error) {
 	r.t.Helper()
-	request, err := http.NewRequest(http.MethodPost, "https://"+privateHost+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
+	request, err := http.NewRequestWithContext(testwait.Context(r.t), http.MethodPost, "https://"+privateHost+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -478,7 +479,7 @@ func TestEachPrivateDestinationTakesItsOwnHostAlone(t *testing.T) {
 	r.dialTo[net.JoinHostPort(secondAddress.String(), privatePort)] = other.addr
 	write := func(host, held string) *http.Response {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodPost, "https://"+host+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+host+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
 		if err != nil {
 			t.Fatal(err)
 		}

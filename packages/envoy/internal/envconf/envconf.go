@@ -1,8 +1,9 @@
-// Package envconf reads a duration an operator may override through the environment, for every
-// Envoy program that takes one: the listener's session windows and its two reaper periods, and
-// the same two session windows in Dispatch, which judges a role route's holder by them
-// (roles.Windows, cmd/dispatch's roleHolderWindows). Both programs read a setting they share
-// with the same rules, so a deployment that moves a window moves it for both.
+// Package envconf reads settings an operator may set through the environment, for every Envoy
+// program that takes one: a duration such as the listener's session windows and its two reaper
+// periods, and the same two session windows in Dispatch, which judges a role route's holder by
+// them (roles.Windows, cmd/dispatch's roleHolderWindows); and which of a renamed setting's two
+// names to read (Renamed). Both programs read a setting they share with the same rules, so a
+// deployment that moves a window moves it for both.
 //
 // The environment is handed in rather than read here, so each program keeps its own one reader
 // of it: the listener's os.LookupEnv, and Dispatch's settings table, which is the only place
@@ -12,6 +13,7 @@ package envconf
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/session"
@@ -55,6 +57,19 @@ func PositiveDuration(logger *slog.Logger, environment func(string) (string, boo
 		return 0, fmt.Errorf("invalid %s %q: want a positive Go duration such as 1m", name, value)
 	}
 	return d, nil
+}
+
+// Renamed is the name to read a renamed setting under: current when it holds a value that is not
+// blank, else former when that one does, else current. The caller reads the value under the name
+// it answers, so a refusal of the value names the variable that holds it, and a missing value is
+// named by the current name.
+func Renamed(environment func(string) (string, bool), current, former string) string {
+	for _, name := range []string{current, former} {
+		if value, _ := environment(name); strings.TrimSpace(value) != "" {
+			return name
+		}
+	}
+	return current
 }
 
 // SessionWindows reads the two session windows both programs carry: ENVOY_SESSION_LIVE_WINDOW,

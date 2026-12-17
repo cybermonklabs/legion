@@ -1,7 +1,7 @@
 // advances_inheritance_test.go reads the `advances` relation as an issue below the one that
 // states it answers it: the inheritance walk every issue read climbs (issueAdvancesTerms) and
 // the descent the listing's filter makes of the same rule (issueAdvancesFilterTerms), on the
-// database store/storetest's Open clones from this package's migrated template, through the
+// database store/storetest's Open clones from the server's migrated template, through the
 // handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
 //
 // A relation is stated on one issue and read on every issue below it, in any project, so the
@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -347,9 +348,9 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 	restated := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+root.Key, map[string]any{
 		"advances": []string{kept, dropped}, "advances_revision": rootRevision,
 	}, "alice")
-	if code, text := refusalOf(t, restated); restated.Code != http.StatusBadRequest || code != codeAdvancesInput {
+	if code, text := refusalOf(t, restated); restated.Code != http.StatusBadRequest || code != apicode.AdvancesInput.V1Name() {
 		t.Fatalf("a write naming the gone priority: status=%d code=%s error=%q, want 400 %s",
-			restated.Code, code, text, codeAdvancesInput)
+			restated.Code, code, text, apicode.AdvancesInput.V1Name())
 	}
 
 	// A whole-set write of nothing retracts the live relation, one act, and leaves the tuple that

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The tag sets a vet of a Go module for another platform runs under, so that between them they
+"""The tag sets a vet of a Go module for a platform runs under, so that between them they
 compile every file of the module that platform builds under some choice of tags.
 
 A tag adds files to a package and a negated tag takes them out, so no one `-tags` list compiles
@@ -11,17 +11,30 @@ and `-tags=` for the set with no tag. No line is ever empty, since a shell's com
 substitution drops trailing empty lines and with them a last set with no tag:
 
     cd packages/envoy && flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-    while IFS= read -r flag; do GOOS=darwin GOARCH=arm64 go vet "$flag" ./...; done <<< "$flags"
+    tool=$(go env GOTOOLDIR)/vet
+    while IFS= read -r flag; do
+      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+    done <<< "$flags"
 
-The first set is every tag a build constraint of the module names. Then, for each file no set
-so far compiles whose constraint names a tag, every choice of that file's own tags is tried
-over the rest, and the first one under which the file compiles is added as a set. Whether a
-file compiles is never decided here: `go list -find`, run with the module's own toolchain for
-the target platform and the set, says so, so Go's own constraint grammar, file-name suffixes
-and toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). check-ci-filters.sh's rule 20 asks go
-list again, file by file from disk, whether the sets a vet step loops over miss any file, and
-fails naming it.
+The first set is every tag a build constraint of the module names, less each tag the module
+names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for
+each file no set so far compiles whose constraint names a tag, every choice of that file's own
+tags is tried over each later set in turn, and the first that compiles the file and every file
+only that set compiled replaces that set; where none does, the choices are tried over the rest of
+the first set, and the first one under which the file compiles is added as a set. A set past the
+first compiles again every package whose files it changes and every package that imports one, so
+the fewer sets there are, the fewer times a change's importers compile. Whether a file compiles
+is never decided here: `go list -find`, run with the module's own toolchain for the target
+platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
+toolchain names decide every answer. This script only reads which names a constraint uses
+(constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
+prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the two fills
+of .github/workflows/ci-caches.yaml that build those vets' caches as the targets vet: the
+envoy-darwin-vet job's vet step and .github/scripts/go-envoy-infra-fill-build.sh. The envoy job of
+that file reads the sets too, to extract the module sources of every set's tests
+(`go list -deps -test`) for the envoy-darwin-vet fill's module cache. The darwin vets run cmd/vet
+through go-vet-tool.sh, which says why.
 """
 
 import itertools
@@ -55,16 +68,59 @@ NAME = re.compile(r"[^\s()!&|,]+")
 # A file whose constraint names more tags than this is refused rather than searched.
 MAX_FILE_TAGS = 6
 LISTED = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles")
+# Every GO-prefixed uppercase/digit/underscore name, plus CGO_*, GIT_ALLOW_PROTOCOL
+# and the cgo toolchain names below.
+GO_VARIABLE = re.compile(
+    r"GO[A-Z0-9_]*|CGO_\w+|AR|CC|CXX|FC|GCCGO|GCCGOTOOLDIR|GIT_ALLOW_PROTOCOL|PKG_CONFIG")
+# Those of them that say only where the go command keeps files or fetches modules from.
+GO_LOCATIONS = frozenset({"GIT_ALLOW_PROTOCOL", "GOAUTH", "GOCACHE", "GOINSECURE", "GOMODCACHE",
+                          "GONOPROXY", "GONOSUMDB", "GOPATH", "GOPRIVATE", "GOPROXY", "GOSUMDB",
+                          "GOTMPDIR", "GOVCS"})
+
+
+def go_environment() -> dict:
+    """This process's environment less every variable GO_VARIABLE names but GO_LOCATIONS, so no
+    toolchain, platform or flag of the caller's reaches a go command run under it, and with
+    GOENV=off, since the go command reads the user's `go env -w` file where a variable is unset."""
+    env = {name: value for name, value in os.environ.items()
+           if name in GO_LOCATIONS or not GO_VARIABLE.fullmatch(name)}
+    env["GOENV"] = "off"
+    return env
 
 
 def go(module: Path, args: list, **env) -> str:
-    """The output of a go command run in the module, so with its own toolchain, with `env` added
-    to the environment (GOOS and GOARCH, for a listing of another platform)."""
-    result = subprocess.run(["go", *args], cwd=module, env={**os.environ, **env}, capture_output=True, text=True)
+    """The output of a go command run in the module, so with its own toolchain, under
+    go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
+    caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
+    no set. go_environment() drops setup-go's GOTOOLCHAIN=local too, so where go.work or go.mod
+    asks for a newer go than the one installed, the first go command here downloads that
+    toolchain. go's standard error therefore goes to this script's as go writes it, so a download
+    that stalls is named while it waits; standard output is kept."""
+    result = subprocess.run(["go", *args], cwd=module, env={**go_environment(), **env},
+                            stdout=subprocess.PIPE, text=True)
     if result.returncode != 0:
-        raise SystemExit(f"go_build_tags.py: in {module}, go {' '.join(args[:3])} ... failed: "
-                         f"{' '.join(result.stderr.split())[:500]}")
+        raise SystemExit(f"go_build_tags.py: in {module}, go {' '.join(args[:3])} ... exited "
+                         f"{result.returncode}; its standard error is above")
     return result.stdout
+
+
+_TOOLCHAINS: dict = {}
+
+
+def toolchain_go(module: Path) -> str:
+    """The go binary of the toolchain the module selects, resolved once per module.
+
+    Resolve it with `go env GOROOT` under go_environment() and the machine's cache and proxy.
+    A bootstrap go can then fetch the version go.work or go.mod names before a listing sets
+    GOPROXY=off. Run that listing with the resolved binary under GOTOOLCHAIN=local, so it
+    neither switches toolchain nor fetches one. If the root names no go binary, use PATH's go.
+    """
+    key = str(module.resolve())
+    if key not in _TOOLCHAINS:
+        root = go(module, ["env", "GOROOT"]).strip()
+        exe = Path(root) / "bin" / "go" if root else None
+        _TOOLCHAINS[key] = str(exe) if exe and exe.is_file() else "go"
+    return _TOOLCHAINS[key]
 
 
 def platforms(module: Path) -> tuple:
@@ -101,15 +157,22 @@ def constraint_lines(path: Path) -> list:
 
 
 def constraint_names(path: Path) -> set:
-    """The names a Go file's build constraint lines use, `//go:build` and `// +build` alike, read
-    through constraint_lines so every caller has the same header parser."""
     return {name for line in constraint_lines(path) for name in NAME.findall(line)}
 
 
+def negated_only(paths: list) -> set:
+    """The names the constraints of `paths` name only right after a `!`, such as cipher_no_aws in
+    `//go:build !cipher_no_aws`. It reads the text alone, so a caller checks with go list what
+    leaving such a tag out compiles (_first)."""
+    plain, negated = set(), set()
+    for path in paths:
+        for line in constraint_lines(path):
+            for match in NAME.finditer(line):
+                (negated if line[:match.start()].rstrip().endswith("!") else plain).add(match.group())
+    return negated - plain
+
+
 def is_tag(name: str, known: tuple) -> bool:
-    """Whether a constraint name is a tag a vet chooses, given (every GOOS, every GOARCH): no
-    platform name, no architecture feature name (`<GOARCH>.<feature>`, as amd64.v1), none of
-    NOT_TAGS, and no release (go1.N) or GOEXPERIMENT name."""
     oses, arches = known
     return not (name in oses or name in arches or name in NOT_TAGS or NOT_TAG_PATTERN.fullmatch(name)
                 or ("." in name and name.split(".", 1)[0] in arches))
@@ -117,9 +180,8 @@ def is_tag(name: str, known: tuple) -> bool:
 
 def go_skips_dir(parent: Path, name: str) -> bool:
     """Whether the go command passes over a directory of a `<root>/...` pattern: testdata, a name
-    starting with `.` or `_`, node_modules, and a nested module. The one copy of that rule:
-    go_files below, ci_filter_coverage.py's closure engine and ci_job_reads.py's race-lane walk
-    all read it, so their walks cannot drift. It lives here, in a module that imports nothing
+    starting with `.` or `_`, node_modules, and a nested module, the rule go_files below reads. It
+    lives here, in a module that imports nothing
     beyond the standard library, so the vet steps can run this script on a runner with no
     PyYAML."""
     return (name == "testdata" or name.startswith((".", "_")) or name == "node_modules"
@@ -138,8 +200,8 @@ def go_files(directory: Path):
 
 
 def decode_stream(text: str) -> list:
-    """The JSON objects of a stream such as `go list -json` prints, one after another. The one
-    copy: ci_filter_coverage.py's closure engine and rule 20 read it from here too."""
+    """The JSON objects of a stream such as `go list -json` prints, one after another, as
+    compiled below reads them."""
     decoder, index, out = json.JSONDecoder(), 0, []
     while True:
         while index < len(text) and text[index].isspace():
@@ -150,57 +212,161 @@ def decode_stream(text: str) -> list:
         out.append(obj)
 
 
-def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, **env) -> set:
+def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, cache: dict = None,
+             **env) -> set:
     """The files, as resolved paths, that go list compiles in `dirs` (each named as a directory,
     not a pattern, so a directory whose every file is excluded is still listed) for goos/goarch
-    under `tags`: a package's files and its test files, which a vet reads too. `-find` keeps go
-    list from loading the packages these import; in module mode go still resolves each import,
-    which would download every module a cold runner's cache lacks. So it runs with GOPROXY=off:
-    such an import is then a load error -e keeps, and the file lists, which go reads off each
-    directory under the build context, are the same. `env` adds to the environment, as
-    CGO_ENABLED=1 does for a listing of a native runner's build from a machine of another GOARCH,
-    where go would otherwise turn cgo off."""
+    under `tags`: a package's files and its test files, which a vet reads too. `-find` keeps go list
+    from loading the packages these import; in module mode go still resolves each import, which
+    would download every module a cold runner's cache lacks.
+    So it runs with GOPROXY=off: such an import is then a load error -e keeps, and the file lists,
+    which go reads off each directory under the build context, are the same. `env` adds to the
+    environment, as CGO_ENABLED=1 does for a listing of a native runner's build from a machine of
+    another GOARCH, where go would otherwise turn cgo off. `cache`, where given, answers a listing
+    it has already read with the same arguments."""
     base = module.resolve()
-    patterns = ["." if d.resolve() == base else f"./{d.resolve().relative_to(base).as_posix()}" for d in dirs]
-    out = go(module, ["list", "-e", "-find", f"-json=Dir,{','.join(LISTED)}", "-tags", ",".join(tags), *patterns],
+    if cache is not None:
+        key = (base, goos, goarch, tuple(tags), tuple(dirs), tuple(sorted(env.items())))
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+    patterns = [_pattern(base, d) for d in dirs]
+    out = go(module, ["list", "-e", "-find", f"-json=Dir,{','.join(LISTED)}",
+                      "-tags", ",".join(tags), *patterns],
              GOOS=goos, GOARCH=goarch, GOPROXY="off", **env)
-    return {str((Path(package["Dir"]) / name).resolve())
-            for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
+    files = {str((Path(package["Dir"]) / name).resolve())
+             for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
+    if cache is not None:
+        cache[key] = files
+    return files
 
 
-def tag_sets(module: Path, goos: str, goarch: str) -> list:
-    """The tag sets, as sorted lists, under which vets of every package of the module for
-    goos/goarch compile between them each file that platform builds under some choice of tags."""
+def _pattern(base: Path, directory: Path) -> str:
+    """The go list pattern of `directory`, a directory of the module whose resolved root is
+    `base`: `.` for the root, else `./<dir>`."""
+    resolved = directory.resolve()
+    return "." if resolved == base else f"./{resolved.relative_to(base).as_posix()}"
+
+
+def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
+                    base: list, cache: dict = None, **env):
+    """Choices of `path`'s own `tags` over the rest of `base` (a set of `sets`) that are no set of
+    `sets` yet and under which go list lists the file. Each choice lists every directory of `dirs`,
+    the whole cover's, not the file's alone: go list reads each directory's files apart from the
+    others', so the answer for the file is the same, and the listing of a choice that becomes a set
+    is the one the cover reads next, from the cache. So each tag set the cover tries costs one go
+    list, the dearest part of which is its start, not the directories it reads. A file that names
+    more than MAX_FILE_TAGS tags is refused rather than searched."""
+    if len(tags) > MAX_FILE_TAGS:
+        raise SystemExit(f"go_build_tags.py: {path} names {len(tags)} tags, more than the "
+                         f"{MAX_FILE_TAGS} this script tries to find a set that builds it")
+    resolved = str(path.resolve())
+    rest = set(base) - set(tags)
+    for bits in itertools.product((True, False), repeat=len(tags)):
+        chosen = sorted(rest | {tag for tag, on in zip(tags, bits) if on})
+        if chosen not in sets and resolved in compiled(module, goos, goarch, chosen, dirs, cache=cache, **env):
+            yield chosen
+
+
+def _first_set(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
+               base: list, cache: dict = None, **env):
+    """The first set _candidate_sets yields, or None when it yields none."""
+    return next(_candidate_sets(module, goos, goarch, path, tags, sets, dirs, base=base, cache=cache, **env), None)
+
+
+def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, listed: list,
+          dirs: list, cache: dict, **env) -> bool:
+    """Whether a set past the first takes `path`: the first choice of the file's own tags over such
+    a set, in order, that still compiles every file no other set compiles replaces it. Coverage is
+    the union of the sets, so only those files bind it."""
+    for index in range(1, len(sets)):
+        required = listed[index] - set().union(*listed[:index], *listed[index + 1:])
+        for chosen in _candidate_sets(module, goos, goarch, path, tags, sets, dirs, base=sets[index], cache=cache,
+                                      **env):
+            files_of_chosen = compiled(module, goos, goarch, chosen, dirs, cache=cache, **env)
+            if required <= files_of_chosen:
+                sets[index], listed[index] = chosen, files_of_chosen
+                return True
+    return False
+
+
+def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs: list, cache: dict,
+           **env) -> tuple:
+    """(the first set, the files it compiles): every tag, less each tag the files name only as
+    `!tag` whose absence still compiles every file every tag compiles. Such a tag mostly takes files
+    out, and each file it takes out would need a later set, which compiles again every package that
+    imports that file's package. The listing decides, not the text: a nested negation such as
+    `!(!t || u)` names t only after a `!` and still needs it. Leaving them all out is tried first,
+    with one listing, then each alone."""
+    listed = compiled(module, goos, goarch, every, dirs, cache=cache, **env)
+    out = sorted(negated_only(files) & set(every))
+    for drop in ([out] if out else []) + ([[tag] for tag in out] if len(out) > 1 else []):
+        chosen = sorted(set(every) - set(drop))
+        files_of_chosen = compiled(module, goos, goarch, chosen, dirs, cache=cache, **env)
+        if listed <= files_of_chosen:
+            every, listed = chosen, files_of_chosen
+            if drop is out:
+                break
+    return every, listed
+
+
+def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
+    """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch. Its
+    listings are cached for this call alone: a later call may read files that changed since."""
+    known = platforms(module)
+    own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
+    dirs = sorted({path.parent for path in files})
+    cache: dict = {}
+    first, files_of_first = _first(module, goos, goarch, files, sorted(set().union(*own.values())), dirs, cache,
+                                   **env)
+    sets = [first]
+    listed = [files_of_first]
+    for path, tags in own.items():
+        resolved = str(path.resolve())
+        if (not tags or any(resolved in files_of_set for files_of_set in listed)
+                or _fold(module, goos, goarch, path, tags, sets, listed, dirs, cache, **env)):
+            continue
+        chosen = _first_set(module, goos, goarch, path, tags, sets, dirs, base=sets[0], cache=cache, **env)
+        if chosen is not None:
+            sets.append(chosen)
+            listed.append(compiled(module, goos, goarch, chosen, dirs, cache=cache, **env))
+    return sets, set().union(*listed)
+
+
+def _module_files(module: Path) -> list:
+    """The .go files of `module` (go_files), refusing a directory that holds no go.mod or no .go
+    file."""
     if not (module / "go.mod").is_file():
         raise SystemExit(f"go_build_tags.py: {module} holds no go.mod, so it is no Go module")
-    known = platforms(module)
     files = list(go_files(module))
     if not files:
         raise SystemExit(f"go_build_tags.py: {module} holds no .go file")
-    own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
-    every = sorted(set().union(*own.values()))
-    dirs = sorted({path.parent for path in files})
-    sets = [every]
-    covered = compiled(module, goos, goarch, every, dirs)
-    for path, tags in own.items():
-        if not tags or str(path.resolve()) in covered:
-            continue
-        if len(tags) > MAX_FILE_TAGS:
-            raise SystemExit(f"go_build_tags.py: {path} names {len(tags)} tags, more than the "
-                             f"{MAX_FILE_TAGS} this script tries to find a set that builds it")
-        for bits in itertools.product((True, False), repeat=len(tags)):
-            chosen = sorted((set(every) - set(tags)) | {tag for tag, on in zip(tags, bits) if on})
-            if chosen in sets:
-                continue
-            if str(path.resolve()) in compiled(module, goos, goarch, chosen, [path.parent]):
-                sets.append(chosen)
-                covered |= compiled(module, goos, goarch, chosen, dirs)
-                break
+    return files
+
+
+def tag_sets(module: Path, goos: str, goarch: str) -> list:
+    sets, _ = _cover(module, goos, goarch, _module_files(module))
     return sets
+
+
+def tags_flag(tags: list) -> str:
+    return f"-tags={','.join(tags)}"
+
+
+def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> set:
+    """The files, as resolved paths, that goos/goarch compiles in `dirs` (package directories of
+    `module`) under the tag sets that cover the *_test.go files of `dirs` (_cover): every file go
+    list lists of each package (LISTED), its test files among them."""
+    files = [path for directory in dirs for path in sorted(directory.glob("*_test.go"))
+             if not path.name.startswith(("_", "."))]
+    if not files:
+        return set()
+    _, covered = _cover(module, goos, goarch, files, **env)
+    return covered
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 4:
         raise SystemExit("usage: go_build_tags.py <module directory> <GOOS> <GOARCH>")
     for chosen in tag_sets(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
-        print(f"-tags={','.join(chosen)}")
+        print(tags_flag(chosen))

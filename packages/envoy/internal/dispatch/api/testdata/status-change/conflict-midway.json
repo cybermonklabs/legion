@@ -30,6 +30,7 @@
           "labels": [],
           "parent": "ACME-7",
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -45,6 +46,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -57,7 +59,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 4
+          "last_seq": 4,
+          "rank_revision": 1
         }
       }
     ]

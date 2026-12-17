@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The room-counters hook counts each room of a document the service closes, and no close that
@@ -93,6 +94,7 @@ func requireRoomCounters(t *testing.T, service *Service, artifactID string) Room
 // and alice's departure from task A, a removal of task A's own client, took no entry on task A.
 // ygo fires a room's observers before RemoveExpired returns, so the count is read after it.
 func TestRoomCountersCountTheAwarenessAnotherProcessesNotificationsMakeTheRoomTake(t *testing.T) {
+	t.Parallel()
 	pair := newProcessPair(t)
 	pair.taskA.hooks = newTestHooks()
 	pair.taskB.hooks = newTestHooks()
@@ -141,6 +143,7 @@ func requireRelayedAwareness(t *testing.T, service *Service, artifactID string, 
 // recheck. A recheck that finds the room's record matching the issue, as the one after alice
 // reconnects does, closes nothing and counts nothing.
 func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
@@ -150,7 +153,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 
 	writeIssueClosed(t, database, "DOC-1", true)
-	service.recheckResidentIssues(store.WithTransactionTracking(context.Background()))
+	service.recheckResidentIssues(poolguard.WithTransactionTracking(context.Background()))
 	requireEnds(t, alice, "the recheck of issue DOC-1's close left alice's browser connected")
 	if counters := requireRoomCounters(t, service, artifactID); counters.RoomCloses == 0 || counters.NotifiedIssueCloses != 0 {
 		t.Fatalf("after the recheck closed alice's room the counters hold %d room closes and %d notified issue closes, want a close and no notification applied",
@@ -171,7 +174,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	}
 
 	connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-	service.recheckResidentIssues(store.WithTransactionTracking(context.Background()))
+	service.recheckResidentIssues(poolguard.WithTransactionTracking(context.Background()))
 	if rechecked := requireRoomCounters(t, service, artifactID).RecheckedIssueCloses; rechecked != 1 {
 		t.Fatalf("after a recheck of a room whose record matches its issue the counters hold %d rechecked issue closes, want the first recheck's 1 alone", rechecked)
 	}
@@ -187,6 +190,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 // carries it, which records the new head as swept, leaves the notified head where it was, and
 // counts a second LISTEN.
 func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pair := newProcessPair(t)
 	pair.taskA.hooks = newTestHooks()

@@ -119,6 +119,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
@@ -130,8 +133,13 @@ const (
 	// evenly over D rather than starve the newest, so H trails by at most about
 	// 4D/horizonPendingLimit more.
 	horizonPendingLimit = 1024
-	// Await's re-observation backoff while an older observation is held (GapHeld): 10 ms doubling
-	// to 250 ms. An unproven newest observation alone (GapUnproven) is observed again at once.
+	// Await's re-observation backoff (horizonBackoff) while an older observation is held (GapHeld),
+	// or while observations fail: 10 ms doubling to 250 ms. An unproven newest observation alone
+	// (GapUnproven) is observed again at once. horizonBackoffMin, the base, is how soon a reader
+	// held by a transaction that ends at once observes again, so such a hold costs it about 10 ms.
+	// horizonBackoffMax, the cap, bounds both what a held reader costs the database, one short
+	// observation every 250 ms for as long as the transaction stays open, and how late, past that
+	// transaction's end, the reader observes the horizon move.
 	horizonBackoffMin = 10 * time.Millisecond
 	horizonBackoffMax = 250 * time.Millisecond
 	// horizonAwaitFailFor is how long Await keeps re-observing while every observation fails
@@ -161,6 +169,10 @@ const (
 	// horizonPersistTimeout bounds one such write.
 	horizonPersistTimeout = 2 * time.Second
 )
+
+// horizonBackoff is Await's re-observation backoff, read by the wait it last used (Next):
+// horizonBackoffMin doubling to horizonBackoffMax.
+var horizonBackoff = retry.Backoff{Base: horizonBackoffMin, Cap: horizonBackoffMax}
 
 // persistHorizonSQL writes H ($1) to event_horizon with $2, the created_at of the event at H as the
 // observation that saw it read it, keeping the higher value, unless the row holds a value of a log
@@ -238,17 +250,16 @@ type HorizonDB interface {
 type Horizon struct {
 	db HorizonDB
 
-	// now, stallAfter, warnEvery and logger are the stall and failure warnings' clock, thresholds
-	// and sink, and now is also the clock Await measures horizonAwaitFailFor by; NewHorizon sets
-	// the production values and a test replaces them. A nil logger is slog.Default at the time of
-	// the warning.
-	now        func() time.Time
+	// clock is what Await waits on between observations (its backoff, horizonBackoff) and measures
+	// horizonAwaitFailFor by, and what each recorded observation's moment, the stall and failure
+	// warnings and the persist interval read; stallAfter, warnEvery and logger are the warnings'
+	// thresholds and sink. NewHorizon sets the production values, clock.Real() among them, and a
+	// test replaces them: a clocktest.Fake as clock shows the test each wait Await arms and moves
+	// only where the test moves it. A nil logger is slog.Default at the time of the warning.
+	clock      clock.Clock
 	stallAfter time.Duration
 	warnEvery  time.Duration
 	logger     *slog.Logger
-	// pause is Await's backoff wait, which returns once d has passed or ctx has ended; NewHorizon
-	// sets pauseFor and a test replaces it to see the waits Await takes.
-	pause func(ctx context.Context, d time.Duration)
 	// afterObservationParked runs, outside the lock, each time a caller finds an observation
 	// already in flight and parks on it rather than running one of its own, before it waits on
 	// it. Nothing in production sets it; the package's tests wait on it instead of sleeping for
@@ -327,24 +338,13 @@ type horizonObservation struct {
 	at         time.Time
 }
 
-// NewHorizon returns a Horizon observing the event log through db, with H at 0.
+// NewHorizon returns a Horizon observing the event log through db, with H at 0, on the wall clock.
 func NewHorizon(db HorizonDB) *Horizon {
 	return &Horizon{
 		db:         db,
-		now:        time.Now,
+		clock:      clock.Real(),
 		stallAfter: horizonStallAfter,
 		warnEvery:  horizonWarnEvery,
-		pause:      pauseFor,
-	}
-}
-
-// pauseFor waits for d, or until ctx ends.
-func pauseFor(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
 	}
 }
 
@@ -444,10 +444,10 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 // proved itself is proven as it is recorded, and the call returns on it. The cadence observes
 // again at once while the newest observation is the only one unproven (GapUnproven), which the
 // next one proves unless an event writer older than its observer is still open, and otherwise
-// after a backoff of 10 ms doubling to 250 ms, which runs only while the caller waits. An
-// immediate observation either proves the one before it, which this call took or followed, and so
-// returns, or finds an older event writer open and backs off: two never follow each other without
-// a proof.
+// after a backoff of 10 ms doubling to 250 ms (horizonBackoff) on the Horizon's clock, which runs
+// only while the caller waits. An immediate observation either proves the one before it, which
+// this call took or followed, and so returns, or finds an older event writer open and backs off:
+// two never follow each other without a proof.
 //
 // The observation has to start after the call: one already in flight took its snapshot before
 // the call and can miss an id committed just before it, so Await waits that one out rather than
@@ -461,7 +461,7 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
 	after := h.observationBoundary()
 	taken := after
-	wait := horizonBackoffMin
+	var wait time.Duration
 	var failed error
 	var failingSince time.Time
 	for {
@@ -481,7 +481,7 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 			}
 			again = gap == GapUnproven
 		} else if ctx.Err() == nil {
-			now := h.now()
+			now := h.clock.Now()
 			if failed == nil {
 				failingSince = now
 			}
@@ -491,8 +491,9 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 			}
 		}
 		if !again && ctx.Err() == nil {
-			h.pause(ctx, wait)
-			wait = min(2*wait, horizonBackoffMax)
+			wait = horizonBackoff.Next(wait)
+			// A wait ctx ended ends the call below, with ctx's error.
+			_ = h.clock.Sleep(ctx, wait)
 		}
 		if ctx.Err() != nil {
 			if failed != nil {
@@ -501,6 +502,26 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 			return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
 		}
 	}
+}
+
+// SafeOrAwait is H as Safe reads it, or as Await takes it where Safe answers 0. A Safe of 0 is a
+// horizon that has proven nothing yet: a process's first pass reads it whenever the observation
+// Safe ran was not proven by its own read of the event writers (an event writer older than its
+// observer was still open when that read ran, see the package documentation's "Safe horizon"
+// section), however much the log holds. A pass that reads the events up to H takes one this way
+// rather than read no event at all.
+func (h *Horizon) SafeOrAwait(ctx context.Context) (int64, error) {
+	safe, err := h.Safe(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the event log's safe horizon: %w", err)
+	}
+	if safe > 0 {
+		return safe, nil
+	}
+	if safe, err = h.Await(ctx); err != nil {
+		return 0, fmt.Errorf("await the event log's safe horizon: %w", err)
+	}
+	return safe, nil
 }
 
 // Gap reports what a gap above H waits for, as the observations recorded so far leave it: none
@@ -535,6 +556,36 @@ func (h *Horizon) Proven() int64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.safe
+}
+
+// ProvenEvent returns H and its event's created_at as one coherent pair, without observing.
+// Both are zero before a proof or after Reset. A reader can validate the pair against events
+// while holding the log's ACCESS SHARE lock, even after a peer has repaired a shared cursor.
+func (h *Horizon) ProvenEvent() (int64, time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.safe, h.safeAt
+}
+
+// HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
+// SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
+// while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
+// another pass a gap of its own away, because the end of those open writes need not wake it: an
+// event writer older than the observation holds H back until it ends, and one that ends
+// unannounced, as a rollback does, wakes no pass, so the event would wait for an unrelated wake
+// (the package documentation's "Cadence" section). A gap rather than at once, so a horizon held
+// back costs one pass per gap rather than a loop re-reading as fast as it can. A pass that finds
+// nothing new when it comes reads nothing and writes nothing.
+//
+// Two answers say an id stands above safe, and the reader needs both: an observation having seen
+// an id above H (a Gap other than GapNone), and H now proven past safe, which is what Gap reads as
+// closed once another reader of the one Horizon - the event relay, the delivery hub - proves that
+// observation while this reader's pages run. Without the second, a reader whose held-back ids
+// another reader proved meanwhile would ask for nothing and leave those events to the next wake.
+func (h *Horizon) HeldBack(safe int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gapLocked() != GapNone || h.safe > safe
 }
 
 // Mark is one observation of the event log that a reader keeps for itself: Newest, the newest id
@@ -782,7 +833,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var toPersistAt time.Time
 	var generation uint64
 	if err == nil && current {
-		observation.number, observation.at = flight.number, h.now()
+		observation.number, observation.at = flight.number, h.clock.Now()
 		h.record(observation, oldest)
 		stalled, safe = h.stalled(observation.at), h.safe
 		if h.persist && !h.persisting && h.safe > h.persistedSafe && observation.at.Sub(h.persistedAt) >= horizonPersistEvery {
@@ -791,7 +842,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	}
 	warnFailure := false
 	if err != nil && ctx.Err() == nil {
-		now := h.now()
+		now := h.clock.Now()
 		if h.failWarnedAt.IsZero() || now.Sub(h.failWarnedAt) >= h.warnEvery {
 			h.failWarnedAt, warnFailure = now, true
 		}
@@ -835,7 +886,7 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 		err = closeErr
 	}
 	h.mu.Lock()
-	now := h.now()
+	now := h.clock.Now()
 	h.persisting, h.persistedAt = false, now
 	warn := false
 	if err == nil && generation == h.generation {
@@ -989,8 +1040,8 @@ func (h *Horizon) stalled(now time.Time) *horizonObservation {
 // warnStall logs that oldest has waited pendingFor to be proven safe, naming the oldest event
 // writer of this database (StallHolderSQL). It runs on a goroutine of its own (see run), and the
 // diagnosis runs on a context of its own under a short deadline, never one derived from the
-// caller's: that one carries the caller's store hold mark (store.WithTransactionTracking,
-// store.ForConcurrentRead), with which a Horizon on the shared pool (the fallback when the
+// caller's: that one carries the caller's store hold mark (poolguard.WithTransactionTracking,
+// poolguard.ForConcurrentRead), with which a Horizon on the shared pool (the fallback when the
 // horizon pool cannot open) would have the diagnosis's QueryRow refused as a nested acquire. A
 // failed diagnosis is logged in the warning, never returned.
 func (h *Horizon) warnStall(oldest horizonObservation, pendingFor time.Duration, safe int64) {

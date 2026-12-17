@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
@@ -36,7 +37,7 @@ func newPersonPodProjectsServer(t *testing.T) *testServer {
 	}, map[string]string{projectsPodPerson: projectaccess.MemberFull})
 	return newTestServerWith(t, func(d *api.Deps) {
 		d.Enroll.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
-		d.Enroll.ServiceLogins[projectsPodAccount] = projectsPodService
+		d.Enroll.ServiceLogins[projectsPodAccount] = enroll.ServiceLogin{Service: projectsPodService}
 		d.Enroll.PodOperators = map[string]string{projectsPodAccount: projectsPodPerson}
 	})
 }
@@ -82,6 +83,7 @@ func (p bobsPod) enrol(t *testing.T, ts *testServer, projects []string) (int, []
 // its operator and PRIV as its projects. So the route takes a pod's projects and gives them to the
 // rule that checks a person's pod against its person.
 func TestAPersonsPodEnrollsNamingItsProjects(t *testing.T) {
+	t.Parallel()
 	ts := newPersonPodProjectsServer(t)
 
 	pod := logInBobsPod(t, ts, "pod-uid-bob-priv")

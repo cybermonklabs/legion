@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -97,10 +98,11 @@ func (s *server) callerPrincipal(r *http.Request) string {
 // Any other route, an attempt that names actor, and a listener that answers that another session
 // holds the role, or none does, or that names actor among no successors, or names it for another
 // principal than the one actor's credential acts for (actsFor, callerPrincipal), are no reply it
-// allows. A
-// lookup the listener did not answer (dispatchenvoy.ErrUnavailable) is the error, which the route
-// answers 503 ENVOY_UNAVAILABLE: whether this session may answer is the listener's to say, and a
-// refusal would end a reply its host could make again.
+// allows. A lookup the listener did not answer (dispatchenvoy.ErrUnavailable), and a successor
+// read the listener answered as still pending because its known-session store cannot answer yet
+// (ReadPending, as commentDeliveryPredecessor reads it), are the error, which the route answers
+// 503 ENVOY_UNAVAILABLE: whether this session may answer is the listener's to say, and a refusal
+// would end a reply, or a read of a direct conversation, that its host could make again.
 func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (roleHolderReply, error) {
 	verdict := roleHolderReply{route: route}
 	parsed, err := model.ParseRoute(route)
@@ -111,8 +113,8 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 	case "role":
 		holder, err := s.deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			return verdict, errorf(http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE",
-				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether %s may answer this delivery: %s", route, actor.ID, err.Error())
+			return verdict, errorf(apicode.EnvoyUnavailable,
+				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery: %s", route, err.Error())
 		}
 		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
 	case "session":
@@ -121,8 +123,12 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 		}
 		successors, err := s.deps.Envoy.Successors(ctx, *attemptSession)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			return verdict, errorf(http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE",
-				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether %s may answer this delivery: %s", *attemptSession, actor.ID, err.Error())
+			return verdict, errorf(apicode.EnvoyUnavailable,
+				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery: %s", *attemptSession, err.Error())
+		}
+		if err == nil && successors.ReadPending {
+			return verdict, errorf(apicode.EnvoyUnavailable,
+				"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
 		}
 		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
 	}

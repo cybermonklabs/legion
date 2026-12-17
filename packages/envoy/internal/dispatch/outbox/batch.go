@@ -74,13 +74,12 @@ type destination struct {
 	forward       *roleForward
 }
 
-// ownerTopicKey is the destination key of an owner's topic family (destinationKey).
 const ownerTopicKey = "owner"
 
-// destinationKey names the subject family a session receives subject on, which is what the order
-// of an owner's events is kept on (planChains). Every subject an owner's events go to under
-// notifications.dispatch. - an issue's, a document's or a project's, one per event type - is one
-// family, the owner's topic family. Each notifications.agent.<session> subject is one, whichever
+// destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
+// events in order within each family. All subjects under notifications.dispatch. belong to that
+// owner's topic family, including both forms of an issue's subject and every event type.
+// Each notifications.agent.<session> subject is one family, whichever
 // route reaches it: the issue's session route, an author or follower route, a previous claimant's
 // notice. A role route's key is its holder's (destination.key). The topic family is the one key
 // that reaches sessions the outbox does not name, every session that follows the owner, so a send
@@ -109,8 +108,6 @@ func (d destination) key() string {
 	return destinationKey(d.subject)
 }
 
-// batchEvent is one event of a batch with what the batch made of it: its envelope and
-// destinations, its sends, the blockers that held a destination of it back, and its outcome.
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
@@ -169,14 +166,12 @@ type blocker struct {
 	until *time.Time
 }
 
-// sendState is what one send of a chain came to.
 type sendState int
 
 const (
 	// unsent: the send was never made, because the batch stopped first (NATS unreachable, the
 	// publisher hold's deadline passed, the process stopping).
 	unsent sendState = iota
-	// reached: NATS accepted the envelope.
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
 	// refused its stand-in too. The chain goes on past it, and the event records the subject in
@@ -221,9 +216,6 @@ type chainSend struct {
 	standIn *contracts.Envelope
 }
 
-// sent reports whether the send counts as one the batch made: its answer is in, it was not refused
-// for the hold's deadline, and it is not a role route reached with nothing to send
-// (roleForward.skip), which delivers nothing to anyone.
 func (s *chainSend) sent() bool {
 	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
 	return s.state != unsent && s.state != held && !s.fenced && !skipped
@@ -355,9 +347,6 @@ type chain struct {
 // An event with no owner has no destination and forms no chain; an event that cannot be read has
 // none either, and holds nothing back.
 func planChains(events []*batchEvent) []*chain {
-	// unknownSessions is an incomplete event's hold: the keys of the destinations its list names
-	// and it has not reached, and of the subjects it recorded reached (named), and what holds the
-	// owner's later events back from every other session key.
 	type unknownSessions struct {
 		named map[string]struct{}
 		by    blocker
@@ -509,8 +498,6 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			settled(c.owner)
 		}
 	}
-	// holdRest ends c with the sends it has not made held back by the event whose failed send
-	// stopped them (held, chainSend.heldBy).
 	holdRest := func(c *chain, by *batchEvent) {
 		for _, rest := range c.sends[c.next:] {
 			rest.state, rest.heldBy = held, by
@@ -747,7 +734,15 @@ const standInPayloadFieldBytes = 256
 //     reader on its own topic, which names no document, learns it from these alone. They grow
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
-var standInWholeFields = map[string]bool{"ask_sessions": true, "project_key": true, "artifact_slug": true}
+//   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
+//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
+//     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
+//     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
+//     route with each party the text names, not with the answer's text, and eight session routes
+//     are already past standInPayloadFieldBytes.
+var standInWholeFields = map[string]bool{
+	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
+}
 
 // standInEnvelope is item with the event's payload left out: the same topic, event id and
 // payload_summary, and in place of the payload an object holding every top-level field of it

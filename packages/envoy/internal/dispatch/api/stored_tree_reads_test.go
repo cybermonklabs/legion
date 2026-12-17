@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // unshownTexts counts the texts unshownText has made, so each one differs from every text this
@@ -36,8 +36,9 @@ func unshownText(text string) string {
 	return text + " (" + strconv.FormatInt(unshownTexts.Add(1), 10) + ")"
 }
 
-// storedTreeOf is the table's display tree of text, in the mode and at the version a read serves,
-// and whether the table holds one at all. It reads no markdown of its own, so a test can ask
+// storedTreeOf is the table's display tree of text in the latest mode, at the version a read
+// serves, and whether the table holds one at all: the row of any stored text but a body, and the
+// row a cut would have if anything stored one. It reads no markdown of its own, so a test can ask
 // whether a row exists without putting that text's tree in the process's display cache - which
 // requireStoredTree's comparison does, and which every test below has to do without until it has
 // counted the builds its read cost.
@@ -46,17 +47,34 @@ func storedTreeOf(t *testing.T, database *store.Store, text string) (json.RawMes
 	return storedTreeIn(t, database, pmdoc.DisplayLatest, text)
 }
 
+// storedBodyTreeOf is storedTreeOf for a body - a comment's, a message's, a broadcast's or a
+// reply's - whose tree every write and every read stores in the body mode (pmdoc.DisplayBody).
+func storedBodyTreeOf(t *testing.T, database *store.Store, text string) (json.RawMessage, bool) {
+	t.Helper()
+	return storedTreeIn(t, database, pmdoc.DisplayBody, text)
+}
+
 // storedTreeIn is storedTreeOf in one named mode: a past version's tree is stored in the version
-// mode and every other in the latest one, and one text's two modes are two rows.
+// mode, a body's in the body mode and every other in the latest one, and one text's modes are rows
+// of their own. It asks once the work the servers on database run past their requests has ended
+// (awaitQuietDatabase): a write and a read each hand the store of their trees to that work
+// (storeTreesDetached), so what either stored is in the table only once that work has run.
 func storedTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
 	t.Helper()
-	stored, err := texttrees.New(database.Pool).Read(
-		context.Background(), mode, [][32]byte{pmdoc.TextSum(text)},
-	)
+	awaitQuietDatabase(t, database, false)
+	return tableTreeIn(t, database, mode, text)
+}
+
+// tableTreeIn is storedTreeIn without the wait: the tree the table holds of text in mode as it
+// stands, for a test that holds the stores of trees (beforeTreeStore) while it asks.
+func tableTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
+	t.Helper()
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %q: %v", text, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	return tree, held
 }
 
@@ -104,7 +122,7 @@ func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	commentBody := unshownText("The **restart** read's own body: stored once, read back as bytes.")
 	key := commentingIssue(t, handler, "RSTRT", commentBody)
-	if _, held := storedTreeOf(t, database, commentBody); !held {
+	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
 		t.Fatalf("the write stored no display tree of %q, so the read has nothing to copy", commentBody)
 	}
 
@@ -126,6 +144,9 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body *no* row holds a tree of yet, read the long way.")
 	key := commentingIssue(t, handler, "UNSTR", commentBody)
+	// The write hands the store of its tree to the server's background work, which runs before
+	// the rows go.
+	awaitBackgroundWrites(t, served)
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
 	}
@@ -138,7 +159,7 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	// The read hands its store to the server's background work and answers without waiting for
 	// it (displayTreeReader.storeOf), so the table is asked once that work is done.
 	awaitBackgroundWrites(t, served)
-	stored, held := storedTreeOf(t, database, commentBody)
+	stored, held := storedBodyTreeOf(t, database, commentBody)
 	if !held {
 		t.Fatalf("the read answered %q and stored no tree of it", commentBody)
 	}
@@ -150,21 +171,21 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	}
 	requireAnsweredTree(t, response, "0.body_tree", commentBody)
 	requireAnsweredTree(t, again, "0.body_tree", commentBody)
-	if want := pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest); !bytes.Equal(stored, want) {
+	if want := pmdoc.DisplayJSON(commentBody, pmdoc.DisplayBody); !bytes.Equal(stored, want) {
 		t.Errorf("the tree the read stored is\n\t%s\nwant the one it answered\n\t%s", stored, want)
 	}
 }
 
 // A tree stored at another display parser version is never served: the reading the stored bytes
 // hold is not the reading this build makes, so the read builds its own and stores it beside the
-// row it would not take (texttrees.Read keys by pmdoc.DisplayTreeVersionNow).
+// row it would not take (texttrees.Table.ReadKeys keys by pmdoc.DisplayTreeVersionNow).
 func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
 	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest)
 	// and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body whose stored tree another **parser** version read.")
 	key := commentingIssue(t, handler, "OLDVR", commentBody)
-	if _, held := storedTreeOf(t, database, commentBody); !held {
+	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
 		t.Fatalf("the write stored no display tree of %q", commentBody)
 	}
 
@@ -176,7 +197,7 @@ func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
 		t.Errorf("the comment list built %d display trees at a version the table does not hold, want 1", built)
 	}
 	awaitBackgroundWrites(t, served)
-	if _, held := storedTreeOf(t, database, commentBody); !held {
+	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
 		t.Errorf("the read at version %d stored no tree of its own", pmdoc.DisplayTreeVersionNow())
 	}
 	requireAnsweredTree(t, response, "0.body_tree", commentBody)
@@ -211,9 +232,12 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the read's own
 		// statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		// A settlement of the document is database work of its own on the same pool; a delay no
-		// test run reaches keeps it out of the count.
-		settle: time.Hour,
+		// The document's settlement is database work of its own on the same pool, which this test
+		// never needs. Armed pastTheRun out, it does not run beside the read, and the quiet wait
+		// below, which counts an armed settlement due before its deadline, does not wait for it.
+		// An hour's delay can be due before that deadline under a -timeout over an hour, as the
+		// race targets' 70-minute deadline is, and the wait then waits the hour out.
+		settle: pastTheRun,
 	})
 	bodies := []string{
 		unshownText("The **first** of several bodies this list answers."),
@@ -230,6 +254,9 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 			t.Fatalf("create the comment %q: status=%d body=%s", body, created.Code, created.Body.String())
 		}
 	}
+	// The writes hand the stores of their trees to the server's background work, which has run
+	// before the read is counted.
+	awaitQuietDatabase(t, database, false)
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
@@ -254,7 +281,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 
 // A read inside a read-only transaction stores nothing and reads nothing: it holds a pooled
 // connection already, and a second one taken while one is held is the deadlock
-// store.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
+// poolguard.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
 // transaction). Every text is read where it stands, and the shaping answers its trees as it
 // always did. Outside the transaction the same store writes, which is what makes the skip the
 // held connection's doing and not the text's.
@@ -264,7 +291,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	served := directServer(deps)
 	const body = "A body shaped inside a **read-only** transaction."
 
-	held := store.WithTransactionTracking(context.Background())
+	held := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.BeginTx(held, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("open the read-only transaction: %v", err)
@@ -276,15 +303,16 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	if read.BodyTree == nil {
 		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
 	}
-	if _, stored := storedTreeOf(t, database, body); stored {
+	if _, stored := storedBodyTreeOf(t, database, body); stored {
 		t.Errorf("the read inside the read-only transaction stored a tree of %q", body)
 	}
 	if err := tx.Rollback(context.Background()); err != nil {
 		t.Fatalf("roll the read-only transaction back: %v", err)
 	}
 
-	served.storeDisplayTrees(context.Background(), "the same texts outside it", body)
-	if _, stored := storedTreeOf(t, database, body); !stored {
+	served.storeBodyDisplayTrees(context.Background(), "the same texts outside it", body)
+	served.detached.Wait()
+	if _, stored := storedBodyTreeOf(t, database, body); !stored {
 		t.Errorf("the same store outside the transaction stored no tree of %q", body)
 	}
 }
@@ -314,7 +342,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 		return created.ID
 	}
 	stored, unstored := send(storedBody), send(unstoredBody)
-	if _, held := storedTreeOf(t, database, storedBody); !held {
+	if _, held := storedBodyTreeOf(t, database, storedBody); !held {
 		t.Fatalf("the send stored no display tree of %q, so the read has nothing to copy", storedBody)
 	}
 
@@ -336,7 +364,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 		t.Errorf("the broadcast read made %d display trees for one unstored body, want 1", built)
 	}
 	awaitBackgroundWrites(t, served)
-	if _, held := storedTreeOf(t, database, unstoredBody); !held {
+	if _, held := storedBodyTreeOf(t, database, unstoredBody); !held {
 		t.Fatalf("the read answered %q and stored no tree of it", unstoredBody)
 	}
 	requireAnsweredTree(t, answered, "body_tree", unstoredBody)

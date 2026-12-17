@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -100,6 +102,19 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 		}
 		if !transport.Temporary() {
 			t.Errorf("the url.Error whose cause is the cut timeout answers Temporary false; want true, as the timeout answers")
+		}
+	})
+
+	t.Run("a read timeout wrapped by the transport's read loop past the bound", func(t *testing.T) {
+		read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+		wrapped := &url.Error{Op: strings.Repeat("G", shownErrMost), URL: "https://api.github.com/", Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}
+		cut := ShownErr(wrapped)
+		if _, ok := cut.(*shownError); !ok {
+			t.Fatalf("ShownErr answers %T, want *shownError", cut)
+		}
+		var timeout interface{ Timeout() bool }
+		if !errors.As(cut, &timeout) || !timeout.Timeout() {
+			t.Errorf("the cut error answers Timeout false; want true for a read timeout wrapped by the transport's read loop")
 		}
 	})
 
@@ -378,6 +393,10 @@ func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 	}} {
 		t.Run(strings.ReplaceAll(row.name, " ", "_"), func(t *testing.T) {
 			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/app/installations/7" {
+					fmt.Fprint(w, `{"permissions":{"contents":"read","metadata":"read"}}`)
+					return
+				}
 				if r.Method != http.MethodPost || r.URL.Path != "/app/installations/7/access_tokens" {
 					t.Errorf("GitHub saw %s %s; want the token mint only", r.Method, r.URL.Path)
 				}
@@ -630,9 +649,13 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 	}{{
 		name:   "the deliveries listing's next page",
 		first:  "/app/hook/deliveries?per_page=100",
-		target: "/app/hook/deliveries?per_page=100&cursor=" + strings.Repeat("c", 1_450),
+		target: "/app/hook/deliveries?cursor=" + strings.Repeat("c", 1_450) + "&per_page=100",
 		read: func(client *Client) error {
-			_, err := client.Deliveries(context.Background(), time.Time{}, nil)
+			first, err := client.DeliveryPage(context.Background(), "")
+			if err != nil {
+				return err
+			}
+			_, err = client.DeliveryPage(context.Background(), first.Next)
 			return err
 		},
 	}, {
@@ -677,7 +700,7 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 	}
 }
 
-// nextLink refuses a next page link that leaves the API origin, and one that url.Parse cannot
+// The listing helper refuses a next page link that leaves the API origin, and one that url.Parse cannot
 // parse. A link is GitHub's text, so each refusal names the link as ShownBody shows it, never
 // whole. url.Parse's *url.Error quotes the link again, so the refusal holds that error as
 // ShownErr shows it, whose URL is the link as ShownBody shows it. Each link is about 1,500 bytes,
@@ -686,6 +709,7 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 // ShownBody shows them, and 256 bytes of words.
 func TestANextLinkRefusalShowsTheLinkToABound(t *testing.T) {
 	const base = "https://api.github.com"
+	client := pageTestClient(t, base)
 	cursor := strings.Repeat("v", 1_450)
 	for _, row := range []struct {
 		name, link string
@@ -710,9 +734,9 @@ func TestANextLinkRefusalShowsTheLinkToABound(t *testing.T) {
 				t.Fatalf("the link is %d bytes; the test needs one that ShownBody cuts, of at most nextLinkMaxBytes (%d)", len(row.link), nextLinkMaxBytes)
 			}
 
-			next, err := nextLink("<"+row.link+`>; rel="next"`, base)
+			_, err := client.checkPageRelation(http.Header{"Link": {"<" + row.link + `>; rel="next"`}}, "next")
 			if err == nil {
-				t.Fatalf("the %d-byte link was followed (%d bytes); want a refusal", len(row.link), len(next))
+				t.Fatalf("the %d-byte link was accepted; want a refusal", len(row.link))
 			}
 			text := err.Error()
 			for _, whole := range []struct{ form, text string }{{"as it is", row.link}, {"quoted with %q", fmt.Sprintf("%q", row.link)}} {

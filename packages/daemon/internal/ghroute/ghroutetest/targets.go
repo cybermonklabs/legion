@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // The resolver tables ghroute's TargetOf tests read (route_test.go, printed_test.go): the rows of
@@ -70,9 +71,9 @@ type TargetCall struct {
 	Argv     []string
 	Env      map[string]string
 	EditedAs string
-	Owner    string // "" with no refusal: not named
-	Repo     string // "" where the selectors name no one repository
-	Err      string // a refusal containing this
+	Owner    string
+	Repo     string
+	Err      string
 }
 
 // Help is the help the call is read under: saved as it is where EditedAs is "", else saved with
@@ -588,7 +589,8 @@ func WriteRoutedBundle(t testing.TB) string {
 			"sjawhar": ghconfig.Render("ghs_sjawhar_write", "implement", expires),
 		},
 		Pairs: []ghrepo.Rename{ghrepo.MustRename("octocat/moved", "sjawhar/moved"), ghrepo.MustRename("sjawhar/gone", "nobody/gone")},
-	}); err != nil {
+		// No pane reads this bundle: the helper writes it for a routing test of this process.
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -605,8 +607,8 @@ func RoutedPane(root string) map[string]string {
 type RoutedCall struct {
 	Argv []string
 	Env  map[string]string
-	Dir  string // the directory the command runs with, where it is not refused
-	Err  string // a refusal containing this
+	Dir  string
+	Err  string
 }
 
 // RoutedCalls are the bundle table's rows that read no git remote, over the bundle at root: reads

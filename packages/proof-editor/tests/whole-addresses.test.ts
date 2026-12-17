@@ -12,7 +12,6 @@ import { pastePlainText } from "./paste";
 const PARAGRAPH =
   "Ask dispatch://person/john.doe@example.com and dispatch://person/person-2@example.com now.";
 
-/** Each text node of `doc`, with the names of the marks it carries. */
 function texts(doc: ProseMirrorNode): { marks: string[]; text: string }[] {
   const found: { marks: string[]; text: string }[] = [];
   doc.descendants((node) => {
@@ -36,10 +35,6 @@ test("a paste into the live editor keeps a person's address whose login holds a 
   });
 });
 
-// An address written after `](` ends at its first `)` that no `(` in it opened, the link's own, as
-// `referenceSpans` reads it, so an email typed straight after that `)` starts outside the address
-// and stays the link remark-gfm made, as Go's reader reads it. An escaped bracket opens no link,
-// and the address still ends there.
 test("the headless engine links an email typed straight after a link address's parenthesis", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   expect(texts(parseMarkdown("Mail \\[w](dispatch://ACME-1)me@example.com now.\n"))).toEqual([

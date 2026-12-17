@@ -17,12 +17,43 @@ import (
 // and Read's for a source the store no longer holds or that has no current value.
 var ErrNotFound = errors.New("secret not found in the store")
 
+// NotFound is err, a client's failure that says the store holds no such secret, as a store
+// answers it where its client words its own failures (the agent-secrets CLI's do): it matches
+// ErrNotFound, prints as the client worded it, and unwraps to it.
+func NotFound(err error) error { return notFound{err} }
+
+type notFound struct{ err error }
+
+func (n notFound) Error() string        { return n.err.Error() }
+func (n notFound) Unwrap() error        { return n.err }
+func (n notFound) Is(target error) bool { return target == ErrNotFound }
+
 // ErrValueNotText is what Read's error wraps for a current value that is not text the broker can
 // hand a command - an empty value, a Secrets Manager SecretBinary with no SecretString, a Secret
 // Manager payload that is not UTF-8 - so no release and no mint could use it. It is the value's
 // fault and not the read's, so the policy refuses such a type secret as it refuses one its
 // decoder refuses (policy.ReasonValueMalformed), rather than reading it again at every load.
 var ErrValueNotText = errors.New("value is not a non-empty UTF-8 string")
+
+// NotText is ErrValueNotText as a store answers it where its client words its own failures (the
+// agent-secrets CLI's do): it prints words, the client's own, and matches ErrValueNotText.
+func NotText(words string) error { return notText(words) }
+
+type notText string
+
+func (n notText) Error() string        { return string(n) }
+func (n notText) Is(target error) bool { return target == ErrValueNotText }
+
+// SecretFailure is a List's failure on one secret it lists, as a store answers it where its
+// client words its own failures: ID is that secret's name, so the client can say which read
+// failed, and Err the client's failure, which it prints as and unwraps to.
+type SecretFailure struct {
+	ID  string
+	Err error
+}
+
+func (f SecretFailure) Error() string { return f.Err.Error() }
+func (f SecretFailure) Unwrap() error { return f.Err }
 
 // CreateLabel is the label `agent-secrets secret create` puts on a Secret Manager secret it makes
 // before its value, set to a random value of that create's own. The broker reads only whether a
@@ -45,9 +76,40 @@ var DefaultRereadBudget = ratelimit.Limit{Every: 250 * time.Millisecond, Burst: 
 // Reader answers a granted secret's value: what releasing a grant needs, and nothing more.
 type Reader interface {
 	// Read answers the current value of the secret source names (Listing.Source): ErrNotFound
-	// for one the store no longer holds, one scheduled for deletion or one with no current value,
-	// and an error wrapping ErrValueNotText for a current value that is not text.
-	Read(ctx context.Context, source string) (string, error)
+	// for one the store no longer holds, one with no current value and, unless opts.IncludeDeleted
+	// asks for it where the store's service still serves one, one scheduled for deletion; and an
+	// error wrapping ErrValueNotText for a current value that is not text. The broker sets no
+	// option; the agent-secrets CLI's retag reads with IncludeDeleted, as main's did.
+	//
+	// "Current" is bounded by the store's read lag, which the store documents and its contract rig
+	// declares (secretstoretest.StoreRig.ReadLag): a store that asks its service for every value,
+	// the AWS, GCP and memory stores among them, has none and answers what the service holds now;
+	// a store that answers from what an earlier metadata read kept, to stay inside a request
+	// budget, may answer the value, or the not-found, that was current at that read, for as long
+	// as its own ReadLag says (onepassword.ReadLag). A caller that must see a write, or a
+	// removal, waits that long, and a store whose metadata reads can themselves be held longer
+	// says so where it documents the hold.
+	Read(ctx context.Context, source string, opts ReadOptions) (string, error)
+}
+
+// ReadOptions asks List, Describe and Read for more, or for less, than the policy reads. The
+// broker sets FromLastList alone, on the miss path's rereads; the agent-secrets CLI's list, show
+// and retag set the other two.
+type ReadOptions struct {
+	// IncludeDeleted also answers a secret scheduled for deletion, with Listing.Deleted set, and
+	// Read its value where the store's service still serves one (Secret Manager does until the
+	// secret's expire_time; Secrets Manager refuses one in its recovery window).
+	IncludeDeleted bool
+	// Versions fills Listing.Versions, which may cost a call of its own per secret.
+	Versions bool
+	// FromLastList lets Describe answer what the store's last List kept instead of asking
+	// its service again. Freshness follows the last good reload, even when reloads fail;
+	// it does not extend the value read's lag. The broker sets it on the reread a session's
+	// request makes for a name the live policy does not serve
+	// (policy.Current.RefreshUnserved), which any session may make every few seconds, and never on
+	// the reread that follows a write, whose caller must see that write. A store with no read lag
+	// has nothing kept to answer from, and ignores it.
+	FromLastList bool
 }
 
 // Store is what the broker reads agent secrets with. List and Describe answer the metadata the
@@ -55,12 +117,13 @@ type Reader interface {
 type Store interface {
 	Reader
 	// List answers every secret whose full name starts with prefix, byte for byte, in no promised
-	// order. A secret scheduled for deletion is one the store does not hold: List leaves it out,
-	// Describe and Read answer ErrNotFound for it.
-	List(ctx context.Context, prefix string) ([]Listing, error)
-	// Describe answers one secret by its full name, or ErrNotFound when none exists or it is
-	// scheduled for deletion.
-	Describe(ctx context.Context, id string) (Listing, error)
+	// order. A secret scheduled for deletion is one the store does not hold unless
+	// opts.IncludeDeleted asks for it: List leaves it out, Describe and Read answer ErrNotFound for
+	// it.
+	List(ctx context.Context, prefix string, opts ReadOptions) ([]Listing, error)
+	// Describe answers one secret by its full name, or ErrNotFound when none exists or, unless
+	// opts.IncludeDeleted asks for it, it is scheduled for deletion.
+	Describe(ctx context.Context, id string, opts ReadOptions) (Listing, error)
 	// ValidName refuses, before any call is made, a full name no secret of this store can carry:
 	// one past its length limit, or outside its character set. The error names the rule and never
 	// wraps a lookup's failure.
@@ -103,4 +166,23 @@ type Listing struct {
 	// `agent-secrets secret create` made before its value and has not given one. A secret with any
 	// version (a disabled one included), or without the label, is not.
 	Unfilled bool
+	// LastChanged is when the secret was last changed; Deleted is the deletion time the store
+	// names for a secret scheduled for deletion (when the delete ran, or when the store will
+	// remove it, or, for a store that records no deletion time, the secret's last change before its
+	// deletion, as 1Password's is), set, never zero, for such a secret and answered only to a read
+	// with ReadOptions.IncludeDeleted; and EarliestPurge is
+	// the earliest moment the store may remove it for good, where that is not Deleted itself. Each
+	// is the zero time where the store answers none.
+	LastChanged, Deleted, EarliestPurge time.Time
+	// PurgeWindow is the store's own words for what EarliestPurge adds to Deleted ("Secrets
+	// Manager's 7-day minimum recovery window"), set beside EarliestPurge, "" where that is unset.
+	PurgeWindow string
+	// Versions maps each version id to its labels or state, as the store names them; nil unless
+	// the read set ReadOptions.Versions. Version, when set, is one of its keys.
+	Versions map[string][]string
+	// Duplicates is the Source of every secret that holds this ID, Source's own among them, where
+	// more than one does: a store whose names are not unique (on 1Password, two active items of
+	// one title) lists such a name once, with this mark, and the policy refuses it naming each
+	// (policy.ReasonNameDuplicated). It is nil where one secret holds the ID.
+	Duplicates []string
 }

@@ -96,7 +96,7 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, gate carried %t", at, gateCarried), func(t *testing.T) {
 				pool := migratedPool(t)
 				root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: at, Generation: 2, Status: "in_progress", Rank: "U"}
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, at)
 				if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: root.Key, Generation: 2, GateCarried: gateCarried})
 				}); err != nil {
@@ -110,8 +110,13 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 				if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
 					t.Fatal(err)
 				}
+				// The root closed and reopened: its re-admission's clear of the whole tree raises the
+				// tree's run with its generation (record.Postgres.ClearTreeGeneration).
 				root.Generation = 3
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, at)
+				if _, err := pool.Exec(t.Context(), `update issues set tree_generation = generation where key = $1`, root.Key); err != nil {
+					t.Fatal(err)
+				}
 				claimReady(t, pool, engine, root.Key, claim.RoleArchitect, 2)
 				if got := lastCatchUp(t, pool); got.HandedOver || got.Carried {
 					t.Fatalf("the root's later generation in %s: catch-up still says handed over %t, carried %t", at, got.HandedOver, got.Carried)
@@ -291,10 +296,10 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 			pool := migratedPool(t)
 			root := seedAdmittedTree(t, pool, 1)
 			root.Phase, root.Status = tc.root, tc.rootStatus
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, tc.root)
 			parent := root.Key
-			seedIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Child", Parent: &parent,
-				Phase: tc.child, Generation: 1, Status: tc.childStatus, Rank: "V"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Child", Parent: &parent,
+				Phase: tc.child, Generation: 1, Status: tc.childStatus, Rank: "V"}, tc.child)
 			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 			got := catchUps(t, pool)
 			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2 reason=%s", tc.want)
@@ -395,7 +400,7 @@ func claimReady(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string, 
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
 		intake.ClaimReady{Issue: issue, Role: role, Launch: uint64(launch)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready of %s: %v", token, err)
 	}
@@ -482,7 +487,7 @@ func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("claim token: %v", err)
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "outbox", fmt.Sprintf("start-running:%s:1", token),
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", fmt.Sprintf("start-running:%s:1", token),
 				intake.ClaimReady{Issue: "LEGION-1", Role: claim.RoleArchitect, Launch: 1, Paced: tc.paced}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
@@ -521,8 +526,8 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)
 	parent := root.Key
-	seedIssue(t, pool, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Waiting", Parent: &parent,
-		Phase: phase.Accepting, Generation: 1, Status: "in_progress", Rank: "W"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Waiting", Parent: &parent,
+		Phase: phase.Accepting, Generation: 1, Status: "in_progress", Rank: "W"}, phase.Accepting)
 	claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 	var queued record.Notice
 	for _, payload := range noticeRows(t, pool) {
@@ -549,5 +554,47 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	}
 	if !strings.Contains(reason, "waiting for your acceptance, which no worker gives: LEGION-3") {
 		t.Fatalf("the reason %q does not name LEGION-3, which waits in accepting", reason)
+	}
+}
+
+// A tester whose claim becomes ready holding only the task of a production check look that no
+// longer holds (record.LookHolds) holds no work of its phase: the claim's send drops that task
+// (supervise's look fence), so the worker would be sent nothing. So it is queued its phase's
+// resume task, as a claim holding nothing is (readyWorkerTask, heldLookEnded); the role run reads
+// the task's look and look id with the task (record.RoleClaim). One case is enough: the issue of
+// a ready phase worker is in the workflow, and record.LookHolds reads that before the look's end,
+// so whether the look ended changes nothing. The look here stays open with the task's own look id,
+// so the issue's new run is the one reason the task no longer holds.
+func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
+	t.Parallel()
+	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	const lookID = "LOOKIDREADYTESTER000000001"
+	pool := migratedPool(t)
+	issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "U", HandedOver: true}
+	seedAt(t, pool, issue, phase.Testing)
+	seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
+	putProductionCheck(t, pool, record.ProductionCheck{
+		Issue: issue.Key, Project: "LEGION", Tree: issue.Tree, Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42",
+		Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
+		Looks: 1, LookOpen: true, LookWakeAt: &opened, LastWakeKind: wakeMerge, LastWakeDetail: "merge-42", LastWakeAt: &opened,
+		LookID: lookID, LookIDLook: 1, LookIDOpenedAt: opened, OpenedGeneration: 1,
+	})
+	token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
+	if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, generation, check_look,
+		check_opened_at, look_id, queued_at) values ($1, 'outbox:57', $2, 1, 1, $3, $4, now())`,
+		string(token), "Production check of LEGION-209: look 1.", opened, lookID); err != nil {
+		t.Fatalf("seed the tester's task of look 1: %v", err)
+	}
+
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+		intake.ClaimReady{Issue: issue.Key, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
+		t.Fatalf("apply the ready: %v", err)
+	}
+
+	starts := superviseRowsOf(t, pool, issue.Key, "start")
+	if len(starts) != 1 || !starts[0].ResumeTask || starts[0].Phase != phase.Testing || starts[0].Task != phaseResumeTask(t, pool, engine, issue.Key) {
+		t.Fatalf("the starts after the ready = %+v, want the phase's resume task alone: the task of a look that no longer holds is no work", starts)
 	}
 }

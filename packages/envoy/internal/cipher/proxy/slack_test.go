@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +38,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The Slack bot token as the broker releases it, and the channels the rows post to: two PRIV's
@@ -231,11 +232,12 @@ func sendSlack(t *testing.T, r *rig, client *http.Client, placeholder string, p 
 	return sendRequest(t, r, client, request)
 }
 
-// sendRequest is request sent through the proxy on client, and what came back.
+// sendRequest is request sent through the proxy on client, bounded by the shared wait
+// (testwait.Context), and what came back.
 func sendRequest(t *testing.T, r *rig, client *http.Client, request *http.Request) slackAnswer {
 	t.Helper()
 	seen, refusals := len(r.requests()), len(r.logs.refusals())
-	answer, err := client.Do(request)
+	answer, err := client.Do(request.WithContext(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("%s %s through the proxy: %v", request.Method, request.URL, err)
 	}
@@ -376,7 +378,7 @@ func TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinTenMinutes(t *testi
 	b.post(t, toA).served(t, "a post to "+channelA+" before the owner's change", toA, slackValue)
 
 	changed := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelB}, slackPerson)})
-	b.clock.advance(ownerChangeHeard - mintAgainBefore + time.Second)
+	b.clock.Advance(ownerChangeHeard - mintAgainBefore + time.Second)
 
 	b.post(t, toA).refused(t, "a post to "+channelA+" after the owner took it off and the proxy's clock moved on", toA)
 	if changed.Calls() == 0 {
@@ -397,7 +399,7 @@ func TestAPrivateProjectsSlackGrantStaysLimitedWhenItsPersonLosesTheProject(t *t
 	b.post(t, toA).served(t, "a post to "+channelA+" while the person is on PRIV's list", toA, slackValue)
 
 	lost := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, slackInsider)})
-	b.clock.advance(ownerChangeHeard - mintAgainBefore + time.Second)
+	b.clock.Advance(ownerChangeHeard - mintAgainBefore + time.Second)
 
 	toUnlisted := jsonPost(postTo(unlisted))
 	b.post(t, toUnlisted).refused(t, "a post to "+unlisted+", which no owner listed, after the person lost PRIV", toUnlisted)
@@ -420,7 +422,7 @@ func TestAPrivateProjectsSlackGrantIsLimitedOnceItsProjectTurnsPrivate(t *testin
 	b.post(t, toUnlisted).served(t, "a post to "+unlisted+" while PRIV is public", toUnlisted, slackValue)
 
 	private := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, slackPerson)})
-	b.clock.advance(time.Hour)
+	b.clock.Advance(time.Hour)
 
 	b.post(t, toUnlisted).refused(t, "a post to "+unlisted+" an hour after PRIV turned private", toUnlisted)
 	if private.Calls() == 0 {
@@ -456,7 +458,10 @@ type slackBroker struct {
 	client   *http.Client
 	password string
 	dispatch *dispatchAt
-	clock    *proxyClock
+	// clock is the proxy's Options.Clock: the wall clock, moved on by what a row has advanced it
+	// (clocktest.Held). The machine behind it reads the wall clock, so a value it releases
+	// expires by that, and the proxy, reading this one, takes it as that much closer to its end.
+	clock *clocktest.Fake
 }
 
 // post sends p as the session's command does.
@@ -512,8 +517,8 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 		t.Fatalf("Values = %+v, %v; want %s held back behind the airlock", release, err, slackName)
 	}
 
-	clock := &proxyClock{}
-	r := newRig(t, Options{Grants: m, Now: clock.now})
+	clock := clocktest.Held()
+	r := newRig(t, Options{Grants: m, Clock: clock})
 	return &slackBroker{rig: r, client: r.client(release.Airlock.ProxyPassword), password: release.Airlock.ProxyPassword, dispatch: dispatch, clock: clock}
 }
 
@@ -553,15 +558,6 @@ func replayOnce(st *store.Store) func(context.Context, string, time.Time) (bool,
 		return err == nil, err
 	}
 }
-
-// proxyClock is the proxy's Options.Now: the wall clock, moved on by what a row has advanced it.
-// The machine behind it reads the wall clock, so a value it releases expires by that, and the
-// proxy, reading this one, takes it as that much closer to its end.
-type proxyClock struct{ ahead atomic.Int64 }
-
-func (c *proxyClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
-
-func (c *proxyClock) advance(d time.Duration) { c.ahead.Add(int64(d)) }
 
 // dispatchAt is the machine's client of Dispatch's project-access routes (Machine.Projects): a
 // real projectaccess.Client asking a projectaccesstest stand-in (projectaccesstest.Swappable). A

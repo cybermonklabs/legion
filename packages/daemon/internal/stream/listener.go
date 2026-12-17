@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -92,6 +93,12 @@ type Options struct {
 	// listeners hands over one of a socket it holds for its whole run, so no other program can take
 	// the port between them (the daemon test's controllerSandboxRig).
 	Listen func(network, address string) (net.Listener, error)
+	// Modes is what a deployment whose panes run as a Unix user of their own gives the unix
+	// socket right after the bind: that user's group and 0660, so its shims connect
+	// (paneuser.Modes.Socket). The zero Modes is a deployment that names no pane user, and the
+	// socket then keeps the mode the kernel made it under the daemon's own umask, as it always
+	// has. A TCP listener has no socket file and ignores this.
+	Modes paneuser.Modes
 }
 
 // Listener accepts shim connections and keeps the live one for each claim. Its life is the
@@ -156,6 +163,19 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
 	}
+	// Right after the bind, and before anything can dial it: under a pane user the socket is the
+	// group's, 0660, since a shim running as that user connects to it and the socket the kernel
+	// made belongs to the daemon's own group alone. A socket is the one path the daemon gives a
+	// group that cannot be opened, so the two changes are made by its name under a descriptor of
+	// the directory it stands in, opened following no symlink at any step: that directory is the
+	// daemon's own `<state_dir>`, 0710, which the pane user passes through and cannot write, so
+	// no name in it is that user's to swap (paneuser.Modes.Apply).
+	if network == "unix" {
+		if err := opts.Modes.Apply(address, opts.Modes.Socket()); err != nil {
+			ln.Close()
+			return nil, fmt.Errorf("worker stream %s: %w", addr, err)
+		}
+	}
 	log := opts.Log
 	if log == nil {
 		log = slog.Default()
@@ -206,6 +226,23 @@ func (l *Listener) Drain(token claim.Token) <-chan struct{} {
 		return done
 	}
 	l.events.push(Drained{Claim: token, Done: done})
+	return done
+}
+
+// Pass queues a Passed behind every event already queued, and returns what its consumer closes
+// once it has taken every event before the mark. A connection's frames are queued as it reads
+// them, and before its requests fail with ErrClosed and before Conn stops answering it (serve), so
+// a mark queued after either comes behind every frame that connection sent. A listener that has
+// ended queues nothing more, so its answer is closed at once.
+func (l *Listener) Pass() <-chan struct{} {
+	done := make(chan struct{})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		close(done)
+		return done
+	}
+	l.events.push(Passed{Done: done})
 	return done
 }
 
@@ -477,11 +514,7 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 	case stale:
 		return nil, nil, "stale worker generation"
 	}
-	var identity *AgentSecretsIdentity
-	if hello.AgentSecrets != nil {
-		identity = &AgentSecretsIdentity{Thumbprint: hello.AgentSecrets.Thumbprint, PodToken: hello.AgentSecrets.PodToken}
-	}
-	conn, reason := l.register(nc, token, generation, identity)
+	conn, reason := l.register(nc, token, generation, hello)
 	return conn, nil, reason
 }
 
@@ -535,8 +568,14 @@ func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, 
 
 // register binds the claim to this connection, unless a live connection already holds it — the
 // shim of a pane that has not died is not displaced by a second dial. A claim whose connection
-// has closed is free again, which is the reconnect case.
-func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, identity *AgentSecretsIdentity) (*Conn, string) {
+// has closed is free again, which is the reconnect case. The Hello event carries the agent-secrets
+// identity hello names, and the connection keeps whether hello said that its shim counts its
+// launch's calls (Conn.ModelTotals).
+func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, string) {
+	var identity *AgentSecretsIdentity
+	if hello.AgentSecrets != nil {
+		identity = &AgentSecretsIdentity{Thumbprint: hello.AgentSecrets.Thumbprint, PodToken: hello.AgentSecrets.PodToken}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.narrowed {
@@ -550,7 +589,7 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, i
 	}
 	conn := newConn(nc, token, l.timeout, l.log, l.events)
 	l.registrations++
-	conn.seq, conn.generation = l.registrations, generation
+	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
 	// The ack is written before the connection is registered, so it reaches the shim ahead of any
 	// frame a caller sends the moment Conn or Await returns it — a shim drops every line that
 	// precedes its hello_ack (worker-shim.ts:492-497). The lock is held across the write because

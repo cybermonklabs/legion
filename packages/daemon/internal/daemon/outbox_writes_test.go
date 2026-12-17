@@ -41,12 +41,13 @@ func outboxWrites(t *testing.T, pool *store.Pool, issue string, kind record.Outb
 	return written
 }
 
-// writtenNotices is every notice of kind written for issue since recordOutboxWrites, oldest first,
-// as each was written, whatever became of its row since: still queued, delivered, or finished
-// without delivery. The outbox's own table (noticesOfKind) cannot show that: a delivered notice is
-// deleted, and so is one the outbox finishes undelivered because the architect that owns it has
-// ended (TestANoticeForAnEndedArchitectFinishesWithoutDelivery), each when the outbox next runs it,
-// so which notices that table still holds turns on when the outbox ran.
+// writtenNotices is every notice of kind, or of every kind where kind is "", written for issue
+// since recordOutboxWrites, oldest first, as each was written, whatever became of its row since:
+// still queued, delivered, or finished without delivery. The outbox's own table (noticesOfKind)
+// cannot show that: a delivered notice is deleted, and so is one the outbox finishes undelivered
+// because the architect that owns it has ended (TestANoticeForAnEndedArchitectFinishesWithoutDelivery),
+// each when the outbox next runs it, so which notices that table still holds turns on when the
+// outbox ran.
 func writtenNotices(t *testing.T, pool *store.Pool, issue string, kind record.NoticeKind) []record.Notice {
 	t.Helper()
 	return noticesIn(t, pool, "outbox_written", issue, kind)

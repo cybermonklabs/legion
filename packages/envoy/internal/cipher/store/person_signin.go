@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // A person's sign-ins are rows of 0025's person_signins, one per box key: the person, the RFC
@@ -39,7 +40,7 @@ var ErrSignInRevoked = errors.New("store: the person has revoked this machine's 
 
 // ErrSignInMachineChanged is a trade presenting a sign-in's box key from a machine other than
 // the one the sign-in was made on. The sign-in is the person, the key and the machine together,
-// and the launcher credential it holds is keyed by all three (exchange.PersonSubject), so a row
+// and the launcher credential it holds is keyed by all three (the google provider's PersonSubject), so a row
 // that followed the key to a new machine would ask for a subject no live credential has and
 // every trade from then on would collide on launcher_credentials_live_key. The box signs in
 // again, which makes a key of its own.
@@ -53,6 +54,9 @@ var ErrNoSignIn = errors.New("store: no sign-in of this person has that id")
 // well as the person, the key and the machine, since that account is what a revoke of a replaced
 // account ends it by; the box signs in again, which makes a key of its own.
 var ErrSignInSubjectChanged = errors.New("store: this sign-in was made by another account")
+
+// ErrApproveNeedsNewSignIn is a flagged trade of a sign-in that opened no approve request.
+var ErrApproveNeedsNewSignIn = errors.New("store: this sign-in did not ask for approve; sign in again with a new box key")
 
 // SignInTrade is one trade of a person's sign-in as the exchange hands it over.
 type SignInTrade struct {
@@ -72,6 +76,10 @@ type SignInTrade struct {
 	// nothing, as before the release; a revoke of any account at the address still ends it
 	// (SubjectSignInsTx), since it records none.
 	EndUnrecorded bool
+	// AskApprove opens an approve request only on the first trade of a sign-in.
+	AskApprove bool
+	// NewCode draws a code in the machine login's user-code format when a request opens.
+	NewCode func() (string, error)
 }
 
 // PersonSignIn is one live person_signins row as a person reads it on their own list.
@@ -89,14 +97,23 @@ type PersonSignIn struct {
 	// traded a token.
 	CreatedAt  time.Time
 	LastUsedAt time.Time
+	Approve    bool
+}
+
+// SignInState is the sign-in and optional approve request after a successful trade.
+type SignInState struct {
+	Ended   bool // The trade replaced a sign-in that recorded no account.
+	Approve bool
+	Request *ApproveRequest
 }
 
 // RecordPersonSignIn records, in tx, that in.Person signed in on the machine in.MachineAccount
-// names with the box key in.Thumbprint, as the account in.Account, and answers whether it ended a
-// sign-in that recorded no account to do so. It answers ErrSubjectReplaced when that
-// account no longer holds the person's address, ErrSignInRevoked when that person has revoked
-// that key, ErrSignInMachineChanged when the sign-in that key belongs to was made on another
-// machine, and ErrSignInSubjectChanged when it was made by another account.
+// names with the box key in.Thumbprint, as the account in.Account. It returns the sign-in's
+// approve state and whether it ended a sign-in that recorded no account to do so. It answers
+// ErrSubjectReplaced when that account no longer holds the person's address, ErrSignInRevoked
+// when that person has revoked the key, ErrSignInMachineChanged when the key belongs to a sign-in
+// on another machine, and ErrSignInSubjectChanged when another account made that sign-in.
+// A flagged trade of an existing sign-in that opened no request is ErrApproveNeedsNewSignIn.
 //
 // A row's account is written once, when the row is inserted, and never changes: migration 0048's
 // trigger refuses any update of issuer or subject
@@ -142,26 +159,26 @@ type PersonSignIn struct {
 // revoke), and Postgres's lower() folds Unicode, which would store U+212A KELVIN SIGN's login as
 // another person's k. The table's check refuses any login that is not lowercase. machineAccount,
 // a service account's address, is lowered here as it always was.
-func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (bool, error) {
+func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInState, error) {
 	if err := LockPersonAs(ctx, tx, in.Person, in.Account); err != nil {
-		return false, err
+		return SignInState{}, err
 	}
-	ended := false
+	var state SignInState
 	if in.EndUnrecorded {
 		deleted, err := tx.Exec(ctx, `delete from person_signins
 			where person = $1 and thumbprint = $2 and revoked_at is null and subject is null and machine_account = lower($3)`,
 			in.Person, in.Thumbprint, in.MachineAccount)
 		if err != nil {
-			return false, err
+			return SignInState{}, err
 		}
-		ended = deleted.RowsAffected() > 0
+		state.Ended = deleted.RowsAffected() > 0
 	}
-	if ended {
+	if state.Ended {
 		if _, err := tx.Exec(ctx, endSignInTokensSQL, in.Person, in.Thumbprint); err != nil {
-			return false, err
+			return SignInState{}, err
 		}
 	}
-	var recorded int
+	var inserted bool
 	err := tx.QueryRow(ctx, `insert into person_signins (person, thumbprint, machine_account, issuer, subject)
 		values ($1, $2, lower($3), $4, $5)
 		on conflict (person, thumbprint) do update
@@ -170,37 +187,54 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (bool, e
 				and person_signins.machine_account = excluded.machine_account
 				and ((person_signins.issuer, person_signins.subject) = (excluded.issuer, excluded.subject)
 					or (not $6 and person_signins.subject is null))
-		returning 1`, in.Person, in.Thumbprint, in.MachineAccount, in.Account.Issuer, in.Account.Subject, in.EndUnrecorded).Scan(&recorded)
+		returning xmax = 0, approve`, in.Person, in.Thumbprint, in.MachineAccount, in.Account.Issuer, in.Account.Subject, in.EndUnrecorded).
+		Scan(&inserted, &state.Approve)
 	if err == nil {
-		return ended, nil
+		switch {
+		case inserted && in.AskApprove:
+			state.Request, err = openSignInApprove(ctx, tx, in)
+		case !inserted && state.Approve:
+			// The database guard allows approve only when this sign-in's request is approved.
+			state.Request = &ApproveRequest{Person: in.Person, Thumbprint: in.Thumbprint, State: oauthwire.ApproveRequestApproved}
+		case !inserted:
+			state.Request, err = signInApproveForTrade(ctx, tx, in.Person, in.Thumbprint)
+			if err == nil && state.Request == nil && in.AskApprove {
+				err = ErrApproveNeedsNewSignIn
+			}
+		}
+		if err != nil {
+			return SignInState{}, err
+		}
+		return state, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return SignInState{}, err
 	}
 	var revoked, moved bool
 	if err := tx.QueryRow(ctx, `select revoked_at is not null, machine_account <> lower($3) from person_signins
 		where person = $1 and thumbprint = $2`, in.Person, in.Thumbprint, in.MachineAccount).Scan(&revoked, &moved); err != nil {
-		return false, err
+		return SignInState{}, err
 	}
 	switch {
 	case revoked:
-		return false, ErrSignInRevoked
+		return SignInState{}, ErrSignInRevoked
 	case moved:
-		return false, ErrSignInMachineChanged
+		return SignInState{}, ErrSignInMachineChanged
 	}
-	return false, ErrSignInSubjectChanged
+	return SignInState{}, ErrSignInSubjectChanged
 }
 
 // endSignInTokensSQL ends every live access token of person $1 bound to box key $2: the tokens
 // whose stored session names that person and that key, which together are one sign-in and no
-// other, as RevokePersonSignInTx selects them.
+// other. Both ends of a sign-in run it: RecordPersonSignIn when a trade ends a row that recorded no
+// account (SignInTrade.EndUnrecorded), and RevokePersonSignInTx when the person revokes one.
 const endSignInTokensSQL = `update oauth_access_tokens set active = false
 	where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`
 
 // PersonSignIns lists the live sign-ins of person, newest first: one per machine the person has
 // signed in on and not revoked. A person with none has an empty list and no error.
 func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignIn, error) {
-	rows, err := s.Pool.Query(ctx, `select id::text, person, thumbprint, machine_account, created_at, last_used_at
+	rows, err := s.Pool.Query(ctx, `select id::text, person, thumbprint, machine_account, created_at, last_used_at, approve
 		from person_signins where person = $1 and revoked_at is null order by created_at desc, id`, person)
 	if err != nil {
 		return nil, err
@@ -209,7 +243,7 @@ func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignI
 	var out []PersonSignIn
 	for rows.Next() {
 		var in PersonSignIn
-		if err := rows.Scan(&in.ID, &in.Person, &in.Thumbprint, &in.MachineAccount, &in.CreatedAt, &in.LastUsedAt); err != nil {
+		if err := rows.Scan(&in.ID, &in.Person, &in.Thumbprint, &in.MachineAccount, &in.CreatedAt, &in.LastUsedAt, &in.Approve); err != nil {
 			return nil, err
 		}
 		out = append(out, in)
@@ -242,14 +276,24 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // credential that sign-in's trades mint is ended in the same transaction
 // (enroll.Service.RevokePersonSignIn), and the thumbprint answered here is what names it.
 //
-// Its own half is one statement, and that is the point. Revoking the sign-in alone would leave
-// every token already minted under it writing for up to BROKER_ACCESS_TOKEN_SECONDS, and a
-// resource server's affirmative introspection answer for as long again, so the tokens are ended
-// here, exactly as revoking a machine login ends the tokens its credential holds
-// (oauthstore.EndCredential). Which tokens those are is written in each row's stored session:
-// the person it names and the key it is bound to, which together are this sign-in and no other,
-// so the person's sign-ins on their other boxes keep every token they hold. Only access tokens
-// are ended, because an exchanged trade is answered no refresh token at all.
+// Revoking the sign-in alone would leave every token already minted under it writing for up to
+// BROKER_ACCESS_TOKEN_SECONDS, and a resource server's affirmative introspection answer for as
+// long again, so the tokens are ended here, exactly as revoking a machine login ends the tokens
+// its credential holds (oauthstore.EndCredential). Which tokens those are is written in each row's
+// stored session: the person it names and the key it is bound to, which together are this sign-in
+// and no other (endSignInTokensSQL), so the person's sign-ins on their other boxes keep every
+// token they hold. Only access tokens are ended, because an exchanged trade is answered no refresh
+// token at all.
+//
+// The row is locked and revoked in one statement, and the tokens are counted and ended in the
+// statement after it, and that is the point. Under READ COMMITTED, the broker's level, a
+// statement reads the snapshot it took when it began. A trade holds the row's lock from
+// RecordPersonSignIn until it commits, and its transaction writes the token it mints in that time,
+// so one statement that both waited on that lock and ended the tokens would read them as they
+// stood before the trade committed, and would leave that trade's token live. That second
+// statement takes its snapshot once the row's lock is held, which is after any trade that held it
+// has committed, so it ends that token too. A trade that comes after the lock waits on it and is
+// then refused (ErrSignInRevoked), minting nothing.
 //
 // The revoke is dated clock_timestamp(), the statement's own moment, not now(), its
 // transaction's start. A transaction that waited for a trade to commit, as the revoke of a
@@ -260,29 +304,23 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // box key, and names the launcher credential on the box key instead: it is live only while that
 // credential is, so it ends when the caller revokes the credential, and nothing here writes it.
 // The count takes in each such token that is live now, read through oauthstore.NarrowedLive, the
-// rule introspection ends it by, so it is every token the revoke ends: the ones this statement
-// ends, and the read tokens that end with the credential.
+// rule introspection ends it by, so it is every token the revoke ends: the access tokens ended
+// here, and the read tokens that end with the credential. One traded from one of those access
+// tokens (oauthstore.ExchangeSession.SubjectSignature) reads as live only until that token ends,
+// and it ends with the revoke all the same. NarrowedLive still reads that access token as live,
+// because every part of the WITH statement that ends the access tokens reads the same snapshot,
+// the one from before its update.
 func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
-	var found, ended int
+	var found int
 	var thumbprint *string
 	err := tx.QueryRow(ctx, `with target as (
 			select id from person_signins where id = $1 and person = $2 for no key update
 		), revoked as (
 			update person_signins set revoked_at = clock_timestamp()
 			where id in (select id from target) and revoked_at is null
-			returning person, thumbprint
-		), tokens as (
-			update oauth_access_tokens set active = false
-			where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}')
-				in (select person, thumbprint from revoked)
-			returning 1
-		), narrowed as (
-			select 1 from oauth_narrowed_access_tokens n
-			join launcher_credentials credential on credential.id = n.credential_id
-			where credential.key_thumbprint in (select thumbprint from revoked) and `+oauthstore.NarrowedLive+`
+			returning thumbprint
 		)
-		select (select count(*) from target), (select count(*) from tokens) + (select count(*) from narrowed),
-			(select thumbprint from revoked)`, id, person).Scan(&found, &ended, &thumbprint)
+		select (select count(*) from target), (select thumbprint from revoked)`, id, person).Scan(&found, &thumbprint)
 	if err != nil {
 		return "", 0, err
 	}
@@ -291,6 +329,15 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (st
 	}
 	if thumbprint == nil {
 		return "", 0, nil
+	}
+	// This statement takes its snapshot with the row's lock held, so it sees the token of a trade
+	// that held that lock and has since committed, which the statement above does not.
+	var ended int
+	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
+		select (select count(*) from tokens) + (select count(*) from oauth_narrowed_access_tokens n
+			join launcher_credentials credential on credential.id = n.credential_id
+			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, *thumbprint).Scan(&ended); err != nil {
+		return "", 0, err
 	}
 	return *thumbprint, ended, nil
 }

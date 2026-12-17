@@ -1,0 +1,5 @@
+{
+  "Stdout": "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n",
+  "Stderr": "1115 |     const { config, message } = parseConfiguration(file, content, parsers);\n1116 |     return config ?\n1117 |       // @ts-ignore\n1118 |       extendConfig(config, file, parsers, fsLike, callback) :\n1119 |       // @ts-ignore\n1120 |       callback(new Error(message));\n                          ^\nerror: Unable to parse '/capture/bad/.markdownlint.jsonc'; Parser 0: Unable to parse JSONC content, InvalidSymbol (offset 2, length 7), CloseBraceExpected (offset 10, length 0); Parser 1: Invalid TOML document: illegal character in key\n\n1:  { invalid\n    ^\n; Parser 2: unexpected end of the stream within a flow collection (2:1)\n\n 1 | { invalid\n 2 | \n-----^\n      at <anonymous> (/capture/node_modules/markdownlint/lib/markdownlint.mjs:1120:20)\n      at guarded (internal:shared:114:26)\n\n",
+  "Exit": 2
+}

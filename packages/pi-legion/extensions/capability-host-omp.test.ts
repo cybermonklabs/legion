@@ -15,8 +15,8 @@ import { CAPABILITY_PROBE_OUT } from "../test/capability-host-probe";
 // only inside the binary's bundle, so the unit tests fake them and the typecheck reads only
 // `omp-host.d.ts`: neither sees what the host's functions really answer. Each case runs the reader
 // inside the binary (test/capability-host-probe.ts) and reads what it found.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which CI's
-// pi-legion job installs (.github/actions/install-omp). The probe needs no NATS server, so a run
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs (.github/actions/install-omp). The probe needs no NATS server, so a run
 // without the binary skips, except on GitHub Actions, where a skip would hide the only run of the
 // check on the host that ships it.
 const omp = process.env.LEGION_TEST_OMP;
@@ -60,7 +60,7 @@ async function probeReport(prepare: (workspace: string) => Promise<void>): Promi
 
 // The capability report's production host (`ompCapabilityHost` in src/capability-report.ts). Oh
 // My Pi's `discoverExtensionPaths` returned bare paths at v18.18.6-sami.20261123-024918 and
-// returns `{path, scope}` entries at v18.18.6-sami.20261127-055727
+// returns `{path, scope}` entries at v18.18.6-sami.20261130-161159
 // (`extensibility/extensions/loader.ts:804-809`), and an adapter that passed the entries on
 // failed the repository-extensions row of every repository that carries an extension or a skill.
 // This case runs against a workspace that carries one of each. Measured on 2026-11-25 against

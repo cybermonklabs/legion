@@ -1,7 +1,5 @@
 package dispatch
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* versionBlocksFixture reads each answer a real Dispatch served, for PlanDocument's tests
-
 import (
 	"context"
 	"encoding/json"
@@ -13,12 +11,16 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // versionBlocksFixture is one answer under packages/contracts/fixtures/dispatch-version-blocks,
-// which a real Dispatch served and envoy's TestAVersionsBlocksCarryTheParentOfATaskBlock writes:
-// version 1 of ACME-1's plan.md, whose task blocks t1, t2 and t3 stand under default, and a build
-// of the release before refusing that version.
+// which a real Dispatch served and envoy's api tests write: version 1 of ACME-1's plan.md, whose
+// task blocks t1, t2 and t3 stand under default, and a build of the release before refusing that
+// version (TestAVersionsBlocksCarryTheParentOfATaskBlock); and version 1 of another plan.md, whose
+// task f names its sub-owner and whose task blocks f1 and f2 stand under f
+// (TestAVersionsBlocksCarryTheOwnerOfATaskBlock).
 func versionBlocksFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
@@ -26,6 +28,31 @@ func versionBlocksFixture(t *testing.T, name string) []byte {
 		t.Fatalf("read the fixture %s: %v", name, err)
 	}
 	return body
+}
+
+// fixtureAttribute is each block of body, a version read with its blocks, that carries the
+// attribute name, by its id, as the attribute's kind and value joined by a space: the shape the
+// contract names, read from the fixture itself before any client reads it.
+func fixtureAttribute(t *testing.T, body []byte, name string) map[string]string {
+	t.Helper()
+	var served struct {
+		Blocks []struct {
+			ID         string `json:"id"`
+			Attributes []struct{ Name, Value, Kind string }
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the fixture: %v", err)
+	}
+	found := map[string]string{}
+	for _, block := range served.Blocks {
+		for _, attribute := range block.Attributes {
+			if attribute.Name == name {
+				found[block.ID] = attribute.Kind + " " + attribute.Value
+			}
+		}
+	}
+	return found
 }
 
 func servingVersion(t *testing.T, status int, body []byte) *httptest.Server {
@@ -56,23 +83,7 @@ func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 	body := versionBlocksFixture(t, "plan-with-parent.json")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
 	// The fixture is the shape the contract names: `parent` among the attributes, of kind block[].
-	var served struct {
-		Blocks []struct {
-			ID         string `json:"id"`
-			Attributes []struct{ Name, Value, Kind string }
-		} `json:"blocks"`
-	}
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode the fixture: %v", err)
-	}
-	kinds := map[string]string{}
-	for _, block := range served.Blocks {
-		for _, attribute := range block.Attributes {
-			if attribute.Name == "parent" {
-				kinds[block.ID] = attribute.Kind + " " + attribute.Value
-			}
-		}
-	}
+	kinds := fixtureAttribute(t, body, "parent")
 	if want := map[string]string{"t1": "block[] " + parent, "t2": "block[] " + parent, "t3": "block[] " + parent}; !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("the fixture's parent attributes = %v, want %v", kinds, want)
 	}
@@ -100,6 +111,47 @@ func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 	}
 }
 
+// A plan read from a real Dispatch keeps a task block's `owner`, which Dispatch serves with the
+// kind string, and plan.FromBlocks reads the plan from it: task f names the sub-owner architect,
+// so f's Owner is architect, and f1 and f2, which stand under f by `parent`, are each a part of f
+// (PartOf), as a task block under a task with a sub-owner is (plan.Places). The fault is a client
+// that keeps only the attributes it knows. The control is a client that leaves `owner` out of a
+// block's attributes: f then names no sub-owner, and f1 and f2 are elements of f, not parts of it.
+func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
+	body := versionBlocksFixture(t, "plan-with-owner.json")
+	// The fixture is the shape the contract names: `owner` among f's attributes, of kind string.
+	owners := fixtureAttribute(t, body, "owner")
+	if want := map[string]string{"f": "string architect"}; !reflect.DeepEqual(owners, want) {
+		t.Fatalf("the fixture's owner attributes = %v, want %v", owners, want)
+	}
+
+	document, err := New(servingVersion(t, http.StatusOK, body).URL, BearerTransport(dispatchToken, nil)).PlanDocument(context.Background(), "plan-1", 1)
+	if err != nil {
+		t.Fatalf("read the plan at version 1: %v", err)
+	}
+	blocks := make([]plan.Block, len(document.Blocks))
+	for i, block := range document.Blocks {
+		// A conversion, so the build fails once the two types' fields differ.
+		blocks[i] = plan.Block(block)
+	}
+	read, err := plan.FromBlocks("plan-1", DocumentRef(document.IssueKey, false, "plan-md"), document.Version, blocks)
+	if err != nil {
+		t.Fatalf("read the plan from its blocks: %v", err)
+	}
+	tasks := map[string]plan.Task{}
+	for _, task := range read.Tasks {
+		tasks[task.ID] = task
+	}
+	if owner := tasks["f"].Owner; owner != "architect" {
+		t.Errorf("f.Owner = %q, want architect (tasks %+v, elements %+v)", owner, read.Tasks, read.Elements)
+	}
+	for _, part := range []string{"f1", "f2"} {
+		if of := tasks[part].PartOf; of != "f" {
+			t.Errorf("%s.PartOf = %q, want f (tasks %+v, elements %+v)", part, of, read.Tasks, read.Elements)
+		}
+	}
+}
+
 // A build of the release before, which declares no `parent`, refuses the version read of a plan
 // that holds one: 409 DOC_NEWER_CONTENT, the body the fixture holds. PlanDocument answers that
 // refusal as an *Error with its status, code and message, never ErrNoBlocks and never Missing, so
@@ -124,7 +176,11 @@ func TestPlanDocumentAnswersAnOlderBuildsRefusal(t *testing.T) {
 // A plan is read at the version its owner gave: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true,
 // whose blocks are that version's own. Each block keeps its id, its type and its attributes by
 // name, and its text is the body its byte range holds in the markdown of the same answer, without
-// the block's opening line or its closing fence.
+// the block's opening line or its closing fence. A version Dispatch answers as a stored file, an
+// attachment, is ErrStoredFile whatever its bytes spell, never a plan with no blocks. The artifact
+// read is taken for the document's issue alone, so no approval it carries fails the plan read:
+// neither a plan review that carries version 2, nor a `carries_version` of "x", which the approval
+// read refuses (TestTheClientReadsKindAndCarriesVersionOfEachReview).
 func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	const markdown = "Intro.\n\n:::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n\nThen check it.\n:::\n\n:::plan_task{#b}\nAnother task.\n:::\n"
 	first := strings.Index(markdown, ":::plan_task{#a")
@@ -142,7 +198,7 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
 		}
 		switch r.URL.Path + "?" + r.URL.RawQuery {
-		case "/api/v1/artifacts/plan-1/versions/3?blocks=true":
+		case "/api/v1/artifacts/plan-1/versions/3?blocks=true", "/api/v1/artifacts/plan-2/versions/3?blocks=true", "/api/v1/artifacts/plan-3/versions/3?blocks=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 3, "named": false, "blocks": blocks})
 		case "/api/v1/artifacts/plan-1/versions/4?blocks=true":
 			// A Dispatch of the release before ignores the parameter and answers the version alone.
@@ -155,8 +211,20 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 7, "blocks": blocks})
 		case "/api/v1/artifacts/plan-1?":
 			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
+		case "/api/v1/artifacts/plan-2?":
+			writeJSON(t, w, map[string]any{"id": "plan-2", "issue_key": "LEGION-12", "slug": "plan-md", "role": "plan", "approval": map[string]any{
+				"state": "approved", "latest_version": 3, "version": 3, "by": map[string]string{"kind": "session", "id": "ses_planner"},
+				"kind": "plan_review", "carries_version": 2}})
+		case "/api/v1/artifacts/plan-3?":
+			writeJSON(t, w, map[string]any{"id": "plan-3", "issue_key": "LEGION-12", "slug": "plan-md", "role": "plan", "approval": map[string]any{
+				"state": "approved", "latest_version": 3, "version": 3, "by": map[string]string{"kind": "session", "id": "ses_planner"},
+				"kind": "plan_review", "carries_version": "x"}})
 		case "/api/v1/artifacts/plan-1/versions/9?blocks=true":
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]any{"code": "VERSION_NOT_FOUND", "error": "no version 9"})
+		case "/api/v1/artifacts/plan-1/versions/10?blocks=true":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="plan-v10.md"; filename*=UTF-8''plan-v10.md`)
+			_, _ = w.Write([]byte(`{"markdown":"","number":10,"version":{"number":10},"blocks":[]}`))
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
@@ -194,8 +262,79 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 9); !Missing(err) {
 		t.Fatalf("a version Dispatch does not have = %v, want its 404", err)
 	}
+	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile, never a plan", document, err)
+	}
 	// No version below 1 exists, so none is asked for.
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 0); err == nil {
 		t.Fatal("version 0 was read, want a refusal before any request")
+	}
+
+	for _, row := range []struct{ name, artifact string }{
+		{name: "an approval of kind plan_review that carries version 2", artifact: "plan-2"},
+		{name: `an approval whose carries_version is "x"`, artifact: "plan-3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			document, err := client.PlanDocument(context.Background(), row.artifact, 3)
+			if err != nil {
+				t.Fatalf("read the plan %s at version 3: %v, want it read whatever approval its artifact read carries", row.artifact, err)
+			}
+			if document.IssueKey != "LEGION-12" || len(document.Blocks) != 2 || document.Blocks[0].ID != "a" || document.Blocks[1].ID != "b" {
+				t.Fatalf("plan document = %+v, want %s of LEGION-12 with its two blocks a and b", document, row.artifact)
+			}
+		})
+	}
+}
+
+// Dispatch serves a minutes attribute's value, a plan task's size, as the JSON number of whole
+// minutes it holds, and every other attribute's value as a JSON string. PlanDocument holds the
+// number as its decimal text, as the plan document writes it, beside the string attributes, and
+// reads the block's text as it does with no size. The fault is a decoder that takes every value
+// for a string, which fails the whole plan read on the number. A value that is neither a string
+// nor a number fails the read, naming what it is.
+func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
+	const markdown = ":::plan_task{#a steps=\"implementer\" size=\"90\"}\nDo the change.\n:::\n"
+	block := func(size any) map[string]any {
+		return map[string]any{
+			"id": "a", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "token": "sha256:a",
+			"references": map[string]int{"comments": 0, "asks": 0},
+			"attributes": []map[string]any{
+				{"name": "steps", "value": "implementer", "kind": "string"},
+				{"name": "size", "value": size, "kind": "minutes"},
+			},
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		switch r.URL.Path + "?" + r.URL.RawQuery {
+		case "/api/v1/artifacts/plan-1/versions/1?blocks=true":
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 1, "blocks": []map[string]any{block(90)}})
+		case "/api/v1/artifacts/plan-1/versions/2?blocks=true":
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 2, "blocks": []map[string]any{block(true)}})
+		case "/api/v1/artifacts/plan-1?":
+			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
+		default:
+			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	document, err := client.PlanDocument(context.Background(), "plan-1", 1)
+	if err != nil {
+		t.Fatalf("read a plan whose task carries a numeric size: %v", err)
+	}
+	if len(document.Blocks) != 1 {
+		t.Fatalf("plan document = %+v, want its one task block", document)
+	}
+	task := document.Blocks[0]
+	if want := map[string]string{"steps": "implementer", "size": "90"}; !reflect.DeepEqual(task.Attributes, want) {
+		t.Fatalf("task attributes = %v, want %v: the size as its decimal text", task.Attributes, want)
+	}
+	if task.Text != "Do the change." {
+		t.Fatalf("task text = %q, want its body", task.Text)
+	}
+	if _, err := client.PlanDocument(context.Background(), "plan-1", 2); err == nil || !strings.Contains(err.Error(), "neither a JSON string nor a JSON number") {
+		t.Fatalf("a size served as true = %v, want a refusal naming it", err)
 	}
 }

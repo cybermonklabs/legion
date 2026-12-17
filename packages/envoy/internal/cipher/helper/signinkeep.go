@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -69,19 +70,20 @@ func (b *Broker) keepSignIns(ctx context.Context) {
 	if every <= 0 {
 		every = cipherclient.SignInAskEvery
 	}
-	tick := time.NewTicker(every)
-	defer tick.Stop()
+	ticks := clock.NewTicker(b.clock(), every, false)
+	defer ticks.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
-		}
-		if !b.signInNeeded(time.Now()) {
-			continue
-		}
-		if _, err := b.SignIns.Current(ctx); err != nil && ctx.Err() == nil {
-			b.logger().Warn("the helper could not trade the sign-in on this box to keep its launcher credential live; it asks again at the next tick", "error", b.URL.Error(err))
+		case <-ticks.C():
+			ticks.Took()
+			if b.signInNeeded(time.Now()) {
+				if _, err := b.SignIns.Current(ctx); err != nil && ctx.Err() == nil {
+					b.logger().Warn("the helper could not trade the sign-in on this box to keep its launcher credential live; it asks again at the next tick", "error", b.URL.Error(err))
+				}
+			}
+			ticks.Next()
 		}
 	}
 }

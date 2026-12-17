@@ -12,7 +12,7 @@ import (
 
 // controllerStart is the task the controller keeper hands every launch of the controller at its
 // ready (internal/daemon's ControllerStartMessage), for the prompts these tests read.
-const controllerStart = "Legion controller start: follow skill://legion-controller's start procedure now, then end the turn."
+const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // controllerUp is the project controller's claim brought up on its session and through one
 // finished turn, which makes it a session that has worked (SessionRun.TurnFinished): the shape
@@ -93,6 +93,7 @@ func (h *harness) wantEnds(want int) {
 // not replaced again. The control: on main every row that wants a fresh session fails, because
 // Machine.died resumes the recorded session at every relaunch.
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
+	t.Parallel()
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
 		h := controllerUp(t)
 		// An operator's suspension and resume is a launch the machine charges nothing for: the
@@ -228,10 +229,13 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		}
 
 		// The launch budget runs out, the claim fails, and the keeper's retry (RequestRetry, made
-		// on the keeper's waits) resumes the same fresh session.
+		// on the keeper's waits) resumes the same fresh session. The keeper's retry leaves the hour
+		// of the controller's failed launches (Claim.LaunchFailureTimes), which the deaths filled,
+		// so it comes after that hour.
 		for h.state() != StateFailed {
 			h.dies()
 		}
+		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
 		h.must(RequestRetry{Claim: h.token})
 		h.wantResumedSince(resumes, spawns, replacingSession)
@@ -267,10 +271,12 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want it empty: %q replaced none", got, ok, session)
 		}
 
-		// The launch budget runs out, the claim fails, and the keeper's retry resumes the same session.
+		// The launch budget runs out, the claim fails, and the keeper's retry, after the hour of the
+		// failed launches it leaves, resumes the same session.
 		for h.state() != StateFailed {
 			h.dies()
 		}
+		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
 		h.must(RequestRetry{Claim: h.token})
 		h.wantResumedSince(resumes, spawns, session)
@@ -288,6 +294,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 // replaceAgedSession's; agedsession_test.go and internal/daemon's test of the same name read it.
 // The control: on main no replacement of this kind exists, so none of the three is written.
 func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
+	t.Parallel()
 	h := controllerUp(t)
 	// The first launch dies after the controller said ready, and its relaunch dies before the
 	// relaunched controller says it.
@@ -354,6 +361,7 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 // (dispatch://INFRA-2045 R4). The control: with the line written for any abandoned session that
 // carries no mark, this record writes it.
 func TestAToldReplacementAnEarlierReleaseRecordedNamesNoFreshSession(t *testing.T) {
+	t.Parallel()
 	c := controllerClaim()
 	c.Abandoned = AbandonedSession{Session: "ses_forgotten_by_hand", Why: "an operator cleared it with `legion claims forget-session`, so this claim starts fresh",
 		At: epoch.Add(-time.Hour), Told: true}

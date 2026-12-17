@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -203,16 +204,59 @@ func (p *Peer) PID() int {
 	return 0
 }
 
-// WaitExit returns true once the pinned process has exited (the pidfd becomes readable) and
-// false when stop closes first. Polling in 1 s slices keeps the goroutine stoppable.
+// WaitExit returns true once the pinned process has exited (the pidfd becomes readable), and
+// false as soon as stop closes, or when the pidfd cannot be polled. A nil stop waits for the exit
+// alone. The poll waits on the pidfd and on an eventfd that a goroutine of its own writes when
+// stop closes, so a stop is seen at once and not at the end of a timed slice; that goroutine has
+// ended and the eventfd is closed before WaitExit returns. Where no eventfd can be made, it polls
+// in 1 s slices and reads stop between them.
 func (p *Peer) WaitExit(stop <-chan struct{}) bool {
+	fds := [2]unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}}
+	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		return waitExitPoll(fds[:1], 1000, stop)
+	}
+	fds[1] = unix.PollFd{Fd: int32(wake), Events: unix.POLLIN}
+	done := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-done:
+			return
+		case <-stop:
+			var value [8]byte
+			binary.NativeEndian.PutUint64(value[:], 1)
+			for {
+				if _, err := unix.Write(wake, value[:]); err != unix.EINTR {
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(done)
+		<-watcherDone
+		_ = unix.Close(wake)
+	}()
+
+	return waitExitPoll(fds[:], -1, nil)
+}
+
+// waitExitPoll polls fds until the pinned process exits (fds[0], the pidfd, reads POLLIN: true),
+// or until the wait must end: the pidfd is not valid (POLLNVAL), the poll fails other than with
+// EINTR, the eventfd that WaitExit's stop wakes (fds[1], where there is one) is readable, or, in
+// the timed fallback, stop has closed by the end of a slice.
+func waitExitPoll(fds []unix.PollFd, timeout int, stop <-chan struct{}) bool {
 	for {
-		fds := []unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}}
-		n, err := unix.Poll(fds, 1000)
+		n, err := unix.Poll(fds, timeout)
 		if n > 0 && fds[0].Revents&unix.POLLIN != 0 {
 			return true
 		}
 		if n > 0 && fds[0].Revents&unix.POLLNVAL != 0 {
+			return false
+		}
+		if n > 0 && len(fds) == 2 && fds[1].Revents != 0 {
 			return false
 		}
 		if err != nil && err != unix.EINTR {

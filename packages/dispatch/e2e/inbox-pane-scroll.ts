@@ -9,7 +9,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { InboxRow } from "../web/src/api/types";
-import { LIMIT_MS } from "../web/src/features/doc/refocus-when-settled";
+import { COLUMN_LIMIT_MS } from "../web/src/features/inbox/column-limit";
 import {
   answerAsk,
   createArtifactComment,
@@ -26,6 +26,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { replyRowId } from "./inbox-threads";
+import { isLiveSocketUrl } from "./live-socket-watch";
 
 /** The session that writes as somebody else: the author of every reply these rows read and of
  *  every edit a drive makes. */
@@ -329,6 +330,8 @@ const questionsDocument = body([
 ]);
 
 export interface QuestionsSeed {
+  /** The document the three questions stand in. */
+  artifactId: string;
   /** The question under `SECTION_HEADING`, far down the document. */
   firstAskId: string;
   /** The question before any heading, which has no section at all. */
@@ -339,7 +342,7 @@ export interface QuestionsSeed {
 
 export async function seedQuestions(): Promise<QuestionsSeed> {
   await createProject(PROJECT);
-  await createProjectDocument(PROJECT.key, {
+  const created = await createProjectDocument(PROJECT.key, {
     content: questionsDocument,
     name: "mirror-runbook.md",
   });
@@ -348,7 +351,12 @@ export async function seedQuestions(): Promise<QuestionsSeed> {
     indexedRow((row) => row.block_id === PLAIN_BLOCK),
     indexedRow((row) => row.block_id === SECOND_BLOCK),
   ]);
-  return { firstAskId: first.id, plainAskId: plain.id, secondAskId: second.id };
+  return {
+    artifactId: created.artifact.id,
+    firstAskId: first.id,
+    plainAskId: plain.id,
+    secondAskId: second.id,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -497,6 +505,26 @@ export async function commitEventElsewhere(issueKey: string, note: string): Prom
   await createComment(issueKey, { body: note }, session);
 }
 
+/** Words of a line of the three questions' document, far below every question in it. */
+const BUDGET_WORDS = "Budget note 3: the ledger and the mirror";
+/** The same words in another order, which `rewordBelow` writes over them: the line keeps every
+ *  letter it had, so it is drawn as long as it was. */
+export const REWORDED_BUDGET = "Budget note 3: the mirror and the ledger";
+
+/** Another session rewords a line far below every question of the three questions' document and
+ *  leaves it as long as it was: a drawing pass of the column that moves no block and leaves the
+ *  drawn document's height where it was. */
+export async function rewordBelow(artifactId: string): Promise<void> {
+  await editArtifact(
+    artifactId,
+    {
+      ops: [{ find: BUDGET_WORDS, op: "replace", with: REWORDED_BUDGET }],
+      summary: "Two words of a line change places",
+    },
+    session
+  );
+}
+
 /** How many events the page's live socket has carried it. */
 export function watchLiveEvents(page: Page): () => number {
   let seen = 0;
@@ -532,7 +560,7 @@ export interface LiveGap {
 export async function watchLiveGap(page: Page): Promise<LiveGap> {
   let force = false;
   let opens = 0;
-  await page.routeWebSocket(/\/ws\/live$/u, (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
     opens += 1;
     const rewrite = force && opens > 1;
     const server = route.connectToServer();
@@ -658,15 +686,20 @@ export function holdThreadReplies(page: Page, artifactId: string): Promise<HeldR
 // Reading the column.
 // ---------------------------------------------------------------------------
 
-/** Waits the placement's own limit out, with a little over. Nothing on the page says the bound
- *  has passed, so a row that must read the column after it waits rather than polls, and the page
- *  gets no attribute of its own for a test to read. */
-export async function waitOutPlacement(page: Page): Promise<void> {
-  // This wait measures the placement's own bound: `LIMIT_MS` is the 3 s after the first drawing
-  // pass at which the placement stops writing the column, and the 500 ms over it are the frames
-  // the last write of a placement still running at the bound would land in, so a column read
-  // after this wait is one no placement may write again.
-  await page.waitForTimeout(LIMIT_MS + 500);
+/**
+ * Runs the placement's own limit out on the page's clock, with a little over. The row installed
+ * that clock before its first load (`page.clock.install()`), so the limit is one of its timers
+ * (`holdSection`, `web/src/features/inbox/pane-placement.ts`), and every page timer due before it
+ * fires on the way, in its order, as it would have in real time. Nothing on the page says the
+ * bound has passed, and the page gets no attribute of its own for a test to read, so a row that
+ * must read the column after the bound runs it out rather than polls.
+ */
+export async function runOutPlacement(page: Page): Promise<void> {
+  // `COLUMN_LIMIT_MS` is the span after the first drawing pass at which the placement stops
+  // writing the column, and the 500 ms over it are the frames the last write of a placement
+  // still running at the bound would land in, so a column read after this is one no placement
+  // may write again.
+  await page.clock.runFor(COLUMN_LIMIT_MS + 500);
 }
 
 export interface ColumnPlace {

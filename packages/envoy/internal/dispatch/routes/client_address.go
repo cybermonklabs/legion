@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
 // forwardedForRefusal is the 400 the router answers a request from a trusted proxy whose
-// X-Forwarded-For names no client that proxy appended, worded as the edge listener words its
-// refusal of the same kind (cmd/listener's edgeForwardedRefusal).
+// X-Forwarded-For names no client that proxy appended, worded as the listener words its refusal of
+// the same kind (cmd/listener's forwardedRefusal).
 const forwardedForRefusal = "Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, " +
 	"the entry the proxy appends, and this request carries no such line"
 
@@ -26,8 +27,8 @@ func (r *router) resolveClientAddress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		address, err := auth.ResolveForwardedAddress(req, r.ctx.trustedProxies)
 		if err != nil {
-			accesslog.Refused(w, req, func(w http.ResponseWriter, _ *http.Request) {
-				writeCodeError(w, http.StatusBadRequest, forwardedForRefusal, "FORWARDED_FOR_INVALID")
+			accesslog.Refused(w, req, func(w http.ResponseWriter, req *http.Request) {
+				writeAPIRefusal(w, req, apicode.ForwardedForInvalid, forwardedForRefusal)
 			})
 			return
 		}

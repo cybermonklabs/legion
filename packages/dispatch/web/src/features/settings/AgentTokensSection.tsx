@@ -1,50 +1,54 @@
-import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts";
+import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { ScrollingText } from "../../components/ScrollingText";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  borderDefault,
-  card,
   checkboxAccent,
   dangerHoverText,
+  successText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  card,
   dangerText,
   inputClasses,
   primaryButtonBg,
   primaryButtonHoverBg,
-  successText,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  settingsSubmitButton,
-  settingsTableHead,
-  settingsTableRow,
-  settingsTableWrapper,
-} from "./classes";
+import { settingsSubmitButton } from "./classes";
 import {
   ACT_AS_YOU,
   APPROVE,
   type DispatchScopeChoice,
+  ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
 } from "./dispatch-scope-choices";
@@ -77,38 +81,43 @@ function lostTokens(
 }
 
 /** The scopes a token that writes can hold, in the order a row shows them. The ids are the
- *  contract's own (`DISPATCH_SCOPES`), so a row cannot offer a scope the server does not mint, and
- *  a row offers no Read only: no token that writes becomes read only (the server refuses it, 400
- *  TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [ACT_AS_YOU, APPROVE, SET_P0];
-
+ *  writable subset of `DISPATCH_TOKEN_SCOPES`, so a row cannot offer a scope the server does not
+ *  mint, and a row offers no Read only: no token that writes becomes read only (the server refuses
+ *  it, 400 TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
+type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
+const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(
+  (scope): scope is WritingTokenScope => scope !== "read"
+);
+const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
+  ACT_AS_YOU,
+  APPROVE,
+  SET_P0,
+  ISSUE_CREATE,
+];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
   READ_ONLY,
 ];
 
-/** `offered` without Set P0: what a row and the mint form offer until Dispatch says the person at
- *  the browser holds `p0` (`offersP0` in `AgentTokensSection`). A build before p0 knows no such
- *  word, and a credential gives no scope it does not hold itself, so a box drawn before then would
- *  be a refusal waiting to happen. */
-function withoutSetP0<Id extends DispatchTokenScope>(
-  offered: readonly DispatchScopeChoice<Id>[]
+/** Offer new scopes only once whoami says the caller holds them: an older server cannot grant
+ *  a scope it does not name. Held scopes stay in the whole set sent by scopesAfterChoice. */
+function offeredScopes<Id extends DispatchTokenScope>(
+  offered: readonly DispatchScopeChoice<Id>[],
+  offersP0: boolean,
+  offersIssueCreate: boolean
 ): readonly DispatchScopeChoice<Id>[] {
-  return offered.filter(({ id }) => id !== "p0");
+  return offered.filter(
+    ({ id }) => (id !== "p0" || offersP0) && (id !== "issue-create" || offersIssueCreate)
+  );
 }
 
-const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
-
-const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
-
-/** What a new token holds unless the reader changes it: every scope but `p0`, as a mint that
- *  names none gives. The reader ticks Set P0 for a token that is to hold it. */
-const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = DISPATCH_SCOPES.filter(
-  (scope) => scope !== "p0"
-);
+/** What the mint form starts and resets to, matching Dispatch's current default mint:
+ *  `person` and `approve`, independent of the scopes a writing token can hold. */
+const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = ["person", "approve"];
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
  *  strings; `DISPATCH_TOKEN_SCOPES` is the closed list each is one of, so a word this build does
@@ -120,15 +129,11 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
 }
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
- *  Dispatch says the person at the browser holds `p0`, so a change made on a row before then
- *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
- *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
- *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve` or `p0`, since approving and setting P0 are writes, so ticking Read only clears both
- *  and ticking either clears Read only. The server refuses every such pair (400
- *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
- *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
+ *  after them each word of `held` it does not draw, kept as it is. Until whoami names `p0` or
+ *  `issue-create`, a row hides that box but keeps the scope when another box changes.
+ *  Ticking Approve ticks Act as you; clearing Act as you clears Approve but leaves the independent
+ *  Set P0 and Create issues scopes. Read only excludes Approve, Set P0 and Create issues in both
+ *  directions. No box is disabled for these rules: each press is taken, and the others follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -142,10 +147,11 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === "p0") next.delete("read");
+    if (scope === "p0" || scope === "issue-create") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
+      next.delete("issue-create");
     }
   } else {
     next.delete(scope);
@@ -157,16 +163,24 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
 }
 
 /** The scope boxes `offered`, for a token's row and for the mint form. `subject` is the token
- *  they belong to, so the boxes of one row are told from another row's by name. */
+ *  they belong to, so the boxes of one row are told from another row's by name. `disabled` is for
+ *  boxes that cannot apply now: a revoked token's, or the mint form's while its mint is out.
+ *  `held` is for a row's boxes while a scope change is out: `aria-disabled`, never disabled, so
+ *  the box the reader pressed keeps the focus, and a change of any of them then sends nothing. A
+ *  held box is dimmed, as the browser paints a disabled one; a box already disabled keeps the
+ *  browser's own look alone, so a revoked token's boxes do not change while another row's change
+ *  is out. */
 function TokenScopeChoices<Id extends DispatchTokenScope>({
   chosen,
   disabled,
+  held = false,
   offered,
   onChoose,
   subject,
 }: {
   chosen: readonly Id[];
   disabled: boolean;
+  held?: boolean;
   offered: readonly DispatchScopeChoice<Id>[];
   onChoose: (scopes: Id[]) => void;
   subject: string;
@@ -179,13 +193,16 @@ function TokenScopeChoices<Id extends DispatchTokenScope>({
             className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
           >
             <input
+              aria-disabled={held || undefined}
               aria-label={`${scope.label} (${subject})`}
               checked={chosen.includes(scope.id)}
-              className={`size-4 shrink-0 rounded ${checkboxAccent}`}
+              className={`size-4 shrink-0 rounded ${checkboxAccent}${disabled ? "" : " aria-disabled:opacity-50"}`}
               disabled={disabled}
-              onChange={(event) =>
-                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.target.checked))
-              }
+              onChange={(event) => {
+                // Held, a change writes nothing, and the box, controlled, shows the set as it was.
+                if (held) return;
+                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.target.checked));
+              }}
               type="checkbox"
             />
             {scope.label}
@@ -229,17 +246,16 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
-  // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
-  // while the read has not answered, where it failed, and where a build before p0 answered it, no
-  // box is drawn and the form mints as it did before p0. A failed read says nothing on the page,
-  // since the rest of the section does not need it.
+  // New scope boxes appear only after whoami names their scopes. A pending or failed read
+  // leaves them hidden without preventing the existing token controls from working.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
   const offersP0 = callerScopes.data?.includes("p0") === true;
-  const mintScopes = offersP0 ? MINT_SCOPES : MINT_SCOPES_WITHOUT_P0;
+  const offersIssueCreate = callerScopes.data?.includes("issue-create") === true;
+  const mintScopes = offeredScopes(MINT_SCOPES, offersP0, offersIssueCreate);
+  const writingScopes = offeredScopes(WRITING_SCOPES, offersP0, offersIssueCreate);
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
@@ -293,7 +309,7 @@ export function AgentTokensSection(): ReactNode {
    *  (`scopesAfterChoice`). The row reads the set back from the list, so the boxes follow the
    *  write rather than the press. */
   const setTokenScopes = useKeyedWrite({
-    label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
+    label: (input: { id: string; name: string; scopes: WritingTokenScope[] }) =>
       `What agent token ${input.name} may do`,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
@@ -309,8 +325,9 @@ export function AgentTokensSection(): ReactNode {
   const listedIds = () => (tokens.data ?? []).map((token) => token.id);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // An emptied form - a mint that landed - sends nothing, whatever submits it.
-    if (name.trim() === "") return;
+    // An emptied form - a mint that landed - sends nothing, whatever submits it, and so does one
+    // whose mint is out: a held New token is only `aria-disabled`, so its press still submits.
+    if (name.trim() === "" || createToken.isPending) return;
     // The boxes the form draws now, and no word it does not: a Set P0 ticked before a later read
     // of whoami named no p0 is no longer drawn, so the reader no longer sees it, and it is not sent.
     const drawn = newScopes.filter((scope) => mintScopes.some(({ id }) => id === scope));
@@ -386,95 +403,84 @@ export function AgentTokensSection(): ReactNode {
         </div>
       ) : null}
       {tokens.isSuccess ? (
-        <div className={settingsTableWrapper}>
-          <table className="w-full text-left text-sm">
-            <thead className={settingsTableHead}>
-              <tr>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Name
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Token
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Created
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Last used
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  What it may do
-                </th>
-                <th className="px-4 py-3" scope="col">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {tokens.data.length === 0 ? (
-                <tr>
-                  <td className={`px-4 py-5 ${textMutedOnSurface}`} colSpan={6}>
-                    No agent tokens yet.
-                  </td>
-                </tr>
-              ) : (
-                tokens.data.map((token) => {
-                  const held = heldScopes(token.scopes);
-                  return (
-                    <tr className={settingsTableRow} key={token.id}>
-                      <td className={`px-4 py-3 font-medium ${textPrimaryOnSurface}`}>
-                        {token.name}
-                      </td>
-                      <td className={`px-4 py-3 font-mono ${textSecondaryOnSurface}`}>
-                        {`dsp_${token.prefix}…`}
-                      </td>
-                      <td className={`px-4 py-3 ${textSecondaryOnSurface}`}>
-                        <Timestamp at={token.created_at} />
-                      </td>
-                      <td className={`px-4 py-3 ${textSecondaryOnSurface}`}>
-                        {token.last_used_at === null ? (
-                          "Never used"
-                        ) : (
-                          <Timestamp at={token.last_used_at} />
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {held.includes("read") ? (
-                          <ReadOnlyScopes held={held} subject={token.name} />
-                        ) : (
-                          <TokenScopeChoices
-                            chosen={DISPATCH_SCOPES.filter((scope) => held.includes(scope))}
-                            disabled={token.revoked_at !== null || setTokenScopes.isPending}
-                            offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
-                            onChoose={(scopes) =>
-                              setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
-                            }
-                            subject={token.name}
-                          />
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {token.revoked_at === null ? (
-                          <button
-                            aria-label={`Revoke ${token.name}`}
-                            className={`min-h-11 px-2 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${dangerText} ${dangerHoverText}`}
-                            disabled={revokeToken.isPending}
-                            onClick={() => revoke(token)}
-                            type="button"
-                          >
-                            Revoke
-                          </button>
-                        ) : (
-                          <span className={textMutedOnSurface}>Revoked</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+        <TableShell
+          className="mt-6"
+          // A token not revoked draws its Revoke; a revoked token's scope boxes are disabled.
+          holdsControls={tokens.data.some((token) => token.revoked_at === null)}
+          label="Agent tokens"
+        >
+          <TableHead>
+            <TableHeadCell>Name</TableHeadCell>
+            <TableHeadCell>Token</TableHeadCell>
+            <TableHeadCell>Created</TableHeadCell>
+            <TableHeadCell>Last used</TableHeadCell>
+            <TableHeadCell>What it may do</TableHeadCell>
+            <TableHeadCell>
+              <span className="sr-only">Actions</span>
+            </TableHeadCell>
+          </TableHead>
+          <TableBody>
+            {tokens.data.length === 0 ? (
+              <TableEmpty colSpan={6}>No agent tokens yet.</TableEmpty>
+            ) : (
+              tokens.data.map((token) => {
+                const tokenScopes = heldScopes(token.scopes);
+                return (
+                  <TableRow key={token.id}>
+                    <TableCell tone="primary" weight="medium">
+                      {token.name}
+                    </TableCell>
+                    <TableCell mono tone="secondary">
+                      {`dsp_${token.prefix}…`}
+                    </TableCell>
+                    <TableCell tone="secondary">
+                      <Timestamp at={token.created_at} />
+                    </TableCell>
+                    <TableCell tone="secondary">
+                      {token.last_used_at === null ? (
+                        "Never used"
+                      ) : (
+                        <Timestamp at={token.last_used_at} />
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {tokenScopes.includes("read") ? (
+                        <ReadOnlyScopes held={tokenScopes} subject={token.name} />
+                      ) : (
+                        <TokenScopeChoices
+                          chosen={WRITING_TOKEN_SCOPES.filter((scope) =>
+                            tokenScopes.includes(scope)
+                          )}
+                          disabled={token.revoked_at !== null}
+                          held={setTokenScopes.isPending}
+                          offered={writingScopes}
+                          onChoose={(scopes) =>
+                            setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
+                          }
+                          subject={token.name}
+                        />
+                      )}
+                    </TableCell>
+                    <TableCell align="right">
+                      {token.revoked_at === null ? (
+                        <button
+                          aria-label={`Revoke ${token.name}`}
+                          className={`min-h-11 px-2 font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
+                          {...heldPress(revokeToken.isPending, () => revoke(token))}
+                          type="button"
+                        >
+                          Revoke
+                        </button>
+                      ) : (
+                        <span className={textMutedOnSurface}>Revoked</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </TableShell>
       ) : null}
 
       {signInServed ? (
@@ -496,8 +502,10 @@ export function AgentTokensSection(): ReactNode {
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
             session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
             P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
-            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. To ask for
-            no scope, run it with <code>--scope none</code>.
+            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
+            creation without acting as you on other routes, run it with{" "}
+            <code>--scope issue-create</code>. To ask for no scope, run it with{" "}
+            <code>--scope none</code>.
           </p>
         </div>
       ) : null}
@@ -524,7 +532,11 @@ export function AgentTokensSection(): ReactNode {
               value={name}
             />
           </label>
-          <button className={settingsSubmitButton} disabled={createToken.isPending} type="submit">
+          <button
+            aria-disabled={createToken.isPending || undefined}
+            className={settingsSubmitButton}
+            type="submit"
+          >
             New token
           </button>
         </div>
@@ -554,8 +566,9 @@ export function AgentTokensSection(): ReactNode {
           ) : candidates.length === 1 ? (
             <button
               className={settingsSubmitButton}
-              disabled={replacing}
-              onClick={() => candidates[0] !== undefined && replaceLost(candidates[0])}
+              {...heldPress(replacing, () => {
+                if (candidates[0] !== undefined) replaceLost(candidates[0]);
+              })}
               type="button"
             >
               Revoke it and mint another
@@ -571,8 +584,7 @@ export function AgentTokensSection(): ReactNode {
                   <li key={token.id}>
                     <button
                       className={settingsSubmitButton}
-                      disabled={replacing}
-                      onClick={() => replaceLost(token)}
+                      {...heldPress(replacing, () => replaceLost(token))}
                       type="button"
                     >
                       Revoke the one created {new Date(token.created_at).toLocaleString()}
@@ -626,9 +638,7 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Put this in <code>~/.config/legion/envoy.json</code>:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>
               {JSON.stringify(
                 {
@@ -642,7 +652,7 @@ export function AgentTokensSection(): ReactNode {
                 2
               )}
             </code>
-          </pre>
+          </ScrollingText>
           <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
             If the file exists, replace its <code>dispatch</code> section with this one and keep the
             rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
@@ -652,13 +662,15 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Or set these environment variables:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
-          </pre>
+          </ScrollingText>
         </div>
       )}
     </section>
   );
 }
+
+/** A new token's settings to copy, as code: a line of it can run past a narrow screen, and the
+ *  block then scrolls sideways (`ScrollingText`). */
+const COPY_BLOCK = `mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`;

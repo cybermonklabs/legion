@@ -42,6 +42,7 @@ func issueChangedFields(before, after model.Issue) []string {
 	add("labels", !slices.Equal(before.Labels, after.Labels))
 	add("route", !stringPointersEqual(before.Route, after.Route))
 	add("repo", !stringPointersEqual(before.Repo, after.Repo) || !stringPointersEqual(before.ResolvedRepo, after.ResolvedRepo))
+	add("due_date", !stringPointersEqual(before.DueDate, after.DueDate))
 	add("components", !issueComponentsEqual(before.Components, after.Components))
 	add("advances", !slices.Equal(before.Advances, after.Advances))
 	add("blocked_by", !slices.Equal(before.BlockedBy, after.BlockedBy))
