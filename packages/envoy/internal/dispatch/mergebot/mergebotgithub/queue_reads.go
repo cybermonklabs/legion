@@ -125,6 +125,11 @@ func (r Reads) QueueRemovalHistory(ctx context.Context, repo string, number int,
 
 func (r Reads) queueHistory(ctx context.Context, repo string, number int, since time.Time, removal bool) (string, time.Time, error) {
 	const query = `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(first:100,after:$cursor,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){pageInfo{hasNextPage endCursor} nodes{__typename ... on AddedToMergeQueueEvent{id createdAt actor{__typename login}} ... on RemovedFromMergeQueueEvent{id createdAt actor{__typename login}}}}}}}`
+	// The App identity read is the bot's own call, as the timeline pages after it are.
+	ctx, _, _, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	_, slug, err := r.client.AppIdentity(ctx)
 	if err != nil || slug == "" {
 		return "", time.Time{}, errors.New("cannot identify the queue-writing App")

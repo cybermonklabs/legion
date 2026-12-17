@@ -89,6 +89,9 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/installation", "/app/installations/1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "permissions": permissions})
+		case "/app":
+			// The staging read keeps only the push runs the bot's App started, so it asks who that is.
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "slug": "retry-policy"})
 		case "/app/installations/1/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_retry_record", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": permissions})
@@ -110,6 +113,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{
 				"id": 99, "run_attempt": 1, "head_sha": strings.Repeat("a", 40), "head_branch": "automation/merge-bot/019404f0-0000-7000-8000-000000000099/1",
 				"event": "push", "display_title": "merge bot staging", "path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "updated_at": "2026-12-09T02:00:00Z",
+				"actor": map[string]any{"login": "retry-policy[bot]"},
 			}}})
 		case "/repos/" + repo + "/actions/runs/99/attempts/1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 99, "run_attempt": 1, "head_sha": strings.Repeat("a", 40), "status": "completed",
