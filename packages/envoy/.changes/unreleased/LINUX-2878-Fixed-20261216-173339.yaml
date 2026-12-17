@@ -10,15 +10,11 @@ body: |-
   claimed row that holds the vector of an earlier text. That rewrite inserted the unchanged vector
   into the row's HNSW indexes again, which no timer ends: 1,522 pages a row on average through a
   cold window (1.0 s), one transaction a row, and two such renewals ran 3.8 s and 4.6 s. The
-  renewal of the other rows is now one statement under the claim statement's bounds, and the
-  renewal of the owed issues another: on the fixture a batch of 111 rows, 15 of them holding a
-  vector, renews in one statement of 251 to 327 pages (0.2 s). A row that holds a vector keeps the
-  claim its claim statement made, so when its batch outlives that claim (2 minutes) another
-  process can claim it and embed it a second time, one model call each; the later commit matches
-  its content_hash and leaves the row whole. The commit logs `dispatch embedqueue: a commit wrote a
-  row holding a vector after its claim lapsed` for each row written once its claim had lapsed, and
-  `dispatch embedqueue: a commit wrote a row another claim had already embedded at its text` for
-  each second embedding.
+  renewal now writes the claims alone, in a table of their own (the claim table entry of this
+  release), one statement for the claimed rows and another for the owed issues, and writes no row
+  of embeddings. The commit logs `dispatch embedqueue: a commit wrote a row after its claim lapsed`
+  for each row it wrote once its claimer no longer held its claim, and `dispatch embedqueue: a
+  commit wrote a row another claim had already embedded at its text` for each second embedding.
 time: 2026-12-16T17:33:39Z
 custom:
   Issue: LINUX-2878

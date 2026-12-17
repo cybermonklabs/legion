@@ -2888,6 +2888,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **SQL.**
   Expand-then-contract across two releases (Database migrations, below), unchanged.
 
+- **The embedding queue's claims.**
+  This build claims a pending row of `embeddings` with a row of `embeddings_claims` (migration `20261217104500`), and its renewal and the retry of a row that does not die write that row: none of them writes the row of `embeddings`, so no claim inserts a stale vector into an HNSW index again.
+  The release before claims, renews and retries by moving the row's `next_attempt_at`.
+  This build honours that claim: it takes a row only once its `next_attempt_at` has come.
+  The trigger `embeddings_claim_held` keeps the release before off a row this build holds: an update that moves `next_attempt_at` to a moment still to come and leaves `content_hash` as it was, which only the release before sends, writes nothing to a row that a live claim holds at that text, so that release's claim leaves the row unclaimed, and its late renewal or retry changes nothing (`TestARollsTwoBuildsClaimNoPendingRowTogetherAndLoseNone`).
+  The next release drops the trigger once no release that claims through `next_attempt_at` serves.
+
 - **The keyword table's narrowed issue versions.**
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.
   A process with no registration row, or a row at 0, counts as an earlier build that reads the stored vector as the version's whole one, which ranks its spec words at 0 and misses its phrases.
@@ -3353,7 +3360,8 @@ A process that finds it held tries again
 - The meaning vector index pass (`api.RunMeaningVectorIndexBuild`) attaches each new project's partition of `meaning_vectors` at boot and each minute in every process, and the keyed writes' maintenance sweep repairs the queued meaning vector owners in each pass (`store.RepairMeaningVectorOwners`).
   A write of a project with no partition of its own copies nothing into `meaning_vectors`: it queues an owner repair that waits for the partition (migration `20261216010614`; `internal/dispatch/store/README.md`, Meaning vectors).
   So a new project's vectors are missing from `meaning_vectors` until the next index pass attaches its partition, which starts a minute after the pass before it ended, that pass's graph builds included, and then for about one maintenance pass per 100 owners queued before the attach.
-  No search reads that table yet.
+  The embedding queue's owed issue write copies nothing either: it queues the issue's owner repair (migration `20261217104501`), so the issue's new vector reaches its partition at the next maintenance pass, at most a minute after the write commits, behind about one pass per 100 owners queued before it; under the real one-minute sweep, eight such writes were copied 21.0 to 60.0 s after they committed (median 32.9 s), the repair's own batches taking about 10 ms.
+  No search reads that table yet: no statement outside the fill, the owner repair, the partition attach and the cache replay names it.
 
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
 The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which stores a tree for every stored text that has none at this build's display-parser version.
@@ -3742,6 +3750,10 @@ Either field is `none` if that version is absent.
 Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
 If the catalog read fails, Dispatch logs a warning and continues to start.
 Migration `20261216173438_pg_prewarm` creates `pg_prewarm` if absent, and `20261216173439_cache_replay` the one-row table where the cache replay records the postmaster start it last loaded the hot relations for; the release before this one reads and writes neither, so both are safe during a roll.
+Migration `20261217104500_embeddings_claims` adds the table `embeddings_claims`, where the embedding queue claims its rows, and the trigger `embeddings_claim_held` on `embeddings`, which keeps the release before off a row this build holds (Two builds at once, The embedding queue's claims, above); it rewrites no row, and takes `embeddings` in `SHARE ROW EXCLUSIVE` for its trigger under a 500 ms `lock_timeout`.
+Migration `20261217104501_meaning_vectors_owed_copy` replaces `meaning_vectors_sync`'s body: a transaction that sets `dispatch.meaning_vectors_copy` to `repair`, which only this build's owed issue write does, queues the owner's repair instead of writing the copy (`internal/dispatch/store/README.md`, Meaning vectors); the release before never sets it, so its writes copy as they did.
+Migration `20261217104502_embeddings_pending_head` adds the one-row table `embeddings_pending_head`, the moment where the embedding queue's batch read and due read start their walk of `embeddings_pending`, which the batch read moves forward, and `writers_since`, the oldest start of an open transaction whose login can write `embeddings` that the batch read before found; it starts at `-infinity` with no `writers_since`, so the first reads walk the whole index as before, and the release before never reads it, so its reads walk from the index's head as they did.
+The batch read reads those starts in `pg_stat_activity`, where a login reads every session's start only with `pg_read_all_stats` (which `pg_monitor` includes) and otherwise its own sessions' alone; while a session of another login is in a transaction whose start it cannot read, or a transaction is prepared, it leaves the head where it is, so no row such a transaction writes falls below it.
 
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
@@ -7057,6 +7069,7 @@ Until then the pass leaves those vectors and dead rows as they are and logs one 
 a pass with no such rows calls the embedder not at all.
 Repair continues to check for identity changes while the process runs.
 The [embedding queue package](../../internal/dispatch/embedqueue/) defines the retry schedule and how repairs coordinate with live writes and other processes.
+A row the queue gives up on (dead, once its own text failed to embed often enough, confirmed each time) loses the vector of an earlier text it still held, since that vector ranks the item by a text it no longer has: the item leaves search by meaning until a later write embeds it again, and the row's new version enters no HNSW index.
 The search coverage report describes embedding freshness, failures and the oldest wait for work.
 It distinguishes kinds that search does not index from covered kinds with nothing left to embed.
 The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.

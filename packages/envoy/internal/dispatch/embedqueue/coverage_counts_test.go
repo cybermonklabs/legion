@@ -281,12 +281,12 @@ func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 // TestAClaimOfAnIssuesRowRefreshesNothing holds that a claim is no input of an issue's class: an
 // update of an issue's embeddings row refreshes the issue's state row only where it changed the
 // row's embedding is null, embedded_hash, model, dead or pending_since. The issue's row holds a
-// vector of an older title, so the queue claims it. scanPending's claim writes the row (its xmin
-// moves) and changes next_attempt_at alone, and claimRenewal's renewal writes no row holding a
-// vector (extendClaim), so its xmin stays; each leaves the issue's state row as it was, its xmin
-// unchanged, and writes no delta row. An update of embedded_hash alone, to the row's content_hash,
-// refreshes it: the state row is written again and the issue moves from lacking to current, one
-// delta row minus and one plus. After each write the counts equal main's statement's.
+// vector of an older title, so the queue claims it. scanPending's claim and claimRenewal's renewal
+// write the row's claim alone (embeddings_claims), so its xmin stays; each leaves the issue's state
+// row as it was, its xmin unchanged, and writes no delta row. An update of embedded_hash alone, to
+// the row's content_hash, refreshes it: the state row is written again and the issue moves from
+// lacking to current, one delta row minus and one plus. After each write the counts equal main's
+// statement's.
 func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -333,7 +333,7 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	if err != nil || len(claimed) != 1 || claimed[0].id != key || settled != 0 {
 		t.Fatalf("scanPending = %v, %d settled, %v, want %s claimed", claimed, settled, err, key)
 	}
-	requireUnrefreshed("scanPending's claim", true)
+	requireUnrefreshed("scanPending's claim", false)
 	renewal := newClaimRenewal(deps, claimed, queueClock.Now())
 	queueClock.Advance(renewClaimInterval)
 	renewal.renew(ctx, 0)
@@ -455,8 +455,8 @@ func issueStateXmins(t *testing.T, database *store.Store) map[string]string {
 }
 
 // requireClaimRefreshedNothing fails the test unless claim claimed an issue's row and left the
-// state row of every issue whose row it claimed as before (its xmin unchanged): a claim moves
-// next_attempt_at alone, which moves no count and refreshes no issue.
+// state row of every issue whose row it claimed as before (its xmin unchanged): a claim writes
+// the row's claim alone, which moves no count and refreshes no issue.
 func requireClaimRefreshedNothing(t *testing.T, database *store.Store, claim string, claimed []pendingRow, before map[string]string) {
 	t.Helper()
 	after := issueStateXmins(t, database)

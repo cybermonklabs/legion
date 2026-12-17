@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -309,5 +310,27 @@ func TestTheCacheReplayLoadsBoundedRangesWithARestAfterEach(t *testing.T) {
 				t.Errorf("range %d took %v and the next was sent %v after it; want a rest as long as the range", index, took, rest)
 			}
 		}
+	}
+}
+
+// The replay loads embeddings_pending after the HNSW and bm25 lists and before the primary keys: a
+// search answers 503 until its indexes are warm, and the embedding queue's batch read, which walks
+// embeddings_pending at each pass, read it cold from storage past its bound.
+func TestTheCacheReplayLoadsThePendingIndexAfterTheSearchIndexes(t *testing.T) {
+	t.Parallel()
+	store, _ := openedStore(t)
+	relations, err := newCacheReplay(store.Pool).relations(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, relation := range relations {
+		if len(order) == 0 || order[len(order)-1] != relation.list {
+			order = append(order, relation.list)
+		}
+	}
+	pending := slices.IndexFunc(relations, func(relation replayRelation) bool { return relation.name == "embeddings_pending" })
+	if !slices.Equal(order, []string{"hnsw", "bm25", "queue", "primary key"}) || pending < 0 || relations[pending].list != "queue" {
+		t.Fatalf("the replay loads its lists in the order %v, embeddings_pending at %d of %+v; want hnsw, bm25, queue (embeddings_pending), primary key", order, pending, relations)
 	}
 }
