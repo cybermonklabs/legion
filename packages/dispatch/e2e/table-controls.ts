@@ -1671,6 +1671,7 @@ async function narrowBar(
  *  paint and box. */
 interface BarControl {
   readonly background: string;
+  /** The width in px of the border it paints: a side whose colour is transparent paints none. */
   readonly border: number;
   /** Whether it shares the box it stands in with the bar's trigger: the trigger's group. */
   readonly besideTrigger: boolean;
@@ -1788,11 +1789,14 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
         ).trim();
         return {
           background: style.backgroundColor,
-          border:
-            Number.parseFloat(style.borderTopWidth) +
-            Number.parseFloat(style.borderRightWidth) +
-            Number.parseFloat(style.borderBottomWidth) +
-            Number.parseFloat(style.borderLeftWidth),
+          // A side drawn in a transparent colour paints nothing a reader sees.
+          border: (["Top", "Right", "Bottom", "Left"] as const).reduce(
+            (sum, side) =>
+              /^(transparent|rgba\(\d+, \d+, \d+, 0\))$/.test(style[`border${side}Color`])
+                ? sum
+                : sum + Number.parseFloat(style[`border${side}Width`]),
+            0
+          ),
           besideTrigger:
             trigger !== null &&
             trigger !== element &&
