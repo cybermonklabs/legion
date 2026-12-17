@@ -580,7 +580,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	// Start the bound when pg_locks proves this backend is queued, not at process boot.
 	if err = h.wait(ctx, "the freeze backend queued behind wraparound autovacuum", func() (bool, error) {
 		var queued bool
-		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
+		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, store.MaintenanceFreezeApplication, pid).Scan(&queued)
 		return queued, err
 	}); err != nil {
 		return err
@@ -678,7 +678,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 		var count int
 		err := h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity a join pg_locks l on l.pid=a.pid
 			where a.datname=current_database() and a.application_name=$1
-			and l.relation='freeze_proof.first'::regclass and not l.granted`, hnswfreeze.ApplicationName).Scan(&count)
+			and l.relation='freeze_proof.first'::regclass and not l.granted`, store.MaintenanceFreezeApplication).Scan(&count)
 		return count == 1, err
 	}); err != nil {
 		return err
@@ -697,7 +697,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 	}
 	var count int
 	if err = h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database()
-		and application_name=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
+		and application_name=$1 and state='active' and query like 'VACUUM %'`, store.MaintenanceFreezeApplication).Scan(&count); err != nil {
 		return err
 	}
 	if count != 1 {
@@ -880,9 +880,11 @@ func (h Harness) toast(ctx context.Context) (toastState, error) {
 }
 
 // toastAge is case b. After the database is aged, the fixture freezes freeze_proof.toasted's heap
-// alone, so its own age falls below the threshold and its TOAST table's stays past it. The first
-// pass freezes it, judged at its TOAST table's age, and the TOAST table's relfrozenxid moves below
-// the threshold.
+// alone, so its own age falls below the threshold and its TOAST table's stays past it. A session
+// that began before the aging (an analyze of the tables the case's database was just given) can
+// hold the removable cutoff back, leaving the heap's age where it was, so the fixture freezes the
+// heap again until its age is below the threshold. The first pass freezes the table, judged at its
+// TOAST table's age, and the TOAST table's relfrozenxid moves below the threshold.
 func (h Harness) toastAge(ctx context.Context, threshold int64) (err error) {
 	if err = h.exec(ctx,
 		`create table freeze_proof.toasted (id integer primary key, body text) with (autovacuum_enabled=false, toast.autovacuum_enabled=false)`,
@@ -894,15 +896,19 @@ func (h Harness) toastAge(ctx context.Context, threshold int64) (err error) {
 	if err = h.age(ctx, threshold+1000); err != nil {
 		return err
 	}
-	if err = h.exec(ctx, `vacuum (freeze, process_toast false) freeze_proof.toasted`); err != nil {
+	var before toastState
+	if err = h.wait(ctx, "freeze_proof.toasted's heap frozen below the threshold", func() (bool, error) {
+		if err := h.exec(ctx, `vacuum (freeze, process_toast false) freeze_proof.toasted`); err != nil {
+			return false, err
+		}
+		state, err := h.toast(ctx)
+		before = state
+		return err == nil && state.HeapAge < threshold, err
+	}); err != nil {
 		return err
 	}
-	before, err := h.toast(ctx)
-	if err != nil {
-		return err
-	}
-	if before.HeapAge >= threshold || before.ToastAge <= threshold {
-		return fmt.Errorf("case b needs freeze_proof.toasted's own age below the threshold %d and its TOAST table's past it: %+v", threshold, before)
+	if before.ToastAge <= threshold {
+		return fmt.Errorf("case b needs freeze_proof.toasted's TOAST table past the threshold %d: %+v", threshold, before)
 	}
 	if err = h.record("b-fixture", before); err != nil {
 		return err

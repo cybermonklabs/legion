@@ -112,7 +112,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		var queued bool
 		if err := db.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid
 			where a.datname=current_database() and a.application_name=$1
-			and l.relation='cut_short'::regclass and not l.granted)`, ApplicationName).Scan(&queued); err != nil {
+			and l.relation='cut_short'::regclass and not l.granted)`, store.MaintenanceFreezeApplication).Scan(&queued); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("queued=%t", queued), queued
@@ -159,7 +159,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	testwait.Until(t, "the cut-short pass's backend to end", func() (string, bool) {
 		var left int
 		if err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname=current_database() and application_name=$1`, ApplicationName).Scan(&left); err != nil {
+			where datname=current_database() and application_name=$1`, store.MaintenanceFreezeApplication).Scan(&left); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("freeze sessions left=%d", left), left == 0
@@ -299,9 +299,11 @@ func TestAPassFreezesATableWithNoHNSWIndexAMaterializedViewAndPgType(t *testing.
 // TestAPassFreezesATableWhoseToastIsPastTheThreshold: a relation's age is the older of its own and
 // its TOAST table's (R5). After the database is aged, the fixture freezes toast_past's heap alone,
 // so its own age is below the threshold while its TOAST table's is past it (the control: a pass
-// judging the heap alone would skip it). The pass freezes it, judged at its TOAST table's age, and
-// the TOAST table's relfrozenxid moves below the threshold. The gap between the two ages is wide,
-// so other tests taking transaction IDs between the fixture and the pass cannot close it.
+// judging the heap alone would skip it); a session that holds the removable cutoff back leaves the
+// heap's age where it was, so the fixture freezes the heap again until it is below. The pass
+// freezes the table, judged at its TOAST table's age, and the TOAST table's relfrozenxid moves below
+// the threshold. The gap between the two ages is wide, so other tests taking transaction IDs
+// between the fixture and the pass cannot close it.
 func TestAPassFreezesATableWhoseToastIsPastTheThreshold(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -317,9 +319,6 @@ func TestAPassFreezesATableWhoseToastIsPastTheThreshold(t *testing.T) {
 		}
 	}
 	ageXIDs(t, ctx, db, 2*threshold)
-	if _, err := db.Pool.Exec(ctx, `vacuum (freeze, process_toast false) toast_past`); err != nil {
-		t.Fatalf("freeze toast_past's heap alone: %v", err)
-	}
 	toastAge := func() (string, int64, int64) {
 		var frozen string
 		var main, toast int64
@@ -329,9 +328,17 @@ func TestAPassFreezesATableWhoseToastIsPastTheThreshold(t *testing.T) {
 		}
 		return frozen, main, toast
 	}
-	toastBefore, mainAge, toastAgeBefore := toastAge()
-	if mainAge >= threshold || toastAgeBefore <= threshold {
-		t.Fatalf("the fixture must put toast_past's own age below the threshold %d and its TOAST table's past it: heap %d, TOAST %d", threshold, mainAge, toastAgeBefore)
+	var toastBefore string
+	var mainAge, toastAgeBefore int64
+	testwait.Until(t, "toast_past's heap frozen below the threshold", func() (string, bool) {
+		if _, err := db.Pool.Exec(ctx, `vacuum (freeze, process_toast false) toast_past`); err != nil {
+			t.Fatalf("freeze toast_past's heap alone: %v", err)
+		}
+		toastBefore, mainAge, toastAgeBefore = toastAge()
+		return fmt.Sprintf("heap age %d, TOAST age %d", mainAge, toastAgeBefore), mainAge < threshold
+	})
+	if toastAgeBefore <= threshold {
+		t.Fatalf("the fixture must put toast_past's TOAST table past the threshold %d: heap %d, TOAST %d", threshold, mainAge, toastAgeBefore)
 	}
 	var output logtest.Buffer
 	w := Worker{Pool: db.Pool, Threshold: threshold, Logger: slog.New(slog.NewTextHandler(&output, nil))}
@@ -505,14 +512,21 @@ func TestTheOldestRelationLineKeepsItsMessage(t *testing.T) {
 
 // TestTheFreezeBackendCarriesTheMaintenanceIdentity: the freeze's VACUUM runs on a backend named
 // dispatch-maintenance:freeze, which store.MaintenanceBackend matches, so a repair gate leaves it
-// out. The VACUUM is held on a lock and found by its statement, so a build that names its session
-// otherwise still queues and fails on the name rather than the wait.
+// out. The VACUUM is held on a lock and found by its statement, on a table with an HNSW index that
+// every build of the freeze vacuums, so a build that names its session otherwise still queues and
+// fails on the name rather than the wait.
 func TestTheFreezeBackendCarriesTheMaintenanceIdentity(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
-	if _, err := db.Pool.Exec(ctx, `create table identity_slow (id int) with (autovacuum_enabled = false)`); err != nil {
-		t.Fatal(err)
+	for _, sql := range []string{
+		`create table identity_slow (embedding vector(3)) with (autovacuum_enabled = false)`,
+		`insert into identity_slow values ('[1,0,0]')`,
+		`create index on identity_slow using hnsw (embedding vector_cosine_ops)`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
 	}
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -555,6 +569,143 @@ func TestTheFreezeBackendCarriesTheMaintenanceIdentity(t *testing.T) {
 	<-ended
 	if found.name != store.MaintenanceFreezeApplication || !found.maintenance {
 		t.Errorf("the freeze's VACUUM ran as application_name %q (store.MaintenanceBackend matches: %t), want %q", found.name, found.maintenance, store.MaintenanceFreezeApplication)
+	}
+}
+
+// cleanupFixture makes each named table in public, with one row and autovacuum off, and returns each
+// one's relfrozenxid.
+func cleanupFixture(t *testing.T, ctx context.Context, db *store.Store, names ...string) map[string]string {
+	t.Helper()
+	frozen := map[string]string{}
+	for _, name := range names {
+		for _, sql := range []string{
+			`create table ` + name + ` (id int) with (autovacuum_enabled = false)`,
+			`insert into ` + name + ` values (1)`,
+		} {
+			if _, err := db.Pool.Exec(ctx, sql); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		frozen[name] = relfrozenxid(t, ctx, db, name)
+	}
+	return frozen
+}
+
+func relfrozenxid(t *testing.T, ctx context.Context, db *store.Store, table string) string {
+	t.Helper()
+	var frozen string
+	if err := db.Pool.QueryRow(ctx, `select relfrozenxid::text from pg_class where oid = $1::regclass`, table).Scan(&frozen); err != nil {
+		t.Fatal(err)
+	}
+	return frozen
+}
+
+// recordCycleCleanup writes indexupkeep's row of the table: with a cycle cleanup started and its end
+// not decided, or with no cleanup started, as a pass leaves the row once it has decided that end.
+func recordCycleCleanup(t *testing.T, ctx context.Context, db *store.Store, table string, undecided bool) {
+	t.Helper()
+	if _, err := db.Pool.Exec(ctx, `insert into public.index_upkeep_tables (table_name, first_seen_option_off, cleanup_started_at)
+		values ($1, false, case when $2 then clock_timestamp() end)`, table, undecided); err != nil {
+		t.Fatalf("record %s's cycle cleanup: %v", table, err)
+	}
+}
+
+// TestAPassLeavesATableWithAnUndecidedCycleCleanupBelowTheNearLimit: below the near-limit bound,
+// 25,000,000 below autovacuum_freeze_max_age, the freeze leaves a table on which indexupkeep has
+// started a cycle cleanup and not decided its end: its run line names skipped_cleanup_owed and its
+// relfrozenxid stays. The controls: the table's age is below the server's own bound, and its
+// neighbour past the threshold with no such cleanup is frozen in the same pass.
+func TestAPassLeavesATableWithAnUndecidedCycleCleanupBelowTheNearLimit(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	before := cleanupFixture(t, ctx, db, "cleanup_owed", "cleanup_free")
+	recordCycleCleanup(t, ctx, db, "public.cleanup_owed", true)
+	var nearLimit, age int64
+	if err := db.Pool.QueryRow(ctx, `select current_setting('autovacuum_freeze_max_age')::bigint - 25000000, age(relfrozenxid)
+		from pg_class where oid = 'cleanup_owed'::regclass`).Scan(&nearLimit, &age); err != nil {
+		t.Fatal(err)
+	}
+	if age >= nearLimit {
+		t.Fatalf("control: cleanup_owed's age %d must be below the server's near-limit bound %d", age, nearLimit)
+	}
+	var output logtest.Buffer
+	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	w.Pass(ctx)
+	runs := runLines(output.String())
+	if owed := runs["public.cleanup_owed"]; len(owed) != 1 || logField(owed[0], "outcome") != "skipped_cleanup_owed" {
+		t.Errorf("the pass logged %v for cleanup_owed, whose cycle cleanup is undecided, want one run line with outcome skipped_cleanup_owed", owed)
+	}
+	if after := relfrozenxid(t, ctx, db, "cleanup_owed"); after != before["cleanup_owed"] {
+		t.Errorf("cleanup_owed's relfrozenxid moved %s -> %s, though the freeze left it to its cleanup", before["cleanup_owed"], after)
+	}
+	if free := runs["public.cleanup_free"]; len(free) != 1 || logField(free[0], "outcome") != "done" {
+		t.Errorf("control: the pass logged %v for cleanup_free, past the threshold with no cleanup, want one completed run", free)
+	}
+}
+
+// TestATableAtTheNearLimitIsFrozenThoughItsCycleCleanupIsUndecided: from the near-limit bound on,
+// wraparound comes first, and the freeze freezes a table whose cycle cleanup is undecided like any
+// other. The control: the same worker with the bound above the table's age leaves it. Then, with the
+// bound at the age the table had before the pass, which its age at the pass has reached, the pass
+// freezes it to the cutoff its run line names.
+func TestATableAtTheNearLimitIsFrozenThoughItsCycleCleanupIsUndecided(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	before := cleanupFixture(t, ctx, db, "cleanup_near")
+	recordCycleCleanup(t, ctx, db, "public.cleanup_near", true)
+	readAge := func() int64 {
+		var age int64
+		if err := db.Pool.QueryRow(ctx, `select age(relfrozenxid) from pg_class where oid = 'cleanup_near'::regclass`).Scan(&age); err != nil {
+			t.Fatal(err)
+		}
+		return age
+	}
+	var output logtest.Buffer
+	w := Worker{Pool: db.Pool, Threshold: 1, NearLimit: readAge() + 100_000_000, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	w.Pass(ctx)
+	if near := runLines(output.String())["public.cleanup_near"]; len(near) != 1 || logField(near[0], "outcome") != "skipped_cleanup_owed" {
+		t.Fatalf("control: with the bound above its age the pass logged %v for cleanup_near, want skipped_cleanup_owed", near)
+	}
+	if after := relfrozenxid(t, ctx, db, "cleanup_near"); after != before["cleanup_near"] {
+		t.Fatalf("control: cleanup_near's relfrozenxid moved %s -> %s below the bound", before["cleanup_near"], after)
+	}
+	w.NearLimit = readAge()
+	mark := len(output.String())
+	w.Pass(ctx)
+	near := runLines(output.String()[mark:])["public.cleanup_near"]
+	if len(near) != 1 || logField(near[0], "outcome") != "done" {
+		t.Fatalf("at the near-limit bound %d the pass logged %v for cleanup_near, want one completed run", w.NearLimit, near)
+	}
+	if after := relfrozenxid(t, ctx, db, "cleanup_near"); logField(near[0], "cutoff") != after {
+		t.Errorf("cleanup_near's relfrozenxid %s is not the cutoff its run line names: %s", after, near[0])
+	}
+}
+
+// TestATableWhoseCycleCleanupIsDecidedIsFrozen: a table whose row in indexupkeep's record holds no
+// started cleanup, as a pass leaves it once it has decided that cleanup's end, is frozen. The
+// control: in the same pass, a table whose cleanup is undecided is left, so the skip is live here.
+func TestATableWhoseCycleCleanupIsDecidedIsFrozen(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	before := cleanupFixture(t, ctx, db, "cleanup_decided", "cleanup_undecided")
+	recordCycleCleanup(t, ctx, db, "public.cleanup_decided", false)
+	recordCycleCleanup(t, ctx, db, "public.cleanup_undecided", true)
+	var output logtest.Buffer
+	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	w.Pass(ctx)
+	runs := runLines(output.String())
+	if undecided := runs["public.cleanup_undecided"]; len(undecided) != 1 || logField(undecided[0], "outcome") != "skipped_cleanup_owed" {
+		t.Fatalf("control: the pass logged %v for cleanup_undecided, want skipped_cleanup_owed", undecided)
+	}
+	decided := runs["public.cleanup_decided"]
+	if len(decided) != 1 || logField(decided[0], "outcome") != "done" {
+		t.Fatalf("the pass logged %v for cleanup_decided, whose cleanup's end is decided, want one completed run", decided)
+	}
+	if after := relfrozenxid(t, ctx, db, "cleanup_decided"); after == before["cleanup_decided"] || logField(decided[0], "cutoff") != after {
+		t.Errorf("cleanup_decided's relfrozenxid went %s -> %s, want the cutoff its run line names: %s", before["cleanup_decided"], after, decided[0])
 	}
 }
 
@@ -659,7 +810,7 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 		if err := db.Pool.QueryRow(ctx, `select coalesce(max(extract(epoch from clock_timestamp() - a.query_start)), 0)::float8
 			from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and a.application_name = $1
-			and l.relation = 'slow_lock'::regclass and not l.granted`, ApplicationName).Scan(&waited); err != nil {
+			and l.relation = 'slow_lock'::regclass and not l.granted`, store.MaintenanceFreezeApplication).Scan(&waited); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("the VACUUM has waited %.1f s", waited), waited >= 2
@@ -685,11 +836,12 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	}
 }
 
-// The freeze reads only heaps it can freeze: a table or materialized view with an HNSW index. A
+// The freeze reads only relations it can freeze: a table, a partition or a materialized view. A
 // partitioned table's HNSW index is the parent of its partitions' indexes; the parent holds no rows
 // and its relfrozenxid is 0, which age() reads as 2147483647, so a VACUUM of it every pass would
 // freeze every partition and report no heap of its own. Another session's temporary table is that
-// session's alone, and VACUUM skips it. Each partition and the materialized view are frozen.
+// session's alone, and VACUUM skips it. Each partition and the materialized view are frozen and
+// named in the inventory, each of them holding an HNSW index.
 func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -840,7 +992,7 @@ func TestAnUnchangedFreezeReportNeedsNoNewFrozenXID(t *testing.T) {
 	t.Parallel()
 	raw := "finished vacuuming \"db.public.heap\": index scans: 0\npages: 0 removed, 1 remain\nremovable cutoff: 785, which was 1 XIDs old when operation ended\n"
 	report, err := parseReport(raw)
-	if err != nil || report.cutoff != "785" || report.cutoffAge != 1 || report.reported != "" || report.scans != 0 {
+	if err != nil || report.cutoff != 785 || report.cutoffAge != 1 || report.reported != "" || report.scans != 0 {
 		t.Fatalf("%+v, %v", report, err)
 	}
 	if _, err := parseReport("finished vacuuming a heap without its cutoff"); err == nil {
