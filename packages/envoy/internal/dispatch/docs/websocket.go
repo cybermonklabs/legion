@@ -352,7 +352,13 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	if found {
 		defer a.service.finishUpdateClass(room, counted, class)
 	}
-	defer class.instance.unlistUnstored(class)
+	// A class that leaves its instance's list unstored fails the instance, and the room with it
+	// where no refusal or failure closes the room already (failInstance).
+	defer func() {
+		if class.instance.unlistUnstored(class) {
+			a.service.failInstance(room, class.instance, errStoreDropped)
+		}
+	}()
 	defer class.credit.landed()
 	// The update's suppression slot is consumed whatever its class says, so the slot leaves the
 	// queue with its own writer's update and no later update waits on a slot whose update has gone
@@ -451,20 +457,26 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	return class.stored.Load(), nil
 }
 
-// appendFailed answers err, a failed append of room's updates made in instance: a refusal for a
-// closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, a
-// refusal for a deleted document (ErrDocumentDeleted) calls refuseDeletedDocumentAppend and returns
-// nil, and any other error fails the room and is returned.
+// appendFailed answers err, a failed append of room's updates made in instance, which leaves
+// instance holding an update the store will never hold, so every branch fails the instance, and
+// closes its sockets, before anything closes its room: a refusal for a closed issue
+// (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, a refusal for a
+// deleted document (ErrDocumentDeleted) calls refuseDeletedDocumentAppend and returns nil, and any
+// other error fails the room while it still holds instance (failInstance), or by name for an
+// update no instance listed, and is returned.
 func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
-	if errors.Is(err, ErrIssueClosed) {
+	switch {
+	case errors.Is(err, ErrIssueClosed):
 		s.refuseClosedIssueAppend(room, instance)
 		return nil
-	}
-	if errors.Is(err, ErrDocumentDeleted) {
+	case errors.Is(err, ErrDocumentDeleted):
 		s.refuseDeletedDocumentAppend(room, instance)
 		return nil
+	case instance == nil:
+		s.failRoom(room, err)
+	default:
+		s.failInstance(room, instance, err)
 	}
-	s.failRoom(room, err)
 	return err
 }
 
@@ -905,7 +917,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// classifies each commit is armed last, below, once everything a commit reaches is in place.
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
 	instance := s.keepInstance(room, doc, counted, retired, deletes)
-	rendering.cursor = &instance.cursor
+	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
@@ -931,8 +943,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			// take the repair's slot first (consumeSuppressedPersistence); the repair's own update
 			// then finds its class queued stored (classifyDrained) and is not stored again: the
 			// repair's writer stores it (storeRepair).
-		} else if s.beforeObserveUpdate != nil {
-			s.beforeObserveUpdate(room)
+		} else {
+			s.delayObserver()
+			if s.beforeObserveUpdate != nil {
+				s.beforeObserveUpdate(room)
+			}
 		}
 		// Every observer drains the room's update log, a repair's too, and each committed update
 		// is delivered once, by whichever drainer reaches it first - an observer, or an exact read
@@ -1166,14 +1181,17 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		resident:       instance.resident,
 		observed:       time.Now(),
 	}
-	if _, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
+	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
 		// A repair's writer appends its update in its own transaction, under the document's
 		// advisory lock it holds while the room takes the update, so the class is queued stored:
 		// no durable writer of the room stores it again, and it is no work the room's state
 		// waits on. It is queued all the same, so the room's persistence, which ygo hands it as
 		// any other update, finds it stored when it falls outside its suppression slot
-		// (consumeSuppressedPersistence).
+		// (consumeSuppressedPersistence). The room sends the repair to its sockets before that
+		// transaction commits, so the instance holds it among its open repairs, which a document
+		// message waits for (send_hold.go).
 		s.queueUpdateClass(room, logged.Update, class, true)
+		s.listRepair(instance, seq, repair.slot)
 		return false, false, false
 	}
 	var attributed map[string]model.Actor

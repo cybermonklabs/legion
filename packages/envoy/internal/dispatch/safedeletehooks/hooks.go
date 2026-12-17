@@ -1,12 +1,14 @@
 // Package safedeletehooks holds the switches a test turns off one check of a document's safe
-// delete with, or slows or fails a step with, to show what that check stops. cmd/dispatch builds
-// one Switches for a server with its test hooks on (DISPATCH_TEST_HOOKS=1), and hands the same one
-// to the API and to the document service; a test sets it through PUT
+// delete with, or slows, pauses or fails a step with, to show what that check stops. cmd/dispatch
+// builds one Switches for a server with its test hooks on (DISPATCH_TEST_HOOKS=1), and hands the
+// same one to the API and to the document service; a test sets it through PUT
 // /api/v1/artifacts/_test/safe-delete. Production builds none: a nil *Switches reads every check
-// on, no delay and no failure.
+// on, no delay, no pause and no failure.
 package safedeletehooks
 
 import (
+	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -20,6 +22,11 @@ type Switches struct {
 	storeDelay          atomic.Int64
 	observerDelay       atomic.Int64
 	holdOffArtifact     atomic.Pointer[string]
+	settlementPause     atomic.Pointer[string]
+	// pauseMu guards pauseMoved, which Set closes and drops each time it runs, so a settlement
+	// paused on the switch (AwaitSettlementCommit) reads it again.
+	pauseMu    sync.Mutex
+	pauseMoved chan struct{}
 }
 
 // Settings is every switch at once, with the names PUT /api/v1/artifacts/_test/safe-delete takes.
@@ -46,6 +53,10 @@ type Settings struct {
 	// HoldOffArtifact is the id of the one document whose sockets receive each document message
 	// without waiting for its edits to be stored; empty holds every document.
 	HoldOffArtifact string `json:"hold_off_artifact"`
+	// SettlementCommitPause is the id of the one document whose settlements, and block-id
+	// backfills, wait once the repair they write is in the room and sent to its sockets, before
+	// their transaction commits, until the switch no longer names it; empty pauses none.
+	SettlementCommitPause string `json:"settlement_commit_pause"`
 }
 
 // Set makes s hold settings, every switch at once, so a member settings leaves out turns its check
@@ -58,6 +69,13 @@ func (s *Switches) Set(settings Settings) {
 	s.storeDelay.Store(int64(time.Duration(settings.StoreDelayMS) * time.Millisecond))
 	s.observerDelay.Store(int64(time.Duration(settings.ObserverDelayMS) * time.Millisecond))
 	s.holdOffArtifact.Store(&settings.HoldOffArtifact)
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	s.settlementPause.Store(&settings.SettlementCommitPause)
+	if s.pauseMoved != nil {
+		close(s.pauseMoved)
+		s.pauseMoved = nil
+	}
 }
 
 // CapabilityCheckOn reports whether an earlier page's document socket is refused for a document
@@ -111,4 +129,31 @@ func (s *Switches) HoldOn(artifactID string) bool {
 	}
 	off := s.holdOffArtifact.Load()
 	return off == nil || *off == "" || *off != artifactID
+}
+
+// AwaitSettlementCommit waits while the switch names the document artifactID
+// (Settings.SettlementCommitPause), or until ctx ends: it returns at once for every other document
+// and for production's nil.
+func (s *Switches) AwaitSettlementCommit(ctx context.Context, artifactID string) {
+	if s == nil {
+		return
+	}
+	for {
+		s.pauseMu.Lock()
+		paused := s.settlementPause.Load()
+		if paused == nil || *paused == "" || *paused != artifactID {
+			s.pauseMu.Unlock()
+			return
+		}
+		if s.pauseMoved == nil {
+			s.pauseMoved = make(chan struct{})
+		}
+		moved := s.pauseMoved
+		s.pauseMu.Unlock()
+		select {
+		case <-moved:
+		case <-ctx.Done():
+			return
+		}
+	}
 }

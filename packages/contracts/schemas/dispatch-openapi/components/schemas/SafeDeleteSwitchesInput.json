@@ -20,6 +20,9 @@
       "minimum": 0,
       "type": "integer"
     },
+    "settlement_commit_pause": {
+      "type": "string"
+    },
     "store_delay_ms": {
       "format": "int64",
       "minimum": 0,

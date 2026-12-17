@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -107,6 +108,9 @@ type schemaAdmission struct {
 	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
 	// and socketEnd observes it at each decision.
 	end *socketEnd
+	// instance is the room instance the socket joined (bindSocketLocked), whose failure closes it;
+	// nil until it joins one.
+	instance atomic.Pointer[roomInstance]
 }
 
 // schemaAdmissions is the admission of every document socket this process serves, from authorize
@@ -127,10 +131,36 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.sockets[admission] = struct{}{}
 }
 
+// remove forgets admission's socket, which has ended: its ServeHTTP has returned, so it sends the
+// page nothing more (socketEnd.finish), and its instance forgets it.
 func (a *schemaAdmissions) remove(admission *schemaAdmission) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	delete(a.sockets, admission)
+	a.mu.Unlock()
+	if admission.end != nil {
+		admission.end.finish()
+	}
+	if instance := admission.instance.Load(); instance != nil {
+		instance.unbindSocket(admission)
+	}
+}
+
+// closing is the end of every socket of room this process serves that joined instance, or, where
+// unjoined says so, joined no instance yet: the sockets a close of instance's room ends
+// (awaitCloseFrames).
+func (a *schemaAdmissions) closing(room string, instance *roomInstance, unjoined bool) []*socketEnd {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var ends []*socketEnd
+	for admission := range a.sockets {
+		if admission.key.room != room || admission.end == nil {
+			continue
+		}
+		if joined := admission.instance.Load(); joined == instance || (joined == nil && unjoined) {
+			ends = append(ends, admission.end)
+		}
+	}
+	return ends
 }
 
 func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token string) bool {

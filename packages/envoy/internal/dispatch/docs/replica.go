@@ -76,6 +76,9 @@ type roomRendering struct {
 	// cursor is the room instance (its roomCursor), set by the load before it arms the note: the
 	// instance a write's fork read names (forkReadMark), nil for a rendering state no load made.
 	cursor *roomCursor
+	// instance is that same room instance, whose commit position the note records and whose
+	// classified position each drain moves (send_hold.go); nil where cursor is.
+	instance *roomInstance
 
 	// rendering is the room's markdown, layout and block offsets as its last commit left them
 	// (layoutRendering), nil while its state does not render, after a panic of the note, and
@@ -452,6 +455,9 @@ type commitHooks struct {
 // renders.
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
+	if r.instance != nil {
+		r.instance.delivery.committed.Store(r.seq)
+	}
 	note := &commitNote{seq: r.seq}
 	moved := false
 	fragment := r.fragment
@@ -1010,8 +1016,10 @@ func (r *roomRendering) dropLogBase(live *crdt.Doc) {
 // room's state, so it takes no position and no class, and only its parked bytes are queued for
 // the store (classifyDrained). An entry with no note and an update is no commit ygo leaves
 // unnoted: it is delivered as a content change with no ask blocks known, at the next position,
-// and logged. Outcomes of entries with seq > split accumulate into after rather than through;
-// split == math.MaxUint64 sends every entry to through. The caller holds deliver.
+// and logged. Each entry with a position, once classified, moves the room instance's classified
+// position to it (classifiedThrough), which a held document message waits for (send_hold.go).
+// Outcomes of entries with seq > split accumulate into after rather than through; split ==
+// math.MaxUint64 sends every entry to through. The caller holds deliver.
 func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (through, after drainedOutcome) {
 	for _, entry := range entries {
 		note, _ := entry.Note.(*commitNote)
@@ -1037,17 +1045,19 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 				(*hook)(r.room, r.cursor, seq, entry, note)
 			}
 		}
-		if r.classify == nil || (seq == 0 && len(entry.Parked) == 0) {
-			continue
+		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
+			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
+			target := &through
+			if seq > split {
+				target = &after
+			}
+			target.settles = target.settles || settled
+			target.changed = target.changed || credited
+			target.local = target.local || made
 		}
-		settled, credited, made := r.classify(entry, seq, contentChanged, asks)
-		target := &through
-		if seq > split {
-			target = &after
+		if seq != 0 {
+			r.instance.classifiedThrough(seq)
 		}
-		target.settles = target.settles || settled
-		target.changed = target.changed || credited
-		target.local = target.local || made
 	}
 	return through, after
 }

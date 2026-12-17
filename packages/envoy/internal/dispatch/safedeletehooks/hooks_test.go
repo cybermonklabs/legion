@@ -1,6 +1,7 @@
 package safedeletehooks
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -118,5 +119,57 @@ func TestHoldOffArtifactTurnsTheHoldOffForThatDocumentAlone(t *testing.T) {
 	switches.Set(Settings{})
 	if !switches.HoldOn(named) {
 		t.Fatal("a setting that leaves hold_off_artifact out leaves the hold off")
+	}
+}
+
+// settlement_commit_pause holds the named document's settlement until a setting no longer names
+// it: another document's settlement, one under production's nil and one under a setting that names
+// none pass at once, and a held one also ends with its context.
+func TestSettlementCommitPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
+	t.Parallel()
+	const named, other = "0193b4c2-7d1e-7a00-8000-000000000001", "0193b4c2-7d1e-7a00-8000-000000000002"
+	var production *Switches
+	production.AwaitSettlementCommit(context.Background(), named)
+	switches := &Switches{}
+	switches.AwaitSettlementCommit(context.Background(), named)
+	switches.Set(Settings{SettlementCommitPause: named})
+	switches.AwaitSettlementCommit(context.Background(), other)
+
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		switches.AwaitSettlementCommit(context.Background(), named)
+	}()
+	select {
+	case <-passed:
+		t.Fatal("settlement_commit_pause let the named document's settlement pass")
+	case <-time.After(50 * time.Millisecond):
+	}
+	// A setting that still names the document keeps it held.
+	switches.Set(Settings{SettlementCommitPause: named, StoreDelayMS: 1})
+	select {
+	case <-passed:
+		t.Fatal("a setting that names the document again let its settlement pass")
+	case <-time.After(50 * time.Millisecond):
+	}
+	switches.Set(Settings{})
+	select {
+	case <-passed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a setting that leaves settlement_commit_pause out did not let the settlement go")
+	}
+
+	switches.Set(Settings{SettlementCommitPause: named})
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		switches.AwaitSettlementCommit(ctx, named)
+	}()
+	cancel()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a held settlement did not end with its context")
 	}
 }
