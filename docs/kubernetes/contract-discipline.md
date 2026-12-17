@@ -91,7 +91,13 @@ It queues it once for each launch, through the once-only queue, with the told ti
 A task that waits for the refresh, has waited past the limit itself and was named by no telling is told once more, by name; the telling marks each task it names, in the same transaction, so a restart tells it no second time.
 The notice's reason names the held role and its issue, when the hold began, the limit, the hold's class, the last report of the process, the waiting task or that none waits, and the acts that end the hold for that kind of role: the work's end in the role's own session; a stop (never offered for a tree's root architect), a suspension and resumption, or a fresh session (only outside a turn), each asked of the controller; and a move of the issue to `backlog` or `icebox` where the issue's leave would not keep the role.
 The telling changes no credit, no pacing, no task and no session, and the hold goes on.
-Where the notice's delivery to that architect ends undelivered, or waits on an architect's claim suspended other than by the idle release in a tree that does not linger, the project's controller is given a copy of the same words, and while that copy cannot be published the alert route gets one `refresh-held-alert` for it ([Alerts](site/src/content/docs/legion/running-legion.md#alerts)).
+Where the notice's delivery to that architect ends undelivered, or waits on an architect's claim suspended other than by the idle release in a tree that does not linger, the daemon writes the telling on the held role's issue as a Dispatch message and queues one `refresh-held-alert`, which the alert route delivers ([Alerts](site/src/content/docs/legion/running-legion.md#alerts)).
+The project's controller gets no copy.
+Where the architect's claim is suspended, the notice to it keeps waiting and reaches it when its claim resumes.
+The message and the alert hold the notice's words, why the architect did not take it, and the operator's commands that end the hold: `legion claims suspend` then `legion claims resume`, and `legion claims stop`, which they do not name for a tree's root architect.
+In a deployment with no alert topic, the alert line in the daemon's log is the alert, and the message is still written.
+A role held on an issue of another project gets the alert alone, queued under the daemon's own project key.
+A daemon without the workflow (no `dispatch_url`) writes each telling once as a line of its log, with the operator's commands as the acts that end the hold.
 A store read or write that fails tells nothing and writes one Warn line, and the next decision or sweep tries again.
 
 Four limits follow from what the rule reads:

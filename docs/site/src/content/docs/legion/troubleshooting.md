@@ -393,17 +393,23 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
   for a controller credential, and refuses one that does not load Legion's plugin or loads one speaking another
   daemon contract. Install the plugin from the same image as the daemon.
 - **A `legion alert` line with `kind=refresh-held-alert`.** A stale-plugin refresh has been held
-  past `worker_background_hours`, no architect will hear its `refresh-held` notice, and the daemon
-  could not publish the notice's copy to the project's controller
-  ([Alerts](/legion/legion/running-legion/#alerts),
+  past `worker_background_hours`, and the architect that owns the held role's issue cannot take its
+  `refresh-held` telling ([Alerts](/legion/legion/running-legion/#alerts),
   [A tree does not move after a restart](#a-tree-does-not-move-after-a-restart)).
-  The daemon also logs `outbox alert queued: the controller's copy of a refresh-held telling is not
-  published`, naming the copy's `row`, `issue`, `role` and `key`.
-  First start the controller, or bring it back to a registered session that holds the controller's
-  role live, as the entries above say: the copy reaches the controller at its next attempt after
-  that, unless the listener refused it.
-  Then read the held role's state, its claim in `legion state --json` and its hold line, before you
-  act on the alert's text, since the hold can end before you read it.
+  The daemon wrote the same telling on the held role's issue as a Dispatch message, and the
+  alert's `text` holds the same words: the telling, why the architect did not take it, and the
+  operator's commands that end the hold.
+  The daemon also logs `outbox refresh-held telling written on its issue and sent to the alert
+  route: its architect did not take it`, naming the `row`, `issue`, `role`, `claim`, `architect`,
+  `because` and `key`.
+  For a role held on an issue of another project, the daemon writes no message: the alert's
+  `issue` is the daemon's project key, and its detail names the held issue.
+  Read the message on the held role's issue, or the alert's `text` where no message is written,
+  and use the operator's commands it names: `legion claims suspend --claim <claim>` then
+  `legion claims resume --claim <claim>`, or `legion claims stop --claim <claim>`, which it does
+  not name for a tree's root architect.
+  Before you act, read the held role's state, its claim in `legion state --json` and its hold line,
+  since the hold can end before you read the alert.
   The hold keeps the role's process, its work and its task until the work ends or an act the text
   names ends the hold.
 
@@ -1528,13 +1534,40 @@ its owner is told` at Info, with `claim=`, `generation=`, `hold=`, `heldSince=` 
 A telling the store could not write writes `supervise: the telling of a held stale-plugin refresh
 could not be written; nothing was told, and the next decision or sweep tries again` at Warn, with
 the store's error under `error=`, and tells nothing until a later try succeeds.
-Where no architect will hear the notice (the owner is an architect that failed, retired or stopped
-with its finished tree and will not hold its role again, no architect is found, or the delivery to
-the owner fails), the project's controller gets a copy of it.
-So it does where the owner's claim is suspended other than by the idle release, in a tree that
-does not linger; the owner's own notice then waits and reaches it when its claim resumes.
-Where the controller's copy cannot be published, the alert route gets one alert
-([The controller](#the-controller)).
+Where the architect cannot take the notice, the daemon writes the telling on the held role's issue
+as a Dispatch message and queues one `refresh-held-alert`, which the alert route takes
+([Alerts](/legion/legion/running-legion/#alerts)).
+The architect cannot take the notice in each of these cases:
+
+- The owner is a root architect that will not hold its role again: it failed or retired, or the
+  idle release stopped it in a tree that lingers, past the retro's wake window.
+
+- The owner stopped with its finished tree.
+
+- No architect is found.
+
+- The delivery to the owner fails.
+
+- The owner's claim is suspended other than by the idle release, in a tree that does not linger.
+  The owner's own notice then keeps waiting, and reaches the owner when its claim resumes.
+
+Where the wake reaches the issue, an owner that the idle release stopped is woken and told, with no
+message and no alert.
+The message and the alert hold the telling, why the architect did not take it, and the operator's
+commands that end the hold: `legion claims suspend` then `legion claims resume`, and
+`legion claims stop`, which they do not name for a tree's root architect.
+The project's controller gets no copy.
+For each telling it so writes, the daemon writes `outbox refresh-held telling written on its issue
+and sent to the alert route: its architect did not take it` once at Info, with `row=`, `issue=`,
+`role=`, `claim=`, `architect=`, `because=` and `key=`.
+With no alert topic set, the alert line in the daemon's log is the alert, and the message is still
+written.
+A role held on an issue of another project gets the alert alone, queued under the daemon's own
+project key, and no message: the daemon writes `supervise: a held stale-plugin refresh on another
+project's issue has passed its limit; the alert route is told` at Info.
+A daemon without the workflow (no `dispatch_url`) writes each telling once as a line of its log,
+`supervise: a held stale-plugin refresh has passed its limit; the daemon has no workflow, so this
+line is the telling to the operator` at Warn, with the telling's words under `telling=`.
 
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect

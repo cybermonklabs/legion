@@ -1741,7 +1741,12 @@ A name in no row of this table is the pane's as the daemon holds it.
   (`hold=background`) has no bound while that work runs. Past `worker_background_hours` (four hours
   by default), a hold of any `hold=` is told once for each launch to the architect that owns the
   issue, in a `refresh-held` notice that names the task that waits and the acts that end the hold,
-  and the hold goes on
+  and the hold goes on.
+  Where that architect cannot take the notice, the daemon writes it on the issue as a Dispatch
+  message and the alert route gets one `refresh-held-alert`, with the operator's commands that end
+  the hold.
+  The project's controller gets no copy.
+  A daemon without the workflow writes each telling once in its log
   ([Troubleshooting](site/src/content/docs/legion/troubleshooting.md#a-tree-does-not-move-after-a-restart)).
   The relaunch follows within a minute, plus the pacing's wait, after a report that names no work
   running. A pane that has sent no report (`hold=unreported`), such as a Claude Code pane that has
