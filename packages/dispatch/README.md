@@ -469,7 +469,10 @@ for the stress issue, whose row the plain load's window does not draw, Dashboard
 the Inbox's first item opened and left, and the stress layer's approval of a spec and its
 Verification document opened by its own row, whatever item the Inbox lists first). A state is
 read once what it opened is drawn.
-At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at 1440 and 1920 px
+A route marked `fillsWidth` is read at 2560 and 3840 px too, and each of its readings also fails
+on a content column narrower than the room beside navigation and open panels, less the page's
+padding (`capped-column`).
+At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at every wider width
 unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
 reading there was 1280 px wide. After a resize it waits for the page to draw the new width and what
 its size observers and resize listeners draw for it in the next frame (`resizeDrawn`). Either way
