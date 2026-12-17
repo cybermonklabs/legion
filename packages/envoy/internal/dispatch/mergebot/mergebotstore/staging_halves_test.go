@@ -13,14 +13,14 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	g := group(t, p, "acme/widgets", day)
 	record(t, s, g)
 	parent := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: g.BaseSHA, Members: g.Members}
-	if ok, err := s.StartStaging(t.Context(), parent); err != nil || !ok {
+	if ok, err := s.StartStaging(t.Context(), parent, 1); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := s.EndStaging(t.Context(), g.Repo, parent.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}, mergebot.ModeLand); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	child := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, HalfOf: parent.ID, BaseSHA: g.BaseSHA, Members: g.Members[:2]}
-	if ok, err := s.StartStaging(t.Context(), child); err != nil || !ok {
+	if ok, err := s.StartStaging(t.Context(), child, 1); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := s.EndStaging(t.Context(), g.Repo, child.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); err != nil || !ok {
@@ -35,7 +35,7 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	bad := child
 	bad.ID = newID(t)
 	bad.Members = []mergebot.Member{{Number: 99, Head: "not-a-source-head"}}
-	if ok, err := s.StartStaging(t.Context(), bad); err == nil || ok {
+	if ok, err := s.StartStaging(t.Context(), bad, 1); err == nil || ok {
 		t.Fatalf("invalid half start = %v %v", ok, err)
 	}
 	var consumed []int
@@ -54,7 +54,7 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	stale := child
 	stale.ID = newID(t)
 	stale.Members = g.Members[2:]
-	if ok, err := s.StartStaging(t.Context(), stale); err != nil || ok {
+	if ok, err := s.StartStaging(t.Context(), stale, 1); err != nil || ok {
 		t.Fatalf("a retired half started again: %v %v", ok, err)
 	}
 	if split, half, ok, err := s.NextHalf(t.Context(), g.Repo, nil); err != nil || ok {

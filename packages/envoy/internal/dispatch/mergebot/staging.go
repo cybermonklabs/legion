@@ -211,7 +211,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if hasHalf {
 			staging.HalfOf = split.ID
 		}
-		return b.Stagings.StartStaging(ctx, staging)
+		return b.Stagings.StartStaging(ctx, staging, b.ChainDepths.Of(repo))
 	}
 	return false, ErrStagingHalfSelectionBudget
 }
