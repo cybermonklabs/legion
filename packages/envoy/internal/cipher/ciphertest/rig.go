@@ -256,6 +256,9 @@ type rigConfig struct {
 	// storeCheck, when set (WithStoreCheck), runs once the broker's store is open and before its
 	// first read; its error stops the rig.
 	storeCheck func(ctx context.Context) error
+	// personSignIn is WithPersonSignIn's issuer, standing in for Google; nil takes no person's
+	// sign-in on a machine.
+	personSignIn *oidctest.Issuer
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -309,6 +312,9 @@ type providerConfig struct {
 	google *oidctest.Issuer
 	// secondCluster is WithSecondCluster's issuer; nil names the one cluster issuer alone.
 	secondCluster *oidctest.Issuer
+	// personSignIns gives the exchange the two writers a person's sign-in on a machine needs, for
+	// a registry NewRig built with WithPersonSignIn's Google issuer in it.
+	personSignIns bool
 }
 
 // WithSecondCluster names second beside the provider's own cluster issuer, as a broker with
@@ -396,6 +402,18 @@ func WithHoldRequiresDeadline() Option {
 // exchanged one's alike, as BROKER_ACCESS_TOKEN_SECONDS sets it; fifteen minutes by default.
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
+}
+
+// WithPersonSignIn has the broker take a person's sign-in on a machine, as a broker with
+// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_SIGNIN_DEVICE_AUDIENCE,
+// BROKER_VM_SERVICES and BROKER_SIGNIN_DOMAIN set does: google stands in for Google; a person's own
+// identity token for GooglePersonAudience whose hd is SignInDomain is traded with the machine's
+// own for GoogleMachineAudience, of GoogleMachineAccount, as the actor; and the trade writes the
+// person's sign-in and the box's credential, which lives until the person's identity token
+// expires, in its own transaction, as cmd/cipherd wires them (enroll.PersonSignIns,
+// enroll.Service.MachineCredentials).
+func WithPersonSignIn(google *oidctest.Issuer) Option {
+	return func(c *rigConfig) { c.personSignIn = google }
 }
 
 // WithProfiles serves file as the deployment's profiles file, the JSON BROKER_PROFILES_FILE
@@ -596,7 +614,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	booted := newIdentities(t, issuer, nil, nil)
+	signInDomain := ""
+	if config.personSignIn != nil {
+		signInDomain = SignInDomain
+	}
+	booted := newIdentities(t, issuer, config.personSignIn, nil, signInDomain)
 	identities := booted.Registry
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -630,7 +652,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.projectAccess != nil {
 		reqMachine.Projects = config.projectAccess
 	}
-	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
+	providerOptions := []ProviderOption{func(c *providerConfig) {
+		c.identities, c.personSignIns = identities, config.personSignIn != nil
+	}}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
 	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
 	// the deadline rule where WithHoldRequiresDeadline sets it, as BROKER_HOLD_REQUIRES_DEADLINE
@@ -754,10 +778,11 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // accounts and the one workflow the Rig's constants name. With google nil it lists no machine, so
 // there is no box a person could have signed in on and no domain to hold one to. A google issuer
 // adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
-// machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
-// no sign-in domain. A second cluster issuer names the two first and second, both taken by the
+// machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs. A person
+// signing in on that fleet's machine is held to signInDomain (BROKER_SIGNIN_DOMAIN), and an empty
+// one admits nobody. A second cluster issuer names the two first and second, both taken by the
 // exchange (WithSecondCluster).
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer) identityboot.Boot {
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, signInDomain string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -780,7 +805,8 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
+	settings := identitySettings(t, env).WithShared(identity.Shared{SignInDomain: signInDomain})
+	identities, err := identityboot.Open(context.Background(), settings,
 		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
@@ -887,14 +913,14 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster).Registry
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, "").Registry
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
 	}
-	if config.google != nil {
+	if config.google != nil || config.personSignIns {
 		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()
 		exchangeConfig.PersonSignIns = enroll.PersonSignIns(true)
 	}
