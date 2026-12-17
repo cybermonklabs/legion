@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -197,7 +196,7 @@ func TestMergeBotRedGroupRetriesATargetOncePerStaging(t *testing.T) {
 func TestMergeBotRedGroupATargetWithNoKeyIsNotRetried(t *testing.T) {
 	t.Parallel()
 	r, _ := retryRig(t)
-	var failed cievidence.FailedTargetsFile
+	var failed mergebot.FailedTargetsFile
 	if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &failed); err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +306,7 @@ func retryPairSetRig(t *testing.T, shape string) (*stagingRig, *fixtureFlakyReco
 		{Target: "//pkg:x_test", Key: strings.Repeat("a", 64), Members: []int{2}},
 		{Target: "//other:y_test", Key: strings.Repeat("b", 64), Members: []int{1}},
 	}
-	var failed cievidence.FailedTargetsFile
+	var failed mergebot.FailedTargetsFile
 	if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &failed); err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +315,7 @@ func retryPairSetRig(t *testing.T, shape string) (*stagingRig, *fixtureFlakyReco
 		failed.Targets[0].FailedInputKeys = []string{pairs[0].Key, pairs[1].Key}
 	} else {
 		failed.Packages = append(failed.Packages, "other")
-		failed.Targets = append(failed.Targets, cievidence.FailedTarget{
+		failed.Targets = append(failed.Targets, mergebot.FailedTarget{
 			Label: pairs[1].Target, Status: "FAILED",
 			Inputs: []string{"other/BUILD.bazel", "other/1.go"}, FailedInputKeys: []string{pairs[1].Key},
 		})
@@ -372,7 +371,7 @@ func TestMergeBotRetryRequiresEveryTargetToBeConfirmedInEitherOrder(t *testing.T
 			r, record, _ := retryPairSetRig(t, "targets")
 			record.record.ConfirmedFlaky = record.record.ConfirmedFlaky[:1]
 			if unconfirmedFirst {
-				var failed cievidence.FailedTargetsFile
+				var failed mergebot.FailedTargetsFile
 				if err := json.Unmarshal(r.g.failures[100].Jobs[0].TargetsFile, &failed); err != nil {
 					t.Fatal(err)
 				}

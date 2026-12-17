@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -123,12 +122,12 @@ type fakeGitHub struct {
 	pageSize string
 }
 
-// zipOf is a zip holding the one file cievidence.FailedTargetsName, with data.
+// zipOf is a zip holding the one file mergebot.FailedTargetsName, with data.
 func zipOf(t *testing.T, data string) []byte {
 	t.Helper()
 	var out bytes.Buffer
 	archive := zip.NewWriter(&out)
-	file, err := archive.Create(cievidence.FailedTargetsName)
+	file, err := archive.Create(mergebot.FailedTargetsName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,9 +142,9 @@ func zipOf(t *testing.T, data string) []byte {
 
 func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	t.Helper()
-	readable, err := json.Marshal(cievidence.FailedTargetsFile{Version: cievidence.FailedTargetsVersion, Complete: true,
+	readable, err := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true,
 		GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{".github/workflows"}, Packages: []string{"", "a", "b"},
-		Targets: []cievidence.FailedTarget{{Label: "//a:a_test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel", "a/a.go"}}}})
+		Targets: []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel", "a/a.go"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +252,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		artifacts := []map[string]any{}
 		if id == 21 {
-			artifacts = append(artifacts, artifact(300, cievidence.FailedTargetsArtifactPrefix+"5000", g.earlier),
+			artifacts = append(artifacts, artifact(300, mergebot.FailedTargetsArtifactPrefix+"5000", g.earlier),
 				map[string]any{"id": 302, "name": "bazel-bep-go-legs-1", "size_in_bytes": 10, "digest": "sha256:" + strings.Repeat("0", 64), "workflow_run": map[string]any{"id": 21}})
 		}
 		for _, j := range failedRuns[id] {
@@ -262,7 +261,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				if j.id == 7001 || j.id == 7101 {
 					zipped = g.readable
 				}
-				artifacts = append(artifacts, artifact(j.id, fmt.Sprintf("%s%d", cievidence.FailedTargetsArtifactPrefix, j.id), zipped))
+				artifacts = append(artifacts, artifact(j.id, fmt.Sprintf("%s%d", mergebot.FailedTargetsArtifactPrefix, j.id), zipped))
 			}
 		}
 		total := len(artifacts)

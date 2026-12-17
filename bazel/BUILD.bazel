@@ -1,5 +1,4 @@
 load("//bazel/sh:defs.bzl", "harness_test")
-load(":repository_inputs.bzl", "repository_inputs")
 
 # The native Bazel-query reader, for the graph checks and inventories, and the cache fill.
 exports_files(
@@ -91,14 +90,17 @@ harness_test(
     ],
 )
 
-# The workspace files each repository a MODULE.bazel repository rule or patch makes reads: the
-# merge bot's failed-target writer (tools/bazelci/cmd/failed-targets) adds them to the inputs of
-# each failed target that reaches the repository. The test holds the map to MODULE.bazel.
-repository_inputs(name = "repository_inputs")
-
-test_suite(
-    name = "repository_inputs_test",
-    tests = ["//tools/bazelci/repositoryinputs:repositoryinputs_test"],
+# Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
+# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, a path held
+# as no file refused, a commit a shallow clone lacks fetched from its origin with nothing of the
+# clone's written, and a commit no one holds refused.
+harness_test(
+    name = "change_base_test",
+    src = "change-base.test.sh",
+    data = [
+        "change-base.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

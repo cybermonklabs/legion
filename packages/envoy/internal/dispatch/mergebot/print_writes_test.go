@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -222,7 +221,7 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if zipped, held := g.targets[id]; held && r.URL.Query().Get("page") == "1" {
 			sum := sha256.Sum256(zipped)
 			// The failed-target file of the run's first failed job, named for its check run id.
-			artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("%s%d", cievidence.FailedTargetsArtifactPrefix, id*100),
+			artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("%s%d", mergebot.FailedTargetsArtifactPrefix, id*100),
 				"size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "expired": false, "workflow_run": map[string]any{"id": id}})
 		}
 		total := 0
@@ -300,7 +299,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			g.run("g2", 21, "failure", "go (leg 1)", mergebot.CIOKCheck)
 			g.failedCheckRemoval(2, "g2")
 			g.failedCheckRemoval(3, "g2")
-			g.targets[21] = zipOf(t, cievidence.FailedTargetsName, failedTargets(t, true, aTest))
+			g.targets[21] = zipOf(t, mergebot.FailedTargetsName, failedTargets(t, true, aTest))
 			return mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA}, mergewindow.Evaluation{}
 		},
 		reads: []string{"GET /repos/" + botRepo + "/actions/runs/21/artifacts", "GET /repos/" + botRepo + "/pulls/3/files"},

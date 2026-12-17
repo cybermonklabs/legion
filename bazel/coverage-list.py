@@ -228,8 +228,11 @@ GO_WRAPPER = "//bazel/go:wrapper.sh"
 # The src of the sh_test `<name>_run` that a Go service owner runs its inner test through
 # (bazel/go/defs.bzl): it carries no test of its own.
 SERVICE_TEST_RUN = "//bazel/go:service-test-run.sh"
+# The src of a with_tools_test (bazel/tools/defs.bzl), which execs what its env's
+# LEGION_WRAPPED_TEST names with its args: an inner test, or a runner (a Bun target's, a harness's).
+WITH_TOOLS = "//bazel/tools:with-tools.sh"
 RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS, DEADLINE_RUNNER, GO_WRAPPER,
-           SERVICE_TEST_RUN}
+           SERVICE_TEST_RUN, WITH_TOOLS}
 # The tag of a wrapper's inner test, which only the wrapper's public test runs.
 INNER = "ci-inner"
 # A service owner's public test (bazel/go/defs.bzl's go_test, bazel/sh/defs.bzl's harness_test, with
@@ -1015,10 +1018,11 @@ def runs_as(label, rule, rules):
     with_tools_test with nothing between it and the inner (bazel/tools/defs.bzl), which names the
     inner in its env as LEGION_WRAPPED_TEST=$(rlocationpath <inner>), with or without a deadline. A
     test whose src is deadline.sh runs the src its args name after the seconds, with the args after
-    it (bazel/sh/defs.bzl, deadline_test). A service owner (SERVICE_KINDS) runs the one inner test
-    its data holds (a Go owner), or else, with its own args, the harness runner its data holds (a
-    harness_test with services); one that holds neither cannot be read, which fails the list. Any
-    other test runs itself."""
+    it (bazel/sh/defs.bzl, deadline_test). A with_tools_test whose env names no inner runs the
+    runner LEGION_WRAPPED_TEST names with its own args (a Bun target or a harness given tools). A
+    service owner (SERVICE_KINDS) runs the one inner test its data holds (a Go owner), or else,
+    with its own args, the harness runner its data holds (a harness_test with services); one that
+    holds neither cannot be read, which fails the list. Any other test runs itself."""
     package = label[2:].partition(":")[0]
     for word in rule["args"] + [rule.get("wrapped", "")]:
         variable = LABEL_VARIABLE.fullmatch(word)
@@ -1036,7 +1040,9 @@ def runs_as(label, rule, rules):
         raise Failed(f"{label}: its {rule['kind']} holds {len(inners)} inner tests the graph has and "
                      f"{len(runners)} harness runners in its data, so what it runs cannot be read")
     if rule["srcs"] == [DEADLINE_RUNNER] and len(args) > 1 and (variable := LABEL_VARIABLE.fullmatch(args[1])):
-        return label, {**rule, "srcs": [absolute(variable.group(1), package)], "args": args[2:]}
+        rule = {**rule, "srcs": [absolute(variable.group(1), package)], "args": args[2:]}
+    if rule["srcs"] == [WITH_TOOLS] and (variable := LABEL_VARIABLE.fullmatch(rule.get("wrapped", ""))):
+        rule = {**rule, "srcs": [absolute(variable.group(1), package)]}
     return label, rule
 
 

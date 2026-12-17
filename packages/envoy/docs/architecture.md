@@ -447,7 +447,8 @@ Both record a request ID, the route, the credential class, the verified principa
 A send that names a role also records that role.
 The principal is the broker session, Kubernetes service-account subject, or Google service-account address that authentication verified.
 There is no verified principal for a shared token or an unauthenticated request.
-The peer is the socket peer, except on `ENVOY_PROXY_PORT`, where the required PROXY header supplies the peer.
+The peer is the socket peer, except on `ENVOY_PROXY_PORT`, where the required PROXY header supplies the peer, and from a forwarding proxy (`ENVOY_TRUSTED_PROXY_RANGES`, and Google's front ends at an edge listener), where it is the client address the proxy appended to `X-Forwarded-For`.
+A request the listener answers before it reads that address, such as the `503` of a starting listener, and the `400` of a request from such a proxy without that address, name the socket peer.
 The record contains no credential or message content.
 The `event_id` of an accepted repeat is the stored copy's, whatever its answer carries.
 The `holder` field names a holder where the role topic resolved one.

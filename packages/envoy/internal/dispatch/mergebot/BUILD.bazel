@@ -146,7 +146,6 @@ go_test(
     # declared files (source_tree), not the live checkout.
     tools = ["source_tree"],  # keep
     deps = [
-        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",

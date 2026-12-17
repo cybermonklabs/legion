@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -160,7 +159,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		if h.scenario.Failure == "unrelated" || h.scenario.Failure == "incomplete" {
 			inputs = []string{"pkg/BUILD.bazel", "pkg/unrelated.go"}
 		}
-		data, _ := json.Marshal(cievidence.FailedTargetsFile{Version: cievidence.FailedTargetsVersion, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []cievidence.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
+		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: 1, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
 		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(run.ID*100+4, 10), runtimeZip("failed-targets.json", data)
 	}
 	if run.Push > 1 && h.scenario.Retry {

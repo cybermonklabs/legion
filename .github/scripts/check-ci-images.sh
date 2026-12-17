@@ -268,7 +268,7 @@ export CI_IMAGES_MODE="$1"
 # The sweep's walk is workflow_paths.py's and the reference grammar is ci_images.py's, both
 # beside this script in the repository it checks, which PYTHONPATH names.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import http.client
 import json
 import os

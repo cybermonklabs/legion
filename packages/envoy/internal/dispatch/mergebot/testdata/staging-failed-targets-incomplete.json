@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 1,
   "complete": false,
   "global_names": ["MODULE.bazel"],
   "global_dirs": [".github/workflows"],

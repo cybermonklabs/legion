@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
@@ -219,7 +219,7 @@ type runEvidence struct {
 	Jobs []job       `json:"jobs"`
 	// FailedTargets holds one file for each failed job, keyed by the job's id.
 	// A null file records an unreadable or missing artifact.
-	FailedTargets map[string]*cievidence.FailedTargetsFile `json:"failed_targets"`
+	FailedTargets map[string]*mergebot.FailedTargetsFile `json:"failed_targets"`
 }
 
 type landedRecord struct {

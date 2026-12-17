@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -103,14 +102,14 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	key := strings.Repeat("a", 64)
 	record := []byte(`{"version":1,"repository":"acme/widgets","read_from":"2026-12-02T00:00:00Z","read_through":"2026-12-09T00:00:00Z","complete":true,"confirmed_flaky":[{"target":"//pkg:x_test","input_key":"` + key + `","main_commit":"1111111111111111111111111111111111111111","excluded_runs":[1,2,5],"confirmation":{"at":"2026-12-09T00:00:00Z","run":4,"attempt":1},"failed":{"run":1,"attempt":1},"passed":{"run":2,"attempt":1}}],"confirmed_cases":[],"failing_on_main":[]}`)
 	zipped := retryArtifact(t, "main-record.json", record)
-	failed, err := json.Marshal(cievidence.FailedTargetsFile{
-		Version: cievidence.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"},
-		Targets: []cievidence.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: []string{"pkg/BUILD.bazel", "pkg/x.go"}, FailedInputKeys: []string{key}}},
+	failed, err := json.Marshal(mergebot.FailedTargetsFile{
+		Version: 1, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"},
+		Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: []string{"pkg/BUILD.bazel", "pkg/x.go"}, FailedInputKeys: []string{key}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	failedZip := retryArtifact(t, cievidence.FailedTargetsName, failed)
+	failedZip := retryArtifact(t, mergebot.FailedTargetsName, failed)
 	var stagingReads atomic.Int32
 	var artifactReads atomic.Int32
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +152,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 				map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/99/artifacts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": cievidence.FailedTargetsArtifactPrefix + "501",
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": mergebot.FailedTargetsArtifactPrefix + "501",
 				"size_in_bytes": len(failedZip), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failedZip)), "workflow_run": map[string]any{"id": 99}}}})
 		case "/repos/" + repo + "/actions/artifacts/2/zip":
 			w.Header().Set("Location", "http://"+r.Host+"/failed-targets")

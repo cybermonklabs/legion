@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -198,7 +197,7 @@ func TestExecutedTargetsPermanentRefusalsDenyEvidenceWithoutAStall(t *testing.T)
 			}
 			size := len(zipped)
 			if kind == "oversized" {
-				size = int(cievidence.FailedTargetsLimit) + 1
+				size = int(mergebotgithub.FailedTargetsLimit) + 1
 			}
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -328,7 +327,7 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 	}
 	archives := make(map[string][]byte)
 	for _, a := range listing.Artifacts {
-		if !strings.HasPrefix(a.Name, cievidence.FailedTargetsArtifactPrefix) &&
+		if !strings.HasPrefix(a.Name, mergebot.FailedTargetsArtifactPrefix) &&
 			!strings.HasPrefix(a.Name, mergebot.ExecutedTargetsArtifactPrefix) {
 			continue
 		}
@@ -375,7 +374,7 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, job := range failures.Jobs {
-		var file cievidence.FailedTargetsFile
+		var file mergebot.FailedTargetsFile
 		if len(job.TargetsFile) == 0 || json.Unmarshal(job.TargetsFile, &file) != nil || !file.Complete {
 			continue
 		}
@@ -432,7 +431,7 @@ func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 
 func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
 	dir := t.TempDir()
-	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":2,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
+	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
 	executed := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
 	otherExecuted := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:y_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("b", 64)+`","cache_hit":true}]}]}`))
 	jobs := []byte(`{"total_count":2,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]},{"name":"test-x86_64 (2)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","status":"completed","conclusion":"success","steps":[{"name":"Judge this leg","status":"completed","conclusion":"success"}]}]}`)

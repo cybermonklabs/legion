@@ -297,6 +297,17 @@ ci_tools_archive(
     strip_prefix = "lean-{version}-linux_aarch64",
 )
 
+# PyYAML's yaml package, the source distribution's lib/ directory: pure Python, so one repository
+# serves both CPUs. Its root, the directory of ci_tools_row.txt, is what PYTHONPATH names
+# (bazel/tools/defs.bzl's pyyaml tool).
+ci_tools_archive(
+    name = "pyyaml",
+    build_file_content = 'filegroup(name = "yaml", srcs = glob(["yaml/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "pyyaml",
+    strip_prefix = "pyyaml-{version}/lib",
+)
+
 # Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as
 # .github/actions/install-omp holds it. The fork publishes a linux-x64 archive alone.
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
@@ -487,4 +498,14 @@ deb_package(
         "psql": "usr/lib/postgresql/18/bin/psql",
     },
     package = "postgresql",
+)
+
+# The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
+# (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
+# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to.
+change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
+
+change_base(
+    name = "dispatch_clone_base",
+    paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
 )

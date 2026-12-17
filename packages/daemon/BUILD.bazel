@@ -226,15 +226,13 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the merge bot's
-# repository-input carrier (//bazel:repository_inputs), since the omp repository reads it.
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//bazel:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
@@ -444,6 +442,7 @@ filegroup(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/claimseed:all_files",
         "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
@@ -584,6 +583,7 @@ filegroup(
         "//packages/daemon/internal/testnats:context_files",
         "//packages/daemon/internal/testnkeys:context_files",
         "//packages/daemon/internal/testpg:context_files",
+        "//packages/daemon/internal/testpg/claimseed:context_files",
         "//packages/daemon/internal/testpg/pgplan:context_files",
         "//packages/daemon/internal/testpg/testdb:context_files",
         "//packages/daemon/internal/testport:context_files",

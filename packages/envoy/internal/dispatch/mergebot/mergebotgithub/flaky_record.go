@@ -202,7 +202,7 @@ func (f *FlakyRecord) Read(ctx context.Context, repo string, asOf time.Time) (Ma
 		if held {
 			return data, nil
 		}
-		data, err := delivery.ReadArtifactFile(ctx, f.reads.clock, f.reads.client, owner, name, byID[p.ID], "main-record.json", cievidence.FailedTargetsLimit)
+		data, err := delivery.ReadArtifactFile(ctx, f.reads.clock, f.reads.client, owner, name, byID[p.ID], "main-record.json", FailedTargetsLimit)
 		if err != nil {
 			return nil, err
 		}
