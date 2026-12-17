@@ -10,7 +10,7 @@ import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
-import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
+import { actorShownText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
   CachedNaming,
@@ -413,7 +413,9 @@ test("a reader under a hold names nothing and follows no answer, and names, read
     );
     expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1", "s-3"]]);
     expect(text("far")).toBe("s-1:running:- s-2:unknown:-");
-    expect(text("far-cite")).toBe(actorLabelText({ id: "s-2", kind: "session" }));
+    // An author is text a reader is shown, so a session no read has named is the unnamed
+    // agent's word, never its address (root R9).
+    expect(text("far-cite")).toBe(actorShownText({ id: "s-2", kind: "session" }));
 
     listed = [session("s-2", { title: "Planner" }), session("s-3")];
     await view.navigate("/issues/CORE-2");

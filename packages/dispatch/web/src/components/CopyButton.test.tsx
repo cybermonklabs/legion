@@ -379,7 +379,7 @@ test("look row draws a menu row's words and still copies; no look draws main's v
         expect.arrayContaining(["font-mono", "text-xs", "px-1", "text-link"])
       );
       await user.click(row);
-      expect(writeText).toHaveBeenCalledWith("LEGION-2");
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
     } finally {
       view.unmount();
     }
