@@ -628,10 +628,14 @@ func consumerGenerationMetadata() map[string]string {
 // A merge, or a settlement of a merged head, whose final head's CI runs the intake could not keep
 // (errMergedHeadCINotKept, keepMergedHeadCI) is handed back the same way, under the same bound:
 // once the listener's record of the head expires nothing else holds those runs. A redelivery of a
-// merge finds its head write claimed, so it writes nothing for the head and reads nothing for it,
-// GitHub's commit list included (recordPullRequestHead); a redelivery of a settlement marks its
-// issues again. Either then folds the record into the kept runs again, which writes nothing they
-// hold already (RecordMergedHeadCI).
+// merge finds its head write claimed, so the head write writes and reads nothing for it
+// (recordPullRequestHead); the merge's completion of a delivery row, for an author in the delivery
+// population, then pages the pull request's commits itself, once, where the first delivery's head
+// write would have handed it the messages. A redelivery of a settlement marks its issues again.
+// Either then folds the record into the kept runs again, which writes nothing they hold already
+// (RecordMergedHeadCI). The keep runs before the merge's completion, so a merge acknowledged at the
+// bound writes no delivery row; the reconcile's merged-PR search writes it later
+// (Reconcile.reconcileMergedPullRequests).
 //
 // A merge group event of a repository the merge-group cancel acts on whose record could not be
 // written (errMergeGroupNotRecorded, recordMergeGroupCancel) is handed back the same way, under the
@@ -733,7 +737,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope, whose head's kept runs lack its record until a later settlement of the head folds it in",
+			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope, whose head's kept runs lack its record until a later settlement of the head folds it in, and whose merge's delivery row waits for the reconcile's merged-PR search",
 			mergedHeadHandBackLine)
 		return
 	case err != nil:
@@ -889,12 +893,12 @@ var errCheckStatesNotMarked = errors.New("the check states of the issues holding
 // settlement then folds the listener's record of that head into the runs Dispatch keeps of it
 // (keepMergedHeadCI, RecordMergedHeadCI). That catches a run that finished before the merge whose
 // webhook or settlement arrived after it. A run that ends, or is rerun, after the merge reaches no
-// record and so no settlement: GitHub names only open pull requests on a check run, and the
-// listener records a CI delivery that names none nowhere (contracts.GithubCIObservations). The fold
-// keeps the higher-ranked of two copies of a run, so a repeat writes nothing, and the keep claims no
-// effect of the delivery. A failure to keep them is errMergedHeadCINotKept, which deliver hands back
-// as well. It reads no setting, so it marks and keeps with no settings saved as well, and it makes
-// no call to GitHub.
+// record and so no settlement, unless its suite's head_branch is refs/pull/<n>/head: GitHub names
+// only open pull requests on a check run, and the listener records a CI delivery that names none
+// only by that head branch (contracts.GithubCIObservations). The fold keeps the higher-ranked of
+// two copies of a run, so a repeat writes nothing, and the keep claims no effect of the delivery. A
+// failure to keep them is errMergedHeadCINotKept, which deliver hands back as well. It reads no
+// setting, so it marks and keeps with no settings saved as well, and it makes no call to GitHub.
 func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]string) error {
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
