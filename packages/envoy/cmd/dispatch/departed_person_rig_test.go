@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -59,13 +61,15 @@ const (
 
 // The rig signs ada and bob in through the fake Google, mints each a personal token with that
 // sign-in's cookie and a machine login that Dispatch approves and relays to the broker, and each
-// personal token answers 200. It needs both databases, and fails naming the variable, never
-// skips, when one is unset: ciphertest.NewRig would skip, and a skipped test proves nothing. The
-// broker enrols a session, and so releases a grant or trades a token, only once Dispatch answers
-// its person route with a member kind, which this Dispatch does not serve.
+// personal token answers 200; the broker's front recorded Dispatch's relay of the machine-login
+// lookup; and ada signs in on a machine with the same fake Google's identity tokens. It needs
+// both databases, and fails naming the variable, never skips, when one is unset:
+// ciphertest.NewRig would skip, and a skipped test proves nothing. The broker enrols a session,
+// and so releases a grant or trades a machine login's token, only once Dispatch answers its
+// person route with a member kind, which this Dispatch does not serve.
 func TestTheRigSignsPeopleInAndMintsTheirCredentials(t *testing.T) {
 	t.Parallel()
-	r := newCredentialsRig(t)
+	r := newCredentialsRig(t, rigOptions{machineSignIn: true})
 	for _, email := range []string{rigAda, rigBob} {
 		p := r.signIn(email)
 		r.mintPersonalToken(p)
@@ -73,6 +77,33 @@ func TestTheRigSignsPeopleInAndMintsTheirCredentials(t *testing.T) {
 		if answer := r.personalTokenGet(p, "/api/v1/whoami"); answer.status != http.StatusOK || !strings.Contains(answer.body, `"owner":"`+email+`"`) {
 			t.Errorf("%s's personal token at GET /api/v1/whoami: %s, want 200 naming %s as its owner", email, answer, email)
 		}
+	}
+	if asks := r.brokerFront.asks(); !slices.ContainsFunc(asks, func(ask brokerAsk) bool {
+		return ask.method == http.MethodPost && ask.path == "/v1/machine-logins/lookup"
+	}) {
+		t.Errorf("the broker's front recorded %+v, want Dispatch's relay of the machine-login lookup", asks)
+	}
+	ada := r.signIn(rigAda)
+	if answer := r.signInOnMachine(ada); answer.status != http.StatusOK || ada.signInCredential == "" || ada.signInToken == "" {
+		t.Errorf("ada's sign-in on a machine: %s, want 200 with an access token and the box's credential", answer)
+	}
+}
+
+// A test's own options cannot move the broker's gate off Dispatch: given a WithDispatchAccess of
+// its own, pointed at a stand-in for the person route, the rig's broker still asks Dispatch's
+// person route when ada's machine enrols a session, and never asks the stand-in.
+func TestTheRigsBrokerAsksDispatchWhateverOptionsATestGives(t *testing.T) {
+	t.Parallel()
+	stand := projectaccesstest.NewServer(t, nil, map[string]string{rigAda: "full"})
+	r := newCredentialsRig(t, rigOptions{broker: []ciphertest.Option{ciphertest.WithDispatchAccess(stand.URL, stand.Account, nil)}})
+	ada := r.signIn(rigAda)
+	r.mintMachineLogin(ada)
+	enrolled := r.enrollNewSession(ada)
+	if asks := r.dispatch.personRouteAsks(); !slices.Contains(asks, rigAda) {
+		t.Errorf("Dispatch's person route was asked about %q while ada's machine enrolled a session (%s), want ada", asks, enrolled)
+	}
+	if calls := stand.Calls(); calls != 0 {
+		t.Errorf("the test's own person route was asked %d times, want none: the rig's gate asks Dispatch", calls)
 	}
 }
 
@@ -97,13 +128,17 @@ func TestTheRigSignsPeopleInAndMintsTheirCredentials(t *testing.T) {
 // client, at its own address.
 type credentialsRig struct {
 	t *testing.T
-	// google is the fake Google Dispatch signs people in with.
-	google *oidctest.Issuer
-	broker *ciphertest.Rig
-	client *ciphertest.Client
-	// handler is Dispatch's router, as main builds it from the rig's boot settings.
-	handler http.Handler
-	people  testPeople
+	// google is the fake Google Dispatch signs people in with, and googleKey the key it signs
+	// identity tokens with.
+	google    *oidctest.Issuer
+	googleKey *oidctest.Key
+	broker    *ciphertest.Rig
+	client    *ciphertest.Client
+	// handler is Dispatch's router, as main builds it from the rig's boot settings, and dispatch
+	// the loopback listener the broker reaches it at.
+	handler  http.Handler
+	dispatch *laterHandler
+	people   testPeople
 	// brokerFront is what Dispatch reaches the broker through.
 	brokerFront *brokerFront
 	// transport carries the token exchange and the front's calls to the broker. It is the rig's,
@@ -114,9 +149,18 @@ type credentialsRig struct {
 	secrets   map[string]string
 }
 
-// newCredentialsRig builds the rig, with options given to the broker after the rig's own
-// ciphertest.WithDispatchAccess.
-func newCredentialsRig(t *testing.T, options ...ciphertest.Option) *credentialsRig {
+// rigOptions is what a test varies about the rig: options for its broker, and whether the broker
+// takes a person's sign-in on a machine with the rig's own fake Google
+// (ciphertest.WithPersonSignIn).
+type rigOptions struct {
+	broker        []ciphertest.Option
+	machineSignIn bool
+}
+
+// newCredentialsRig builds the rig under options. The broker's options come before the rig's own
+// ciphertest.WithDispatchAccess, so no option moves the broker's gate off Dispatch's person route,
+// and ciphertest.NewRig refuses a ciphertest.WithProjectAccess beside it.
+func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	t.Helper()
 	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv} {
 		if os.Getenv(name) == "" {
@@ -133,12 +177,18 @@ func newCredentialsRig(t *testing.T, options ...ciphertest.Option) *credentialsR
 	listener := httptest.NewServer(dispatch)
 	t.Cleanup(listener.Close)
 
+	google := oidctest.New(t)
+	googleKey := google.PublishKey(t, "signing-key")
+	google.EnableCodeFlow(googleKey, "dispatch-client", "client-secret", rigOrigin+"/auth/callback")
 	cluster := newClusterIssuer(t)
 	account := ciphertoken.NewAccountToken(brokerAccountTokenFile, cluster.tokenFile(t, brokerAccountSubject, brokerAccountAudience))
-	broker := ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithDispatchAccess(listener.URL, account, nil)}, options...)...)
+	brokerOptions := slices.Clone(options.broker)
+	if options.machineSignIn {
+		brokerOptions = append(brokerOptions, ciphertest.WithPersonSignIn(google))
+	}
+	broker := ciphertest.NewRig(t, append(brokerOptions, ciphertest.WithDispatchAccess(listener.URL, account, nil))...)
 	front := newBrokerFront(t, broker.URL, transport)
 
-	google := signInPool(t, "dispatch-client", "client-secret")
 	boot := resolveWith(t, googleSignInEnvironment(map[string]string{
 		"DISPATCH_TEST_HOOKS":                       "1",
 		"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER":        "1",
@@ -169,19 +219,35 @@ func newCredentialsRig(t *testing.T, options ...ciphertest.Option) *credentialsR
 	client := ciphertest.NewClient(t, broker.URL, strings.TrimPrefix(broker.URL, "http://"))
 	client.UIToken, client.DPoP = broker.UIToken, cipherclient.NewDPoPTransport
 	return &credentialsRig{
-		t: t, google: google, broker: broker, client: client, handler: handler, people: people,
-		brokerFront: front, transport: transport, secrets: map[string]string{},
+		t: t, google: google, googleKey: googleKey, broker: broker, client: client, handler: handler, dispatch: dispatch,
+		people: people, brokerFront: front, transport: transport, secrets: map[string]string{},
 	}
 }
 
-// laterHandler serves the handler serve gives it, and 503 before.
+// laterHandler serves the handler serve gives it, and 503 before, and records whom each ask of
+// Dispatch's person route named.
 type laterHandler struct {
 	handler atomic.Pointer[http.Handler]
+	mu      sync.Mutex
+	asked   []string
 }
 
 func (l *laterHandler) serve(handler http.Handler) { l.handler.Store(&handler) }
 
+// personRouteAsks is whom each ask of Dispatch's person route that reached the listener named,
+// in order.
+func (l *laterHandler) personRouteAsks() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.asked)
+}
+
 func (l *laterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/access/person" {
+		l.mu.Lock()
+		l.asked = append(l.asked, r.URL.Query().Get("person"))
+		l.mu.Unlock()
+	}
 	if handler := l.handler.Load(); handler != nil {
 		(*handler).ServeHTTP(w, r)
 		return
@@ -215,11 +281,29 @@ func (c *clusterIssuer) tokenFile(t *testing.T, subject, audience string) string
 
 // brokerFront passes Dispatch's calls to the broker on, unless the test has stopped it, when it
 // closes each connection with no answer, as a broker that is not there fails a call, or slowed
-// it, when it waits that long before it passes a call on.
+// it, when it waits that long before it passes a call on. It records every call it receives,
+// stopped, slowed or not.
 type brokerFront struct {
 	url     string
 	stopped atomic.Bool
 	delay   atomic.Int64
+
+	mu       sync.Mutex
+	received []brokerAsk
+}
+
+// brokerAsk is one call Dispatch made to the broker: its method and path, the person its
+// ?person= names, and when it arrived.
+type brokerAsk struct {
+	method, path, person string
+	at                   time.Time
+}
+
+// asks is every call the front received, in the order they arrived.
+func (f *brokerFront) asks() []brokerAsk {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.received)
 }
 
 func newBrokerFront(t *testing.T, brokerURL string, transport http.RoundTripper) *brokerFront {
@@ -232,6 +316,9 @@ func newBrokerFront(t *testing.T, brokerURL string, transport http.RoundTripper)
 	proxy.Transport = transport
 	front := &brokerFront{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		front.mu.Lock()
+		front.received = append(front.received, brokerAsk{method: r.Method, path: r.URL.Path, person: r.URL.Query().Get("person"), at: time.Now()})
+		front.mu.Unlock()
 		if delay := time.Duration(front.delay.Load()); delay > 0 {
 			select {
 			case <-time.After(delay):
@@ -265,23 +352,27 @@ func (r *credentialsRig) slowBroker(delay time.Duration) { r.brokerFront.delay.S
 
 // rigPerson is one person's credentials: at Dispatch, a session cookie and a personal token; at
 // the broker, a machine login approved through Dispatch, a session enrolled under it, an
-// agent-tier grant of the person's own secret, a human-tier grant approved by ada, and a broker
-// token the exchange minted from the machine login's access token. Each is empty until a helper
-// mints it.
+// agent-tier grant of the person's own secret, a human-tier grant approved by ada, a broker
+// token the exchange minted from the machine login's access token, and a sign-in on a machine
+// with its box key, the box's credential and the token the sign-in minted. Each is empty until a
+// helper mints it.
 type rigPerson struct {
 	email string
 	// subject is the Google account the person signed in with.
-	subject     string
-	cookie      *http.Cookie
-	dsp         string
-	machineKey  *ecdsa.PrivateKey
-	token       *oauth2.Token
-	credential  string
-	enrollment  string
-	sessionKey  *ecdsa.PrivateKey
-	agentGrant  string
-	humanGrant  string
-	brokerToken string
+	subject          string
+	cookie           *http.Cookie
+	dsp              string
+	machineKey       *ecdsa.PrivateKey
+	token            *oauth2.Token
+	credential       string
+	enrollment       string
+	sessionKey       *ecdsa.PrivateKey
+	agentGrant       string
+	humanGrant       string
+	brokerToken      string
+	boxKey           *ecdsa.PrivateKey
+	signInCredential string
+	signInToken      string
 }
 
 // personWithEveryCredential signs email in with the Google account its row then records and
@@ -676,30 +767,70 @@ func (r *credentialsRig) readGrant(p *rigPerson, grant string) credentialAnswer 
 // machine key, and answers the token, empty when the broker minted none, and the answer.
 func (r *credentialsRig) exchange(p *rigPerson) (string, credentialAnswer) {
 	r.t.Helper()
-	form := url.Values{
+	minted, answer := r.tokenRequest(p.machineKey, url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
 		"subject_token": {p.token.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
 		oauthwire.FormSession: {strings.Split(p.email, "@")[0] + "-rig"},
+	})
+	return minted.AccessToken, answer
+}
+
+// signInOnMachine signs p in on a machine of ciphertest.GoogleMachineAccount at the broker, as
+// `agent-secrets login` does: p's own identity token from the rig's fake Google, for
+// ciphertest.GooglePersonAudience, traded with the machine's own, for
+// ciphertest.GoogleMachineAudience, as the actor, under a new box key of p's. On a grant it keeps
+// the box key, the box's credential and the minted token in p. A rig built without
+// rigOptions.machineSignIn refuses the trade.
+func (r *credentialsRig) signInOnMachine(p *rigPerson) credentialAnswer {
+	r.t.Helper()
+	now := time.Now()
+	identity := func(claims map[string]any) string {
+		claims["iss"], claims["iat"], claims["exp"] = r.google.URL(), now.Add(-time.Minute).Unix(), now.Add(time.Hour).Unix()
+		return r.google.Mint(r.t, r.googleKey, claims)
 	}
+	box := ciphertest.NewSigningKey(r.t)
+	minted, answer := r.tokenRequest(box, url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token":       {identity(map[string]any{"sub": p.subject, "aud": ciphertest.GooglePersonAudience, "email": p.email, "email_verified": true, "hd": "example.com"})},
+		"subject_token_type":  {oauthwire.SubjectTokenTypePerson},
+		"actor_token":         {identity(map[string]any{"sub": "machine-" + ciphertest.GoogleMachineAccount, "aud": ciphertest.GoogleMachineAudience, "email": ciphertest.GoogleMachineAccount, "email_verified": true})},
+		"actor_token_type":    {oauthwire.ActorTokenTypeMachine},
+		oauthwire.FormSession: {strings.Split(p.email, "@")[0] + "-box"},
+	})
+	if minted.AccessToken != "" {
+		p.boxKey, p.signInCredential, p.signInToken = box, minted.CredentialID, minted.AccessToken
+	}
+	return answer
+}
+
+// tokenAnswer is what the broker's token endpoint granted: the access token, and the box's
+// credential a sign-in on a machine names.
+type tokenAnswer struct {
+	AccessToken  string `json:"access_token"`
+	CredentialID string `json:"credential_id"`
+}
+
+// tokenRequest posts form to the broker's token endpoint under a DPoP proof key signs, and answers
+// what it granted, empty when it granted nothing, and the answer.
+func (r *credentialsRig) tokenRequest(key *ecdsa.PrivateKey, form url.Values) (tokenAnswer, credentialAnswer) {
+	r.t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(r.t), http.MethodPost, r.broker.URL+"/v1/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := (&http.Client{Transport: cipherclient.NewDPoPTransport(p.machineKey, r.transport)}).Do(request)
+	response, err := (&http.Client{Transport: cipherclient.NewDPoPTransport(key, r.transport)}).Do(request)
 	if err != nil {
-		r.t.Fatalf("trade %s's machine login's token at the broker: %v", p.email, err)
+		r.t.Fatalf("POST /v1/oauth/token at the broker: %v", err)
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		r.t.Fatalf("read the broker's answer to %s's trade: %v", p.email, err)
+		r.t.Fatalf("read the broker's answer to POST /v1/oauth/token: %v", err)
 	}
-	var minted struct {
-		AccessToken string `json:"access_token"`
+	var granted tokenAnswer
+	if json.Unmarshal(body, &granted) == nil && granted.AccessToken != "" {
+		return granted, credentialAnswer{status: response.StatusCode, body: "an access token"}
 	}
-	if json.Unmarshal(body, &minted) == nil && minted.AccessToken != "" {
-		return minted.AccessToken, credentialAnswer{status: response.StatusCode, body: "a broker token"}
-	}
-	return "", answerOf(response.StatusCode, body)
+	return tokenAnswer{}, answerOf(response.StatusCode, body)
 }
