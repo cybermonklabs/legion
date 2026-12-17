@@ -56,14 +56,15 @@ test("a gh api run that exited non-zero is never a 2xx answer, whatever status l
 });
 
 test("a hanging read command times out even while a descendant holds its pipes open", async () => {
-  // The OS pipe must outlive its parent process, so this exercises the real deadline.
+  // The OS pipe must outlive its parent process, so this exercises the real deadline. The
+  // descendant holds the pipes for 5 s; a reader that waited for them would pass the 3 s bound.
   const bin = join(dir, "hanging-reader");
-  writeFileSync(bin, "#!/bin/sh\nprintf 'partial output\\n'\nsleep 2 &\nwait\n");
+  writeFileSync(bin, "#!/bin/sh\nprintf 'partial output\\n'\nsleep 5 &\nwait\n");
   chmodSync(bin, 0o755);
   const started = Date.now();
-  const result = await captureCommand([bin], { timeoutMs: 50 });
+  const result = await captureCommand([bin], { timeoutMs: 500 });
   expect(result).toMatchObject({ code: null, timedOut: true, stdout: "partial output\n" });
-  expect(Date.now() - started).toBeLessThan(1_000);
+  expect(Date.now() - started).toBeLessThan(3_000);
 });
 
 test("a command that is not installed is a failed read, never a crash", async () => {
