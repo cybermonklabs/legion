@@ -72,8 +72,9 @@ func beginTableGuard(t testing.TB, pool *pgxpool.Pool, compared ...string) *iden
 
 // endTableGuard closes the window just after the request and fails t naming each table outside
 // the compared set that the request, or any background work, changed in between, each document
-// compaction that wrote in between (identifierCompactionLandings), and each pass of the hourly
-// compaction sweep that started in between (identifierSweepsStartedIn).
+// compaction that wrote in between (identifierCompactionLandings), and each pass of a sweep no
+// window may start inside (identifierWindowSweeps) that started in between
+// (identifierSweepsStartedIn).
 func (w *identifierGuardWindow) endTableGuard(t testing.TB, label string) {
 	t.Helper()
 	after := w.fingerprint(t)
@@ -260,12 +261,12 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check), the
 // check states settler settling each mark due (identifierCheckStatesOwedBusy, its
 // hasCheckStatesOwed check), the keyword spec vector pass marking each replaced issue version
-// (identifierSpecVectorsBusy, its hasSpecMarks wait), the delivery worker ending every attempt but
-// those the case holds (identifierPendingDeliveriesBusy), and each related-terms refresh a check
-// started committing its project's totals (identifierTermStatsRefreshesOwed). The suggestion
-// outcome sweep is held apart (openR4Window). A pass that does not come within r4WindowSettleBound
-// fails the case, named. It
-// then waits for each document compaction the stack's serving process will make within lead
+// (identifierSpecVectorsBusy, its hasSpecMarks wait), each delivery attempt something running
+// ends (identifierDeliveryOwedSQL) but those the case holds (identifierPendingDeliveriesBusy), and
+// each related-terms refresh a check started committing its project's totals
+// (identifierTermStatsRefreshesOwed). The suggestion outcome sweep is held apart (openR4Window). A
+// pass that does not come within r4WindowSettleBound fails the case, named. It then waits for each
+// document compaction the stack's serving process will make within lead
 // (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather than
 // r4WindowSettleBound, since a run of compactions lasts as long as the run. A compaction writes only
 // doc_updates and doc_compaction_owed, which carry no trigger, so it starts none of those passes
@@ -340,7 +341,7 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 		pending := 0
 		for _, table := range []string{"comment_deliveries", "message_deliveries"} {
 			if exists(table) {
-				pending += count(fmt.Sprintf(`select count(*) from %s where state = 'pending'`, pgx.Identifier{"public", table}.Sanitize()))
+				pending += count(identifierOwedDeliveriesQuery(table))
 			}
 		}
 		if reason, owed := identifierPendingDeliveriesBusy(r4HeldOf(s.Pool), pending); owed {
@@ -516,8 +517,9 @@ const r4WindowSettleBound = r4PreparedWait
 // logged (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit). The window
 // releases the hold it took right after its closing snapshot, and logs its span (logWindowSpan). A
 // document compaction that wrote in the window (identifierCompactionLandings) fails the case, named,
-// and so does a pass of the hourly compaction sweep that started in it from its readying
-// (identifierSweepsStartedIn), which the held lease keeps out (identifierIdleDuties).
+// and so does a pass of a sweep no window may start inside (identifierWindowSweeps) that started in
+// it from its readying (identifierSweepsStartedIn): the held lease keeps the compaction sweep's out
+// (identifierIdleDuties), and the day's interval the maintenance sweep's (identifierQuietBackground).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
@@ -1020,16 +1022,40 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 	return row["state"] == "pending"
 }
 
-// identifierPendingDeliveriesBusy is the busy reason of a database that holds pending delivery
-// attempts, comment_deliveries' and message_deliveries' (pending), the delivery worker has yet to
-// end, where the case does not hold them on purpose (r4HeldDeliveries): an earlier write's attempt
-// whose end, and the comment watermark it moves (comment_side_table_watermark,
-// 20261213074229_comment_list_marks.up.sql:98-117 at B b8d58194), would land in the next window.
+// identifierDeliveryOwedSQL holds for a pending delivery attempt, a comment_deliveries or
+// message_deliveries row, that something running ends: one a sender holds, its claim written
+// within the claim lease (comment_create.go:1164 at W 6cece6d2, :1159 at B b8d58194 and H, and
+// message_delivery.go:774 at W, :780 at B, :781 at H, open their attempts claimed, and a mention
+// sender writes its claim again while the send waits on its lane), and one a write opened with no
+// claim within the lease, which its worker has yet to claim (messages.go:681 at W, :684 at B, :685
+// at H; broadcasts.go:564 at W and B, :568 at H). Any other pending attempt, free of a claim past
+// the lease, is the delivery sweep's alone (owedMessageAttempt, delivery_sweep.go:118 at W, B and
+// H), which the maintenance sweep runs once a day on a comparing stack
+// (identifierQuietBackground): no window owes it, and a window that sweep's pass starts inside
+// fails by name (identifierSweepsStartedIn). The lease is read as each build reads it,
+// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3464): the
+// setting dispatch.delivery_claim_lapse where a session carries it, which no connection of the
+// harness or of a stack's process does, else DeliveryClaimLapse, a minute at each (:3208 at W,
+// :3452 at B and H).
+var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` + model.DeliveryClaimLapseInterval +
+	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
+
+// identifierOwedDeliveriesQuery counts the attempts of table, comment_deliveries or
+// message_deliveries, that something running ends (identifierDeliveryOwedSQL).
+func identifierOwedDeliveriesQuery(table string) string {
+	return `select count(*) from ` + pgx.Identifier{"public", table}.Sanitize() + ` where ` + identifierDeliveryOwedSQL
+}
+
+// identifierPendingDeliveriesBusy is the busy reason of a database that holds delivery attempts
+// something running ends (identifierOwedDeliveriesQuery), where the case does not hold them on
+// purpose (r4HeldDeliveries): an earlier write's attempt whose end, and the comment watermark it
+// moves (comment_side_table_watermark, 20261213074229_comment_list_marks.up.sql:98-117 at B
+// b8d58194), would land in the next window.
 func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 	if held&r4HeldDeliveries != 0 || pending == 0 {
 		return "", false
 	}
-	return fmt.Sprintf("delivery attempts still pending: %d", pending), true
+	return fmt.Sprintf("delivery attempts something running still ends: %d", pending), true
 }
 
 // identifierRelatedCheckRefreshStarters are the reasons of a related check that was not made but may
@@ -3580,12 +3606,12 @@ func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
 }
 
 // TestIdentifierR4WindowSettlesWaitForBackgroundWriters holds an R4 window's waits for the writers
-// that carry an earlier or its own request on: the opening settle names pending delivery attempts
-// unless the case holds them, and each project a related check started a refresh of that holds no
-// totals row yet; the closing settle waits for a related check the window added that searched, or
-// ended in a way that may have started a refresh, while its project's totals row is missing from
-// the window's last snapshot, and not for one whose project holds that row nor for a check not made
-// for want of lexemes.
+// that carry an earlier or its own request on: the opening settle names delivery attempts something
+// running ends unless the case holds them, and each project a related check started a refresh of
+// that holds no totals row yet; the closing settle waits for a related check the window added that
+// searched, or ended in a way that may have started a refresh, while its project's totals row is
+// missing from the window's last snapshot, and not for one whose project holds that row nor for a
+// check not made for want of lexemes.
 func TestIdentifierR4WindowSettlesWaitForBackgroundWriters(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -3632,6 +3658,47 @@ func TestIdentifierR4WindowSettlesWaitForBackgroundWriters(t *testing.T) {
 	} {
 		if owed := identifierRelatedCheckRefreshOwed(c.row, c.after); owed != c.owed {
 			t.Errorf("%s: owed=%t, want %t", c.name, owed, c.owed)
+		}
+	}
+}
+
+// TestIdentifierDeliveryOwedSQLWaitsOnlyForAttemptsSomethingRunningEnds holds the opening settle's
+// count of delivery attempts (identifierDeliveryOwedSQL) to a real database's reading of the claim
+// lease: a pending attempt a sender claimed within the lease and one a write opened with no claim
+// within it are counted, and a pending attempt whose claim lapsed (the stranded attempt
+// delivery-title/receipt/all-producers stages for its retry), one opened with no claim past the
+// lease and an attempt already sent are not.
+func TestIdentifierDeliveryOwedSQLWaitsOnlyForAttemptsSomethingRunningEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the settle's database: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	for _, c := range []struct {
+		name                string
+		state               string
+		claimedAgo, madeAgo string
+		owed                bool
+	}{
+		{"claimed within the lease", "pending", "20 seconds", "25 seconds", true},
+		{"opened with no claim within the lease", "pending", "", "10 seconds", true},
+		{"claim lapsed, as the staged stranded attempt", "pending", "5 minutes", "10 seconds", false},
+		{"opened with no claim past the lease", "pending", "", "2 minutes", false},
+		{"sent within the lease", "sent", "5 seconds", "10 seconds", false},
+	} {
+		claimed := "null::timestamptz"
+		if c.claimedAgo != "" {
+			claimed = "now() - interval '" + c.claimedAgo + "'"
+		}
+		var n int
+		query := `select count(*) from (values ('` + c.state + `', ` + claimed + `, now() - interval '` + c.madeAgo + `')) as d(state, claimed_at, created_at) where ` + identifierDeliveryOwedSQL
+		if err := conn.QueryRow(ctx, query).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if owed := n == 1; owed != c.owed {
+			t.Errorf("%s: counted=%t, want %t", c.name, owed, c.owed)
 		}
 	}
 }

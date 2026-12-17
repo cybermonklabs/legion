@@ -1345,8 +1345,10 @@ func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
 // pool among its windows (identifierWindowState): the snapshot after an opener (openWindow) opens a
 // window, failing t where no hold of the suggestion outcome sweep is taken on the database then,
 // and the next one closes it, logs its span (logWindowSpan), releases the hold its opener took and
-// fails t naming each pass of the hourly compaction sweep that started from the window's readying
-// to its close (identifierSweepsStartedIn), which the held lease keeps out (identifierIdleDuties).
+// fails t naming each pass of a sweep no window may start inside (identifierWindowSweeps) that
+// started from the window's readying to its close (identifierSweepsStartedIn): the held lease keeps
+// the compaction sweep's out (identifierIdleDuties), and the day's interval the maintenance sweep's
+// (identifierQuietBackground).
 // A snapshot no opener readied fails t.
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
@@ -8194,11 +8196,13 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // binds. A listener_ready report, which the listener publishes on its own schedule
 // (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the capture a
 // failure where it falls inside the window: the effects are then reported unexamined, never
-// compared with it, and the guard's findings stand. A pass of the hourly compaction sweep that
-// started from the capture's readying to its close fails the case, named
-// (identifierSweepsStartedIn); the held lease keeps every pass out (identifierIdleDuties). It also
-// answers when the after snapshot, which closes the window, began, zero where none was read. It
-// releases the hold the capture took right after that snapshot, or as it gives up before it.
+// compared with it, and the guard's findings stand. A pass of a sweep no window may start inside
+// (identifierWindowSweeps) that started from the capture's readying to its close fails the case,
+// named (identifierSweepsStartedIn); the held lease keeps every compaction pass out
+// (identifierIdleDuties), and the day's interval every maintenance pass
+// (identifierQuietBackground). It also answers when the after snapshot, which closes the window,
+// began, zero where none was read. It releases the hold the capture took right after that snapshot,
+// or as it gives up before it.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
