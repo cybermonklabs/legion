@@ -686,8 +686,9 @@ for (const [name, text, at, plan] of [
 // A split keeps the bytes of the words it cuts but for what it writes at the cut and what GFM's
 // reading asks it to change there. A plan that respells a mark the reading needs no respelling
 // of, also beside a respelling it needs, puts a backslash before a character the split leaves
-// beside no delimiter it writes, or writes another empty link, writes bytes the key never writes,
-// though both readings read it as the key's plan: the contract throws.
+// beside no delimiter it writes, writes another empty link, or joins two lines of words outside a
+// code span, writes bytes the key never writes, though both readings read it as the key's plan:
+// the contract throws.
 for (const [name, text, at, caret, cut, edits] of [
   ["emphasis respelled", "- *x ** b*", 7, 13, 7, [{ end: 8, start: 2, text: "_x \\*\\*_\n-  *" }]],
   [
@@ -767,6 +768,17 @@ for (const [name, text, at, caret, cut, edits] of [
     [{ end: 11, start: 3, text: "__Z__*\n- *__eda__" }],
   ],
   ["a second empty link", "- a  \n  b", 6, 19, 8, [{ end: 8, start: 8, text: "[]()[]()\n- " }]],
+  [
+    "a line break outside a code span written as a space",
+    "- Alpha x js\n  Bravo\n- Charlie",
+    7,
+    10,
+    7,
+    [
+      { end: 8, start: 7, text: "\n-  " },
+      { end: 15, start: 12, text: " " },
+    ],
+  ],
 ] as const) {
   test(`the newline contract throws on a split that writes bytes the key never writes: ${name}`, () => {
     expect(() => checkedNewline(text, splitPlan(0, 2, cut, edits, caret), at)).toThrow(
@@ -814,8 +826,10 @@ test("the newline contract writes a split that leaves a mark's break alone in th
 
 // A mark respelled where the reading needs it stays respelled, the outer of two marks too: put
 // back alone with the person's own character, GFM would read other marks. A blank before the
-// delimiters of a mark that holds only a break goes with them, and a strike's delimiters are its
-// tildes alone, also beside a code span: the contract writes each plan.
+// delimiters of a mark that holds only a break goes with them, a strike's delimiters are its
+// tildes alone, also beside a code span, a code span of the new item's words that goes on past
+// its line may go on that line, each line break in it one space, and a backslash GFM reads in a
+// link's address before a line break is words, not a hard break: the contract writes each plan.
 for (const [name, text, at, caret, cut, edits] of [
   [
     "the outer emphasis respelled",
@@ -863,12 +877,68 @@ for (const [name, text, at, caret, cut, edits] of [
     8,
     [{ end: 9, start: 8, text: "~~*\n-  *~~" }],
   ],
+  [
+    "a code span of the new item's words joined onto its line",
+    "- Alpha x `js\n  Bravo`\n- Charlie",
+    7,
+    10,
+    7,
+    [
+      { end: 8, start: 7, text: "\n-  " },
+      { end: 22, start: 11, text: "js Bravo`" },
+    ],
+  ],
+  [
+    "a joined code span that keeps the columns past its containers",
+    "- x |``` a\n  `b``c\n      ```",
+    3,
+    6,
+    3,
+    [
+      { end: 4, start: 3, text: "\n-  " },
+      { end: 28, start: 8, text: " a `b``c     ```" },
+    ],
+  ],
+  [
+    "a backslash that ends a link's address before a line break",
+    "- **see https://x.y\\\nmore**",
+    21,
+    27,
+    21,
+    [{ end: 21, start: 20, text: "**\n- **" }],
+  ],
 ] as const) {
   test(`the newline contract writes a split whose bytes the reading asks for: ${name}`, () => {
     const plan = splitPlan(0, 2, cut, edits, caret);
     expect(checkedNewline(text, plan, at)).toMatchObject({ caret });
   });
 }
+
+// A `>` that a lazy line opens with is words, not a quote marker: on the new marker line it takes
+// the backslash that keeps it words, and the contract writes the key's plan.
+test("the newline contract writes a split that escapes a lazy line's `>`", () => {
+  const text = ">1. **a b**\n>  * a b\n>  * \n>  * **a b**\n    >\n>    > q";
+  const plan: NewlinePlan = {
+    caret: 45,
+    edits: [
+      { end: 39, start: 39, text: "\n>  * " },
+      { end: 44, start: 40, text: "" },
+      { end: 44, start: 44, text: ">    " },
+      { end: 44, start: 44, text: "\\" },
+    ],
+    intent: {
+      bare: true,
+      box: false,
+      cut: 39,
+      item: 30,
+      kind: "split",
+      lead: 3,
+      start: false,
+      words: 32,
+    },
+  };
+  expect(checkedNewline(text, plan, 37)).toMatchObject({ caret: 45 });
+});
 
 // Where a split moves a task's `[\t]` box to a column where GFM reads it as words, the key keeps
 // the box's bytes and changes nothing, but only for a plan that leaves the caret where the intent

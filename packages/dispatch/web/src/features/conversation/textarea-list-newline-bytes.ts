@@ -25,7 +25,9 @@ const CODE_SPAN = "\u0000";
 /** The bytes of the words of the block of `text` from `from` to `to`, which `quotes` quotes hold:
  *  its first line from `from` on, each later line from its content past the blanks and at most
  *  that many quote markers before it, which a move of the line changes and GFM drops, and a line
- *  break between two lines. */
+ *  break between two lines, one byte for a CR LF too, which stands where the line's CR does. A
+ *  `>` after four columns of blanks is taken as words, as GFM reads it on a lazy line; a quote
+ *  marker that far into a list item's line is then taken as words alike in both texts. */
 function wordBytes(text: string, from: number, to: number, quotes: number): WordByte[] {
   const bytes: WordByte[] = [];
   let start = from;
@@ -36,10 +38,14 @@ function wordBytes(text: string, from: number, to: number, quotes: number): Word
     }
     if (end >= to) return bytes;
     bytes.push({ at: end, char: "\n", column: end - start, line });
-    start = end + 1;
+    start = text.indexOf("\n", end) + 1;
     for (let markers = quotes; ; markers--) {
-      while (text[start] === " " || text[start] === "\t") start++;
-      if (markers === 0 || text[start] !== ">") break;
+      let columns = 0;
+      while (text[start] === " " || text[start] === "\t") {
+        columns += text[start] === "\t" ? 4 - (columns % 4) : 1;
+        start++;
+      }
+      if (markers === 0 || columns > 3 || text[start] !== ">") break;
       start++;
     }
   }
@@ -54,10 +60,31 @@ function breakSlash(bytes: readonly WordByte[], index: number): boolean {
   return slashes % 2 === 1;
 }
 
-/** Whether `bytes[index]` is a blank at a split: whitespace, a line break among it, or the
- *  backslash of a hard break (`breakSlash`). */
-function blankByte(bytes: readonly WordByte[], index: number): boolean {
-  return /^\s$/u.test(bytes[index].char) || breakSlash(bytes, index);
+/** Whether `bytes[index]`, a byte of the words that `breaks` holds the hard breaks of, by where
+ *  each starts, is a blank at a split: whitespace, a line break among it, or the backslash of a
+ *  hard break (`breakSlash`), but not one GFM reads as words, as in a link's address. */
+function blankByte(
+  bytes: readonly WordByte[],
+  index: number,
+  breaks: ReadonlySet<number>
+): boolean {
+  return (
+    /^\s$/u.test(bytes[index].char) || (breakSlash(bytes, index) && breaks.has(bytes[index].at))
+  );
+}
+
+/** Where each hard break among the words `nodes`, or inside their marks, starts. */
+function hardBreaks(nodes: readonly Inline[]): Set<number> {
+  const breaks = new Set<number>();
+  const visit = (level: readonly Inline[]) => {
+    for (const node of level) {
+      const start = node.position?.start.offset;
+      if (node.type === "break" && start !== undefined) breaks.add(start);
+      if ("children" in node) visit(node.children);
+    }
+  };
+  visit(nodes);
+  return breaks;
 }
 
 /** Whether the backslash `bytes[index]` escapes what the key's escape pass escapes at the start of
@@ -221,12 +248,14 @@ function closingBytes(text: string, nodes: readonly Inline[]): Set<number> {
 
 /** What a split may change of the bytes of the words it cuts (`bytesAtStart`): the offsets of the
  *  characters that may take a backslash before them (`escapes`), the delimiters that may take the
- *  other emphasis character, by the mark each is a delimiter of (`respells`), and the offsets of
- *  the bytes it may leave out (`drops`). */
+ *  other emphasis character, by the mark each is a delimiter of (`respells`), the offsets of the
+ *  bytes it may leave out (`drops`) and of the line breaks inside a code span it may write as one
+ *  space (`joins`). */
 interface ByteChanges {
   readonly escapes: ReadonlySet<number>;
   readonly respells: ReadonlyMap<number, number>;
   readonly drops: ReadonlySet<number>;
+  readonly joins: ReadonlySet<number>;
 }
 
 /** A delimiter a form writes with the other emphasis character: where it stands in the form, and
@@ -240,14 +269,15 @@ interface Respelling {
  *  was, or with a backslash before it where `changes` allows one or the key's escape pass escapes
  *  a line's start (`lineEscape`), or after the empty link `[]()` that pass puts before an HTML tag
  *  that opens a line, as a backslash would turn the tag into text, or as the other emphasis
- *  character where `changes` allows it (`respelled`), or left out where it allows that
- *  (`dropped`), before any other reading where `dropFirst`, as a delimiter left out can stand
- *  where the split writes one of the same character; undefined where a byte stands otherwise.
- *  `taken` counts the written bytes they take. */
+ *  character where `changes` allows it (`respelled`), or a line break as one space where it
+ *  allows that, or left out where it allows that (`dropped`), before any other reading where
+ *  `dropFirst`, as a delimiter left out can stand where the split writes one of the same
+ *  character; undefined where a byte stands otherwise. `taken` counts the written bytes they
+ *  take. */
 function bytesAtStart(
   source: readonly WordByte[],
   written: readonly WordByte[],
-  { drops, escapes, respells }: ByteChanges,
+  { drops, escapes, joins, respells }: ByteChanges,
   dropFirst: boolean
 ):
   | {
@@ -283,6 +313,9 @@ function bytesAtStart(
     } else if (mark !== undefined && here === (char === "*" ? "_" : "*")) {
       respelled.push({ at: written[taken].at, mark });
       taken++;
+    } else if (char === "\n" && here === " " && joins.has(at)) {
+      taken++;
+      while (written[taken]?.char === " " || written[taken]?.char === "\t") taken++;
     } else if (drops.has(at)) {
       dropped.add(at);
     } else {
@@ -445,7 +478,8 @@ export interface WrittenWords {
  *  reads a delimiter run, a bracket or a link's address by what stands beside them. A backslash
  *  the reading does not need may be left out: check 1's readings judge the words without it. And
  *  a code span that opens the new item's words, or that the cut stands in, is one unit there,
- *  whose code the readings judge. */
+ *  whose code the readings judge, and a line break in any other code span of the new item's words
+ *  may be one space, as the key writes such a span on one line. */
 export function bytesKeptAcross({
   box,
   cut,
@@ -463,10 +497,11 @@ export function bytesKeptAcross({
   const whole = wordBytes(text, from, to, quotes);
   const head = whole.filter((byte) => byte.at < cut);
   const tail = whole.filter((byte) => byte.at >= cut);
+  const breaks = hardBreaks(nodes);
   let headEnd = head.length;
-  while (headEnd > 0 && blankByte(head, headEnd - 1)) headEnd--;
+  while (headEnd > 0 && blankByte(head, headEnd - 1, breaks)) headEnd--;
   let tailStart = 0;
-  while (tailStart < tail.length && blankByte(tail, tailStart)) tailStart++;
+  while (tailStart < tail.length && blankByte(tail, tailStart, breaks)) tailStart++;
   const leftEdge = headEnd > 0 ? head[headEnd - 1].at + 1 : undefined;
   const rightEdge = tail[tailStart]?.at;
   const flanking = (mark: WordMark) => /^(strong|emphasis|delete)$/.test(mark.node.type);
@@ -522,9 +557,10 @@ export function bytesKeptAcross({
     const ends = kept
       .slice(index)
       .every(
-        (each, at) => blankByte(kept, index + at) || closing.has(each.at) || drops.has(each.at)
+        (each, at) =>
+          blankByte(kept, index + at, breaks) || closing.has(each.at) || drops.has(each.at)
       );
-    if (ends && blankByte(kept, index)) drops.add(byte.at);
+    if (ends && blankByte(kept, index, breaks)) drops.add(byte.at);
   }
   const delimiters = (marks: readonly WordMark[], side: "open" | "close") =>
     marks.flatMap((mark) =>
@@ -540,7 +576,8 @@ export function bytesKeptAcross({
   const writtenLeft = left === undefined ? [] : wordBytes(written, ...left.span, quotes);
   const leftRespelled = [false, true]
     .map((dropFirst) => {
-      const leftKept = bytesAtStart(kept, writtenLeft, { drops, escapes, respells }, dropFirst);
+      const changes = { drops, escapes, joins: new Set<number>(), respells };
+      const leftKept = bytesAtStart(kept, writtenLeft, changes, dropFirst);
       if (leftKept === undefined) return undefined;
       const closed = spanning.filter((mark) => !leftKept.dropped.has(mark.open[0])).reverse();
       const window = windowHolds(
@@ -589,9 +626,22 @@ export function bytesKeptAcross({
     fresh = writtenSpanAsOne(fresh);
     reopened = spanning.filter((mark) => mark.open[0] !== code[0]);
   }
+  // A code span of the new item's words that goes on past its line may go on that line instead,
+  // each line break in it with the next line's quotes and indent one space, and the columns that
+  // line holds past its containers blanks after it, which GFM reads as the same code; the
+  // readings judge the code itself.
+  const joins = new Set(
+    moved
+      .filter(
+        (byte) =>
+          byte.char === "\n" &&
+          codeSpanWhere(nodes, (start, end) => start < byte.at && byte.at < end) !== undefined
+      )
+      .map((byte) => byte.at)
+  );
   for (let start = 0; start <= fresh.length; start++) {
     for (const dropFirst of [false, true]) {
-      const changes = { drops, escapes, respells };
+      const changes = { drops, escapes, joins, respells };
       const found = bytesAtStart(moved, fresh.slice(start), changes, dropFirst);
       if (found === undefined || found.taken !== fresh.length - start) continue;
       const opened = reopened.filter((mark) => !found.dropped.has(mark.close[0]));
