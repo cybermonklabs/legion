@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -203,5 +204,205 @@ func TestGoalBudgetStopsOnlyAClientThatCarriesIt(t *testing.T) {
 	}
 	if err := budgeted.get(t.Context(), "/repos/acme/widgets", &answer); err == nil || !strings.Contains(err.Error(), "0 calls left") || reads.Load() != 3 {
 		t.Fatalf("the budgeted client's second read gave %v after %d reads; want a stop before the fourth", err, reads.Load())
+	}
+}
+
+// goalSearchBudget stands in for GitHub's search budget, which every session on the identity
+// shares: left calls until reset, and then 30 a minute. serve sends the rate headers GitHub sends
+// on a search (X-RateLimit-Resource search, a limit of 30, the calls left and the reset) and
+// refuses a search with none left 403, as GitHub does, counting it. take, when set, is another
+// session that takes every call left after the next search.
+type goalSearchBudget struct {
+	mu      sync.Mutex
+	left    int
+	reset   time.Time
+	take    bool
+	refused int
+}
+
+func (b *goalSearchBudget) set(left int, reset time.Time, take bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.left, b.reset, b.take, b.refused = left, reset, take, 0
+}
+
+// fresh is a new minute of the budget, its 30 calls all left.
+func (b *goalSearchBudget) fresh() { b.set(30, time.Now().Add(time.Minute), false) }
+
+func (b *goalSearchBudget) refusals() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.refused
+}
+
+// serve sends one search's rate headers, and its refusal where no call is left; it reports
+// whether the search is answered.
+func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !time.Now().Before(b.reset) {
+		b.left, b.reset = 30, time.Now().Add(time.Minute)
+	}
+	refused := b.left == 0
+	if refused {
+		b.refused++
+	} else {
+		b.left--
+	}
+	w.Header().Set("X-RateLimit-Resource", "search")
+	w.Header().Set("X-RateLimit-Limit", "30")
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(b.left))
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(b.reset.Unix(), 10))
+	if refused {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+		return false
+	}
+	if b.take {
+		b.left, b.take = 0, false
+	}
+	return true
+}
+
+// The budget goal stops at is the core budget, which a response whose X-RateLimit-Resource is core,
+// or that names no resource, sets. Another resource's calls left never stop a read: a search
+// response's 5 left and a graphql response's 0 leave the core reads going, and a core response's
+// 4999, or the 4999 of a response that names no resource, stops the next read.
+func TestGoalBudgetNotesOnlyTheCoreBudget(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /<resource>/<calls left>; the resource "none" sends no X-RateLimit-Resource.
+		resource, left, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		if resource != "none" {
+			w.Header().Set("X-RateLimit-Resource", resource)
+		}
+		w.Header().Set("X-RateLimit-Remaining", left)
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		reads   []string
+		stopped bool
+	}{
+		{[]string{"/search/5", "/graphql/0", "/core/6000"}, false},
+		{[]string{"/core/4999"}, true},
+		{[]string{"/none/4999"}, true},
+	} {
+		client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
+		var answer struct{}
+		for _, path := range tc.reads {
+			if err := client.get(t.Context(), path, &answer); err != nil {
+				t.Fatalf("after %v, %s stopped: %v", tc.reads, path, err)
+			}
+		}
+		err := client.get(t.Context(), "/core/14000", &answer)
+		if stopped := err != nil; stopped != tc.stopped || (stopped && !strings.Contains(err.Error(), "4999 calls left")) {
+			t.Errorf("after %v the next read gave %v; want a stop %t", tc.reads, err, tc.stopped)
+		}
+	}
+}
+
+// A search waits, while the latest search response said the shared search budget was spent, until
+// that budget's reset, and a search GitHub refused because it was spent (403, none left) is sent
+// again after the reset; a core read is not held by a spent search budget. With 1 call left the
+// second search waits and none is refused; when another session takes the calls left after the
+// first search, the second is refused once and then read.
+func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		left    int
+		take    bool
+		refused int
+	}{
+		{"1 call left", 1, false, 0},
+		{"another session takes the calls left", 30, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reset := time.Now().Truncate(time.Second).Add(2 * time.Second)
+			var search goalSearchBudget
+			search.set(tc.left, reset, tc.take)
+			var coreAt atomic.Pointer[time.Time]
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/search/issues" {
+					if search.serve(w) {
+						_, _ = fmt.Fprint(w, `{"total_count":0,"incomplete_results":false,"items":[]}`)
+					}
+					return
+				}
+				now := time.Now()
+				coreAt.Store(&now)
+				w.Header().Set("X-RateLimit-Resource", "core")
+				w.Header().Set("X-RateLimit-Remaining", "14000")
+				_, _ = fmt.Fprint(w, `{}`)
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
+			if _, err := client.searchPRs(t.Context(), "acme/widgets", "is:merged"); err != nil {
+				t.Fatalf("first search: %v", err)
+			}
+			var answer struct{}
+			if err := client.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
+				t.Fatalf("core read: %v", err)
+			}
+			if at := coreAt.Load(); at == nil || !at.Before(reset) {
+				t.Errorf("the core read came at %v, held for the search reset at %v", at, reset)
+			}
+			if _, err := client.searchPRs(t.Context(), "acme/widgets", "is:merged"); err != nil {
+				t.Fatalf("second search: %v", err)
+			}
+			if refused := search.refusals(); refused != tc.refused || time.Now().Before(reset) {
+				t.Errorf("%d searches refused (want %d); the second search done at %v, the reset at %v", refused, tc.refused, time.Now(), reset)
+			}
+		})
+	}
+}
+
+// searchPRs takes the search's total_count from its first page, with no separate count request,
+// since GitHub's search budget is 30 calls a minute: 150 results take their two pages of 100 and
+// nothing else. A first page marked incomplete or past GitHub's 1000-result cap is refused, and so
+// is a search that reads fewer pull requests than its total_count.
+func TestSearchPRsTakesTheTotalFromTheFirstPage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		total, held       int
+		incomplete        bool
+		err               string
+		requests, results int
+	}{
+		{"150 results", 150, 150, false, "", 2, 150},
+		{"incomplete", 150, 150, true, "incomplete", 1, 0},
+		{"past the cap", 1001, 1001, false, "incomplete (1001 results)", 1, 0},
+		{"short of the total", 150, 100, false, "enumerated 100 of 150", 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				size, err1 := strconv.Atoi(r.URL.Query().Get("per_page"))
+				page, err2 := strconv.Atoi(r.URL.Query().Get("page"))
+				if err1 != nil || err2 != nil || size < 1 || page < 1 {
+					t.Errorf("search %s names no page", r.URL)
+					size, page = 100, 1
+				}
+				items := []map[string]int{}
+				for n := (page-1)*size + 1; n <= min(page*size, tc.held); n++ {
+					items = append(items, map[string]int{"number": n})
+				}
+				if page*size < tc.held {
+					w.Header().Set("Link", fmt.Sprintf(`<https://api.example/search?page=%d>; rel="next"`, page+1))
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": tc.total, "incomplete_results": tc.incomplete, "items": items})
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL}
+			prs, err := client.searchPRs(t.Context(), "acme/widgets", "is:merged")
+			if (err == nil) != (tc.err == "") || (err != nil && !strings.Contains(err.Error(), tc.err)) || len(prs) != tc.results || requests.Load() != int64(tc.requests) {
+				t.Errorf("%d results and %v after %d requests; want %d, %q and %d", len(prs), err, requests.Load(), tc.results, tc.err, tc.requests)
+			}
+		})
 	}
 }

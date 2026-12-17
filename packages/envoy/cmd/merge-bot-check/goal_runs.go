@@ -169,24 +169,49 @@ func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, e
 	return numbers, nil
 }
 
-// goalBudgetFloor is the part of the GitHub App installation's hourly REST budget, which every
-// session shares, that goal's GitHub reads leave to the others: they stop once a response's
+// goalBudgetFloor is the part of the GitHub App installation's hourly core budget, which every
+// session shares, that goal's GitHub reads leave to the others: they stop once a core response's
 // X-RateLimit-Remaining says fewer calls remain.
 const goalBudgetFloor = 5000
 
-// goalBudget is the remaining budget the latest response named, -1 until one names it. collectGoal
-// sets one on its client (apiClient.budget), which notes each GitHub response and stops each GitHub
-// request once it is spent: the merged searches, the pull-request facts, the run slices, the main
-// records' publications, each landed commit's tree, evidence run, jobs, artifacts and downloads,
-// and the job-minutes reads. A nil budget never stops.
-type goalBudget struct{ remaining int }
+// goalSearchPath is the path of goal's GitHub searches, which spend the search budget: 30 calls a
+// minute that every session on the identity shares, apart from the core budget.
+const goalSearchPath = "/search/issues"
 
+// goalBudget is the shared rate budget the GitHub responses name. remaining is the core budget's
+// calls left as the latest core response named them, -1 until one names them. collectGoal sets one
+// on its client (apiClient.budget), which notes each GitHub response and stops each GitHub request
+// once the core budget is spent: the merged searches, the pull-request facts, the run slices, the
+// main records' publications, each landed commit's tree, evidence run, jobs, artifacts and
+// downloads, and the job-minutes reads. searchReset, when set, is the reset of the search budget
+// the latest search response said was spent: the next search waits for it rather than being
+// refused. A nil budget never stops or waits.
+type goalBudget struct {
+	remaining   int
+	searchReset time.Time
+}
+
+// note keeps the calls left that a response of the core budget names, one whose
+// X-RateLimit-Resource is core or that names no resource, and the reset of a search budget a search
+// response says is spent, a minute on when the response names no readable reset. Another resource's
+// calls left are not the core budget's: a search response names the search budget's, 30 at most.
 func (b *goalBudget) note(headers http.Header) {
 	if b == nil {
 		return
 	}
-	if remaining, err := strconv.Atoi(headers.Get("X-RateLimit-Remaining")); err == nil {
-		b.remaining = remaining
+	switch headers.Get("X-RateLimit-Resource") {
+	case "", "core":
+		if remaining, err := strconv.Atoi(headers.Get("X-RateLimit-Remaining")); err == nil {
+			b.remaining = remaining
+		}
+	case "search":
+		if headers.Get("X-RateLimit-Remaining") == "0" {
+			reset, err := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64)
+			b.searchReset = time.Unix(reset, 0)
+			if err != nil {
+				b.searchReset = time.Now().Add(time.Minute)
+			}
+		}
 	}
 }
 
@@ -196,6 +221,32 @@ func (b *goalBudget) spent() error {
 		return fmt.Errorf("stopped: GitHub's rate budget has %d calls left, under the %d kept for other sessions", b.remaining, goalBudgetFloor)
 	}
 	return nil
+}
+
+// pace holds a search to path while the search budget is spent, until a second after its reset,
+// since GitHub names the reset in whole seconds of its own clock; other requests go at once.
+func (b *goalBudget) pace(ctx context.Context, path string) error {
+	if b == nil || b.searchReset.IsZero() || !strings.HasPrefix(path, goalSearchPath) {
+		return nil
+	}
+	timer := time.NewTimer(time.Until(b.searchReset) + time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	b.searchReset = time.Time{}
+	return nil
+}
+
+// refused reports whether GitHub refused a request because the search budget was spent: a 403 or
+// 429 of the search resource with no call left. Other sessions on the identity spend the same
+// budget, so a search can find it spent with no response of goal's saying so; the request is sent
+// again once pace has waited for the reset.
+func (b *goalBudget) refused(resp *http.Response) bool {
+	return b != nil && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) &&
+		resp.Header.Get("X-RateLimit-Resource") == "search" && resp.Header.Get("X-RateLimit-Remaining") == "0"
 }
 
 // goalRunJobs reads the jobs of every attempt of each run, for job-minutes. A run whose jobs cannot

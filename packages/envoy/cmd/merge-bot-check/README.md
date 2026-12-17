@@ -89,12 +89,17 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Failed targets must occur at the same input key in the complete main record selected at the
   landed commit's merge time. Evidence comes from the exact tree's bound staging run or its own CI
   run, never a later descendant.
-  Every GitHub read of the collection stops once a GitHub response's `X-RateLimit-Remaining`
-  falls under 5,000, the part of the shared App budget kept for other sessions: the merged
-  searches, the pull-request facts, the run slices, the main records' publications, each landed
-  commit's tree, evidence run, jobs, artifacts and downloads, and the job-minutes reads. The
-  job-minutes reads come last: a read stopped before them makes the check UNKNOWN, and a stopped
-  job-minutes read makes only that week's job-minutes UNKNOWN.
+  Every GitHub read of the collection stops once a response of GitHub's core budget, whose
+  `X-RateLimit-Resource` is `core` or absent, says fewer than 5,000 calls remain, the part of the
+  shared App budget kept for other sessions: the merged searches, the pull-request facts, the run
+  slices, the main records' publications, each landed commit's tree, evidence run, jobs, artifacts
+  and downloads, and the job-minutes reads. The job-minutes reads come last: a read stopped before
+  them makes the check UNKNOWN, and a stopped job-minutes read makes only that week's job-minutes
+  UNKNOWN. The merged searches spend GitHub's search budget instead, 30 calls a minute that every
+  session on the identity shares, whose calls left never stop the core reads. Each search page
+  carries the search's total, so no count request is sent. A search waits for that budget's reset
+  when the last search response said no call was left, and a search GitHub refuses because another
+  session spent the budget is sent again after the reset.
 
 ## In ci.yaml: a failure the group did not cause
 

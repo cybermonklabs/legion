@@ -263,12 +263,24 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	var lowOn atomic.Pointer[string]
 	var lowServed atomic.Bool
 	var readsAfterLow atomic.Int64
+	// The stand-in sends GitHub's rate headers as GitHub does: the search budget's, a limit of 30,
+	// on /search/issues (goalSearchBudget), and the core budget's on every other GitHub read.
+	var search goalSearchBudget
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
 		if !strings.HasPrefix(path, "/api/v2/") {
 			if lowServed.Load() {
 				readsAfterLow.Add(1)
+			}
+			if path == "/search/issues" {
+				if !search.serve(w) {
+					return
+				}
+			} else {
+				w.Header().Set("X-RateLimit-Resource", "core")
+				w.Header().Set("X-RateLimit-Limit", "15000")
+				w.Header().Set("X-RateLimit-Remaining", "14000")
 			}
 			if on := lowOn.Load(); on != nil && *on == path && !lowServed.Load() {
 				w.Header().Set("X-RateLimit-Remaining", "4999")
@@ -377,6 +389,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "goal.json")
 	from := fixture.From.Format(time.RFC3339)
 	var stdout, stderr bytes.Buffer
+	search.fresh()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
 	}
@@ -408,6 +421,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("replay exit %d: %s", code, &stderr)
 	}
 	saturated.Store(true)
+	search.fresh()
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
@@ -417,6 +431,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	// the collection is UNKNOWN, never a verdict on part of the population.
 	saturated.Store(false)
 	lowBudget.Store(true)
+	search.fresh()
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "#2 not read: stopped: GitHub's rate budget has 4999 calls left") || strings.Contains(stdout.String(), "PASS") {
@@ -429,6 +444,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	early := fixture.From.Add(-time.Hour)
 	for _, fact := range []time.Time{{}, early} {
 		mergedFact.Store(&fact)
+		search.fresh()
 		stdout.Reset()
 		stderr.Reset()
 		if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "UNKNOWN: #3 merge time is unreadable") || strings.Contains(stderr.String(), "FAIL") || strings.Contains(stdout.String(), "PASS") {
@@ -444,7 +460,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		path string
 		code int
 	}{
-		{"/search/issues", 3},
 		{"/repos/acme/widgets/actions/workflows/ci.yaml/runs", 3},
 		{"/repos/acme/widgets/actions/artifacts", 3},
 		{"/repos/acme/widgets/actions/runs/700", 3},
@@ -458,6 +473,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		lowOn.Store(&tc.path)
 		lowServed.Store(false)
 		readsAfterLow.Store(0)
+		search.fresh()
 		stdout.Reset()
 		stderr.Reset()
 		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr)
@@ -465,6 +481,29 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		if !lowServed.Load() || readsAfterLow.Load() != 0 || code != tc.code || !strings.Contains(output, "stopped: GitHub's rate budget has 4999 calls left") ||
 			(tc.code == 0 && !strings.Contains(stdout.String(), "job-minutes, the window: UNKNOWN")) {
 			t.Errorf("4999 left after %s: served %t, %d GitHub reads after it, exit=%d (want %d); output %s", tc.path, lowServed.Load(), readsAfterLow.Load(), code, tc.code, output)
+		}
+	}
+	// The searches keep to GitHub's search budget, which every session on the identity shares. With
+	// 2 calls left before its reset, the third search waits for the reset rather than being refused;
+	// when another session takes the calls left after the first search, the second is refused and
+	// sent again after the reset. Both runs pass. A search response's calls left, 30 at most, never
+	// stop the core reads.
+	lowOn.Store(nil)
+	for _, tc := range []struct {
+		name        string
+		left        int
+		take        bool
+		wantRefused int
+	}{
+		{"2 calls left", 2, false, 0},
+		{"another session takes the calls left", 30, true, 1},
+	} {
+		search.set(tc.left, time.Now().Truncate(time.Second).Add(2*time.Second), tc.take)
+		stdout.Reset()
+		stderr.Reset()
+		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr)
+		if refused := search.refusals(); code != 0 || refused != tc.wantRefused {
+			t.Errorf("%s: exit=%d (want 0), %d searches refused (want %d); output %s%s", tc.name, code, refused, tc.wantRefused, &stdout, &stderr)
 		}
 	}
 }
