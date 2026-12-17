@@ -1980,6 +1980,11 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
   ].join("\n")
   try {
     await live.control(SESSION, watchRequest)
+    // A row the watch's restore reads before the follower's catch-up ends reaches a viewer by a
+    // replay and never by a frame (`watchThenWrite`): the replay after the watch answers once that
+    // restore has read the transcript, which does not exist yet.
+    await live.control(SESSION, replayRequest, "_INBOX.watched")
+    await waitFor(async () => live.answered("_INBOX.watched") !== undefined, "the watch's restore")
     live.mod.push(
       {
         ...prompt("task", wrapper),

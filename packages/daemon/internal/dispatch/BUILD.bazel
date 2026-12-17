@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
@@ -139,4 +140,14 @@ filegroup(
     name = "reads_contracts",
     srcs = ["keyed_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# Job test-arm64: the control patch of composed-workflows.sh that mutates this package, applied to
+# a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_client_issue",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":dispatch",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-client-issue.patch",
 )

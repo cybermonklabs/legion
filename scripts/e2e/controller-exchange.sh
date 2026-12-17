@@ -27,6 +27,10 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 
 check=prerequisites
 started=$SECONDS
@@ -37,7 +41,7 @@ test_name=TestControllerOnlyExchangeLive
 base=${CONTROLLER_EXCHANGE_BASE:-9e78cb990a2efe948a5a6f99921e11fcb0d1f243}
 # The store's image: the pinned Postgres the repository's CI tests against, with pg_textsearch
 # preloaded, since Dispatch's migrations create that extension.
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 source=$work/source
 begin() { check=$1; echo "== $check"; }
 note() { echo "   $*"; }
@@ -77,9 +81,9 @@ note "head $head; base $base; worker image $image"
 begin source
 # A private build input holds all generated/install/cache state; the caller's checkout stays put.
 tar -C "$root" --exclude=.git --exclude=node_modules --exclude=.codegraph -cf - . | tar -C "$source" -xf -
-if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null; then
-  git -C "$root" fetch --depth 1 origin "$base"
-fi
+# A fetch with a depth only into a shallow checkout: one into a developer's whole clone would make
+# it, and every worktree that shares it, shallow.
+fetch_base_commit "$root" "$base" || fail "could not fetch $base from origin"
 mkdir "$work/base"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
 # The base binary runs this checkout's driver and its GitHub stand-in, which answers the
@@ -93,7 +97,7 @@ CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
-CGO_ENABLED=0 GOBIN="$work/bin" go install github.com/nats-io/nats-server/v2@v2.15.4
+CGO_ENABLED=0 build_nats_server "$source/packages/envoy" v2.15.4 "$work/bin/nats-server"
 
 build_driver() {
   CGO_ENABLED=0 go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon
