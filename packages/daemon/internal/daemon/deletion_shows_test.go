@@ -172,12 +172,30 @@ func TestShowNoPromotionAChildUnderAClosedRootStaysAChild(t *testing.T) {
 	}
 }
 
+// rootStops is every row still queued that stops, or would stop, a claim of the root: a supervise
+// row of any op but a start (suspend, step_stop, release, issue_close, tree_close, and any op added
+// later), a phase_ended row, and a retire_task.
+func rootStops(rig *childArchitectRig) []showRow {
+	rig.t.Helper()
+	var stops []showRow
+	for _, row := range showRows(rig, doorRoot) {
+		if row.kind == string(record.OutboxKindSupervise) && row.op != "start" || row.kind == "phase_ended" || row.op == "retire_task" {
+			stops = append(stops, row)
+		}
+	}
+	return stops
+}
+
 // No mid-phase stop: a child that opens and starts under a parent whose phase runs stops nothing
-// of the parent. The root's implementer holds its implementing task when the child's architect
-// sets the child todo: the fact that starts the child queues no stop of the root's step (no
-// phase_ended row, no retire_task, no step_stop) and moves the root nowhere, and after the outbox
-// runs the root still stands in implementing with its implementer working on the same task. The
-// control: a stop of the root's implementer queued with the child's start.
+// of the parent. The root's implementer holds its implementing task when its architect sets the
+// child todo in Dispatch: the fact that starts the child queues no row that stops a claim of the
+// root (rootStops) and moves the root nowhere. After the outbox runs, still no such row is queued,
+// and the root stands in implementing with its implementer working on the same task. The root's
+// claims have no machine in this rig, so a stop of one would not run: it finds no machine while the
+// stored claim may run, and waits on its backoff (the outbox's stopWithoutMachine), so the rows
+// queued after the drain are what tell a stop from none. The controls: a stop of the root's
+// implementer queued with the child's start, as step_stop or as suspend, each of which fails both
+// row checks.
 func TestShowNoMidPhaseStopARunningParentKeepsItsStepWhenAChildStarts(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -198,16 +216,17 @@ func TestShowNoMidPhaseStopARunningParentKeepsItsStepWhenAChildStarts(t *testing
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
 		t.Fatalf("the released child stands at %s, want planning: the scenario needs it started under the running root", got.Phase)
 	}
-	for _, row := range showRows(rig, doorRoot) {
-		if row.kind == "phase_ended" || row.op == "retire_task" || row.op == "step_stop" {
-			t.Fatalf("the child's start queued %s, want no stop of the root's running step", row)
-		}
+	if stops := rootStops(rig); len(stops) != 0 {
+		t.Fatalf("the child's start queued %v, want no stop of a claim of the root", stops)
 	}
 	if root := readIssue(t, rig.pool, doorRoot); root.Phase != phase.Implementing || root.WaitsOnChildren() || root.Hold != nil {
 		t.Fatalf("the root after its child started = %s (hold %+v), want implementing, holding and waiting on nothing", root.Phase, root.Hold)
 	}
 
 	rig.drain()
+	if stops := rootStops(rig); len(stops) != 0 {
+		t.Fatalf("after the outbox ran, %v is queued, want no stop of a claim of the root", stops)
+	}
 	if root := readIssue(t, rig.pool, doorRoot); root.Phase != phase.Implementing || root.WaitsOnChildren() {
 		t.Fatalf("the root after the outbox ran = %s, want implementing", root.Phase)
 	}
