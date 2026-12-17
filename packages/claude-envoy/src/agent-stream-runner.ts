@@ -355,8 +355,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       failed: () => {
         if (current()) stopTranscript()
       },
-      place: (uuid, time, takesPlace) =>
-        current() ? placement.place(uuid, time, takesPlace) : undefined,
+      place: (row) => (current() ? placement.place(row) : undefined),
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)
