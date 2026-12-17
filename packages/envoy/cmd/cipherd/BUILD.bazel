@@ -136,6 +136,7 @@ go_test(
         "account_powers_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_reread_test.go",
+        "airlock_scope_token_e2e_test.go",
         "airlock_settings_test.go",
         "answer_record_test.go",
         "approval_page_test.go",
