@@ -1406,7 +1406,7 @@ starts registers on this daemon's contract and reports ready, so the issue's pha
 whole of the refusal.
 
 Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
+refresh that is not finishing, and the `update-stalled` notice the issue's architect gets is of
 a pod update round, never of a refresh.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when

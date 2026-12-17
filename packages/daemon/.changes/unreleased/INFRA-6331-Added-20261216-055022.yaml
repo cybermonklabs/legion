@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The launch of a role that is none of Legion's carries `LEGION_ROLE_TYPE`, the type of the role's step: the type an issue's plan gives a role it defines, or the `type` the deployment gives a role of `roles`.
+  The value is whatever type the plan or the deployment names, and the agent picks the skills it loads from it.
+  A launch of Legion's own roles, and of a role with no type, carries none.
+  On Claude Code, a role the deployment defines now loads the plugins of the row of Legion's role of its type: `planning` the planner's, `implementation` the implementer's, `testing` the tester's and `review` the reviewer's, community skills included.
+  A role of another type, such as `design` or a type `role_types` adds, loads the implementer's Legion plugin alone, as before.
+  An operator's pane or pod variable of that name is refused, as one named like any other variable a launch sets is.
+time: 2026-12-16T05:50:22Z
+custom:
+    Issue: INFRA-6331

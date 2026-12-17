@@ -8,6 +8,7 @@ import {
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
   LegionPodReleaseConfirmationRequest,
+  LegionPodUpdateRequest,
   LegionProjectP0BoundClearRequest,
   LegionProjectP0BoundRequest,
   type LegionState,
@@ -295,10 +296,10 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "ready_for_update",
         "declare_wait",
         "read_build",
-        "read_state",
-        "set_status",
         "replace_pod",
         "confirm_pod_release",
+        "read_state",
+        "set_status",
         "fresh_session",
         "compact",
         "stop",
@@ -713,7 +714,13 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       isError: true,
     });
   }
-  // The controller's operations belong to no claim, and nothing schedules a worker.
+  // The controller's state operations belong to no claim, and nothing schedules a worker. The
+  // architect's replace_pod asks for its own issue's pod with its own grant, and a phase worker
+  // holds no pod operation.
+  await expect(run(architect, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual(["issuePodUpdate", { grantId: "grant-208", issue: "LEGION-208" }]);
   for (const session of [architect, worker]) {
     await expect(run(session, { op: "read_state" })).resolves.toMatchObject({
       isError: true,
@@ -727,14 +734,11 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     await expect(
       run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
     ).resolves.toMatchObject({ isError: true });
-    await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
+  }
+  for (const op of ["replace_pod", "confirm_pod_release"]) {
+    await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
-      content: [
-        {
-          type: "text",
-          text: `replace_pod is not available to ${session.kind === "architect" ? "an" : "a"} ${session.kind} session`,
-        },
-      ],
+      content: [{ type: "text", text: `${op} is not available to a phase-worker session` }],
     });
   }
   await expect(run(architect, { op: "spawn_worker", issue: "LEGION-208" })).resolves.toMatchObject({
@@ -3976,11 +3980,98 @@ test("confirm pod release uses the controller identity", async () => {
   ]);
 });
 
+// The architect that owns an issue asks for the replacement of that issue's pod (replace_pod) and
+// records a person's confirmation that the pod's workspace may go (confirm_pod_release), each with
+// its own claim grant, on the routes the controller uses. It goes through the real daemon client,
+// so each request is the one the contract describes, and each answer is the daemon's golden. The
+// daemon decides which issue the architect owns. A call that leaves out a field, or names one the
+// operation does not take, is refused before any grant is minted.
+test("an architect replaces and confirms the release of its own issue's pod with its own grant", async () => {
+  const architect = claimSession("architect", "LEGION-209");
+  const grant = {
+    sessionId: "ses_208",
+    secret: CLAIM_SECRET,
+    tree: "LEGION-208",
+    issue: "LEGION-209",
+  };
+  // The grant id grant.json answers.
+  const grantId = "grant-for-one-command";
+  const updateRoute = "/legion/v1/issues/pod-update";
+  const confirmRoute = "/legion/v1/issues/pod-release-confirmation";
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    [updateRoute]: "issue-pod-update.json",
+    [confirmRoute]: "pod-release-confirmation.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => architect,
+  });
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context());
+
+  const replaced = await run({ op: "replace_pod", issue: "LEGION-209" });
+  expect(replaced.isError).toBeUndefined();
+  expect(replaced.details).toEqual(daemonFixture("issue-pod-update.json"));
+  const confirmation = {
+    issue: "LEGION-209",
+    pod_uid: "pod-a",
+    reason: "The person answered the ask and lets the workspace go.",
+    confirmed_by: "a person",
+    source: "dispatch://ACME-1115/ask/9",
+  };
+  const confirmed = await run({ op: "confirm_pod_release", ...confirmation });
+  expect(confirmed.isError).toBeUndefined();
+  expect(confirmed.details).toEqual(daemonFixture("pod-release-confirmation.json"));
+  expect(posted).toEqual([
+    ["/legion/v1/grants", grant],
+    [updateRoute, { grantId, issue: "LEGION-209" }],
+    ["/legion/v1/grants", grant],
+    [
+      confirmRoute,
+      {
+        grantId,
+        issue: "LEGION-209",
+        podUid: "pod-a",
+        reason: confirmation.reason,
+        confirmedBy: "a person",
+        source: "dispatch://ACME-1115/ask/9",
+      },
+    ],
+  ]);
+  expect(LegionPodUpdateRequest.safeParse(posted[1]?.[1]).success).toBeTrue();
+  expect(LegionPodReleaseConfirmationRequest.safeParse(posted[3]?.[1]).success).toBeTrue();
+
+  for (const [parameters, message] of [
+    [{ op: "replace_pod" }, "replace_pod requires issue"],
+    [
+      { op: "confirm_pod_release", ...confirmation, source: " " },
+      "confirm_pod_release requires source",
+    ],
+    [
+      { op: "replace_pod", issue: "LEGION-209", role: "tester" },
+      'replace_pod does not accept field "role"; it takes issue',
+    ],
+  ] as const) {
+    const result = await run(parameters);
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
+  }
+  expect(posted).toHaveLength(4);
+});
+
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
-// phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, confirm_pod_release, the six agent actions, pause, resume, set_p0_bound,
-// clear_p0_bound and the intake's replay_give_up and discard_give_up stay the controller's alone.
+// phase ops and read_build, which every session holds, and replace_pod and confirm_pod_release,
+// which the controller holds too; the controller's read_state, set_status, the six agent actions,
+// pause, resume, set_p0_bound, clear_p0_bound and the intake's replay_give_up and discard_give_up
+// stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
@@ -4016,6 +4107,8 @@ test("an architect's operation set is the tree's operations and none of the agen
       "ready_for_update",
       "declare_wait",
       "read_build",
+      "replace_pod",
+      "confirm_pod_release",
     ]);
   }
   const controller = controllerTool(recordingDaemon({}).daemon, []);
@@ -4036,10 +4129,10 @@ test("an architect's operation set is the tree's operations and none of the agen
   }
   expect(controllerAvailable).toEqual([
     "read_build",
-    "read_state",
-    "set_status",
     "replace_pod",
     "confirm_pod_release",
+    "read_state",
+    "set_status",
     "fresh_session",
     "compact",
     "stop",

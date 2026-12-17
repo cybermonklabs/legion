@@ -157,10 +157,8 @@ func TestRigLaunch(t *testing.T) {
 			publishes[0].Message != want.Message || publishes[0].Key != want.Key {
 			t.Fatalf("the listener received %+v, want %+v, kept, opted out of the hand-off, with the run's Envoy bearer", publishes, want)
 		}
-		// As outbox.controllerNotice publishes it: no source session, since a controller reads a
-		// message that names one as that session's message and never reads it back as the daemon's
-		// (pi-envoy's controllerInbound), and the notice marked with the daemon's origin, its class
-		// and its key, which the controller reads back by.
+		// As outbox.controllerNotice publishes it: no source session, as the daemon's own notices
+		// name none, and the notice marked with the daemon's origin, its class and its key.
 		if publishes[0].SourceSession != "" {
 			t.Errorf("the listener's publish names source session %q, want none, as the daemon's does", publishes[0].SourceSession)
 		}
@@ -491,9 +489,8 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //     the row's role-specific payload and key: an architect's notice as the notice executor
 //     publishes it, under the rig's own source session (rigLaunchSession), and a controller's as
 //     outbox.controllerNotice publishes it, marked (markedNotice) and naming no source session,
-//     since a controller reads a daemon's notice back by its key only when the notice names no
-//     source session (pi-envoy's controllerInbound). The rig asks the listener to keep the notice
-//     because the launch comes after the publish.
+//     as the daemon's own notices name none. The rig asks the listener to keep the notice because
+//     the launch comes after the publish.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
