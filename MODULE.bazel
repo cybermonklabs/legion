@@ -592,3 +592,11 @@ change_base(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
 )
+
+# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
+# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
+deb_package(
+    name = "tmux",
+    executables = {"tmux": "usr/bin/tmux"},
+    package = "tmux",
+)
