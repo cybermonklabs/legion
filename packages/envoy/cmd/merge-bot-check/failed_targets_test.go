@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -65,10 +66,12 @@ ext.pin(file = "//:tool.pin")
 	write("leg/inputs/1.txt", "//a:a_test\n//a:BUILD.bazel\n//a:a_test.sh\n//a:link.txt\n//a:data\n@@rules_shell+//shell:sh_test.bzl\n")
 	write("leg/tools.txt", "//tools:x.go\n//tools:BUILD.bazel\n")
 	write("leg/ci-executed.json", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"]}`)
+	write("leg/rules.jsonl", `{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}`+"\n")
 	leg := filepath.Join(dir, "leg")
 	return legWorkspace{dir: dir, in: failedTargetsInput{
 		verdict: filepath.Join(leg, "verdict.json"), inputs: filepath.Join(leg, "inputs"),
-		tools: filepath.Join(leg, "tools.txt"), executed: filepath.Join(leg, "ci-executed.json"), workspace: ws,
+		tools: filepath.Join(leg, "tools.txt"), executed: filepath.Join(leg, "ci-executed.json"),
+		rules: filepath.Join(leg, "rules.jsonl"), workspace: ws,
 	}}
 }
 
@@ -164,12 +167,12 @@ func TestFailedTargetsCommandWritesTheFile(t *testing.T) {
 	out := filepath.Join(w.dir, "failed-targets.json")
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"failed-targets", "--verdict", w.in.verdict, "--inputs", w.in.inputs,
-		"--tools", w.in.tools, "--executed", w.in.executed, "--workspace", w.in.workspace, "--out", out}, &stdout, &stderr)
+		"--tools", w.in.tools, "--executed", w.in.executed, "--rules", w.in.rules, "--workspace", w.in.workspace, "--out", out}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "complete true") || !strings.Contains(stdout.String(), "//a:a_test FAILED") {
 		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
 	}
 	var file mergebot.FailedTargetsFile
-	if b, err := os.ReadFile(out); err != nil || json.Unmarshal(b, &file) != nil || file.Version != mergebot.FailedTargetsVersion {
+	if b, err := os.ReadFile(out); err != nil || json.Unmarshal(b, &file) != nil || file.Version != mergebot.FailedTargetsVersion || bytes.Contains(b, []byte("\n ")) {
 		t.Fatalf("written file %+v, %v", file, err)
 	}
 	stdout.Reset()
@@ -190,5 +193,164 @@ func rewrite(t *testing.T, name, old, replacement string) {
 	}
 	if err := os.WriteFile(name, bytes.Replace(b, []byte(old), []byte(replacement), 1), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A failed test that can read a state no input shows (one that runs outside Bazel's sandbox, by the
+// no-sandbox or local tag or the rule's local = True; one tagged requires-network; one tagged
+// job-service=<service>, a server the job's tests share) keeps its target, so a member whose change
+// reaches it still leaves, but the file is not complete, so no group lands on it.
+func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.T) {
+	t.Parallel()
+	rule := func(attributes string) string {
+		return `{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[` + attributes + `]}}` + "\n"
+	}
+	for _, tc := range []struct {
+		name, rules, reason string
+	}{
+		{"sandboxed", rule(`{"name":"tags","stringListValue":["block-network"]},{"name":"local","booleanValue":false}`), ""},
+		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "//a:a_test can read a state no input shows (no-sandbox)"},
+		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
+		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
+		{"requires-network", rule(`{"name":"tags","stringListValue":["requires-network"]}`), "(requires-network)"},
+		{"a server the job's tests share", rule(`{"name":"tags","stringListValue":["external","requires-network","job-service=postgres_pg_stat"]}`), "job-service=postgres_pg_stat"},
+		{"no rule of the target", `{"type":"RULE","rule":{"name":"//b:b_test","ruleClass":"sh_test"}}` + "\n", "no rule of //a:a_test was read"},
+		{"rules that are no JSON", "not json\n", "the failed targets' rules are not query JSON"},
+		{"no rules", "", "the failed targets' rules are unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLegWorkspace(t)
+			if tc.rules == "" {
+				if err := os.Remove(w.in.rules); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(w.in.rules, []byte(tc.rules), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			file := failedTargetsFile(w.in)
+			complete := tc.reason == ""
+			if file.Version != 2 || file.Complete != complete || len(file.Targets) != 1 || len(file.Targets[0].Inputs) == 0 {
+				t.Fatalf("version %d, complete %t, targets %+v (%s); want version 2, complete %t, //a:a_test kept with its inputs",
+					file.Version, file.Complete, file.Targets, file.Reason, complete)
+			}
+			if !strings.Contains(file.Reason, tc.reason) {
+				t.Fatalf("reason %q, want it to name %q", file.Reason, tc.reason)
+			}
+		})
+	}
+}
+
+// A failed target whose inputs did not all read would name a member alone where a second member's
+// change reaches it through what did not read: the file leaves the target out and is not complete,
+// so the group splits rather than removing the wrong member.
+func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		edit           func(t *testing.T, w legWorkspace)
+		read, unread   string
+		reasonContains string
+	}{
+		{"an input is not in the checkout", func(t *testing.T, w legWorkspace) {
+			rewrite(t, filepath.Join(w.in.inputs, "1.txt"), "//a:a_test.sh\n", "//a:a_test.sh\n//a:gone.sh\n")
+		}, "a/a_test.sh", "a/gone.sh", "a/gone.sh, which the checkout does not hold"},
+		{"no query names the target's inputs", func(t *testing.T, w legWorkspace) {
+			if err := os.Remove(filepath.Join(w.in.inputs, "1.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, "tools/x.go", "a/a_test.sh", "no query names the inputs of //a:a_test"},
+		{"the tools' inputs were not queried", func(t *testing.T, w legWorkspace) {
+			if err := os.Remove(w.in.tools); err != nil {
+				t.Fatal(err)
+			}
+		}, "a/a_test.sh", "tools/x.go", "the tools' query is unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLegWorkspace(t)
+			tc.edit(t, w)
+			file := failedTargetsFile(w.in)
+			if file.Complete || len(file.Targets) != 0 || !strings.Contains(file.Reason, tc.reasonContains) || !strings.Contains(file.Reason, "//a:a_test is left out") {
+				t.Fatalf("complete %t, targets %+v, reason %q; want //a:a_test left out of an incomplete file", file.Complete, file.Targets, file.Reason)
+			}
+			b, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// #1 changes a file the target read; #2 changes one it reads that did not read.
+			members := []mergebot.MemberChange{{Number: 1, Files: []string{tc.read}}, {Number: 2, Files: []string{tc.unread}}}
+			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members).Verdict(); verdict != mergebot.CauseSplits {
+				t.Fatalf("verdict %s leaving %v; both members may be the cause, so the group splits", verdict, leave)
+			}
+		})
+	}
+}
+
+// The reader refuses a file past failedTargetsLimit and holds the run as a read error
+// it retries. Past the limit the file keeps whole the failed targets whose entries are smallest that
+// fit, as compact JSON, and is not complete: the reader still reads it, and no group lands on it.
+func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
+	t.Parallel()
+	w := newLegWorkspace(t)
+	// About 3.3 KB a path (13 directories of 250 bytes), 1,000 paths CI executes, each an input of
+	// every failed target: 3.3 MB a target, so 11 failed targets pass the 32 MiB limit.
+	dir := "long"
+	for range 13 {
+		dir = filepath.Join(dir, strings.Repeat("d", 250))
+	}
+	executed := []string{".github/workflows/ci.yaml"}
+	if err := os.MkdirAll(filepath.Join(w.in.workspace, dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1000 {
+		name := filepath.Join(dir, strconv.Itoa(i)+".txt")
+		if err := os.WriteFile(filepath.Join(w.in.workspace, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		executed = append(executed, name)
+	}
+	list, err := json.Marshal(map[string]any{"Files": executed, "Data": []string{}, "Tools": []string{"//tools:x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.in.executed, list, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var targets, rules []string
+	for i := range 11 {
+		label := "//a:t" + strconv.Itoa(i) + "_test"
+		targets = append(targets, `{"label":"`+label+`","outcome":"FAIL","complete":true,"reasons":[],"status":"FAILED"}`)
+		rules = append(rules, `{"type":"RULE","rule":{"name":"`+label+`","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]}]}}`)
+		if err := os.WriteFile(filepath.Join(w.in.inputs, strconv.Itoa(i+2)+".txt"), []byte(label+"\n//a:BUILD.bazel\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewrite(t, w.in.verdict, `{"label":"//a:a_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}`, strings.Join(targets, ","))
+	if err := os.Remove(filepath.Join(w.in.inputs, "1.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.in.rules, []byte(strings.Join(rules, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(w.dir, "failed-targets.json")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"failed-targets", "--verdict", w.in.verdict, "--inputs", w.in.inputs, "--tools", w.in.tools,
+		"--executed", w.in.executed, "--rules", w.in.rules, "--workspace", w.in.workspace, "--out", out}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file mergebot.FailedTargetsFile
+	if len(b) > failedTargetsLimit || json.Unmarshal(b, &file) != nil {
+		t.Fatalf("the file is %d bytes, past the reader's %d, or no JSON", len(b), failedTargetsLimit)
+	}
+	if file.Complete || len(file.Targets) == 0 || len(file.Targets) >= 11 || !strings.Contains(file.Reason, "of the leg's 11 failed targets are left out") {
+		t.Fatalf("complete %t, %d targets, reason %q; want an incomplete file that keeps what fits", file.Complete, len(file.Targets), file.Reason)
+	}
+	if cause := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 1, Files: []string{"a/BUILD.bazel"}}}); cause.Unknown != "" {
+		t.Fatalf("the reader does not read the file: %s", cause.Unknown)
 	}
 }
