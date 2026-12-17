@@ -348,10 +348,12 @@ func refuseUndecodable(fork *crdt.Doc) error {
 
 // refuseRetryPastDecodeCap is refuseUndecodable's refusal of a placement retry, the identical batch
 // at an anchor a refusal names, which writes valid over fork, the request's copy of the live
-// document: the record step judges that state once a write has applied, which no trial reaches. It
-// writes valid over a private copy of fork, so fork and any room publishing it never see the
-// trial, and judges the copy as the record step judges the write. It runs only on the refusal path.
-func refuseRetryPastDecodeCap(fork *crdt.Doc, valid pmdoc.ValidDocument) error {
+// document, judged against held, the tree the retry's batch starts from, as the write judges its
+// own (pmdoc.UpdateDocument): the record step judges that state once a write has applied, which no
+// trial reaches. It writes valid over a private copy of fork, so fork and any room publishing it
+// never see the trial, and judges the copy as the record step judges the write. It runs only on the
+// refusal path.
+func refuseRetryPastDecodeCap(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdoc.Node) error {
 	if fork == nil {
 		return errors.New("a placement retry has no live document to weigh against the decode cap")
 	}
@@ -365,7 +367,7 @@ func refuseRetryPastDecodeCap(fork *crdt.Doc, valid pmdoc.ValidDocument) error {
 	// GetXmlFragment takes the document lock, which the transaction holds.
 	fragment := copied.GetXmlFragment(fragmentName)
 	if err := copied.TransactE(func(transaction *crdt.Transaction) error {
-		return pmdoc.UpdateDocument(transaction, fragment, valid)
+		return pmdoc.UpdateDocument(transaction, fragment, valid, held)
 	}); err != nil {
 		return err
 	}

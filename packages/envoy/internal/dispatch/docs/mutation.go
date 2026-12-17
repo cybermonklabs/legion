@@ -524,8 +524,12 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 			return nil, err
 		}
 	}
-	introduced := introducedCIChecks(written.tree, prior)
+	checks := checkBlockNodes(written.tree)
+	introduced := introducedCIChecks(checks, prior)
 	if err := refuseCICheckText(introduced); err != nil {
+		return nil, err
+	}
+	if err := refuseCheckBranches(checks, prior); err != nil {
 		return nil, err
 	}
 	if err := refuseBlockPointers(ctx, tx, artifactID, written.tree, prior, written.offsets); err != nil {
@@ -638,7 +642,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if forkErr != nil {
 				return forkErr
 			}
-			return refuseRetryPastDecodeCap(live, retry.valid)
+			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch.beforeTree)
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
@@ -902,8 +906,9 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 // SeedRendering is the markdown a new document's seed of markdown stores, or the refusal that seed
 // makes of the text before it writes anything (SeedText): the steps of the seed that read nothing
 // but the text - its parse, its asks' content rule, its render, the weigh of that rendering
-// against the limits one document holds (weighRendering), and the three rules of a check CI proves
-// that read its attributes alone (refuseCICheckText). It reads and writes nothing. The markdown
+// against the limits one document holds (weighRendering), the rules of `ci_check` and `ci_repo`
+// that read the attributes alone (refuseCICheckText), and a check's branches list
+// (refuseCheckBranches, INVALID_CHECK_BRANCHES). It reads and writes nothing. The markdown
 // round trip asked for a new document's refusals answers from it, so every refusal the seed makes
 // of a text alone is the round trip's too, in the same words, and the seed makes these before any
 // check that reads the database.
@@ -916,9 +921,9 @@ func SeedRendering(markdown string) (string, error) {
 // document, as an upload is taken, with the read-back that parse made (parseWrittenReplacing), its
 // asks held to their content rule, its render with each block's offsets, that rendering weighed
 // against the limits one document holds, against no rendering before it, and its check blocks held
-// to the three rules of a check CI proves that read the block alone. SeedText and SeedRendering
-// share it, so the two refuse a text alike and store the same rendering of it, and the text is
-// parsed once and rendered once.
+// to the text-only rules of `ci_check`, `ci_repo` and `branches`. SeedText and SeedRendering share
+// it, so the two refuse a text alike and store the same rendering of it, and the text is parsed
+// once and rendered once.
 func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
 	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
@@ -934,7 +939,11 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err := weighRendering("", canonical); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	if err := refuseCICheckText(introducedCIChecks(tree, nil)); err != nil {
+	checks := checkBlockNodes(tree)
+	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
+		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+	}
+	if err := refuseCheckBranches(checks, nil); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
@@ -989,7 +998,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
 		return "", err
 	}
-	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(seeded.tree, nil)); err != nil {
+	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(checkBlockNodes(seeded.tree), nil)); err != nil {
 		return "", err
 	}
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
@@ -1184,14 +1193,15 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// target to the room without its anchors and marking them again re-formats every anchored
 		// run twice, stripping each anchor and adding it back: a tombstone per anchor per upload
 		// that the room keeps for the document's life, even where the upload left the anchored text
-		// unchanged. pmdoc.Update leaves the text it finds unchanged as it is, so writing the tree
-		// with its anchors leaves the anchored text the upload did not touch alone.
+		// unchanged. pmdoc.UpdateHolding, which writeJudged calls, leaves the text it finds
+		// unchanged as it is, so writing the tree with its anchors leaves the anchored text the
+		// upload did not touch alone.
 		write := target
 		if len(reanchors) > 0 {
 			scratch := newDocumentCopy()
 			scratchFragment := scratch.GetXmlFragment(fragmentName)
 			if err := scratch.TransactE(func(txn *crdt.Transaction) error {
-				if err := pmdoc.Update(txn, scratchFragment, target); err != nil {
+				if err := writeJudged(txn, scratchFragment, target); err != nil {
 					return err
 				}
 				// One finder over target and one writer over the scratch fragment serve every row, so
@@ -1242,13 +1252,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			// A repair keeps nothing of the unreadable tree, which pmdoc.Update would otherwise
+			// A repair keeps nothing of the unreadable tree, which pmdoc.UpdateHolding would otherwise
 			// diff against node by node, reading text content - an embed a crafted client wrote
 			// into a paragraph, say - that it refuses.
 			if length := fragment.Len(); repairing && length > 0 {
 				fragment.Delete(transaction, 0, length)
 			}
-			updateErr = pmdoc.Update(transaction, fragment, write)
+			updateErr = writeJudged(transaction, fragment, write)
 		})
 		return updateErr
 	})
@@ -2239,7 +2249,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return VersionResult{}, err
 	}
 	if !open && !isOwnerVerified(ctx) {
@@ -2582,7 +2592,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			}
 			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
-				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid); err != nil {
+				// Judged against tree, which carries the ids the stamp minted (finishBatch).
+				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2721,7 +2732,8 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid); updateErr != nil {
+				// Judged against tree, which carries the ids the stamp minted (finishBatch).
+				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2886,7 +2898,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return VersionResult{}, err
 	}
 	if !open {
