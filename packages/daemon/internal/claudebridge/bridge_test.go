@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -2252,12 +2253,12 @@ func TestConfigure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Seed || cfg.SessionID != sessionID || cfg.Title != "Legion tester · ACME-2" {
+	if !cfg.Seed || cfg.SessionID != sessionID || cfg.Title != "Legion tester · ACME-2" || cfg.SaveGate {
 		t.Errorf("Configure = %+v", cfg)
 	}
-	cfg, err = Configure([]string{"claude", "--resume", sessionID, "-p"}, nil)
-	if err != nil || cfg.Seed || cfg.SessionID != sessionID {
-		t.Errorf("resume: %+v, %v", cfg, err)
+	cfg, err = Configure([]string{"claude", "--resume", sessionID, "-p"}, []string{claudelaunch.SaveGateVariable + "=1"})
+	if err != nil || cfg.Seed || cfg.SessionID != sessionID || !cfg.SaveGate {
+		t.Errorf("resume in a pod whose disk dies with it: %+v, %v", cfg, err)
 	}
 	for _, tc := range []struct {
 		argv []string

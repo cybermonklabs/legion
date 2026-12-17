@@ -604,6 +604,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.rows.log, b.rows.fsync, b.rows.recording = b.log, cfg.syncTranscript, cfg.recordingSyncFailure
+	b.rows.saveGate, b.rows.clock = cfg.SaveGate, cfg.clock()
 	if config, err := claudeConfigDir(cfg.Env); err == nil {
 		b.rows.root = filepath.Clean(config)
 	}

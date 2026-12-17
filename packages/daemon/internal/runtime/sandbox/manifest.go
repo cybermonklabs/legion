@@ -1511,6 +1511,13 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// The contract number and the image probe hold the image to this daemon, so no launcher
 		// that predates it runs this launch.
 		add(claudelaunch.SessionVariable, l.claude.session)
+		// A pod that keeps no volume restores the transcript from the launcher's save alone, so its
+		// bridge counts a row durable, and sends the settled line its plugin posts "Delivered" at,
+		// only once that save covers the row. A pod that keeps its volume keeps the transcript
+		// itself; a store outside the database keeps nothing, and no save would ever come.
+		if !l.keepsVolume() && r.sessionStore.Kind.InDatabase() {
+			add(claudelaunch.SaveGateVariable, "1")
+		}
 	}
 	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{
