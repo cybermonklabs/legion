@@ -118,7 +118,7 @@ def slow_key_passage(name):
 
 CONTROL_CLIENTS = [
     ('nopaste', 'without', '  "insertFromPaste",\n  "insertFromPasteAsQuotation",\n'),
-    ('nodrop', 'without', '        if (data && !leftAlone(event, field)) dropping = { data, value: field.value };\n'),
+    ('nodrop', 'without', '        if (data && !leftAlone(event, field)) dropping = { data, dragged, value: field.value };\n'),
     ('blank', 'commit', '50d32843f4c13983c0836f815f4b9cf5de7b706f'),
     ('r14', 'commit', '16fbb6d4e759aac7ab7208ad640914d0c5a5217a'),
     ('marker-padding', 'helpers', MARKER_PADDING_CONTROL),
