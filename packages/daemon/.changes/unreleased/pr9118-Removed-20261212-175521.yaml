@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The `role_prompt_files` key of `legion.yaml` is removed, with the state's
+  `settings.role_prompt_files`. A `legion.yaml` that still sets it boots, and `legion config check`
+  passes, with a warning that the key changes nothing: the daemon reads no value from it and no
+  file it names. To give a built-in role your own text, put it in the repository's
+  `.legion/roles/<role>.md`, whose front matter's `mode`, `overlay` or `replace`, says how it
+  applies to Legion's text, and remove the key.
+time: 2026-12-12T17:55:21Z
+custom:
+  Issue: pr9118

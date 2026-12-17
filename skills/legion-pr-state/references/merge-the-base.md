@@ -2,22 +2,23 @@
 
 Read it when you make a merge of the base for a trigger of `skill://legion-pr-state` part 4.
 
-1. **Preserve the issue's work before the merge.**
+1. **Preserve your task's work before the merge.**
    Keep unpublished commits and inherited working-copy edits.
-   Before you change the shared working copy, tell the role at work in it, on its role topic.
-   Use the issue's bookmark, never `@`, as a merge parent.
-2. **Fetch the issue branch and the base by exact name:**
-   `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:legion/<issue>' --branch 'exact:<base>'`.
-   Compare the local and fetched issue heads and every current parent of `@`.
-   Select the sole newest comparable issue head.
+   Before you change the working copy, tell the role at work in it, on its role topic.
+   Use the bookmark of your task's branch, never `@`, as a merge parent.
+2. **Fetch the task's branch and the base by exact name.**
+   `<branch>` and `<copy>` are the branch and the directory that your task's `Working copy:` line names: for the issue's own task, `legion/<issue>`, where `<issue>` is `LEGION_ISSUE`, and where the line names no directory, `$LEGION_WORKSPACE`.
+   `jj -R "<copy>" git fetch --remote origin --branch 'exact:<branch>' --branch 'exact:<base>'`.
+   Compare the local and fetched heads of `<branch>` and every current parent of `@`.
+   Select the sole newest comparable head.
    If histories diverge or a parent holds work that selection would omit, stop before committing or merging.
-   Report the command's output, both issue heads and every current parent to the architect.
-   Never automatically merge competing issue histories or force a push.
+   Report the command's output, both heads and every current parent to the architect.
+   Never automatically merge competing histories or force a push.
    Read the fetched base's guide with `git show 'refs/remotes/origin/<base>:AGENTS.md'`, or `CLAUDE.md` where needed.
 3. **Follow the forward-merge procedure that guide names,** including any procedure for a structural move.
    Do not replace a failed repository procedure with a plain merge.
-   Where it names none, make the plain merge from the sole issue head and the base:
-   `jj -R "$LEGION_WORKSPACE" new 'exactly(heads(bookmarks(exact:"legion/<issue>") | remote_bookmarks(exact:"legion/<issue>", exact:"origin")), 1)' '"<base>"@origin' -m '<message>'`.
+   Where it names none, make the plain merge from the sole head of `<branch>` and the base:
+   `jj -R "<copy>" new 'exactly(heads(bookmarks(exact:"<branch>") | remote_bookmarks(exact:"<branch>", exact:"origin")), 1)' '"<base>"@origin' -m '<message>'`.
    Use the repository's commit convention for the message.
    A refused operation stops this procedure: report its output and the heads, not a fallback.
 4. **Resolve in the merge commit.** Keep the intent of both sides. Where the base changed code that the change uses, make the change fit it, also where no text conflict shows.
@@ -33,7 +34,7 @@ Read it when you make a merge of the base for a trigger of `skill://legion-pr-st
    Read each reader of a record or schema that either side changed.
    Compare the resolution with git's own merge of the two parents (`git merge-tree`).
    Each line that your resolution drops or restores is on purpose.
-6. **Post a comment, then push the checked merge.** The comment names the conflict's files, the two reads or the check, and the base's SHA.
+6. **Post a comment, then push the checked merge** with `jj -R "<copy>" bookmark set <branch> -r <merge> && jj -R "<copy>" git push --remote origin --bookmark <branch>`. The comment names the conflict's files, the two reads or the check, and the base's SHA.
 7. **Record the results at the new head yourself,** following `skill://legion-pr-state/references/check-results.md`.
    Record each run of step 5 at the merge commit it checked.
    Run only affected checks that step 5 did not run.

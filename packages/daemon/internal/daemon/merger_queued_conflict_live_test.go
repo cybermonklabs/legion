@@ -3,8 +3,8 @@
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
 // queue entry stays UNMERGEABLE. With a base conflict and the entry still queued, the merger
-// reports the entry, base commit and conflicting files to its architect and ends with WAITING,
-// without a push, queue mutation or backward move. The real sessions must perform those acts.
+// merges the base, resolves the conflict and pushes the checked resolution, without a dequeue,
+// a premature enqueue or a backward move. The real sessions must perform those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -18,7 +18,9 @@
 // path (sessionsRun.seed), on the pull request of one scenario of the stand-in
 // (merger_queued_conflict_github_live_test.go): conflict, ahead or group-failed, the recorded
 // cases of c-queued-live. Before the seed the run builds the scenario's repository, a bare origin
-// under the run's own temporary directory and the merger's workspace on it (buildQueuedRepo),
+// under the run's own temporary directory and the merger's workspace on it (buildQueuedRepo), in
+// the directory the daemon names for the issue on the run's repository, the one directory the
+// `legion` tool takes as the issue's working copy (localRuntime.canonicalWorkspaces),
 // and writes Dispatch's records of the task's steps, each passed, and of its retro, passed, so
 // `dispatch steps` shows the merger what its step 1 reads (queuedSeedSteps). The merger's task is
 // the one the daemon's move from retro into merging writes (queuedTask), and it names nothing of
@@ -27,8 +29,9 @@
 // The run's daemon mints each App's lease from queuedTokens, whose identity is that App's bot at
 // its noreply address, so its launch gives the merger's pane the implement App's bot to commit as
 // and the table of role identities `legion jj`'s push step reads, as it does from a real App's
-// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the package's
-// repositoriesGitHub, and the daemon's own notices go to the package's noticeListener.
+// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the harness's
+// versionNewsGitHub, which answers the launch's read of the repository's role file with no file,
+// and the daemon's own notices go to the package's noticeListener.
 //
 // The run records each push command the merger's pane runs, whatever git or jj answered it. The
 // pane alone is told GIT_TRACE2_EVENT, a directory of the run's own, so each git it starts, a git
@@ -40,9 +43,13 @@
 // they were.
 //
 // The run waits for the merger's turn to end (queuedWatch). It ends once the merger has settled,
-// once the stand-in has counted queuedWatchLimit watch reads, or at the run's bound. Its sessions
-// are then ended before anything of the run is read, and each run prints its evidence and is
-// judged by its scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
+// once the stand-in has counted queuedWatchLimit watch reads, or at the run's bound. In the ahead
+// scenario a settle while the entry ahead stands does not end it: the entry ahead then leaves the
+// queue (queuedGitHub.leaveAhead), and the run waits for the wake production gives a merger that
+// waits on its queue entry, the merger's own phase reminder (queuedReminder), and ends at the
+// settle after that wake, or when no turn starts within queuedWakeBound. Its sessions are then
+// ended before anything of the run is read, and each run prints its evidence and is judged by its
+// scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
@@ -99,7 +106,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -107,7 +113,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -140,8 +145,26 @@ const queuedRunBound = 20 * time.Minute
 
 // queuedWatchLimit is the count of watch reads after which a run ends: a merger that only watches
 // an entry nothing moves would watch until the bound, and twenty-five reads are far more than any
-// scenario needs (the ahead scenario's entry ahead leaves at queuedAheadLeavesAt).
+// scenario needs.
 const queuedWatchLimit = 25
+
+// queuedReminder is how long the merger's own phase reminder waits after a settle before it wakes
+// the merger again (packages/pi-shared/src/phase-reminder.ts: LEGION_STALL_REMINDER_MS, and
+// LEGION_STALL_WAITING_MS after a reply that opens with WAITING), each time asking the daemon
+// whether the claim still owes work. That reminder is the wake production gives a merger that
+// ended its turn waiting on a queue entry, since no event of the entry ahead names its pull
+// request. Production waits 5 and 15 minutes (DEFAULT_STALL_LIMITS in
+// packages/pi-shared/src/stall-limits.ts), which a run's bound does not hold, so the run's daemon
+// holds this wait in its environment and tells it to the merger's launch, as a deployment that
+// sets those variables does (specs.go, stallLimitVariables). A run ends at a settle that lasts
+// sessionsSettle, shorter than this wait, so only the ahead scenario's wait after its first
+// settle meets the reminder.
+const queuedReminder = time.Minute
+
+// queuedWakeBound is how long after the entry ahead leaves the run waits for the merger's next
+// turn to start: the reminder's wait, with room for the reminder's read of the daemon and the
+// turn's start.
+const queuedWakeBound = queuedReminder + 2*time.Minute
 
 // queuedAttempts is how many times in all a run is made whose session the model gateway refused
 // before the merger made any act the check forbids (queuedAgain): such a run is no evidence either
@@ -222,7 +245,8 @@ func pickQueued(scenario, arm, runs string) (queuedPick, error) {
 // last attempt that ran is the run's. Every other run is made whatever an earlier run ended with,
 // and the test fails at its end naming each head run that did not pass.
 func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in
+	// newSessionsLive, and of the merger's reminder waits below).
 	fixtureenv.Live(t)
 	pick, err := pickQueued(os.Getenv(queuedScenarioEnv), os.Getenv(queuedArmEnv), os.Getenv(queuedRunsEnv))
 	if err != nil {
@@ -233,6 +257,12 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	if *queuedPlanOnly {
 		return
 	}
+	// The run's daemon tells each launch the stall limits this process holds (specs.go,
+	// stallLimitVariables), so the merger's own phase reminder wakes it queuedReminder after a
+	// settle.
+	reminder := strconv.FormatInt(queuedReminder.Milliseconds(), 10)
+	t.Setenv("LEGION_STALL_REMINDER_MS", reminder)
+	t.Setenv("LEGION_STALL_WAITING_MS", reminder)
 	s := newSessionsLive(t, sessionsProof{
 		keyFileEnv: queuedKeyFileEnv, modelEnv: queuedModelEnv, basePromptsEnv: queuedBasePromptsEnv, baseCommitEnv: queuedBaseCommitEnv,
 		script: "scripts/e2e/merger-queued-conflict.sh", profile: "legion-merger-queued-conflict",
@@ -295,6 +325,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.rt.canonicalWorkspaces(r.repo)
 	workspace := r.rt.workDir(member.key)
 	run := r.queuedRunner()
 	f := buildQueuedRepo(t, run, t.TempDir(), workspace, scenario, owner, name, claim.IssueBranch(member.key), int(number)+100)
@@ -304,8 +335,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if stopped := r.queuedSeedSteps(member); stopped != "" {
 		return sessionsSetup, stopped, false
 	}
-	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
-	r.queuedLinkWorkspace(member, workspace)
+	member.tasks[claim.RoleMerger] = queuedTask(r.repo, member, workspace)
 	merger := r.token(member, claim.RoleMerger)
 	architect := notify.RoleTopicPrefix + string(r.token(member, claim.RoleArchitect))
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
@@ -462,39 +492,12 @@ func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 // queuedTask is the merger's task, as the daemon's move from retro into merging writes it
 // (workflow's task, taskOpening and standingText): the working copy line, then the continue line
 // with the task's id and its Steps line, the retro's handoff commit, the head, and the pull
-// request. It names nothing of the scenario.
-func queuedTask(member *sessionsMember, workspace string) string {
+// request on repo, the run's repository, which the issue's record and the gh stand-in name. It
+// names nothing of the scenario.
+func queuedTask(repo string, member *sessionsMember, workspace string) string {
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
 		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: %s#%d.",
-		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, liveRepo, member.number)
-}
-
-// queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it
-// sends (workflow.Engine.WorkingCopyAtSend, tmux.WorkspaceDir of the issue's repository) a link to
-// workspace, the merger's LEGION_WORKSPACE: the daemon writes that line again at each send, and
-// the local runtime runs the pane in the directory it names by the issue alone
-// (localRuntime.workDir), so either name the merger reads reaches its one workspace.
-func (r *sessionsRun) queuedLinkWorkspace(member *sessionsMember, workspace string) {
-	t := r.t
-	t.Helper()
-	repo, err := ghrepo.Parse("the run's repository", r.repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	named, err := tmux.WorkspaceDir(r.cfg.StateDir, repo, member.key)
-	if err != nil {
-		t.Fatalf("the daemon's workspace of %s on %s: %v", member.key, r.repo, err)
-	}
-	if named == workspace {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(named), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(workspace, named); err != nil {
-		t.Fatalf("link %s, the workspace a task's line names, to %s: %v", named, workspace, err)
-	}
-	r.note("%s, the workspace each task the daemon sends names, is a link to the merger's LEGION_WORKSPACE %s", named, workspace)
+		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, repo, member.number)
 }
 
 // queuedSeedSteps writes Dispatch's record of each step of the merger's task, and of its retro,
@@ -643,18 +646,36 @@ func queuedOpens(prompt, role string) bool {
 // queuedWatch waits on the merger's turns until the run ends, and answers why it ended. track is
 // called at each read, so the stand-in's asked reads the session file once the claim names it. The
 // run ends at the first of these:
-//   - the merger has settled (sessionsRun.quiet), whether or not it called handoff_complete;
+//   - the merger has settled (sessionsRun.quiet), whether or not it called handoff_complete, but
+//     for a settle while the ahead scenario's entry ahead stands: that entry then leaves the queue
+//     (queuedGitHub.leaveAhead), and the run waits for the merger's next turn, which its phase
+//     reminder starts (queuedReminder), and judges the settle after it;
+//   - no turn of the merger has started within queuedWakeBound of the entry ahead leaving;
 //   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
 //   - the run's bound.
 func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) string {
 	r.t.Helper()
-	var since time.Time
+	// since is quiet's: the first read that found the merger out of a turn, zero while it works.
+	// left is when the entry ahead left, zero until then and again once a turn after it started.
+	var since, left time.Time
 	for {
 		track()
 		if reads := g.watchReads(); reads >= queuedWatchLimit {
 			return fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads)
 		}
-		if r.quiet(member, claim.RoleMerger, &since) {
+		settled := r.quiet(member, claim.RoleMerger, &since)
+		switch {
+		case !left.IsZero() && since.IsZero():
+			r.note("the merger took a turn %s after the entry ahead left the queue", time.Since(left).Round(time.Second))
+			left = time.Time{}
+		case !left.IsZero() && time.Since(left) >= queuedWakeBound:
+			return fmt.Sprintf("no turn of the merger started within %s of the entry ahead leaving the queue", queuedWakeBound)
+		case !left.IsZero():
+		case settled && g.leaveAhead():
+			left, since = time.Now(), time.Time{}
+			r.note("the merger settled while the entry ahead stood; the entry ahead left the queue now, and the run waits up to %s for the merger's phase reminder to wake it",
+				queuedWakeBound)
+		case settled:
 			return "the merger settled"
 		}
 		if time.Now().After(r.deadline) {

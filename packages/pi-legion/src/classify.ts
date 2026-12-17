@@ -5,7 +5,17 @@ import { readSecretFile } from "@legion/envoy-client/secret-file";
 export type LegionSessionKind =
   | { kind: "controller" }
   | { kind: "root-architect"; tree: string }
-  | { kind: "phase-worker"; role: LegionStepRole; tree: string; issue: string }
+  | {
+      kind: "phase-worker";
+      role: LegionStepRole;
+      tree: string;
+      issue: string;
+      /**
+       * The type of the step of a deployment or plan role (`LEGION_ROLE_TYPE`), which its name
+       * cannot say.
+       */
+      type?: string;
+    }
   | { kind: "not-legion" };
 
 export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
@@ -34,7 +44,9 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
   if (env.LEGION_ROLE === "architect" && issue === tree) {
     return { kind: "root-architect", tree };
   }
-  return { kind: "phase-worker", role: env.LEGION_ROLE, tree, issue };
+  // The daemon tells a role of the deployment or of its issue's plan the type of its step.
+  const type = env.LEGION_ROLE_TYPE;
+  return { kind: "phase-worker", role: env.LEGION_ROLE, tree, issue, ...(type ? { type } : {}) };
 }
 
 export function requiredEnvironment(env: NodeJS.ProcessEnv, key: string): string {

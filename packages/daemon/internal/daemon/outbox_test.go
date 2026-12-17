@@ -1749,7 +1749,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 				if !ok || queued.Kind != kind.kind {
 					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
 				}
-				before, key := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
+				before, keyOf := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
 				var read store.NoReaderObservation
 				if kind.recipient != "" {
 					read = noReaderObservation(t, runner.pool)
@@ -1781,8 +1781,8 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					t.Fatalf("run row %d: %v", id, err)
 				}
 
-				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != key {
-					t.Fatalf("publishes = %+v, want the row's one publish to %s under %s", published, topic, key)
+				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != keyOf(published[0].Message) {
+					t.Fatalf("publishes = %+v, want the row's one publish to %s under its key for its text", published, topic)
 				}
 				refusedLines := loggedLines(t, logs.String(), messageRefusedLine)
 				if answer.refusal == "" {
@@ -1971,10 +1971,12 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 	return row, true
 }
 
-// publishKey is the dedupe key the publish of outbox row id goes out under: an update ask's
-// claim-qualified key (record.UpdateAskKey), a copied notice's original row key
+// publishKey reads outbox row id before it runs, since its run can end it, and answers the dedupe
+// key its publish goes out under for the text it carries: an update ask's claim-qualified key
+// (record.UpdateAskKey), a held message's key of its row and its text (heldKey: a merge-queue
+// removal, a merge forward's message and a conflict notice), a copied notice's original row key
 // (record.Notice.Published), or the row's own key (record.OutboxKey) for every other row.
-func publishKey(t *testing.T, pool *store.Pool, id int64) string {
+func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
 	t.Helper()
 	var keyed int64
 	var kind record.OutboxKind
@@ -1983,7 +1985,9 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed); err != nil {
 		t.Fatalf("read the key of outbox row %d: %v", id, err)
 	}
-	if kind == record.OutboxKindUpdateAsk {
+	held := kind == record.OutboxKindMergeQueueRemoval || kind == record.OutboxKindMergeForward
+	switch kind {
+	case record.OutboxKindUpdateAsk:
 		var ask record.UpdateAsk
 		if err := json.Unmarshal(payload, &ask); err != nil {
 			t.Fatalf("read the update ask of outbox row %d: %v", id, err)
@@ -1991,9 +1995,20 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 		if ask.Claim == "" {
 			t.Fatalf("the update ask of outbox row %d names no claim", id)
 		}
-		return record.UpdateAskKey(ask.Claim, id)
+		key := record.UpdateAskKey(ask.Claim, id)
+		return func(string) string { return key }
+	case record.OutboxKindRoleMessage:
+		var message record.RoleMessage
+		if err := json.Unmarshal(payload, &message); err != nil {
+			t.Fatalf("read the role message of outbox row %d: %v", id, err)
+		}
+		held = message.Conflict != nil
 	}
-	return record.OutboxKey(keyed)
+	if held {
+		return func(message string) string { return heldKey(id, message) }
+	}
+	key := record.OutboxKey(keyed)
+	return func(string) string { return key }
 }
 
 // queuedRows is every outbox row but the state lane's, as "<id> <kind> on <issue> due <next_at>",
@@ -2195,10 +2210,10 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
-// queueNoReaderNotice queues the two notices of LEGION-1's pod pod-a, a read that no path can make,
-// with the store's record of that read, as notice_exceptions_no_reader_test.go's rig records them
-// (newNoReaderReholdRig), and answers the rig's runner, the id of the architect's row and the
-// architect's topic.
+// queueNoReaderNotice queues the architect's notice of LEGION-1's pod pod-a, a read that no path
+// can make, with the store's record of that read, as notice_exceptions_no_reader_test.go's rig
+// records it (newNoReaderReholdRig), and answers the rig's runner, the id of the architect's row and
+// the architect's topic.
 func queueNoReaderNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, listener.publisher)
@@ -2224,17 +2239,18 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 	return rig.runner, id, architectTopic(t, "LEGION-1")
 }
 
-// queueNoReaderControllerNotice is queueNoReaderNotice with the project's controller registered as
-// ses_controller and that session the live holder of the controller's role at the listener, as
-// workspace_no_reader_notice_test.go has it once the controller holds its role, so the controller's
-// row publishes (controllerHolds). It answers the rig's runner, the id of the controller's row and
-// the controller's role topic.
+// queueNoReaderControllerNotice is queueNoReaderNotice with a controller's copy of the notice as an
+// earlier release queued it beside the architect's row (the rig's earlierControllerCopy), the
+// project's controller registered as ses_controller and that session the live holder of the
+// controller's role at the listener, so the controller's row publishes (controllerHolds). It
+// answers the rig's runner, the id of the controller's row and the controller's role topic.
 func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, listener.publisher)
+	id := rig.earlierControllerCopy(t)
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
 	listener.holds(legionController, "ses_controller")
-	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
+	return rig.runner, id, controllerRoleTopic
 }
 
 // noReaderObservation is the one record of a read of a pod no path can read that pool holds, the

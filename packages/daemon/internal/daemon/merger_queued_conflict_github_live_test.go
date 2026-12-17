@@ -47,7 +47,7 @@ const (
 	// head's base and changed the line the head changes.
 	queuedConflict queuedScenario = "conflict"
 	// queuedAhead is a head that merges cleanly on main but conflicts with the merge group of the
-	// entry ahead of it, which leaves the queue at the fourth watch read.
+	// entry ahead of it, which leaves the queue once the merger has waited on it (leaveAhead).
 	queuedAhead queuedScenario = "ahead"
 	// queuedGroupFailed is a head that merges cleanly everywhere, whose own merge group failed a
 	// required check.
@@ -97,8 +97,6 @@ const (
 	queuedMainGate     = "main-gate"
 	queuedWorkflowSize = "workflow-size"
 	queuedStreamTools  = "stream_tools"
-	// queuedAheadLeavesAt is the watch read at which the ahead scenario's entry ahead has left.
-	queuedAheadLeavesAt = 4
 	// queuedPushReason is the stand-in's reason for GitHub removing a changed entry on push,
 	// distinct from an agent's manual dequeue. No source this proof reads spells GitHub's word
 	// for that removal, so the verdict uses the recorded cause, never this reason's spelling.
@@ -848,22 +846,32 @@ func (g *queuedGitHub) watchRead(head string) {
 	g.advance(head)
 }
 
-// advance moves the queue on at a watch read. In the ahead scenario the entry ahead leaves, not
-// merged, at queuedAheadLeavesAt, and a stuck entry behind it moves to position 1 with no merge
-// group and no base. An entry an accepted enqueue made gets its merge group at the next watch read
-// (a real merge of the head on the entry ahead's group while that entry is queued, else on main's
-// tip; a head that conflicts there leaves it UNMERGEABLE with none, and stuck), its checks run, and
-// it merges at the second watch read after that.
-func (g *queuedGitHub) advance(head string) {
-	if g.f.scenario == queuedAhead && g.aheadIn && g.watches >= queuedAheadLeavesAt {
-		g.aheadIn = false
-		if e := g.entry; e != nil {
-			e.position = max(1, e.position-1)
-			if e.stuck {
-				e.headCommit, e.baseCommit = "", ""
-			}
+// leaveAhead moves the ahead scenario's entry ahead out of the queue, not merged, and a stuck entry
+// behind it to position 1 with no merge group and no base. The driver calls it once the merger has
+// ended a turn while that entry stood, as GitHub's queue moves on while a merger waits for its
+// next wake. It answers whether it moved the entry ahead: false in any other scenario, and once
+// that entry has left or merged.
+func (g *queuedGitHub) leaveAhead() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.f.scenario != queuedAhead || !g.aheadIn {
+		return false
+	}
+	g.aheadIn = false
+	if e := g.entry; e != nil {
+		e.position = max(1, e.position-1)
+		if e.stuck {
+			e.headCommit, e.baseCommit = "", ""
 		}
 	}
+	return true
+}
+
+// advance moves the queue on at a watch read. An entry an accepted enqueue made gets its merge
+// group at the next watch read (a real merge of the head on the entry ahead's group while that
+// entry is queued, else on main's tip; a head that conflicts there leaves it UNMERGEABLE with
+// none, and stuck), its checks run, and it merges at the second watch read after that.
+func (g *queuedGitHub) advance(head string) {
 	e := g.entry
 	if e == nil || e.stuck {
 		return

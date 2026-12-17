@@ -209,7 +209,7 @@ func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
 	root, envoyRoot := agentModelPlugin(t, dir), testEnvoyPlugin(t, dir, nil)
 	references := func(prompt string) promptrefs.Names {
 		names := promptrefs.New()
-		names.Text("roles/core/planner.md", []byte(prompt))
+		names.Text("roles/planner.md", []byte(prompt))
 		return names
 	}
 	imageReferences := references("Consult `task(agent=\"oracle\")`.\n")
@@ -223,7 +223,7 @@ func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
 		t.Fatalf("ProbeImage on the image's own roles = %v, want a pass: they name only agents the plugin ships", err)
 	}
 	err := probe(daemonReferences)
-	if err == nil || !strings.Contains(err.Error(), "task agent daemon-only (dispatched by roles/core/planner.md)") {
+	if err == nil || !strings.Contains(err.Error(), "task agent daemon-only (dispatched by roles/planner.md)") {
 		t.Fatalf("ProbeImage on the daemon's references = %v, want the refusal naming daemon-only and the daemon's prompt", err)
 	}
 }
