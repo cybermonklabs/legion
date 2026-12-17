@@ -1,0 +1,29 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1016,7 +1016,7 @@
+     blockId
+   );
+   return {
+-    facts: askBlockFacts(node, served),
++    facts: askBlockFacts(node),
+     kind: "ready",
+     readOnly: isClosed || (retirement ?? readiness.admission.state) === "read_only",
+     retired: retirement !== undefined,
+--- a/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
++++ b/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
+@@ -118,7 +118,14 @@
+       case "card":
+         return (
+           <AskCard
+-            ask={choice.ask}
++            ask={{
++              ...choice.ask,
++              answer:
++                facts.state === "answered"
++                  ? { selected: facts.selected, text: facts.answerText }
++                  : null,
++              state: facts.state as Ask["state"],
++            }}
+             frame="block"
+             markRead
+             onAnswered={onAnswered}
