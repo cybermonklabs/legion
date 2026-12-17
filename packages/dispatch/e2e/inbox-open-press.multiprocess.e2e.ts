@@ -55,7 +55,7 @@
  * build. The base's gates and the eligibility control run it; the candidate's gates do not.
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import type {
@@ -511,6 +511,58 @@ interface Session {
 /** The prefix of an answered ask's Inbox row id, before the ask's own ID. */
 const REPLY_ROW = replyRowId("");
 
+const DIAG_SCRIPT = `(() => {
+  const log = (...parts) => console.log("DIAG " + JSON.stringify(parts));
+  const Native = window.IntersectionObserver;
+  window.IntersectionObserver = class extends Native {
+    constructor(callback, options) {
+      super((entries, observer) => {
+        for (const entry of entries) {
+          const target = entry.target;
+          if (target instanceof Element && target.hasAttribute("data-inbox-thread-body")) {
+            log("io", Date.now(), target.getAttribute("data-inbox-thread-body"), entry.isIntersecting,
+              Math.round(entry.boundingClientRect.top), Math.round(entry.boundingClientRect.height),
+              entry.rootBounds === null ? null : Math.round(entry.rootBounds.height));
+          }
+        }
+        callback(entries, observer);
+      }, options);
+    }
+  };
+  addEventListener("pointerdown", (event) => {
+    const row = event.target instanceof Element ? event.target.closest("[data-inbox-row]") : null;
+    log("press", Date.now(), row === null ? null : row.getAttribute("data-inbox-row"));
+  }, true);
+  const renderers = new Map();
+  const walk = (first) => {
+    for (let fiber = first; fiber !== null; fiber = fiber.sibling) {
+      const mounted = fiber.alternate === null;
+      const props = fiber.memoizedProps;
+      if (fiber.tag === 5 && props !== null && typeof props === "object" && "data-inbox-thread-body" in props) {
+        const owner = fiber.return;
+        if (owner !== null && (owner.alternate === null || (owner.flags & 1) !== 0)) {
+          log("render", Date.now(), props["data-inbox-thread-body"], owner.alternate === null);
+        }
+      }
+      if (mounted || fiber.child !== (fiber.alternate === null ? null : fiber.alternate.child)) walk(fiber.child);
+    }
+  };
+  Object.defineProperty(window, "__REACT_DEVTOOLS_GLOBAL_HOOK__", {
+    configurable: true,
+    value: {
+      supportsFiber: true,
+      isDisabled: false,
+      renderers,
+      inject: (internals) => { renderers.set(renderers.size + 1, internals); return renderers.size; },
+      onCommitFiberRoot: (_renderer, root) => walk(root.current),
+      onCommitFiberUnmount: () => undefined,
+      onPostCommitFiberRoot: () => undefined,
+      setStrictMode: () => undefined,
+      checkDCE: () => undefined,
+    },
+  });
+})();`;
+
 async function openSession(
   browser: Browser,
   seed: PressSeed,
@@ -525,7 +577,14 @@ async function openSession(
     await context.addInitScript({ content: insertionProbeScript(probeSide) });
   }
   await context.addInitScript(instrument, mode === "profile");
+  if (process.env.DISPATCH_E2E_DIAG === "1") await context.addInitScript({ content: DIAG_SCRIPT });
   const page = await context.newPage();
+  if (process.env.DISPATCH_E2E_DIAG === "1") {
+    page.on("console", (message) => {
+      const text = message.text();
+      if (text.startsWith("DIAG ")) appendFileSync("/work/out/diag.log", `${layout} ${text.slice(5)}\n`);
+    });
+  }
   const session: Session = {
     context,
     from: { inputs: 0, longTasks: 0, marks: 0, resources: 0, responses: 0 },
