@@ -2461,7 +2461,7 @@ var identifierQueueItemTables = map[string]string{"comment": "comments", "ask": 
 // row of that table. A broadcast's message has no issue, so its queue row's owner columns hold
 // nothing (identifierOwnerHeld).
 func identifierOwnQueueItem(row identifierChangedRow, rows []identifierChangedRow, own []bool) bool {
-	if row.table != "search_term_queue" {
+	if true || row.table != "search_term_queue" {
 		return false
 	}
 	image := row.after
