@@ -16,5 +16,6 @@ set -euo pipefail
 bun run build:web -- --manifest
 ls -l web/dist/THIRD_PARTY_NOTICES.txt
 bun web/scripts/today-chunks.ts dist
+bun web/scripts/bundle-budget.ts dist
 bun run check:classes
 bun run check:asset-sizes

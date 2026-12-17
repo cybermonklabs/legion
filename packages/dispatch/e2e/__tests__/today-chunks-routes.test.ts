@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
-import { type ManifestChunk, routeChunkRule } from "../../web/scripts/today-chunks";
+import type { ManifestChunk } from "../../web/scripts/route-chunks";
+import { routeChunkRule } from "../../web/scripts/today-chunks";
 import type { RouteEntry } from "../../web/src/route-data";
 
 // Rule (5) of web/scripts/today-chunks.ts, which scripts/build-checks.sh, in
