@@ -47,6 +47,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   at most 64, matching the staging worker. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
   The bot takes at most N compatible ready heads in delivery-rank order.
+  A group also never holds more heads than the default branch's merge_queue rule allows to build
+  (`max_entries_to_build`) or to merge (`max_entries_to_merge`), as the merge window's last complete
+  read of the branch's rules found them. While that read found no merge_queue rule or either
+  setting, the bot builds no group: each ready head is left out `fact_not_read` with fact
+  `queue_settings`.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
