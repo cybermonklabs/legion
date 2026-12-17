@@ -1,0 +1,150 @@
+import Cores.Notice.Spec
+
+/-!
+# The notice core's cases: what the step does with each holder, result and keep
+
+Each example runs the step from the empty state under a keep of 10 ms (`l`), and is checked by
+`decide`, so the Go core's table test can copy the events and the expected effects from here. Role
+1 is the recipient. `up` is a running, eligible holder; `ctlUp` tells the core the controller runs.
+The planted faults (`Cores/Notice/Faults`) take their witnesses from these states.
+-/
+
+namespace Notice.Cases
+
+open Notice
+
+def l : Limits := ⟨10⟩
+
+def up : Holder := ⟨.running, true⟩
+def startable : Holder := ⟨.startable, true⟩
+def held (st : HolderState) : Holder := ⟨st, true⟩
+
+def r1 : Target := .role 1
+def ctlUp : Event := .holder .controller up 0
+def role1 (h : Holder) : Event := .holder r1 h 0
+
+/-- The state after `es` under the model, from the empty state. -/
+def after (es : List Event) : State := runOf step l State.init es
+
+/-- The effects of the last event of `es` under the model. -/
+def lastEffects (es : List Event) : List Effect :=
+  match es.reverse with
+  | [] => []
+  | e :: rest => (step l (after rest.reverse) e).2
+
+/-! ## A raise, by the recipient's holder -/
+
+/-- A running, eligible recipient: the notice is delivered, and nothing starts. -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0] = [.deliver 1 1 1] := by decide
+
+/-- A startable recipient: the notice is delivered, and a session is wanted for it. -/
+example : lastEffects [ctlUp, role1 startable, .raise 1 r1 .plain 0] =
+    [.deliver 1 1 1, .start 1 r1] := by decide
+
+/-- A suspended, not admitted, not startable, absent, or ineligible recipient: the controller gets
+the notice at once (F1, F3, F4, F5, F6, R3). -/
+example : lastEffects [ctlUp, role1 (held .suspended), .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
+    lastEffects [ctlUp, role1 (held .notAdmitted), .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
+    lastEffects [ctlUp, role1 (held .notStartable), .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
+    lastEffects [ctlUp, role1 (held .none), .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
+    lastEffects [ctlUp, .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
+    lastEffects [ctlUp, role1 ⟨.running, false⟩, .raise 1 r1 .plain 0] = [.escalate 1 1] := by
+  decide
+
+/-- A recipient that cannot take the notice, and a controller that cannot either: the outage item
+at once. -/
+example : lastEffects [role1 (held .suspended), .raise 1 r1 .plain 0] = [.outage 1] ∧
+    (after [role1 (held .suspended), .raise 1 r1 .plain 0]).notices = [] := by decide
+
+/-- A notice to the controller: published to it when it takes it (a startable one is started),
+else into the outage item at once (C1, C3). -/
+example : lastEffects [ctlUp, .raise 1 .controller .plain 0] = [.escalate 1 1] ∧
+    lastEffects [.holder .controller startable 0, .raise 1 .controller .plain 0] =
+      [.escalate 1 1, .start 1 .controller] ∧
+    lastEffects [.raise 1 .controller .plain 0] = [.outage 1] := by decide
+
+/-- An upgrade notice its recipient cannot take: written on the issue with one alert, never sent to
+the controller (U1); one addressed to the controller is too. One its recipient takes is delivered. -/
+example : lastEffects [ctlUp, role1 (held .notStartable), .raise 1 r1 .upgrade 0] =
+      [.issue 1, .alert 1] ∧
+    lastEffects [ctlUp, .raise 1 .controller .upgrade 0] = [.issue 1, .alert 1] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .upgrade 0] = [.deliver 1 1 1] := by decide
+
+/-- A raise of an id the core holds changes nothing. -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 1 r1 .plain 1] = [] := by decide
+
+/-! ## The keep -/
+
+/-- The notice reached no session of its recipient in the keep: it goes to the controller at the
+first event at or past it (R2), and into the outage item at the first event at or past the
+controller's keep (C2). An upgrade notice goes onto its issue at its recipient's keep. -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 9] = [] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 10] = [.escalate 1 2] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 10, .tick 19] = [] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 10, .tick 20] = [.outage 1] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .upgrade 0, .tick 10] = [.issue 1, .alert 1] := by
+  decide
+
+/-- A later notice to the same recipient is delivered at once and has its own keep: no fence (F2). -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1] =
+      [.deliver 2 1 1] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .tick 10, .tick 11] =
+      [.escalate 2 2] := by decide
+
+/-- A keep of 0: the notice moves through the controller into the outage item in its own step. -/
+example : (step ⟨0⟩ (runOf step ⟨0⟩ State.init [ctlUp, role1 up]) (.raise 1 r1 .plain 0)).2 =
+    [.deliver 1 1 1, .escalate 1 2, .outage 1] := by decide
+
+/-! ## Envoy's answers -/
+
+/-- A session took the notice: it leaves the core with no effect. -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .reached 1] = [] ∧
+    (after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .reached 1]).notices = [] := by
+  decide
+
+/-- Envoy keeps it and no session took it yet: it waits (F11). -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1] = [] ∧
+    ((after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1]).notices.map
+      (·.id)) = [1] := by decide
+
+/-- A refusal, for any reason, moves it on at once: to the controller from its recipient (F7, F8,
+F9), into the outage item from the controller. -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 (.refused .mode) 1] =
+      [.escalate 1 2] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 (.refused .denied) 1] =
+      [.escalate 1 2] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 (.refused .message) 1] =
+      [.escalate 1 2] ∧
+    lastEffects [ctlUp, .raise 1 .controller .plain 0, .result 1 1 (.refused .message) 1] =
+      [.outage 1] := by decide
+
+/-- A failed publish goes again, as often as it fails, and its keep stays: no copy limit (F10). -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
+      .result 1 2 .failed 2, .result 1 3 .failed 3, .result 1 4 .failed 4] = [.deliver 1 1 5] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
+      .result 1 2 .failed 2, .tick 10] = [.escalate 1 4] := by decide
+
+/-- An answer to an earlier publish changes nothing. -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
+    .result 1 1 .reached 2] = [] ∧
+    ((after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
+      .result 1 1 .reached 2]).notices.map (·.id)) = [1] := by decide
+
+/-! ## The holder changes -/
+
+/-- The recipient stops while the notice waits: Legion can start it, so a session is wanted. It is
+suspended, its tree finishes, or its start fails: the controller gets the notice at once (F1, F5). -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 startable 1] =
+      [.start 1 r1] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 (held .suspended) 1] =
+      [.escalate 1 2] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 ⟨.running, false⟩ 1] =
+      [.escalate 1 2] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 (held .notStartable) 1] =
+      [.escalate 1 2] := by decide
+
+/-- The controller stops taking notices while one waits at it: the outage item at once. -/
+example : lastEffects [ctlUp, .raise 1 .controller .plain 0, .holder .controller (held .none) 1] =
+    [.outage 1] := by decide
+
+end Notice.Cases
