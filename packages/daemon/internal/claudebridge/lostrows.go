@@ -297,6 +297,7 @@ type lostRowTarget struct {
 // its rows it writes what a resume of Claude Code needs to hold them (continuity): a gap row before
 // each row whose parent no source keeps, and a last-prompt row where Claude Code would resume from
 // another row than the newest that holds them.
+// Resume across a never-printed parent depends on Claude Code's loader, which the coverage run exercises for listed versions.
 func (b *bridge) repairLostRows(j *Journal) {
 	if j == nil {
 		return

@@ -148,9 +148,264 @@ func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed
 	}
 }
 
+type coverageResumeCase struct {
+	name string
+	want []string
+}
+
+func coverageResumeCases() []coverageResumeCase {
+	return []coverageResumeCase{
+		{"zero gap", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+		{"5000 ms", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+		{"5001 ms", []string{"LATER", "SEND"}},
+		{"future candidate", []string{"LATER", "SEND"}},
+		{"file order tie", []string{"Q", "A", "TIE", "LATER", "SEND"}},
+		{"file order tie, later in the file", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+		{"sidechain candidate", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+		{"missing child time", []string{"LATER", "SEND"}},
+		{"unreadable child time", []string{"LATER", "SEND"}},
+		{"missing candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
+		{"unreadable candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
+		{"already walked parent", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+		{"no checkpoint", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"latest descendant", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
+		{"Legion leaf", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+		{"Legion gap", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+	}
+}
+
+// Native resume is an external dependency of lost-row repair, so each listed release exercises it through the capture.
+func TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks(t *testing.T) {
+	binary := os.Getenv(coverageClaudeEnv)
+	if binary == "" {
+		t.Skip("set " + coverageClaudeEnv + " to a listed Claude Code binary")
+	}
+	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
+	ca := newCoverageCA(t)
+	for _, c := range coverageResumeCases() {
+		t.Run(c.name, func(t *testing.T) {
+			got := coverageResumedRequest(t, binary, ca, c.name)
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("resumed request markers = %q; want %q once, in order", got, c.want)
+			}
+			t.Logf("resumed request markers = %q", got)
+		})
+	}
+}
+
+func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
+	t := run.t
+	t.Helper()
+	ids := map[string]string{}
+	for _, key := range []string{"Q", "A", "LOST", "REPAIRED", "LATER", "TIE", "SIDE", "MISSING", "GAP"} {
+		ids[key] = newCaptureUUID(t)
+	}
+	stamp := func(ms int) string {
+		return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(ms) * time.Millisecond).Format("2006-01-02T15:04:05.000Z07:00")
+	}
+	row := func(key, parent, role string, ms int) map[string]any {
+		var p any
+		if parent != "" {
+			p = ids[parent]
+		}
+		r := map[string]any{"type": role, "uuid": ids[key], "parentUuid": p, "isSidechain": false,
+			"timestamp": stamp(ms), "cwd": run.cwd, "sessionId": run.session, "userType": "external", "version": "2.1.311",
+			"message": map[string]any{"role": role, "content": textBlock(prefix + key)}}
+		if role == "assistant" {
+			r["message"] = map[string]any{"id": "msg_" + key, "type": "message", "role": role, "model": "claude-sonnet-4-5",
+				"content": textBlock(prefix + key), "stop_reason": "end_turn", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1}}
+		}
+		return r
+	}
+	q, a := row("Q", "", "user", 0), row("A", "Q", "assistant", 100)
+	lost, repaired := row("LOST", "A", "user", 5000), row("REPAIRED", "LOST", "assistant", 5100)
+	lost["legion"], repaired["legion"] = map[string]string{"repair": "lost_row"}, map[string]string{"repair": "lost_row"}
+	later := row("LATER", "MISSING", "user", 9900)
+	checkpoint := map[string]any{"type": "last-prompt", "leafUuid": ids["LATER"], "sessionId": run.session}
+	rows := []map[string]any{q, a, later, checkpoint, lost, repaired}
+	switch name {
+	case "zero gap":
+		later["timestamp"] = stamp(5100)
+	case "5000 ms":
+		later["timestamp"] = stamp(10100)
+	case "5001 ms":
+		later["timestamp"] = stamp(10101)
+	case "future candidate":
+		lost["timestamp"], repaired["timestamp"] = stamp(9901), stamp(9902)
+	case "file order tie":
+		tie := row("TIE", "A", "assistant", 5100)
+		rows = slices.Insert(rows, 4, tie)
+	case "file order tie, later in the file":
+		rows = append(rows, row("TIE", "A", "assistant", 5100))
+	case "sidechain candidate":
+		side := row("SIDE", "A", "assistant", 9899)
+		side["isSidechain"] = true
+		rows = append(rows, side)
+	case "missing child time":
+		delete(later, "timestamp")
+	case "unreadable child time":
+		later["timestamp"] = "not-a-time"
+	case "missing candidate time":
+		delete(repaired, "timestamp")
+	case "unreadable candidate time":
+		repaired["timestamp"] = "not-a-time"
+	case "already walked parent":
+		later["parentUuid"], repaired["parentUuid"] = ids["MISSING"], ids["LATER"]
+		rows = []map[string]any{q, a, lost, repaired, later, checkpoint}
+	case "no checkpoint":
+		rows = slices.Delete(rows, 3, 4)
+	case "latest descendant":
+		rows = []map[string]any{q, later, lost, repaired, a}
+	case "checkpoint descent":
+		checkpoint["leafUuid"] = ids["A"]
+	case "explicit checkpoint":
+		checkpoint["leafUuid"], checkpoint["explicit"] = ids["A"], true
+		rows = append(slices.Delete(rows, 3, 4), checkpoint)
+	case "Legion leaf":
+		checkpoint["leafUuid"] = ids["A"]
+		rows = append(rows, map[string]any{"type": "last-prompt", "leafUuid": ids["LATER"],
+			"sessionId": run.session, "legion": map[string]string{"repair": labelLeaf}})
+	case "Legion gap":
+		later["timestamp"] = stamp(35100)
+		rows = append(rows, map[string]any{"type": "system", "subtype": "informational", "level": "info", "isMeta": false,
+			"uuid": ids["GAP"], "parentUuid": ids["REPAIRED"], "isSidechain": false, "timestamp": stamp(35099),
+			"cwd": run.cwd, "sessionId": run.session, "content": gapRowText,
+			"legion": map[string]string{"repair": labelGapRow, "missing": ids["MISSING"]}})
+	}
+	cwd, err := filepath.EvalSymlinks(run.cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(run.config, "projects", regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(cwd, "-"), run.session+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	for _, r := range rows {
+		if err := json.NewEncoder(&data).Encode(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func coverageResumedRequest(t *testing.T, binary string, ca *coverageCA, name string) []string {
+	t.Helper()
+	prefix := coverageMarker(t, "RESUME") + "_"
+	c := coverageCase{name: name, resume: true, prepare: func(run *coverageRun) ([]string, []string) {
+		path := coverageResumeTranscript(run, name, prefix)
+		return nil, []string{"COVERAGE_PARENT_ONLY_TRANSCRIPT=" + path}
+	}}
+	run := startCoverageRun(t, binary, ca, c)
+	run.send(prefix + "SEND")
+	run.end()
+	run.mu.Lock()
+	requests := slices.Clone(run.requests)
+	run.mu.Unlock()
+	var body string
+	for _, req := range requests {
+		if strings.HasSuffix(req.path, "/v1/messages") && strings.Contains(lastUser(req), prefix+"SEND") && strings.Contains(req.text, run.systemMarker) {
+			body = req.text
+			break
+		}
+	}
+	if body == "" {
+		t.Fatal("the provider received no resumed request carrying the Send")
+	}
+	var fields struct {
+		Messages json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if name == "Legion gap" {
+		for _, hidden := range []string{gapRowText, labelGapRow} {
+			if strings.Contains(body, hidden) {
+				t.Errorf("the resumed request exposes the gap row: %q", hidden)
+			}
+		}
+		if strings.Contains(string(fields.Messages), `"legion"`) {
+			t.Error(`the resumed request's messages expose the gap row's "legion" label`)
+		}
+	}
+	got := regexp.MustCompile(regexp.QuoteMeta(prefix)+`(Q|A|LOST|REPAIRED|LATER|TIE|SIDE|SEND)\b`).FindAllString(string(fields.Messages), -1)
+	for i := range got {
+		got[i] = strings.TrimPrefix(got[i], prefix)
+	}
+	raw, err := os.ReadFile(run.journalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(coverageRecords(raw), func(r JournalRecord) bool { return r.Kind == JournalResponse }) {
+		t.Fatal("the resumed request's answer left no response in the capture journal")
+	}
+	return got
+}
+
+// The control must reach the resumed-request comparison, not fail a bridge handshake.
+func TestTheResumeCoverageRejectsAParentOnlyLoader(t *testing.T) {
+	if os.Getenv(coverageClaudeEnv) == "" {
+		t.Skip("set " + coverageClaudeEnv + " to run the loader control beside the coverage run, which has Python 3")
+	}
+	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
+	binary := writeProgram(t, "claude", `if [ "$1" = "--version" ]; then echo '2.1.311 (Claude Code)'; exit; fi
+exec python3 -c `+shellprefix.Literal(coverageParentOnlyLoader)+` "$@"
+`)
+	got := coverageResumedRequest(t, binary, newCoverageCA(t), "5000 ms")
+	var want []string
+	for _, c := range coverageResumeCases() {
+		if c.name == "5000 ms" {
+			want = c.want
+		}
+	}
+	if slices.Equal(got, want) {
+		t.Fatalf("parent-only loader kept the missing-parent claim standing: %q", got)
+	}
+	if !slices.Equal(got, []string{"LATER", "SEND"}) {
+		t.Fatalf("parent-only control failed outside its comparison: got %q; want LATER, SEND", got)
+	}
+	t.Logf("parent-only loader fails resumed-request comparison: got %q; want %q", got, want)
+}
+
+const coverageParentOnlyLoader = `
+import json, os, sys, urllib.request
+rows = [json.loads(line) for line in open(os.environ["COVERAGE_PARENT_ONLY_TRANSCRIPT"])]
+by_id = {r["uuid"]: r for r in rows if r.get("uuid")}
+leaf = next(r["leafUuid"] for r in reversed(rows) if r.get("type") == "last-prompt")
+chain, seen = [], set()
+while leaf in by_id and leaf not in seen:
+    seen.add(leaf)
+    row = by_id[leaf]
+    if row["type"] in ("user", "assistant"):
+        chain.append(row["message"])
+    leaf = row.get("parentUuid")
+chain.reverse()
+settings = json.load(open(sys.argv[sys.argv.index("--settings") + 1]))
+base = settings["env"]["ANTHROPIC_BASE_URL"]
+system = open(sys.argv[sys.argv.index("--append-system-prompt-file") + 1]).read()
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        print(json.dumps({"type":"control_response", "response":{"subtype":"success", "request_id":msg["request_id"], "response":{}}}), flush=True)
+    elif msg.get("type") == "user":
+        body = json.dumps({"model":"claude-sonnet-4-5", "stream":False, "max_tokens":16, "system":system, "messages":chain + [msg["message"]]}).encode()
+        req = urllib.request.Request(base + "/v1/messages", data=body, headers={"Content-Type":"application/json", "X-Api-Key":os.environ["ANTHROPIC_API_KEY"]})
+        with opener.open(req) as response:
+            response.read()
+        print(json.dumps({"type":"user", "isReplay":True, "uuid":msg["uuid"], "message":msg["message"]}), flush=True)
+        print(json.dumps({"type":"result", "subtype":"success", "is_error":False, "num_turns":1, "user_message_uuid":msg["uuid"], "user_message_uuids":[msg["uuid"]]}), flush=True)
+`
+
 // coverageCase is one known caller of the model, or a setting that keeps recovery closed.
 type coverageCase struct {
 	name     string
+	resume   bool
 	env      []string
 	settings map[string]any
 	// prepare writes the case's settings files once the stand-ins listen, and returns what Claude
@@ -847,7 +1102,7 @@ exec `+shellprefix.Literal(binary)+` "$@"
 `)
 	pluginDir := filepath.Join(dir, "plugin")
 	full := claudelaunch.Argv(claudelaunch.Paths{Legion: "legion", Claude: wrapper, PluginDir: pluginDir},
-		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcp, Session: run.session, PromptFile: prompt, Model: "claude-sonnet-4-5"})
+		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcp, Session: run.session, Resume: c.resume, PromptFile: prompt, Model: "claude-sonnet-4-5"})
 	argv := full[slices.Index(full, "--")+1:]
 	for i, arg := range argv {
 		if arg == "--plugin-dir" {

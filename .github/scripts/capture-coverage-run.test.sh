@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `capture-coverage-run.sh`: a change that adds a Claude Code release to the bridge's
-# coverage list runs the coverage test against that release, and passes only on the test's own
-# pass. The controls are a run whose test fails, one whose test is skipped (as it is when no
-# binary reaches it) and one whose go test fails after a pass event: each fails the run, and so
-# its Bazel target (//.github/scripts:capture_coverage_run).
+# Tests for `capture-coverage-run.sh`: a release passes only when both the capture and the
+# resumed-request tests emit their own pass events and go test exits successfully.
 #
 # Each case builds a miniature git repository under a temporary directory, with bun and go
 # stand-ins on PATH, and symlinks the real script into it, so the script under test is the file
@@ -41,9 +38,16 @@ SH
 cat >"$work/bin/go" <<'SH'
 #!/usr/bin/env bash
 echo "go $* claude=${LEGION_CAPTURE_COVERAGE_CLAUDE:-}" >>"$FAKE_RECORD"
-name=TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed
-printf '{"Action":"output","Test":"%s","Output":"--- %s: %s\\n"}\n' "$name" "${FAKE_GO_OUTCOME^^}" "$name"
-printf '{"Action":"%s","Test":"%s"}\n' "$FAKE_GO_OUTCOME" "$name"
+for name in TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks; do
+  outcome=$FAKE_GO_OUTCOME
+  if [[ $name == TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks ]]; then
+    outcome=${FAKE_LOADER_OUTCOME:-$outcome}
+  fi
+  if [[ $outcome != missing ]]; then
+    printf '{"Action":"output","Test":"%s","Output":"--- %s: %s\\n"}\n' "$name" "${outcome^^}" "$name"
+    printf '{"Action":"%s","Test":"%s"}\n' "$outcome" "$name"
+  fi
+done
 exit "${FAKE_GO_STATUS:-0}"
 SH
 chmod +x "$work/bin/bun" "$work/bin/go"
@@ -95,10 +99,31 @@ write_list "$root" 2.1.310 2.1.311 2.1.312
 FAKE_GO_OUTCOME=pass run "$root" "$base"
 check "exits 0" "$(is "$status" 0)"
 check "installs the added release" "$(contains "$record" "add --cwd .*claude-code-2.1.312 --exact --no-save @anthropic-ai/claude-code@2.1.312")"
-check "runs the named test with the release's binary" \
-  "$(contains "$record" "go -C packages/daemon test ./internal/claudebridge/ -run ^TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed\$ .* claude=.*claude-code-2.1.312/node_modules/@anthropic-ai/claude-code-linux-")"
+check "runs both named tests with the release's binary" \
+  "$(contains "$record" "go -C packages/daemon test ./internal/claudebridge/ -run \^(TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed|TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks)\$ .* claude=.*claude-code-2.1.312/node_modules/@anthropic-ai/claude-code-linux-")"
 check "runs no listed release again" "$(is "$(grep -c '^go ' <<<"$record")" 1)"
 check "says the release passed" "$(contains "$out" "Claude Code 2.1.312: TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed passed")"
+check "says the resumed-request test passed" "$(contains "$out" "Claude Code 2.1.312: TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks passed")"
+
+for outcome in fail skip missing; do
+  echo "case: control: capture passes but the resumed-request test ends $outcome"
+  root=$(fixture "loader-$outcome" 2.1.310 2.1.311)
+  base=$(git -C "$root" rev-parse HEAD)
+  write_list "$root" 2.1.310 2.1.311 2.1.312
+  FAKE_GO_OUTCOME=pass FAKE_LOADER_OUTCOME=$outcome run "$root" "$base"
+  check "exits 1 for loader $outcome" "$(is "$status" 1)"
+  check "names the missing loader pass" "$(contains "$out" "Claude Code 2.1.312: TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks ended")"
+done
+
+for outcome in fail skip missing; do
+  echo "case: control: resumed request passes but the capture test ends $outcome"
+  root=$(fixture "capture-$outcome" 2.1.310 2.1.311)
+  base=$(git -C "$root" rev-parse HEAD)
+  write_list "$root" 2.1.310 2.1.311 2.1.312
+  FAKE_GO_OUTCOME=$outcome FAKE_LOADER_OUTCOME=pass run "$root" "$base"
+  check "exits 1 for capture $outcome" "$(is "$status" 1)"
+  check "names the missing capture pass" "$(contains "$out" "Claude Code 2.1.312: TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed ended")"
+done
 
 echo "case: control: the added release's test fails"
 root=$(fixture fails 2.1.310 2.1.311)

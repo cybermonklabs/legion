@@ -7,6 +7,15 @@ It runs against a real Claude Code binary, named by `LEGION_CAPTURE_COVERAGE_CLA
 With that variable unset, the test is skipped.
 It reads no file of this directory; it is described here because its whole harness lives in the package.
 
+`TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks` uses the same native launch, bridge and capture to read the next model request after resuming hand-written transcripts.
+Its literal expectations cover the inclusive 0 and 5000 ms fallback edges, 5001 ms and future candidates, file-order ties both ways, sidechains, missing and unreadable times, an already-walked parent, no checkpoint, the latest descendant of the last row, checkpoint descent, explicit checkpoints, and Legion gap and leaf rows.
+Each case compares every conversation marker once, in order, in the request's messages.
+The gap-row case also requires the raw request to omit the gap sentence and label, and the request's messages to omit `"legion"`.
+`TestTheResumeCoverageRejectsAParentOnlyLoader` runs a stand-in binary through that same bridge and capture.
+The stand-in follows parent links alone, so at 5000 ms it sends `LATER, SEND` instead of `Q, A, LOST, REPAIRED, LATER, SEND`; the control must reach that comparison.
+
+An unlisted release keeps replay closed, but under tmux it still gets lost-row repair; resume across a missing parent is measured here only for listed releases.
+
 The test first reads the binary.
 The release that `claude --version` prints must be on the coverage list, `coverage-versions.json` in the package directory.
 The binary must also hold the list's count of direct calls of its model-client factory: one async function whose first statement takes `apiKey`, `maxRetries`, `model` and `fetchOverride`, called as `name({`.
@@ -53,6 +62,18 @@ bun add --cwd "$dir" --exact --no-save @anthropic-ai/claude-code@2.1.311
 LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
   go test ./internal/claudebridge/ -run '^TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed$' -count=1 -timeout 35m -v
 ```
+
+To run the loader cases alone, and then their parent-only control:
+
+```sh
+LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
+  go test ./internal/claudebridge/ -run '^TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks$' -count=1 -timeout 10m -v
+LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
+  go test ./internal/claudebridge/ -run '^TestTheResumeCoverageRejectsAParentOnlyLoader$' -count=1 -timeout 2m -v
+```
+
+The parent-only control needs Python 3; it skips without `LEGION_CAPTURE_COVERAGE_CLAUDE`, so ordinary package runs do not start the stand-in.
+The coverage script requires a separate top-level pass event for each native test; a skipped or absent loader result cannot be replaced by the capture test's pass.
 
 It takes several minutes and starts one Claude Code at a time, so run it in CI's `//.github/scripts:capture_coverage_run` or in a build Job, not on a shared machine.
 `.github/ci-notes/ci-job-test-x86_64.md#the-claude-code-coverage-run` says when CI runs it.
