@@ -586,23 +586,6 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
-      # The images the tests start, pulled while validate and prepare run; the wait before the
-      # tests holds the leg until they are in.
-      # why: .github/ci-notes/ci-job-test-arm64.md#the-images-pulled-in-the-background
-      - name: Pull the test container images
-        if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/pull-test-images
-        with:
-          mode: start
-          consts: |
-            packages/envoy/internal/testnats/nats.go Image
-            packages/envoy/internal/testnats/nats.go HubImage
-            packages/envoy/internal/testnats/nats.go LegacyImage
-            packages/envoy/internal/testnats/nats.go VMHubImage
-            packages/envoy/internal/testpg/testpg.go Image
-            packages/envoy/internal/tests3/seaweedfs.go Image
-          images: |
-            ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
         name: Check the test Docker's contract
@@ -620,6 +603,23 @@ jobs:
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # The images the tests start, pulled while validate and prepare run; the wait before the
+      # tests holds the leg until they are in.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-images-pulled-in-the-background
+      - name: Pull the test container images
+        if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/pull-test-images
+        with:
+          mode: start
+          consts: |
+            packages/envoy/internal/testnats/nats.go Image
+            packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
+            packages/envoy/internal/testnats/nats.go VMHubImage
+            packages/envoy/internal/testpg/testpg.go Image
+            packages/envoy/internal/tests3/seaweedfs.go Image
+          images: |
+            ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       - &validate
         name: Validate this leg's selection
         run: bash .github/scripts/ci-leg.sh validate "$GITHUB_JOB" "${{ matrix.leg }}"
@@ -894,6 +894,9 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
       - *setup-bazel
+      - *docker-canary
+      - *postgres-settings
+      - *postgres-ceiling
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
@@ -905,9 +908,6 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go LegacyImage
-      - *docker-canary
-      - *postgres-settings
-      - *postgres-ceiling
       - *validate
       - *prepare
       - *service
