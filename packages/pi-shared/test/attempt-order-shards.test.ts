@@ -39,7 +39,7 @@ function draw(eighth: OrderEighth, secondSeed = SECOND_SEED): OrderDraw {
 /** Each held order as its selection and its index there, after checking it is that order. */
 function keys(orders: readonly ShardOrder[]): string[] {
   return orders.map((held) => {
-    expect(held.order).toBe(held.selection.orders[held.index]);
+    expect<ShardOrder["order"] | undefined>(held.order).toBe(held.selection.orders[held.index]);
     return held.selection.selection === "random"
       ? `seed ${held.selection.seed} ${held.index}`
       : `${held.selection.selection} ${held.index} eighth ${held.eighth}`;
