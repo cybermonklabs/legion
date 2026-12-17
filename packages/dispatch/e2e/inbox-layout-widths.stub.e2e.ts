@@ -896,7 +896,9 @@ for (const width of [1440, SPLIT_WIDTH] as const) {
 // SLOW(>=2s): one load of the list, every audit read over its bar.
 oneQuestionTest(
   "the Inbox head and layouts pass the design audits with a finger at 390 px @phone @phone-only @pr",
-  async ({ page }) => {
+  // The scene is asked for so that the Inbox holds its seeded question: a fixture no row names is
+  // never set up, and an Inbox with no rows draws no phone bar.
+  async ({ page, scene: _seeded }) => {
     await page.goto("/");
     await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
     await nextFrames(page);
