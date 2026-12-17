@@ -15,7 +15,7 @@ import (
 // An issue that holds its slot and whose next change's start waits for the head of the merge that
 // change starts from is not working now, and reads `waiting` with what the start waits for: a head
 // that the record names, or that a read of GitHub gives. The condition is the outbox's own: the
-// issue stands on a next change (record.OnNextChange), the start at the branch has not run at its
+// issue stands on a next change (record.OnNextChange), no task has carried the start at the branch at its
 // generation (record.Issue.BranchStartedGeneration), so every start of its roles carries the branch
 // (workflow's nextChangeStartAt), and the merge its branch starts from names its pull request and
 // no head (record.Issue.NextChangeStart), the record's test of the outbox's startMergedHead. A next

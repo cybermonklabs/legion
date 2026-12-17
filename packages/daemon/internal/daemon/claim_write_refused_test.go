@@ -306,7 +306,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 		t.Fatalf("add the constraint that refuses the claim's suspension: %v", err)
 	}
 
-	err = rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator})
+	err = rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon})
 	var refusal *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
 		t.Fatalf("the suspension answered %v, want the server's 23514 naming %s", err, constraint)
@@ -376,7 +376,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 		t.Fatalf("drop the constraint: %v", err)
 	}
 	clock.advance(rig.sup.deps.Timeouts.Probe)
-	if err := rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
 	machine.Wait()

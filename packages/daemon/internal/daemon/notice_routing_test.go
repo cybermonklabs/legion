@@ -495,7 +495,7 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 
 // A sub-architect the workflow suspended (a person moved its child out of the workflow) is not
 // coming back for a notice: only its child's next first phase start, after a todo (a person's, or
-// the rerun_child of the architect above), or an operator's resume or delivery starts it again. A
+// the rerun_child of the architect above), or an operator's task or fresh session starts it again. A
 // notice that would reach it goes to the architect above instead, and so does the child's close,
 // which starts at the parent; neither waits on the suspended claim, and neither holds up the
 // tree's later notices.
@@ -637,11 +637,11 @@ func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	}
 }
 
-// A root architect the operator suspended outside a linger comes back when the operator resumes it
-// (`legion claims resume` or `deliver`), so its notices are held for it, not finished: the row waits,
-// logged once, and is delivered once the architect holds its role again. The fence is per
+// A root architect suspended outside a linger comes back when a start of it or the operator's task
+// (`legion claims deliver`) resumes it, so its notices are held for it, not finished: the row
+// waits, logged once, and is delivered once the architect holds its role again. The fence is per
 // architect, so the held rows hold no other architect's notices.
-func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
+func TestANoticeForASuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()

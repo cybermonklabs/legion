@@ -312,8 +312,8 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 	stopped := func(t *testing.T, h *harness, stops *stopTransaction, starts int) {
 		t.Helper()
 		h.wantState(StateSuspended)
-		if by := h.claim().SuspendedBy; by != SuspendedByReleased {
-			t.Fatalf("the claim is suspended by %q, want released", by)
+		if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
+			t.Fatalf("the claim is suspended by %q, want the daemon's suspension", by)
 		}
 		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: false}, landed: true})
 		h.advance(testProbe)
@@ -894,7 +894,7 @@ func TestADeathsRelaunchParkedAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
 	first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 	h.runs(second)
 	dead := *second.m.View().Claim.Locator
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: AskedByOperator})
 	h.wantStarts(first.token, 1)
 	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}, 1)
 	// parked is whether the second's machine holds a start parked at the gate.

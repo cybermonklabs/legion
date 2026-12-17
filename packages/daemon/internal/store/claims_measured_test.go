@@ -157,10 +157,9 @@ func TestHistoricalStatementMatching(t *testing.T) {
 // closed issues, ALPHA-10001 to ALPHA-33160), under 26 trees (roots ALPHA-1, ALPHA-201, …,
 // ALPHA-5001), each holding about 200 live issues and 890 closed ones, as a production tree holds
 // the retired claims of its closed children; a pending delivery for about every fifth live claim,
-// the issues rows of the live issues, 50 slots, a pause pod hold over each issue holding a slot
-// (measuredSeedHolds), and each claim's failure padded with 256 characters of digests, so the rows
-// take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
-// blocks (a reference for the workload, not a measure of a row's width).
+// the issues rows of the live issues, 50 slots, and each claim's failure padded with 256 characters
+// of digests, so the rows take about the room production's whole-table read of claims took,
+// 14,052 rows in 6,399 shared blocks (a reference for the workload, not a measure of a row's width).
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
@@ -177,20 +176,7 @@ select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i -
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 115799) as n,
 	lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
-` + measuredSeedHolds + measuredSeedRest
-
-// measuredSeedHolds writes a pause of project ALPHA that ended, and a hold of it that stands over
-// the pod of each issue holding a slot, ALPHA-1 to ALPHA-50: the holds Store.PausePodHoldsSince
-// reads, for each of which it probes the claims of the hold's issue. The pause has ended, so no
-// read that asks whether the project is paused answers otherwise for these rows, and no other
-// statement the run measures reads either table.
-const measuredSeedHolds = `with pause as (
-	insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-	values ('ALPHA', now() - interval '2 hours', 'operator', 'a measured pause', now() - interval '1 hour', 'operator', '')
-	returning id, project)
-insert into project_pause_pod_holds (pause_id, project, issue, held_at)
-select pause.id, pause.project, 'ALPHA-' || i, now() - interval '2 hours' from pause, generate_series(1, 50) as i;
-`
+` + measuredSeedRest
 
 // measuredSpreadSeed writes measuredSeed's rows, its claims in one statement ordered by each claim's
 // place within its own kind, (n + 0.5) / 25200 for the nth live claim and (n + 0.5) / 115800 for
@@ -443,9 +429,9 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // or statistics move during the run (seededBeforeClaimsReads). main's statements
 // run on main's storage and indexes, a copy of the seeded database before the migration, with the
 // values the new statement was sent with (the leading ones a shorter text takes). A main statement
-// whose historical text contains a placeholder or has several alternatives is
-// sent through the current code in its historical form (mainCalls), and is
-// compared with the retained historical text. Changed pairs must send a text
+// whose historical text contains a placeholder or has several alternatives cannot be sent from
+// claims-statements-at-main.txt, and fails the run. Each main statement is compared with the
+// retained historical text. Changed pairs must send a text
 // different from their own retained historical alternatives. The test fails if
 // the new statement reads more blocks than the historical one, if a problem
 // statement does not read fewer, or if the migration takes 30 s or more. A statement whose
@@ -512,7 +498,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}
 	roots := []string{"ALPHA-1", "ALPHA-201", "ALPHA-401", "ALPHA-601", "ALPHA-801"}
 	token := claim.Token("legion-alpha-alpha-7-implementer")
-	sweepAt := time.Now()
 	// The statement of each Tx read that a standalone read runs in a read-only transaction of its
 	// own (EveryClaimOfProject, ClaimOfProject, IssueClaims, IssuesClaims) is sent through that
 	// standalone read: the call the boot, the supervisor and the Sandbox runtime make.
@@ -533,8 +518,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := records.ProjectClaims(ctx, tx, "alpha", members)
 			return err
 		}),
-		"internal/store readIdleView 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
+		"internal/store readIdleView 2": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7")
 			return err
 		}),
 		"internal/record Postgres.RoleHolders 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -569,17 +554,12 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, _, err := pods.ClaimBySession(ctx, tx, "ses-l2")
 			return err
 		}),
-		"internal/store PodRecords.ClaimInReleaseBySession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "ses-l2")
-			return err
-		}),
 		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "alpha", token); return err },
 		"internal/store Store.ClaimsPage 1":       func() error { _, _, err := nowStore.ClaimsPage(ctx, "alpha", "", ClaimsPageLimit); return err },
 		"internal/store Store.GrantClaim 1": func() error {
 			_, _, err := nowStore.GrantClaim(ctx, "alpha", "ALPHA-7", "ALPHA-1", "ses-l32")
 			return err
 		},
-		"internal/store Store.IdlePods 1":      func() error { _, err := nowStore.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.IssueClaimsTx 1": func() error { _, err := nowStore.IssueClaims(ctx, "alpha", "ALPHA-7"); return err },
 		"internal/store Store.IssuesClaimsTx 1": func() error {
 			_, err := nowStore.IssuesClaims(ctx, "alpha", []string{"ALPHA-7", "ALPHA-8"})
@@ -589,8 +569,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := nowStore.MergedHeads(ctx, "alpha", "ALPHA-7")
 			return err
 		},
-		"internal/store Store.ReleasedOwnersWithNoBackstop 1": func() error { _, err := nowStore.ReleasedOwnersWithNoBackstop(ctx, "alpha"); return err },
-		"internal/store Store.TreeLiveClaims 1":               func() error { _, err := nowStore.TreeLiveClaims(ctx, "alpha", "ALPHA-1"); return err },
+		"internal/store Store.TreeLiveClaims 1": func() error { _, err := nowStore.TreeLiveClaims(ctx, "alpha", "ALPHA-1"); return err },
 		"internal/store liveClaimsOf 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := liveClaimsOf(ctx, tx, "alpha")
 			return err
@@ -608,25 +587,11 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			stored.State = supervise.StateWorking
 			return upsertClaim(ctx, tx, stored)
 		}),
-		// The read of one issue's holds a decision of that issue's pod makes, on an issue whose
-		// hold stands (measuredSeedHolds).
-		"internal/store Store.PausePodHoldsSince 1": func() error {
-			_, err := nowStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, []string{"ALPHA-7"})
-			return err
-		},
 	}
 	maps.Copy(calls, liveReadCalls(ctx, nowStore))
 	// mainArgs is the values main's statement takes where they are not the new statement's.
 	mainArgs := map[string][]any{
 		"internal/record Postgres.ProjectClaims 1": {"alpha"},
-	}
-	// mainCalls sends the historical form through current code where the
-	// fixture contains an unknown fragment.
-	mainCalls := map[string]func() error{
-		"internal/store Store.PausePodHoldsSince 1": func() error {
-			_, err := mainStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, nil)
-			return err
-		},
 	}
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
@@ -658,20 +623,14 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		mainTexts := atMain[pair.main]
-		mainCall, throughCode := mainCalls[pair.now]
 		mainMeter.Reset()
 		switch {
-		case throughCode:
-			if err := mainCall(); err != nil {
-				t.Errorf("main's %s through the current code: %v", pair.main, err)
-				continue
-			}
 		case len(mainTexts) != 1:
-			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
+			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt",
 				pair.main, pair.now, len(mainTexts))
 			continue
 		case unreadHistoricalSQL.MatchString(mainTexts[0]):
-			t.Errorf("main's %s, the pair of %s, holds %s, a part the historical extraction could not read, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
+			t.Errorf("main's %s, the pair of %s, holds %s, a part the historical extraction could not read, so it cannot be sent from claims-statements-at-main.txt",
 				pair.main, pair.now, unreadHistoricalSQL.FindString(mainTexts[0]))
 			continue
 		default:
@@ -694,10 +653,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		mainSent := mainMeter.Statements()
 		if len(mainSent) != 1 || len(mainSent[0].Measured) != 2 {
 			t.Errorf("main's %s was not measured", pair.main)
-			continue
-		}
-		if throughCode && !slices.ContainsFunc(mainTexts, func(text string) bool { return historicalTextMatches(text, mainSent[0].SQL) }) {
-			t.Errorf("main's %s, sent through the current code, matches no retained historical text:\n%s", pair.main, mainSent[0].SQL)
 			continue
 		}
 		for form := range 2 {

@@ -238,7 +238,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 	refused := errors.New("the pod would not stop")
 	held := func(t *testing.T, h *harness, by SuspendSource) {
 		t.Helper()
-		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the test suspends it", By: by}); !errors.Is(err, ErrSuspendHeld) {
+		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the test suspends it", By: by, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the suspension of a claim in a turn = %v, want it held for the turn", err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 	stalledUnderAHold := func(t *testing.T, h *harness) StallBackstop {
 		t.Helper()
 		h.workingOnATask("implement the plan")
-		held(t, h, SuspendedByOperator)
+		held(t, h, SuspendedByDaemon)
 		last := h.clock.Now().Add(-backstopBound - time.Minute)
 		stalled := StepRecord{At: last, TurnStartedAt: last, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: last}
 		h.m.steppedAt, h.m.claim.Step = last, stalled
@@ -268,7 +268,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "an idle release of an idle claim",
+			name: "the workflow's suspension of an idle claim",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				loc := h.locator()
@@ -282,10 +282,10 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 					}
 					record(s)
 				}
-				h.must(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased})
+				h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 				h.wantState(StateSuspended)
-				if by := h.claim().SuspendedBy; by != SuspendedByReleased {
-					t.Fatalf("the claim is suspended by %q, want %q", by, SuspendedByReleased)
+				if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
+					t.Fatalf("the claim is suspended by %q, want %q", by, SuspendedByDaemon)
 				}
 				if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
 					t.Fatalf("the runtime was asked to stop %+v, want the claim's process %+v", suspend.Locator, loc)
@@ -297,10 +297,10 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			want: []string{session},
 		},
 		{
-			name: "an operator's suspension of an idle claim",
+			name: "a daemon's suspension of an idle claim",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
-				h.must(RequestSuspend{Claim: h.token, Reason: "the operator suspends it", By: SuspendedByOperator})
+				h.must(RequestSuspend{Claim: h.token, Reason: "the daemon suspends it", By: SuspendedByDaemon})
 				h.wantState(StateSuspended)
 			},
 			want: []string{session},
@@ -315,10 +315,10 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			want: []string{session},
 		},
 		{
-			name: "an idle release of a working claim, at its turn's end",
+			name: "a daemon's suspension of a working claim, at its turn's end",
 			end: func(t *testing.T, h *harness, stopped *[]string) {
 				h.reach(StateWorking)
-				held(t, h, SuspendedByReleased)
+				held(t, h, SuspendedByDaemon)
 				if len(*stopped) != 0 {
 					t.Fatalf("the clean stop was recorded (%v) while the suspension waits for the turn, want none yet: the process still runs", *stopped)
 				}
@@ -328,10 +328,10 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			want: []string{session},
 		},
 		{
-			name: "an operator's suspension of a working claim, at its deadline",
+			name: "a daemon's suspension of a working claim, at its deadline",
 			end: func(t *testing.T, h *harness, stopped *[]string) {
 				h.reach(StateWorking)
-				held(t, h, SuspendedByOperator)
+				held(t, h, SuspendedByDaemon)
 				if len(*stopped) != 0 {
 					t.Fatalf("the clean stop was recorded (%v) while the suspension waits for the turn, want none yet: the process still runs", *stopped)
 				}
@@ -344,7 +344,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			name: "a suspension over a process the read found gone",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				overAProcessTheReadFoundGone(t, h)
-				h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
+				h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByDaemon, NeverHold: true})
 				h.wantState(StateSuspended)
 			},
 			want: []string{session},
@@ -354,16 +354,16 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				overAProcessTheReadFoundGone(t, h)
 				h.rt.FailSuspend(refused)
-				h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
+				h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByDaemon, NeverHold: true})
 				h.wantState(StateSuspended)
 			},
 			want: []string{session},
 		},
 		{
-			name: "a death while an idle release is held",
+			name: "a death while a daemon's suspension is held",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateWorking)
-				held(t, h, SuspendedByReleased)
+				held(t, h, SuspendedByDaemon)
 				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				h.must(StreamClosed{Claim: h.token})
 				h.wantState(StateSuspended)
@@ -374,27 +374,27 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			name: "a suspension of a claim already suspended",
 			end: func(t *testing.T, h *harness, stopped *[]string) {
 				h.reach(StateIdle)
-				h.must(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased})
+				h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 				h.wantState(StateSuspended)
 				if !slices.Equal(*stopped, []string{session}) {
-					t.Fatalf("the release recorded clean stops %v, want %v", *stopped, []string{session})
+					t.Fatalf("the first suspension recorded clean stops %v, want %v", *stopped, []string{session})
 				}
-				// The release's own stop is the row before; this row is the suspension after it.
+				// The first suspension's own stop is the row before; this row is the suspension after it.
 				*stopped = nil
-				h.must(RequestSuspend{Claim: h.token, Reason: "the operator suspends it", By: SuspendedByOperator})
-				if by := h.claim().SuspendedBy; by != SuspendedByOperator {
-					t.Fatalf("the claim is suspended by %q, want the operator's suspension to have taken it over", by)
+				h.must(RequestSuspend{Claim: h.token, Reason: "the daemon suspends it", By: SuspendedByDaemon})
+				if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
+					t.Fatalf("the claim is suspended by %q, want the daemon's suspension to have taken it over", by)
 				}
 			},
 		},
 		{
-			name: "an idle release of an idle claim whose stop the runtime refuses",
+			name: "a daemon's suspension of an idle claim whose stop the runtime refuses",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				loc := h.locator()
 				h.rt.FailSuspend(refused)
-				if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased}); !errors.Is(err, refused) {
-					t.Fatalf("the release whose stop the runtime refused = %v, want that refusal", err)
+				if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon}); !errors.Is(err, refused) {
+					t.Fatalf("the suspension whose stop the runtime refused = %v, want that refusal", err)
 				}
 				h.wantState(StateIdle)
 				if c := h.claim(); c.Locator == nil || *c.Locator != loc {
@@ -423,7 +423,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			name: "a held suspension a stale address's relaunch ends",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.workingOnATask("implement the plan")
-				held(t, h, SuspendedByOperator)
+				held(t, h, SuspendedByDaemon)
 				h.observe(runtime.StaleAddress)
 				h.wantState(StateSuspended)
 			},
@@ -435,7 +435,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			name: "a held suspension a stale address's relaunch ends, whose stop the runtime refuses",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.workingOnATask("implement the plan")
-				held(t, h, SuspendedByOperator)
+				held(t, h, SuspendedByDaemon)
 				h.rt.FailSuspend(refused)
 				h.observe(runtime.StaleAddress)
 				h.wantState(StateSuspended)

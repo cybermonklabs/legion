@@ -44,8 +44,9 @@ const (
 	podUpdateRepositoryReason = runtime.BreakingDrift + "repository " + podUpdateRepo + ", now " + podUpdateCorrectedRepo
 )
 
-// recordSpecs is the rig's launch spec: the repository the issue's record names now and that
-// repository's default branch, which is what the daemon's own specs carries into every launch
+// recordSpecs is the rig's launch spec: the repository the issue's record names now, that
+// repository's default branch, and whether the launch restores the work a save pushed
+// (restoresSavedWork), which is what the daemon's own specs carries into every launch
 // (specs.workerSpawnSpec, over workflowRuntime.issueRepository) and what a pod is built from —
 // the clone, the branch it checks out and the gh owner directories of that repository's owner.
 // Everything else a launch carries is another test's business, so nothing else is built here.
@@ -65,7 +66,7 @@ func (s recordSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	return runtime.SpawnSpec{Repository: repo, DefaultBranch: recorded.DefaultBranch}, nil
+	return runtime.SpawnSpec{Repository: repo, DefaultBranch: recorded.DefaultBranch, RestoreSavedWork: restoresSavedWork(*recorded)}, nil
 }
 
 // corrects moves the issue's record onto repo at branch, as the workflow's own pass does when

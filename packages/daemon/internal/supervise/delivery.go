@@ -73,7 +73,8 @@ type RetroRun uint64
 // every take-back keeps it (rotateTaskID). Two readers ask it: the send, which drops the task once
 // its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end of
 // a tree's last retro after a close, which leaves an architect holding one to its idle release
-// rather than suspend it (Delivery.RetroWake).
+// delivery keeps that id for as long as it waits. The send drops the task once its tree takes
+// such a wake no more (sendPending, Deps.RetroWakeHolds).
 const retroWakeTaskPrefix = "retro-wake:"
 
 // RetroWakeTaskID is the delivery id of the task of a retro's wake whose start row minted id: the
@@ -231,8 +232,8 @@ type Delivery struct {
 	// the task lives, and persisted, because it is what tells a task nobody has read from one the
 	// daemon has not sent at all: a claim that has served no run is working the task it holds
 	// unless a prompt of that task has already come to nothing (Claim.ServingRun). Since it is set
-	// before the send adopts the working copy and mints the role's identity, a send that failed at
-	// either sets it with no prompt sent, so it is not what says a prompt reached the agent: for
+	// before the send reads the issue's mark of its start at the branch, a send that failed there
+	// sets it with no prompt sent, so it is not what says a prompt reached the agent: for
 	// news of the approved design, the copy an acknowledged prompt carried says that
 	// (Delivery.Carried, unsentNews).
 	Prompted bool
@@ -302,11 +303,11 @@ type Delivery struct {
 	// earlier daemon sent — and that turn's confirmation must credit only what its own prompt said
 	// (turnAnswers).
 	//
-	// It is written where Oh My Pi acknowledges a prompt of the task (acked): the send's adoption of
-	// the working copy and its identity mint went through, and the prompt reached the agent. A
-	// send whose adoption or mint failed, or that Oh My Pi refused, writes nothing, so a task no
-	// acknowledged prompt carried holds none, and the question a restart left never takes a turn of
-	// the agent's own for it (unsentNews). The confirmation fixes it to the prompt its turn answers.
+	// It is written where Oh My Pi acknowledges a prompt of the task (acked): the prompt reached
+	// the agent. A send that failed before its prompt, or that Oh My Pi refused, writes nothing,
+	// so a task no acknowledged prompt carried holds none, and the question a restart left never
+	// takes a turn of the agent's own for it (unsentNews). The confirmation fixes it to the prompt
+	// its turn answers.
 	// It goes where the confirmation is taken back, or the task is taken back with no prompt of it
 	// left outstanding, since no turn of a prompt that carried it can start any more. It stays once
 	// the turn's result says the turn ran, which makes the credit final (Ran).
@@ -368,66 +369,53 @@ type Delivery struct {
 	// promptResulted), so a send refused before then records nothing, and a task the issue
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
-	// StartAt is where this task starts the working copy every role of its issue shares before it
-	// is sent: a task of a next change written before the generation's start at the branch ran,
-	// whose start row names the issue's branch and the base the branch moved to
-	// (RequestDeliver.StartAt). Its send asks the runtime to start the working copy there
-	// (Runtime.StartAtBranch) before the adoption and the prompt, under the adoption's hold
-	// (sendPending), and keeps what the runtime answered (StartAt.Started), so a later send of the
-	// task moves nothing again and still says what moved (message). The issue's mark of the
-	// generation's start brackets it (Deps.BranchStarted, Deps.MarkBranchStarted): a send reads
-	// the mark before the start and starts nothing where another task of the generation already
-	// started the working copy, and writes the mark after the start and before the adoption and
-	// the prompt (startSend). The zero value is a task that starts nothing: every other task. It
-	// is the delivery's own column (pending_task_deliveries.start_at), so a restart between the
-	// queue and the send still starts the working copy first.
+	// StartAt is where the role this task goes to starts the working copy every role of its issue
+	// shares, before it changes a file: a task of a next change written before the generation's
+	// start at the branch ran, whose start row names the issue's branch and the base the branch
+	// moved to (RequestDeliver.StartAt). The send carries the command the role runs for it
+	// (workingCopyLine), and changes no working copy itself. The issue's mark of
+	// the generation's start decides which task carries it (Deps.BranchStarted,
+	// Deps.MarkBranchStarted): a send reads the mark before the prompt and carries nothing where
+	// a turn of another task of the generation that carried it already ran, and the mark is raised
+	// once nothing can take back that a turn of this task, whose acknowledged prompt carried it,
+	// ran (raiseBranchStart). The zero value is a task that starts nothing: every other task. It is the
+	// delivery's own column (pending_task_deliveries.start_at), so a restart between the queue and
+	// the send still carries the command.
 	StartAt StartAt
 }
 
-// StartAt is a task's start of the working copy at its issue's branch (Delivery.StartAt): the
-// branch and its base (runtime.StartAt), what the runtime answered once the start ran (Started,
-// nil before it has), and whether the owning architect was told that the shim refused it (Told),
-// which a task's start tells once. A Bookmark of "" is no start. Each change of it is a new value
-// with a new Started, so a copy of a delivery never shares a change it did not make.
+// StartAt is where a task's role starts the working copy it shares, at its issue's branch
+// (Delivery.StartAt): the branch and its base (runtime.StartAt). A Bookmark of "" is no start.
+// Carried is whether a prompt of this task that carried the start command was acknowledged
+// (keepCarried). Every later send of the task carries the command again, though the issue's mark
+// may stand by then, raised by a turn of another role's task of the generation: no turn of this
+// task is known to have run cleanly.
 type StartAt struct {
 	runtime.StartAt
-	Started *runtime.StartedAt `json:"started,omitempty"`
-	Told    bool               `json:"told,omitempty"`
+	Carried bool `json:"carried,omitempty"`
 }
 
 // Set is whether s names a start at all.
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
-// owed is whether a send of the task must still start the working copy: a start the runtime has
-// not answered yet.
-func (s StartAt) owed() bool { return s.Set() && s.Started == nil }
-
-// note is what the task is sent behind once its start ran (startedNote), "" before.
-func (s StartAt) note() string {
-	if s.Started == nil {
+// workingCopyLine is the line a task opens with where its role makes or starts its working copy
+// before it changes a file, and "" for a task that needs neither: the one command the role runs,
+// `legion working-copy` (cmd/legion's working-copy). start says whether the task starts the issue's
+// own working copy at the branch of a next change, which the issue's mark decides at the send
+// (startSend); a task on a branch of its own (Delivery.Branch) carries the command that makes that
+// branch's working copy beside the issue's, at every send, since the copy may not be there yet.
+// A task of no phase carries neither: it hands its role no work in a working copy.
+func workingCopyLine(d Delivery, start bool) string {
+	switch {
+	case d.Phase == "":
 		return ""
+	case start:
+		return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `legion working-copy --branch %s --base %s --merged-head %s`.\n\n",
+			d.StartAt.Bookmark, d.StartAt.Base, d.StartAt.MergedHead)
+	case d.Branch != "":
+		return fmt.Sprintf("Make this task's working copy before you change a file: `legion working-copy --branch %s`.\n\n", d.Branch)
 	}
-	return startedNote(s.StartAt, *s.Started)
-}
-
-// startedNote is the sentences a task starts with once the runtime started its working copy at
-// the branch at names: that the working copy moved, from which commit to which, and, where
-// origin's base holds commits the branch does not, that the role merges the base forward first.
-// A start that moved nothing and finds the branch level with its base says nothing.
-func startedNote(at runtime.StartAt, started runtime.StartedAt) string {
-	var sentences []string
-	if started.Moved {
-		sentences = append(sentences, fmt.Sprintf("Legion moved your working copy from commit %s to %s, the head of %s after the merge.",
-			started.From, started.At, at.Bookmark))
-	}
-	if started.BehindBase {
-		sentences = append(sentences, fmt.Sprintf("Branch %s on origin holds commits that %s does not hold.", at.Base, at.Bookmark),
-			fmt.Sprintf("Merge %s into %s before you start this task.", at.Base, at.Bookmark))
-	}
-	if len(sentences) == 0 {
-		return ""
-	}
-	return strings.Join(sentences, " ") + "\n\n"
+	return ""
 }
 
 // BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
@@ -584,10 +572,11 @@ type sentences struct{ abandoned, ended bool }
 // sentence last of all (ProviderErrorNote), so the agent reads what the provider did and then the
 // task; each of these says something the others do not.
 //
-// In front of all of them goes what the start of the working copy at the issue's branch did, once
-// it ran (Delivery.StartAt, startedNote): the agent reads where its working copy stands now before
-// what became of its earlier work. The send that ran the start puts the same sentences in front of
-// the prompt it composed before the start (startSend), so every send of the task carries them.
+// In front of all of them goes the command the role runs to make this task's working copy
+// (workingCopyLine), where the task works a branch of its own: the role reads what to make before
+// what became of its earlier work. The command that starts the issue's own working copy at the
+// branch of a next change goes in the same place, put there by the send that decides it carries
+// one (startSend).
 //
 // The daemon's own delivery of a relaunch's record (Delivery.Relaunch, queueRelaunch) has no task:
 // its text is the record's sentence alone (RelaunchSentence), composed from the record as it
@@ -668,7 +657,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	return d.StartAt.note() + prefix + text, carried
+	return workingCopyLine(d, false) + prefix + text, carried
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token
@@ -1157,14 +1146,13 @@ func (c Claim) openRoundHoldsTask() bool {
 // hold the text of their task's block as the plan gives it now (currentTaskText, which rewrites it
 // from the record), a task carrying news of the approved design still has some to say
 // (currentNews, which renders it again from the record), the root of a root architect's task of a
-// run has an architect to hear it, the claim's connection is registered, and — for a
-// task that adopts the working copy the issue's roles share (adopts) — no other claim of the
-// issue is in a turn or has a prompt on its way to one. A missing connection is not a failure —
-// the shim's next hello sends it. A delivery an earlier daemon may have sent is sent again only
-// after the agent says it is not already in a turn; if it is, that turn is taken as the
-// delivery's — except for a root architect's task of a run, which may be a task nobody has sent at
-// all (asksRoot), and a task carrying news of the approved design that no acknowledged prompt
-// carried (unsentNews): no turn of the agent's own is ever taken for either (askFirstNeverTakes).
+// run has an architect to hear it, and the claim's connection is registered. A missing connection
+// is not a failure — the shim's next hello sends it. A delivery an earlier daemon may have sent is
+// sent again only after the agent says it is not already in a turn; if it is, that turn is taken
+// as the delivery's — except for a root architect's task of a run, which may be a task nobody has
+// sent at all (asksRoot), a task carrying news of the approved design that no acknowledged prompt
+// carried (unsentNews), and a task no acknowledged prompt carried at all: no turn of the agent's
+// own is ever taken for one of these (askFirstNeverTakes).
 //
 // Four states hand the claim nothing and hold the task instead of dropping it: a claim holding a
 // suspension (holdSuspension), a claim that has answered its open update round
@@ -1489,21 +1477,13 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// that prompt carried (turnAnswers: the delivery's copy, Delivery.Carried), never with the news
 	// the send above rendered again.
 	//
-	// A task of a next change, written before the generation's start at the branch ran, whose
-	// start of the working copy no answer was kept for (unsentStart) is resolved the same way: it
-	// is sent, and its send starts the working copy first unless the issue's mark says the
-	// generation's start already ran. An earlier daemon's send of it may have reached its prompt
-	// all the same — a crash took that daemon between the prompt and the write of the start's
-	// answer, or the send found the mark standing and started nothing, which keeps no answer — and
-	// then this send goes under the same id, which the shim answers without a second turn
-	// (shimwire's Dedupe), so the resend does no harm. Where no prompt of it reached the agent, its
-	// confirmation would retire a task nobody sent over a working copy still at the previous
-	// change: of the two faults, the resend is the one that loses nothing. Its start is not run
-	// under a turn of the agent's own, as a send that meets such a turn otherwise would be, since
-	// the start puts the working copy on the branch's tree, under the files of the turn the agent
-	// is in. So the agent is asked before the start, as before an adoption (adoptionHeld), and a
-	// turn of its own is recorded working (recordAgentTurn): the task waits, unconfirmed and
-	// unstarted, and the turn's end starts it and sends it.
+	// A phase task no acknowledged prompt carried (askFirstNeverTakes) is resolved the same way:
+	// it is sent. An earlier daemon's send of it may have reached its prompt all the same — a
+	// crash took that daemon between the prompt and the write of its acknowledgement — and then
+	// this send goes under the same id, which the shim answers without a second turn (shimwire's
+	// Dedupe), so the resend does no harm. Where no prompt of it reached the agent, its
+	// confirmation would retire a task nobody sent, whose working-copy command nobody ran: of the
+	// two faults, the resend is the one that loses nothing.
 	restarted := m.askFirst
 	askAgent := restarted && !m.askFirstNeverTakes(ctx, *p)
 	m.askFirst = false
@@ -1526,14 +1506,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// in any copy, reports background work running, or while this claim's own agent says it is in a
 	// turn (adoptionHeld).
 	//
-	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
-	// the branch moved whether or not this daemon mints the role's identity.
 	if m.adopts(*p, commits) || p.StartAt.owed() {
-		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
-		if err != nil || held {
-			return err
-		}
+	// question have been decided: its ready sends the task.
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
 	// wires no answer to RootHears is still written from the record first (currentRootTask), since
@@ -1667,28 +1642,16 @@ func (m *Machine) asksRoot(d Delivery) bool {
 // carried (the claim store reads the copy a confirmed row holds, design_news_told_in, and folds it
 // once the turn's result says it ran, settleDesignNews), so its confirmation must come from a turn
 // that such a prompt started. The mark is the copy, not Delivery.Prompted: Prompted is set as the
-// send goes out, before the send adopts the working copy and mints its identity, so a send whose
-// adoption was refused (runtime.ErrAdoptRefused) or whose mint failed
-// (runtime.ErrIdentityUnavailable) is Prompted with no prompt ever sent, where the copy is written
-// only at Oh My Pi's acknowledgement (acked). A restart that left such a task pending knows that no
+// send goes out, before the send reads the issue's mark of its start at the branch, so a send whose
+// read failed (runtime.ErrBranchStartMarkUnavailable) or whose prompt the agent refused is Prompted
+// with no prompt ever acknowledged, where the copy is written only at Oh My Pi's acknowledgement
+// (acked). A restart that left such a task pending knows that no
 // earlier daemon's prompt of it reached the agent, so the question that restart left (askFirst)
 // never takes a turn of the agent's own for it, at the send (sendPending) or at a turn's start
 // (beginTurn). The copy is persisted at that acknowledgement, so a prompt acknowledged just before
 // a crash reads as never sent and the news is sent a second time: of the two faults, that is the
 // one that loses nothing.
 func unsentNews(d Delivery) bool { return len(d.News) > 0 && len(d.Carried) == 0 }
-
-// unsentStart says whether d is a task of a next change, written before the generation's start at
-// the branch ran, whose start of the working copy there no answer was kept for (Delivery.StartAt,
-// owed). The answer is kept at the outcome of the send that ran the start (keepStarted) and written
-// with that outcome, so a restart that finds none knows that no earlier daemon's prompt of the task
-// reached the agent, unless a crash took the daemon between the prompt and that write, or the send
-// found the issue's mark of the generation's start standing and started nothing, which keeps no
-// answer (Deps.BranchStarted). Then the task is sent a second time under the same id, which the
-// shim answers without a second turn, and its send finds that mark standing, since a send that runs
-// the start writes it before its prompt, and starts nothing: of the two faults, that is the one
-// that loses nothing.
-func unsentStart(d Delivery) bool { return d.StartAt.owed() }
 
 // unacknowledgedLook says whether d is a production check look task that no prompt of its own
 // carried to an acknowledgement (DeliveredAt is zero). A restart that left such a task pending
@@ -1699,29 +1662,13 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // askFirstNeverTakes says whether a turn the agent started by itself is never taken for d's turn
 // by the question a restart left (askFirst): a root architect's task of a run (asksRoot), which
 // may be a task nobody has sent, a task carrying news no acknowledged prompt carried
-// (unsentNews), a task of a next change, written before the generation's start at the branch ran,
-// whose start no answer was kept for (unsentStart), a production check look task no prompt of its
-// own carried to an acknowledgement (unacknowledgedLook), and an adopting phase task or a review
-// role's phase task (plan.ReviewWorker) no prompt carried to an acknowledgement. The
-// confirmation of each of the first three tells something — a person's decisions, the news, a
-// task over a working copy it started — so only a turn a send of this machine's own started may
-// confirm it. The last two read the definition of the claim's role on its issue (roleCommits);
-// where the store does not answer, the question takes no turn for the task, which goes again: a
-// resend loses nothing, and the shim answers one its prompt already reached from its record.
-func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
-	if m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) {
-		return true
-	}
-	if d.Phase == "" || !d.DeliveredAt.IsZero() {
-		return false
-	}
-	commits, err := m.roleCommits(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the question a restart left takes no turn for its phase task, which goes again",
-			"delivery", d.ID, "error", err)
-		return true
-	}
-	return m.adopts(d, commits) || plan.ReviewWorker(m.claim.Role, commits)
+// (unsentNews), a production check look task no prompt of its own carried to an acknowledgement
+// (unacknowledgedLook), and a phase task no prompt carried to an acknowledgement. The confirmation
+// of each tells something — a person's decisions, the news, a look, a task whose working-copy
+// command its role runs before anything else — so only a turn a send of this machine's own
+// started may confirm it.
+func (m *Machine) askFirstNeverTakes(d Delivery) bool {
+	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -1881,9 +1828,8 @@ func (m *Machine) rewritePending(ctx context.Context, id, task string, kept, new
 // (rotateTaskID), so its send is a new prompt.
 //
 // The retro's task ends with the owner's part, as a step's start does (workflow's retroTask), and
-// it waits as a step's start waits: for the ready of the process its start brings back (an
-// implementer an idle release suspended is resumed), or behind a turn of another task. A version
-// taken meanwhile reaches that task here and nowhere else. It names no phase, and the run whose
+// waits for the process its start brings back or behind a turn of another task. A version taken
+// meanwhile reaches that task here and nowhere else. It names no phase, and the run whose
 // plan Deps.TaskText reads for it is the retro's own (Delivery.RetroRun). Every other delivery
 // that names no phase or no run is no worker's start and is answered as it is: an operator's own,
 // and the daemon's own delivery of a relaunch's record (Delivery.Relaunch), which queueRelaunch
@@ -2415,10 +2361,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		}
 	}
 	p := m.claim.Pending
-	// The ladder's wait is this task's, so it ends with it (providererror.go), and so does the
-	// grace deadline of a hold on its adoption (armAdoptionRetry).
+	// The ladder's wait is this task's, so it ends with it (providererror.go).
 	m.disarm(TimerPromptRetry)
-	m.disarm(TimerAdoptionRetry)
 	retired := m.stored()
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
@@ -2560,25 +2504,22 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // agent before the goroutine starts (Delivery.Prompted), whatever the agent then answers: from
 // here on, a prompt of it has gone out. Of the claim's two untold records, this marks which the
 // prompt carries the sentence of, as message composed it (Machine.carried), and tells neither, as
-// confirmCarrying states. Whether the send starts the working copy at the issue's branch and
-// adopts it first is decided here, under the machine's lock, so the goroutine acts on the claim
-// the hold in sendPending was decided against.
+// confirmCarrying states. The send changes no working copy: the role makes or starts its own with
+// the command its prompt opens with (workingCopyLine).
 //
-// A send that starts the working copy (Delivery.StartAt) does so before the adoption, since the
-// start puts a new working copy on the branch, which the adoption then gives the role's identity.
-// What the start answered goes in front of this prompt (startedNote) and with the outcome back to
-// the machine (PromptAcked.Started), whose fence keeps it on the delivery (keepStarted). A start
-// that failed sends nothing and adopts nothing: the outcome is that failure (refused).
+// A task of a next change written before the generation's start at the branch ran
+// (Delivery.StartAt) carries the command that starts the issue's working copy at the branch only
+// where the issue's mark that a turn of a task of its generation that carried the command began
+// (Deps.BranchStarted, Deps.MarkBranchStarted) does not stand: where it stands, another role read
+// the command, and may have worked in the copy since. The mark is read before the prompt, and a
+// read that failed sends nothing: the outcome is that failure
+// (runtime.OutcomeBranchStartMarkUnavailable), and the next send reads again. The send raises no
+// mark: Oh My Pi can acknowledge a prompt and then run no turn of it, and a task retired or
+// replaced before any turn of it ran would leave a mark standing that no role read, so the mark is
+// raised only once nothing can take back that a turn of the carrying task ran (raiseBranchStart). A
+// task whose acknowledged prompt carried the command carries it at every later send
+// (StartAt.Carried) and reads no mark.
 //
-// The issue's mark that its generation's start ran (Deps.BranchStarted, Deps.MarkBranchStarted)
-// brackets the start. A send that still owes its start reads the mark first and, where it stands at
-// the task's generation, starts nothing and sends the task without the start's sentences: another
-// task of the generation started the working copy, and a worker may have worked in it since. A send
-// whose task's start ran, here or at an earlier send (StartAt.Started), writes the mark next,
-// before the adoption and the prompt, so the mark stands before any worker of the generation begins
-// its task's turn. A read or a write that failed sends nothing and adopts nothing either: the
-// outcome is that failure (runtime.OutcomeBranchStartMarkUnavailable), which keeps a start this
-// send ran, and the next send reads or writes again.
 //
 // The send's start, its adoption and its prompt run in that order outside the lock, after
 // sendPending's holds were read, and the adoption alone can take hundreds of milliseconds. An
@@ -2592,8 +2533,6 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:
 // every rendering takes a new id (currentNews, currentRootTask, currentWorkingCopy) and the fence
-// passes only an outcome of the pending id (fenceOutcome), so while this send is the pending
-// delivery's, the pending delivery's News is what it carries. Its acknowledgement records that
 // news with the prompt (acked), and a turn taken for the task's while the send is in flight
 // credits the same (turnAnswers). commits is the claim's role's answer to roleCommits, which
 // sendPending read before it.
@@ -2602,8 +2541,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		return err
 	}
 	d := *m.claim.Pending
-	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
-	adopting, starting := m.adopts(d, commits), d.StartAt.owed()
+	token, generation := m.claim.Token, m.claim.Generation
 	// The claim the hooks of the issue's mark are asked with (Deps.BranchStarted), taken here under
 	// the lock as the rest is; only a task that starts the working copy asks them.
 	var holder Claim
@@ -2624,32 +2562,26 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	}
 	send := &sending{id: d.ID, generation: generation, copy: at}
 	m.send, m.helloDuringSend, m.heldSend = send, false, ""
+	send := &sending{id: d.ID, generation: generation}
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
 	}
 	m.goroutines++
 	go func() {
-		// The send runs on a goroutine of its own, so its read of the issue's mark, its start at the
-		// branch, its write of the mark, its adoption, its prompt and its outcome's decision share
-		// one fresh context, one after another.
+		// The send runs on a goroutine of its own, so its read of the issue's mark, its prompt and
+		// its outcome's decision share one fresh context, one after another.
 		working := m.worker()
 		var err error
-		var started *runtime.StartedAt
-		if starting {
+		starts := false
+		switch {
+		case d.StartAt.Carried:
+			prompt = workingCopyLine(d, true) + prompt
+		case d.StartAt.Set():
 			var marked bool
 			if marked, err = m.branchStarted(working, holder, d); err == nil && !marked {
-				var answer runtime.StartedAt
-				if answer, err = m.startAtBranch(working, token, loc, &d); err == nil {
-					started = &answer
-					prompt = startedNote(d.StartAt.StartAt, answer) + prompt
-				}
+				starts = true
+				prompt = workingCopyLine(d, true) + prompt
 			}
-		}
-		if err == nil && (started != nil || d.StartAt.Started != nil) {
-			err = m.markBranchStarted(working, holder, d)
-		}
-		if err == nil && adopting {
-			err = m.adopt(working, role, loc, &d)
 		}
 		if err == nil && m.answeredBeforePrompt(send) {
 			err = errSendAnswered
@@ -2710,10 +2642,6 @@ func (m *Machine) answeredBeforePrompt(send *sending) bool {
 // carries a line its process does not work in and none goes without one.
 //
 // A task the answer leaves as it is is sent as it is. One it rewrites is persisted before it is
-// sent, so a restart reads the task this send carries, under a new id (rotateTaskID): the shim
-// answers a send under an id it already holds from its own record without forwarding it
-// (shimwire's Dedupe), so an earlier send of this task under the same id, whose prompt named
-// another directory, would be the one the agent read.
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	p := m.claim.Pending
 	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) || p.NewsOnly {
@@ -2726,13 +2654,9 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	if task == p.Task && bytes.Equal(news, p.News) {
 		return nil
 	}
-	was := p.ID
-	id := rotateTaskID(was)
-	if err := m.rewritePending(ctx, id, task, p.Kept, news); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy this task names was written again for the process it goes to; the task is sent naming the workspace that process works",
-		"delivery", id, "was", was, "issue", m.claim.Issue)
 	return nil
 }
 
@@ -2797,97 +2721,16 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 	return plan.ReviewWorker(m.claim.Role, commits), nil
 }
 
-// adopts is whether sending d hands the claim's working copy the role's App identity first
-// (adopt): a task of an issue phase whose role commits in its phase (commits, the role's answer
-// to roleCommits), which is the work this role commits for. Every other prompt adopts nothing — a
-// message another role sent, a notice, a reminder, an operator's own task, the controller's start
-// — because the role is not about to commit for a phase, and the working copy is the issue's
-// rather than this claim's: an adoption made for a prompt that writes no phase commit only takes
-// the workspace from whichever role is working in it. A daemon with no GitHub Apps adopts
-// nothing. The controller has no checkout, and a review role (the reviewer, or a role of type
-// review the deployment or the issue's plan defines) reads evidence without writing a phase commit
-// to the issue's workspace.
-func (m *Machine) adopts(d Delivery, commits bool) bool {
-	return m.deps.Identity != nil && d.Phase != "" && commits
-}
-
-// issueInTurn names another claim of this claim's issue whose turn or send holds this claim's
-// adoption of the working copy adoption is of, if any: a turn other than an architect's, or a send,
-// that may be in that copy (ClaimView.TurnIn). Deps.IssueInTurn identifies the holding turns and
-// sends from the machines' own state, rather than a second record of who is in a turn. That state
-// moves with everything that ends a turn, including an agent's end, a process found dead, a
-// suspension or a close.
-func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
-	if m.deps.IssueInTurn == nil || adoption.Issue == "" {
-		return "", false
-	}
-	return m.deps.IssueInTurn(adoption)
-}
-
-// adopt hands the working copy the role's App identity before the phase task d reaches the agent,
-// so the task's commits are authored by the bot. A failure keeps the task from being sent. Who
-// adopts, and when, is adopts and sendPending's hold.
-//
-// A mint that failed is marked as what it is (runtime.ErrIdentityUnavailable) rather than left to
-// read as the transport's silence: it is raised here, before any frame leaves the daemon, and the
-// send's refusal is logged by that name (table.go's refused).
-//
-// An adoption the shim answers ok is logged here, once, at Info: the task, its phase, the App's git
-// name — never a token — and how long the call to adopt took (Runtime.AdoptWorkingCopy): the
-// runtime's own check of where the claim's process runs, then the round trip to the shim and back,
-// with the shim's own work inside it. The refusals are logged where the send's outcome is
-// (refused); without this line nothing in the log tells which tasks adopted the working copy,
-// which is what a production check reads to see the rule held (dispatch://INFRA-2695).
-func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locator, d *Delivery) error {
-	if loc == nil {
-		return fmt.Errorf("adopt the working copy of %s: the claim has no locator", m.claim.Token)
-	}
-	id, err := m.deps.Identity(ctx, role, m.claim.Issue)
-	if err != nil {
-		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, m.claim.Token, err)
-	}
-	started := m.deps.Clock.Now()
-	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, d.Branch); err != nil {
-		return err
-	}
-	m.log.Info("supervise: the working copy was adopted for the phase task",
-		"delivery", d.ID, "phase", string(d.Phase), "branch", d.Branch, "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
-	return nil
-}
-
-// startAtBranch starts the working copy every role of the issue shares at the issue's branch
-// before d, a task of a next change written before the generation's start at the branch ran,
-// reaches the agent (Delivery.StartAt): the runtime asks the claim's shim (Runtime.StartAtBranch).
-// Who starts, and when, is startSend and sendPending's hold, which holds the start while another
-// claim of the issue is in a turn. A start the shim answers is logged here, once, at Info, with
-// the commit the working copy left and the one it stands on now. A refusal is logged where the
-// send's outcome is (refused).
-func (m *Machine) startAtBranch(ctx context.Context, token claim.Token, loc *runtime.Locator, d *Delivery) (runtime.StartedAt, error) {
-	if loc == nil {
-		return runtime.StartedAt{}, fmt.Errorf("start the working copy of %s at %s: the claim has no locator", token, d.StartAt.Bookmark)
-	}
-	begun := m.deps.Clock.Now()
-	started, err := m.deps.Runtime.StartAtBranch(ctx, *loc, d.StartAt.StartAt)
-	if err != nil {
-		return runtime.StartedAt{}, err
-	}
-	m.log.Info("supervise: the working copy was started at the branch for the next change's task",
-		"delivery", d.ID, "phase", string(d.Phase), "branch", d.StartAt.Bookmark, "base", d.StartAt.Base,
-		"moved", started.Moved, "from", started.From, "at", started.At, "behindBase", started.BehindBase,
-		"took", m.deps.Clock.Now().Sub(begun))
-	return started, nil
-}
-
-// branchStarted reads whether the issue's mark that its generation's start of the working copy at
-// the branch ran stands at d's generation (Deps.BranchStarted), before the send that owes d's start
-// makes it (startSend): where it stands, another task of the generation started the working copy,
-// and the send starts nothing. A mark that stands is logged here, once, at Info, since no start
-// line follows it. The read is the daemon's store call, so it runs under the claim-write bound
-// (bounded) rather than an agent round trip's (Timeouts.RPC). It runs on the send's goroutine,
-// outside the machine's lock, so it is no write of a decision (Machine.write) and is made once: a
-// failure is the send's, marked as the store's (runtime.ErrBranchStartMarkUnavailable) so that the
-// send's refusal is logged by that name (table.go's refused) rather than as the transport's
-// silence, and the task's next send reads again. Nil reads no mark: the start is made.
+// branchStarted reads whether the issue's mark that a task of d's generation carried the command
+// that starts the working copy at the branch stands (Deps.BranchStarted), before the prompt of a
+// send of d (startSend): where it stands, the send carries no command. A mark that stands is
+// logged here, once, at Info, since no command follows it. The read is the daemon's store call,
+// so it runs under the claim-write bound (bounded) rather than an agent round trip's
+// (Timeouts.RPC). It runs on the send's goroutine, outside the machine's lock, so it is no write
+// of a decision (Machine.write) and is made once: a failure is the send's, marked as the store's
+// (runtime.ErrBranchStartMarkUnavailable) so that the send's refusal is logged by that name
+// (table.go's refused) rather than as the transport's silence, and the task's next send reads
+// again. Nil reads no mark: the command is carried.
 func (m *Machine) branchStarted(ctx context.Context, c Claim, d Delivery) (bool, error) {
 	if m.deps.BranchStarted == nil {
 		return false, nil
@@ -2900,52 +2743,40 @@ func (m *Machine) branchStarted(ctx context.Context, c Claim, d Delivery) (bool,
 			runtime.ErrBranchStartMarkUnavailable, c.Issue, d.StartAt.Bookmark, d.Generation, err)
 	}
 	if marked {
-		m.log.Info("supervise: a task of this generation already started the working copy at the branch; the next change's task starts nothing",
+		m.log.Info("supervise: a task of this generation already carried the command that starts the working copy at the branch; the next change's task goes without it",
 			"delivery", d.ID, "phase", string(d.Phase), "issue", c.Issue, "generation", d.Generation, "branch", d.StartAt.Bookmark)
 	}
 	return marked, nil
 }
 
-// markBranchStarted raises the issue's mark to d's generation (Deps.MarkBranchStarted) once d's
-// start of the working copy at the branch ran, at this send or an earlier one, before the adoption
-// and the prompt (startSend), so the mark is durable before the task's worker begins its turn. It
-// runs under the claim-write bound, once, for the reasons branchStarted does: a failure is the
-// send's, marked as branchStarted marks it (runtime.ErrBranchStartMarkUnavailable), and the task's
-// next send writes again, which changes nothing of a mark that stands (Deps.MarkBranchStarted).
-// Nil writes no mark.
-func (m *Machine) markBranchStarted(ctx context.Context, c Claim, d Delivery) error {
-	if m.deps.MarkBranchStarted == nil {
-		return nil
+// raiseBranchStart raises the issue's mark to the pending task's generation
+// (Deps.MarkBranchStarted) where an acknowledged prompt of the task carried the command that starts
+// the working copy at the branch and a turn of the task ran that nothing can take back: from then
+// on the role has read the command. A confirmation a turn's start made is in doubt while the send
+// is unanswered, a prompt of the task waits on its result, or a restart's question stands behind
+// it (confirmationInDoubt, confirmingByQuestion): the turn may be another input's, Oh My Pi can
+// still answer the prompt busy, and that answer takes the confirmation back, so a mark raised on
+// it would stand with no role having read the command. So in practice the prompt's own clean
+// result raises it (promptResulted), and so does that result's confirmation of a task no turn was
+// matched to, before its claim write (confirmCarrying), since the turn ran whether or not the row
+// says so, and a turn's start that names the pending delivery with nothing outstanding; the
+// acknowledgement raises it where such a result or start came first (keepCarried). It runs in the
+// decision, under the claim-write bound (bounded), as the claim's own writes do. A failure fails
+// nothing: it is logged with the store's words, and a later task of the generation, which reads
+// no mark, carries the command again, which moves nothing in a working copy already at the branch
+// (workspace.StartAtBranch). Nil writes no mark.
+func (m *Machine) raiseBranchStart(ctx context.Context) {
+	p := m.claim.Pending
+	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() ||
+		m.confirmationInDoubt() || m.confirmingByQuestion {
+		return
 	}
+	c, d := m.current(), *p
 	writing, cancel := m.bounded(ctx)
 	defer cancel()
 	if err := m.deps.MarkBranchStarted(writing, c, d); err != nil {
-		return fmt.Errorf("%w: mark that %s's working copy started at %s in generation %d: %w",
-			runtime.ErrBranchStartMarkUnavailable, c.Issue, d.StartAt.Bookmark, d.Generation, err)
-	}
-	return nil
-}
-
-// tellStartRefused tells, once per task (StartAt.Told), that the shim refused to start p's working
-// copy at its issue's branch, with the shim's words (Deps.StartAtRefused): the owning architect
-// reads it, and a person or the architect resolves the branch by the refusal's ways out. The task
-// waits, charged nothing (refused), since only that act resolves it and a charge that failed the
-// claim would not wait for it.
-//
-// The hook answers whether its notice is durable, and runs under the claim-write deadline as a
-// write of the decision does (Machine.write). The mark is set only on that answer, and reaches the
-// store with the refusal's own write of the delivery, so a notice whose enqueue failed leaves the
-// task unmarked, and the task's next refusal tells again. A stop between the notice's commit and
-// that write, or a refusal of that write, which builds the machine again over the stored row
-// (settleRefusal), leaves the stored task unmarked too, and its next refusal asks for the telling
-// again: the hook tells each task once (Deps.StartAtRefused), so nobody is told twice.
-func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) {
-	if !p.StartAt.Set() || p.StartAt.Told || m.deps.StartAtRefused == nil {
-		return
-	}
-	reason := runtime.RefusalReason(err)
-	if reason == "" {
-		reason = err.Error()
+		m.log.Warn("supervise: the daemon's store did not take the issue's mark of its start at the branch; a later task of the generation carries the start command again",
+			"delivery", d.ID, "issue", c.Issue, "generation", d.Generation, "branch", d.StartAt.Bookmark, "error", err)
 	}
 	told := m.current()
 	if err := m.write(ctx, func(ctx context.Context) error { return m.deps.StartAtRefused(ctx, told, *p, reason) }); err != nil {
@@ -3037,6 +2868,7 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
 	}
+	m.raiseBranchStart(ctx)
 	method := m.pendingWriteMethod()
 	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
 		return err
@@ -3088,6 +2920,8 @@ const (
 //     send carries, the pending delivery's own news (startSend says why that is the send's). A
 //     turn of another input's that starts while the send is still adopting the working copy or
 //     minting its identity is taken the same way, and the send's own outcome takes it back with
+//     turn of another input's that starts while the send still reads the issue's mark of its
+//     start at the branch is taken the same way, and the send's own outcome takes it back with
 //     its credit wherever the prompt does not then run: a refused or lost send, a busy answer or a
 //     result that ran no turn, a let-go while the send or its prompt is outstanding
 //     (untellInFlight), and, after a build from the store forgot the send, the bound that ends the
@@ -3150,7 +2984,9 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 // wherever the confirmation stands in memory, its write landed or owed; a write the rule refuses
 // builds the machine again over the row, which holds no confirmation.
 func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
+	m.confirmingByQuestion = true
 	err := m.confirmCarrying(ctx, news)
+	m.confirmingByQuestion = false
 	if m.refusal == nil {
 		m.doubtConfirmation(m.claim.Pending.ID, doubtEventQuestion)
 	}
@@ -3192,13 +3028,8 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // that leaves the work owed (providerErrored). The send's outcome and the prompt's result say which
 // turn it was, as they do for a prompt acknowledged first.
 //
-// A daemon suspension ends the claim's phase, so a task queued for a phase is the finished phase's
-// and goes with it; the next resume is handed its new phase's task, never that one. An operator
-// suspension is different: the operator resumes this same claim, so its pending phase task waits
-// through that suspension and is sent after the operator's resume. A released claim's is the same
-// — the daemon released an idle pod, not the phase, and the role's next wake resumes this session
-// in that phase with the task it kept. SuspendSource.RetiresPhaseTask is the one statement of
-// which sources end the phase. A task of no phase is likewise not the workflow's to end.
+// A suspension retires a task queued for a phase; the next resume is handed its new task.
+// A task of no phase is not the workflow's to end.
 //
 // A third thing holds the same way, and a death that fails the claim reaches it too: a suspended
 // or failed claim holds no unconfirmed task of a production check look that ended. RetireLookTask
@@ -3225,7 +3056,7 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
-	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
+	suspended := m.claim.State == StateSuspended && p.Phase != ""
 	if !turnOver && !suspended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
 			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {
@@ -3594,7 +3425,6 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	m.claim.EndedWork.Earlier = stored.EndedWork.Earlier
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()
-	m.cutTurnOf = next.ID
 	return method, nil
 }
 
@@ -3624,9 +3454,7 @@ const ordinaryEnd = false
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
 // (copyTurnNews): the prompt that set it starts no turn. A confirmed task keeps the copy its
-// confirmation credited, which only that confirmation's own take-back moves. The working copy
-// the prompt's acknowledgement put the agent in goes too (agentCopy, takeAck): the agent never
-// took the prompt, so it may still work in the copy it worked in before.
+// confirmation credited, which only that confirmation's own take-back moves.
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
 }

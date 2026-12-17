@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -69,23 +68,14 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //     record, which the next sweep ends: refused, the pod is changing (api.PodUpdatePodChanging).
 //     Opened over the pod in its place, the round would write over the record of the round before
 //     it that the sweep reads to say what that pod took with it (podWentWithoutItsRound).
-//   - no claim records a pod, and the issue's pause hold is not unused, or the runtime holds no
-//     pod of the issue: refused (api.PodUpdateNoPod). A pod whose hold nothing needs any more
-//     (podHolds.unused) is one whose roles the pause stopped, so no claim records it; the request
-//     reads it from the runtime (runtime.IssuePodReader).
+//   - no claim records a pod: refused (api.PodUpdateNoPod).
 //   - no claim whose machine would record the round (noticeClaims) — none has a session or waits
 //     on that pod for its launch, or every one that does has failed: refused (api.PodUpdateNoPod).
-//   - a project's pause holds the issue's pod and the hold is still needed (podPauseHolds,
-//     podHolds.held): refused (api.PodUpdatePauseHeld). No round opens over such a pod whoever
-//     asks for it, so the opening step the sweep and this request share answers that hold first
-//     (openPodUpdateUnderLimits), and this request words it. Only a pod a claim records comes
-//     this far with such a hold, since the pod the runtime gives is read only for an unused hold.
-//     So the hold is a pause that began after the route read the project as running (the route
-//     refuses the request with PROJECT_PAUSED while the project is paused, before it asks the
-//     daemon), or, after the resume, a hold that more than launches waiting on this pod's round
-//     still needs (podHolds.awaited). A hold that nothing needs, or only such launches, refuses
-//     nothing: the round's replacement then waits for the launcher's all-heads read of the disk,
-//     and a read that finds work origin lacks, or that cannot be made, keeps the pod.
+//   - the project is paused: refused (api.PodUpdatePauseHeld). No round opens while the project is
+//     paused, whoever asks for it, so the opening step the sweep and this request share answers
+//     the pause first (openPodUpdateUnderLimits), and this request words it. The route refuses the
+//     request with PROJECT_PAUSED while the project is paused, before it asks the daemon, so this
+//     is a pause that began after the route read the project as running.
 //   - this daemon's own opening of the round still in flight, posted and not yet recorded by any
 //     claim (podUpdateOpened, read without pruning: see below): that opening, posted again with
 //     its own reasons, opened nothing new.
@@ -199,17 +189,6 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
-	holds, err := s.podPauseHolds(ctx, group, now, issue)
-	if err != nil {
-		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
-	}
-	if pod == "" && open == "" && holds[issue].unused() {
-		if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
-			if current, read := reader.IssuePod(issue); read {
-				pod = current
-			}
-		}
-	}
 	switch {
 	case split:
 		return refusePodUpdate(api.PodUpdatePodChanging,
@@ -236,11 +215,11 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
-	clock := s.roundClockAt(now, holds[issue])
+	clock := s.roundClockAt(now)
 	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
-			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
+			"the project was paused after the request read it as running, and no update round opens while the project is paused. Nothing was opened. Ask again after the project's resume")
 	}
 	if step.held != "" {
 		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))

@@ -45,13 +45,9 @@ type Call struct {
 	Released runtime.Known
 	// Pod is the claim PodDrift and ReplacePod were called about; its Locator is nil for a claim
 	// with no process.
-	Pod      runtime.Known
-	Known    []runtime.Known
-	Grace    time.Duration
-	Identity runtime.GitIdentity
-	// Branch is AdoptWorkingCopy's branch: the task's whose working copy it adopts, "" for the
-	// issue's own.
-	Branch string
+	Pod   runtime.Known
+	Known []runtime.Known
+	Grace time.Duration
 	// Tree is CleanupTree's tree.
 	Tree string
 	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
@@ -61,13 +57,9 @@ type Call struct {
 	PodUID string
 	// Token is WorkspaceWork's claim.
 	Token claim.Token
-	// AllHeads is the scope requested of the pod's launcher.
-	AllHeads bool
 	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
 	// the read leaves out with their ancestors: what the daemon read from the issue's record.
 	MergedHeads []string
-	// StartAt is StartAtBranch's bookmark, base, and merged head.
-	StartAt runtime.StartAt
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -148,7 +140,6 @@ type Runtime struct {
 	keptVolumes  map[string]time.Time
 	sessions     map[claim.Token]string
 	work         map[string]runtime.WorkspaceWork
-	startedAt    runtime.StartedAt
 	holdReplace  func()
 	replaceNoPod bool
 	holdIssue    func()
@@ -287,20 +278,6 @@ func (r *Runtime) FailObserve(err error) { r.fail("Observe", err) }
 
 // FailReconcileOrphans makes every later ReconcileOrphans return err.
 func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", err) }
-
-// FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
-func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", err) }
-
-// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
-func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
-
-// ScriptStartAtBranch makes every later StartAtBranch that does not fail answer started. Until a
-// test sets it, the answer is the zero StartedAt: nothing moved.
-func (r *Runtime) ScriptStartAtBranch(started runtime.StartedAt) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.startedAt = started
-}
 
 // FailCleanupTree makes every later CleanupTree return err; nil clears it.
 func (r *Runtime) FailCleanupTree(err error) { r.fail("CleanupTree", err) }
@@ -468,11 +445,11 @@ func (r *Runtime) reading() {
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -872,33 +849,6 @@ func copyKnown(k runtime.Known) runtime.Known {
 		k.Locator = &loc
 	}
 	return k
-}
-
-func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch})
-	return r.failures["AdoptWorkingCopy"]
-}
-
-// StartAtBranch records the start of the working copy at the branch the daemon asked for, and
-// answers what ScriptStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
-// and no jj: the start itself is the shim's, which its own tests run (internal/shim). It first holds
-// the start to the rule the wire holds the frame the daemon would send to
-// (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
-// commit id among them, is a bug the fake names rather than a start it records, as the wire would.
-func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
-	if err := frame.Validate(); err != nil {
-		return runtime.StartedAt{}, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "StartAtBranch", Locator: loc, StartAt: at})
-	if err := r.failures["StartAtBranch"]; err != nil {
-		return runtime.StartedAt{}, err
-	}
-	return r.startedAt, nil
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool {

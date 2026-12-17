@@ -145,10 +145,8 @@ func replacingStart() RequestDeliver {
 // held task's place, so the relaunch of the claim sends the agent t-mechanism's task, its Task line
 // and its text, and nothing of t-pr-b's. The held task carries no entry, as the resume task a ready
 // gives a worker does, so the step test the daemon answers (Deps.StepStands, here with the
-// implementer's run at entry 2) keeps it. Each row is one way the claim comes to hold that task
-// and one relaunch: the process died in the turn of the task, which took the task back, and the
-// relaunch of that process comes up; and the task was queued while the claim's launch ran, the
-// controller suspended the claim at its agent's ready, and the controller's resume brings it up.
+// implementer's run at entry 2) keeps it. The claim comes to hold that task in the turn of the
+// task, which the process's death took back, and the relaunch of that process comes up.
 //
 // The fault it catches is a start of another plan task refused behind the held task: the relaunch
 // then sends the removed task, and the replacing start waits until a turn has worked it.
@@ -167,20 +165,6 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 				h.t.Fatalf("the relaunching claim holds %+v, want t-pr-b's task taken back from its turn", p)
 			}
 		}, func(h *harness) { h.relaunched() }},
-		{"the controller's resume of the claim it suspended at its launch's ready", func(h *harness) {
-			h.launch()
-			h.must(removedTaskResume())
-		}, func(h *harness) {
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the controller suspended it", By: SuspendedByController}); !errors.Is(err, ErrSuspendHeld) {
-				h.t.Fatalf("the controller's suspension of the launching claim = %v, want it held for the agent's ready", err)
-			}
-			h.connect()
-			h.register()
-			h.ready()
-			h.wantState(StateSuspended)
-			h.must(RequestResume{Claim: testToken, By: SuspendedByController})
-			h.relaunched()
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)

@@ -5,20 +5,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A wake brings a released pod back and tells the role why it came back; it hands the architect
-// no phase entry's work, so its start carries no entry (workflow's wakeRow) and the claim's two
-// entry numbers stand where the entry's own start left them, the turn that takes the wake's task
+// A start that hands the architect a task of no phase entry carries no entry, so the claim's two
+// entry numbers stand where the entry's own start left them, the turn that takes that task
 // included (supervise.Claim.GivenEntry and ServedEntry). The architect's phases row stands with
 // them: the record still names the entry it was handed and the work of it.
-//
-// The resume of a cancelled idle release is the other start of this shape (releaseResume), which
-// carries no task at all and so delivers nothing to move either number.
-func TestTheArchitectEntryNumbersStandThroughAWakeStartTheArchitectConfirms(t *testing.T) {
+func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntryTheArchitectConfirms(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
 	r.put(r.waitingRoot())
@@ -38,24 +32,24 @@ func TestTheArchitectEntryNumbersStandThroughAWakeStartTheArchitectConfirms(t *t
 			held.GivenEntry, held.ServedEntry)
 	}
 
-	wake := workflow.WakeTask(pods.WakeBackstop, "nothing else asked for it", workflow.StoppedByRelease)
-	// The wake's start row, which runStarts runs as the supervise lane does.
+	task := "Look at the root's record again before you answer anything."
+	// The start row of that task, which runStarts runs as the supervise lane does.
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.key, record.SuperviseRequest{Op: "start", Tree: mainPathRoot,
-		Role: claim.RoleArchitect, Generation: r.issue().Generation, Task: wake}, time.Now().UTC()))
+		Role: claim.RoleArchitect, Generation: r.issue().Generation, Task: task}, time.Now().UTC()))
 	r.runStarts()
 
-	if pending := r.machine().Claim().Pending; pending == nil || pending.Task != wake || pending.Entry != 0 {
-		t.Fatalf("the architect's pending task after the wake = %#v, want the wake's own task of no entry", pending)
+	if pending := r.machine().Claim().Pending; pending == nil || pending.Task != task || pending.Entry != 0 {
+		t.Fatalf("the architect's pending task after the start = %#v, want the start's own task of no entry", pending)
 	}
 	r.takeTheTask()
 
 	if held := r.machine().Claim(); held.GivenEntry != 1 || held.ServedEntry != 1 {
-		t.Fatalf("the architect's claim after the wake's task was given entry %d and served entry %d, want both 1: a delivery of no entry moves neither",
+		t.Fatalf("the architect's claim after the start's task was given entry %d and served entry %d, want both 1: a delivery of no entry moves neither",
 			held.GivenEntry, held.ServedEntry)
 	}
 	after := rolePhaseRow(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if after.Entry != entry.Entry || after.EntryTask != entry.EntryTask || !after.EntryRaisedAt.Equal(entry.EntryRaisedAt) {
-		t.Fatalf("the architect's row after the wake = entry %d, task %q, raised at %s; want the entry %d, task %q and moment %s it stood at",
+		t.Fatalf("the architect's row after the start = entry %d, task %q, raised at %s; want the entry %d, task %q and moment %s it stood at",
 			after.Entry, after.EntryTask, after.EntryRaisedAt, entry.Entry, entry.EntryTask, entry.EntryRaisedAt)
 	}
 }

@@ -89,7 +89,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
-  A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+  A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch.
 
 - Every role of an issue, the reviewer included, shares one working copy of its branch; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
   It reviews its issue's own pull request while that is open; else the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else the issue's own merged or closed pull request.
@@ -102,8 +102,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
 
-- Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
-  It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
+- An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
+  The daemon releases a pod no claim owns, and closes the pod of a child that left the workflow while its tree runs on, after a quiet period and only once a read of the workspace finds no unpushed work; each deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch.
+
+- A `backlog` of an issue whose run started pauses it and keeps its generation, phase, plan and claims: each working copy's unpushed work is pushed to origin as `legion-saved/<KEY>/<copy>`, every claim is stopped with its session kept, and the pod and slot go only once the pod holds nothing unsaved.
+  A `todo` puts the issue back in admission's line, and each role's launch puts its working copies back on the saved branches before it starts.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
@@ -119,10 +122,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A plan's role acts by its type, and a deployment's role as the App the deployment names.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
+- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
-- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
+- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

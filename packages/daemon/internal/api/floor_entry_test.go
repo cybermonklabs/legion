@@ -12,6 +12,7 @@ import (
 // entry takes the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry
 // sorts above every merged one. A change that raises the floor (version.go's rule) adds here each
 // merged entry that then sorts below the new floor's entry, since a merged entry is never renamed
+// 175e05bd, main's, #6145's and W1Fix's (working-copy-command among them); W2's
 // (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
@@ -38,6 +39,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261129150644, // pod-held-by-pause-after-resume
 	20261129180443, // test-postgres-disk
 	20261129202346, // status-writes-name-their-reading
+	20261214082110, // idle-release-removed
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

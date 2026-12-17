@@ -95,7 +95,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 			if tc.invalidate {
 				h.reportActivity("subagent")
 				h.store.fail("PutClaim", errBoom)
-				err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true})
+				err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, NeverHold: true})
 				if err != nil && !errors.Is(err, errBoom) {
 					t.Fatalf("the background-loss event returned %v", err)
 				}
@@ -105,7 +105,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 				h.store.fail("PutClaim", nil)
 			}
 			h.store.fail("RetireDelivery", nil)
-			h.must(IssueTurnEnded{Claim: h.token})
+			h.must(Timer{Claim: h.token, Kind: TimerPromptRetry})
 			got := h.store.load(h.token).CompletedPhase
 			if tc.invalidate && got.Session != "" {
 				t.Fatalf("repair restored %+v over later background loss", got)
@@ -144,7 +144,7 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 	h.m.claim.Session = "fresh-session"
 	h.m.mu.Unlock()
 	h.store.fail("RetireDelivery", nil)
-	h.must(IssueTurnEnded{Claim: h.token})
+	h.must(Timer{Claim: h.token, Kind: TimerPromptRetry})
 	got := h.store.load(h.token)
 	if got.Session != "fresh-session" || got.Pending != nil || got.CompletedPhase.Session != "" {
 		t.Fatalf("the retirement left session %q, pending %+v and completion %+v from %q; want the fresh session and no stale completion",
@@ -191,7 +191,7 @@ func TestAHeldPauseCannotCertifyLostBackgroundWork(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		background bool
-	}{{"background work dies", true}, {"no background work", false}} {
+	}{{"background work dies", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag, _ := pauseHarness(t, queuedClaim())
 			h.reach(StateReady)

@@ -68,7 +68,7 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 		{
 			name: "the retry of a retired claim",
 			stop: func(h *harness) {
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 				h.wantState(StateRetired)
 			},
 			start: func(agent plan.AgentID) Event { return RequestRetry{Claim: testToken, Start: StartWork{Agent: agent}} },
@@ -138,7 +138,7 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 			h.must(RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: keyAgentB}})
 		}},
 		{name: "control: the operator's fresh session", leave: func(h *harness) {
-			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 		}},
 	} {
@@ -261,12 +261,12 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 		},
 		{
 			name:  "the retry for another agent",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 			start: RequestRetry{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry that asks for a new session",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 			start: RequestRetry{Claim: testToken, FreshSession: true},
 		},
 	} {
@@ -446,7 +446,7 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 				return c
 			},
 			request: func(h *harness) Event {
-				return RequestAskedRetry{Claim: h.token, FreshSession: true, By: SuspendedByOperator}
+				return RequestAskedRetry{Claim: h.token, FreshSession: true, By: AskedByOperator}
 			},
 			wantRow: func(t *testing.T, s Claim) {
 				if s.Session != "" || !s.EndedWork.Told || s.Abandoned.Session != session {
@@ -499,7 +499,7 @@ func TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions(t *testing.T)
 	c.SessionAgent = stepAgentA
 	h := newHarnessOf(t, c)
 	h.reach(StateIdle)
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 	h.wantState(StateRetired)
 
 	h.must(RequestRetry{Claim: h.token, FreshSession: true, Start: StartWork{Agent: keyAgentB}})

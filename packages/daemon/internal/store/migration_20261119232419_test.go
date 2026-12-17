@@ -48,8 +48,8 @@ func TestEveryBackstopRowTheUpgradeFindsReadsArmedAtItsDueTimeAndALaterInsertRea
 		t.Fatalf("writing armed_at before the migration = %v, want the column to be unknown", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the backstop's arm time: %v", err)
+	if applied := migrateThrough(t, store, backstopArmedAtVersion); applied != 1 {
+		t.Fatalf("migrate through the backstop's arm time applied %d migrations, want it alone", applied)
 	}
 
 	armedAt := func(role string) time.Time {

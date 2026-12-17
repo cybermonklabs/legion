@@ -434,8 +434,8 @@ func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 }
 
 // onTheIssuesCopy fails the test unless every step the walk took told its agent the working copy
-// of the issue (issuesCopy), no adoption named a branch of a task, and the pod made no working
-// copy of a task.
+// of the issue (issuesCopy), no task named a `legion working-copy` of a task's branch, and the pod
+// made no working copy of a task.
 func (r *leftIssueRig) onTheIssuesCopy() {
 	r.t.Helper()
 	want := r.issuesCopy()
@@ -445,14 +445,12 @@ func (r *leftIssueRig) onTheIssuesCopy() {
 				step.phase, step.place, step.task, step.token, step.branch, step.dir, want)
 		}
 	}
-	for _, call := range r.rt.CallsOf("AdoptWorkingCopy") {
-		if call.Branch != "" {
-			r.t.Fatalf("an adoption of %s names the branch %s: want each to name none, the issue's own", call.Locator.Claim, call.Branch)
-		}
-	}
 	r.pod.mu.Lock()
-	copies := len(r.pod.copies)
+	runs, copies := slices.Clone(r.pod.runs), len(r.pod.copies)
 	r.pod.mu.Unlock()
+	if len(runs) != 0 {
+		r.t.Fatalf("the agents ran `legion working-copy` %v: want no task to name one, each on the issue's own working copy", runs)
+	}
 	if copies != 0 {
 		r.t.Fatalf("the pod made %d working copies of a task's branch: want none beside the issue's", copies)
 	}

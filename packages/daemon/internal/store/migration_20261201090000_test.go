@@ -197,10 +197,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
 					return err
 				}
-			}
 			hold := seed.hold
 			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Hold: &hold,
 				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}, phase.Held); err != nil {
+			issue := record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key,
+				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
 				return err
 			}
 			if err := records.MarkRunStarted(ctx, tx, seed.key, seed.generation, seed.key, given, true); err != nil {
@@ -393,9 +394,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-214", 1)); err != nil {
 			return err
 		}
-		released := implementer("LEGION-215", 0)
-		released.State, released.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-		if err := store.PutClaimAndDeliveryTx(ctx, tx, released, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
+		suspended := implementer("LEGION-215", 0)
+		suspended.State, suspended.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
+		if err := store.PutClaimAndDeliveryTx(ctx, tx, suspended, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
 			Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}); err != nil {
 			return err
 		}

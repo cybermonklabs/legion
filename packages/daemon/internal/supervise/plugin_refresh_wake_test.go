@@ -62,6 +62,8 @@ const (
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
 // takes the shipped rate but one, which needs its turn to fall inside another bound of the
 // claim's (refreshWakeRate).
+// the burst is spent (pacedDeps), inside the stop deadline the tests' held suspension names
+// (testStop, RequestSuspend.Deadline).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateReady)
@@ -167,7 +169,7 @@ func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
 	// A turn of the agent's own is what makes the suspension one the machine holds rather than
 	// one it runs where it arrives (holdSuspension).
 	h.must(StreamTurnStart{Claim: h.token})
-	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the operator is draining the daemon", By: SuspendedByOperator}); !suspensionHeld(err) {
+	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the tree lingers", By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !suspensionHeld(err) {
 		t.Fatalf("the suspend of a claim in a turn answered %v, want the hold for the turn's end", err)
 	}
 	if wait := waiting.At.Sub(h.clock.Now()); wait >= testStop {
@@ -177,8 +179,8 @@ func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
 	got := h.claim()
-	if got.State != StateSuspended || got.SuspendedBy != SuspendedByOperator || got.Locator != nil {
-		t.Fatalf("after the refresh's turn the claim is %s by %q recording %+v, want it suspended by the operator with its process let go",
+	if got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil {
+		t.Fatalf("after the refresh's turn the claim is %s by %q recording %+v, want it suspended by the daemon with its process let go",
 			got.State, got.SuspendedBy, got.Locator)
 	}
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != stale {

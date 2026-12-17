@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tester and reviewer register in P0. An idle release suspends them and keeps the volume,
-// and the tester wakes and registers in P, the next pod of that volume. The tester answers the
+// The tester and reviewer register in P0. The daemon suspends them and the release of P0 keeps the
+// volume, and the tester wakes and registers in P, the next pod of that volume. The tester answers the
 // round. The implementer's first launch is refused for P. After the daemon restarts, P is
 // recreated, and the implementer's retry registers in the pod in P's place.
 //
@@ -98,8 +98,8 @@ func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 	if !ok {
 		t.Fatalf("the runner's tree store is %T, want the store", runner.trees)
 	}
-	releasedClaim(t, sup, claim.RoleImplementer)
-	releasedClaim(t, sup, claim.RoleArchitect)
+	suspendedClaim(t, sup, claim.RoleImplementer)
+	suspendedClaim(t, sup, claim.RoleArchitect)
 	const first, later = "first-kept-pod", "later-kept-pod"
 	keptSince := time.Now().Add(-time.Hour)
 	for _, pod := range []string{first, later} {

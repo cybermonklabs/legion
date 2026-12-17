@@ -65,11 +65,10 @@ func linkWaitKeepsTheSlot() record.SlotRule {
 // store, the claims of the moment, the claims the daemon judges nothing will wake, the slot rule
 // and the admission cap.
 type slotsFixture struct {
-	store    projectionStore
-	claims   []supervise.Claim
-	stranded []supervise.Claim
-	rule     record.SlotRule
-	cap      int
+	store  projectionStore
+	claims []supervise.Claim
+	rule   record.SlotRule
+	cap    int
 }
 
 // runs opens tree: its lifecycle stands open under the workflow and its root's design gate
@@ -149,7 +148,7 @@ func (f *slotsFixture) claim(t *testing.T, issue, tree string, role claim.Role, 
 func (f *slotsFixture) project(t *testing.T) api.State {
 	t.Helper()
 	state, err := Project(context.Background(), Inputs{Store: f.store, Project: slotsProject, Claims: f.claims,
-		HolderClaims: record.HolderClaimsOf(f.claims), Stranded: f.stranded, Now: slotsAt, SlotRule: f.rule, Cap: f.cap})
+		HolderClaims: record.HolderClaimsOf(f.claims), Now: slotsAt, SlotRule: f.rule, Cap: f.cap})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -679,11 +678,11 @@ func waitingOrder(t *testing.T, f *slotsFixture) record.RankBand {
 // read from the projected state as a reader of it reads them: on each holder's `slot` as `state`
 // and `since`, and counted in `admission.slots` with each state's oldest time. Two rows' times
 // are times the record does not hold yet — when a hold began, and when a holder's wait on another
-// issue began — so those two holders carry their state and no time, and the stopped count's
-// oldest is the stranded claim's stop, the oldest time known. The project runs a rule under which
-// a link wait keeps the slot, which is what makes a holder that waits on an issue a holder.
+// issue began — so those two holders carry their state and no time, and so does the stopped count.
+// The project runs a rule under which a link wait keeps the slot, which is what makes a holder
+// that waits on an issue a holder.
 func TestHolderStatesInTheState(t *testing.T) {
-	f := &slotsFixture{rule: linkWaitKeepsTheSlot(), cap: 12}
+	f := &slotsFixture{rule: linkWaitKeepsTheSlot(), cap: 11}
 	admitted := slotsBefore(180)
 	implementing := func(key, rank string) record.Issue {
 		return slotsRoot(key, "in_progress", phase.Implementing, rank)
@@ -725,14 +724,6 @@ func TestHolderStatesInTheState(t *testing.T) {
 	held.Hold = &record.Hold{From: phase.Implementing}
 	f.hold(held, admitted)
 	holders = append(holders, holder{"ACME-4", record.HolderStopped, nil})
-
-	// A claim stranded, claim_stopped in the issue's why, no turn: the claim failed and nothing
-	// will wake it.
-	f.hold(implementing("ACME-5", "e"), admitted)
-	f.stranded = append(f.stranded, f.claim(t, "ACME-5", "ACME-5", claim.RoleImplementer, supervise.StateFailed, func(c *supervise.Claim) {
-		c.FailedAt = slotsBefore(35)
-	}))
-	holders = append(holders, holder{"ACME-5", record.HolderStopped, slotsBeforePtr(35)})
 
 	// A root in awaiting_person on an ask, and one on its design gate, neither in a turn.
 	asking := slotsRoot("ACME-6", "in_progress", phase.AwaitingPerson, "f")
@@ -794,12 +785,12 @@ func TestHolderStatesInTheState(t *testing.T) {
 	}
 
 	reading := slotsReadingOf(t, state)
-	if reading.InUse != 12 || reading.Cap != 12 {
-		t.Errorf("the reading says %d of %d in use, want 12 of 12", reading.InUse, reading.Cap)
+	if reading.InUse != 11 || reading.Cap != 11 {
+		t.Errorf("the reading says %d of %d in use, want 11 of 11", reading.InUse, reading.Cap)
 	}
 	wants := map[record.HolderState]record.StateCount{
 		record.HolderWorking: {Count: 5, Oldest: slotsBeforePtr(50)},
-		record.HolderStopped: {Count: 2, Oldest: slotsBeforePtr(35)},
+		record.HolderStopped: {Count: 1},
 		record.HolderPerson:  {Count: 2, Oldest: slotsBeforePtr(120)},
 		record.HolderIssue:   {Count: 1},
 		record.HolderIdle:    {Count: 2, Oldest: &admitted},

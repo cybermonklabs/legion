@@ -19,17 +19,14 @@ import (
 // close acts while its tree lingers at the root generation it names (record.Issue.LingersAt): never
 // once re-admission has moved the root on. A suspend — an issue's close, a child's leave, or a
 // re-entered child's interrupted run — a step stop — the process of the step a stopped task ran
-// (stopTask) — a release — the idle pod's, which keeps the session and the phase — and an issue
-// close — a child's leave as done — act unless a newer start has already run: that start replaced
-// the run the stop was written for, so acting would stop the run it began and retire the task with
-// it, whatever the retry timing was. A row with no id is not older than anything: the store gives
-// every row one, and an unknown id must not silently drop a stop. Any other operation is not a
-// stop.
+// run: that start replaced the run the stop was written for, so acting would stop the run it began
+// and retire the task with it, whatever the retry timing was. A row with no id is not older than
+// anything: the store gives every row one, and an unknown id must not silently drop a stop. Any
+// other operation is not a stop.
 func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *record.Issue) bool {
 	switch stop.Op {
 	case "tree_close":
 		return root != nil && root.LingersAt(stop.Linger)
-	case "suspend", "step_stop", "release", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:
 		return false
@@ -86,11 +83,7 @@ func lastStartRow(run record.RoleRun) int64 {
 // task is delivered is the outbox executor's decision when the start runs: not to a claim that
 // holds a task for the same generation and phase by then (record.SuperviseRequest's ResumeTask).
 //
-// Stranded reads the same rule for a failed claim, and for a suspended one that no holding
-// suspension holds: a claim for which StartFor is true has no queued start that will wake it. A
-// suspension that holds — the operator's or the controller's (supervise's
-// RuleHolds) — is woken by no start, queued or not, since each waits for a resume to lift it, so
-// Stranded lists it without asking. The architect's start names no phase, so its current is "".
+// The architect's start names no phase, so its current is "".
 //
 // Its reading of run.Queued is queuedStartActs, which unpromptedPhaseWorker and catch_up.go's
 // queuedRowCovers share.
@@ -133,12 +126,11 @@ func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 // every start but one queued for news of the approved design alone (record.SuperviseRequest.News).
 // Such a start names the member's phase only so that it finishes once the member has left that
 // phase. It carries no task of the phase and no entry. It reaches only a claim that was already
-// given the phase's current entry, and it finishes without acting at a claim that failed or
-// retired, or that a suspension that holds (the operator's or the controller's) is
-// over (the daemon's newsOnlyRefusal), and wherever the record owes nothing when it runs. So every
-// rule that asks whether a queued start will bring a role its phase's work reads the role's queued
-// rows through this: the ready worker's task (queuedRowCovers), a promotion's start and the report
-// of the claims nothing will wake (StartFor), the silence repair (unpromptedPhaseWorker), the
+// given the phase's current entry, and it finishes without acting at a claim that failed,
+// retired or is suspended (the daemon's newsOnlyRefusal), and wherever the record owes nothing
+// when it runs. So every rule that asks whether a queued start will bring a role its phase's work
+// reads the role's queued rows through this: the ready worker's task (queuedRowCovers), a
+// promotion's start (StartFor), the silence repair (unpromptedPhaseWorker), the
 // second stall arm's next move for a root architect's claim (ArchitectRelaunchOf), the root's wait
 // on its architect's work and the sweep's reading of a root architect's start on its way (owed,
 // queuedStart), and the cutover's start of a stopped merger (oweCutoverMerger). Counted as a start,
@@ -178,8 +170,7 @@ func startsWork(request record.SuperviseRequest) bool {
 // Where StartFor asks what a re-admitted tree's promotion must start, and so weighs whether the
 // claim may already have a process, this reads nothing of the claim's state: a registered, ready
 // or idle claim holding none of entry's work is the very claim this exists to close the
-// difference for. The states no start may reach — a suspension that holds, a retirement — are
-// the caller's own skips.
+// difference for. A retirement, which no start may reach, is the caller's own skip.
 func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int64) bool {
 	if GivenEntry(run, role) >= entry {
 		return false

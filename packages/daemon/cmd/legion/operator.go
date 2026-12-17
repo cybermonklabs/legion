@@ -61,7 +61,7 @@ func init() {
 
 // withWait gives the command a --wait flag bounding its whole call, which every `legion claims`
 // subcommand takes: a command that does not answer is worse than one that refuses, and an
-// operator waiting on a worker whose pod is coming up has waited minutes for a suspend with no
+// operator waiting on a worker whose pod is coming up has waited minutes for a stop with no
 // answer at all (dispatch://INFRA-714 R10). The daemon's own work is bounded by the daemon's own
 // deadlines: a call this bound ends says what it asked for and that the daemon goes on with it,
 // and never cancels the decision the daemon is making.
@@ -78,14 +78,18 @@ func (c *operatorCall) bound(ctx context.Context) (context.Context, context.Canc
 	return context.WithDeadline(ctx, c.until)
 }
 
-// newOperatorCall gives cmd the three flags every operator command takes; tokenUsage is how
-// --operator-token-file reads in its help.
+// newOperatorCall gives cmd the flags every operator command takes; tokenUsage is how
+// --operator-token-file reads in its help, and "" gives a command that sends no bearer no such flag.
 func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Writer) *operatorCall {
 	flags := cmd.Flags()
+	tokenFile := new(string)
+	if tokenUsage != "" {
+		tokenFile = flags.String("operator-token-file", "", tokenUsage)
+	}
 	return &operatorCall{
 		cmd:        cmd,
 		flags:      flags,
-		tokenFile:  flags.String("operator-token-file", "", tokenUsage),
+		tokenFile:  tokenFile,
 		configPath: flags.String("config", "", "path to legion.yaml (default "+defaultConfigPath+")"),
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,
@@ -155,8 +159,8 @@ func (c *operatorCall) send(ctx context.Context, op operator, method, path strin
 // carries one, and its sentence (refusal) — is reported and answers false.
 //
 // It runs under the command's --wait, which bounds the whole call rather than this one request
-// (bound). What it asks for may wait on the runtime — a suspend or stop waits out the worker's
-// stop grace, a resume that and a launch — so a bound that runs out is reported as what it is: the
+// (bound). What it asks for may wait on the runtime — a stop waits out the worker's stop grace,
+// a retry that and a launch — so a bound that runs out is reported as what it is: the
 // command refuses with a reason, and the daemon goes on with what it began under its own
 // deadlines, which this bound never cancels.
 func (c *operatorCall) request(ctx context.Context, op operator, method, path string, body any) (int, []byte, bool) {

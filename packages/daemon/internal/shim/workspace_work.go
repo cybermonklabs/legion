@@ -10,10 +10,10 @@ import (
 // The workspace read: the shim of one role answers whether the workspace every role of its issue
 // shares holds work that no branch or tag on origin holds (workspace.ReadWork, which counts
 // workspace.WorkRevset less the issue's merged heads the daemon names). A pod update round that
-// replaces the pod without waiting for every role reads it to name what goes with the pod, and the
-// idle release reads it to take the pod only when it holds no work. The shim runs the jj of the
-// workspace it already works in; where no role process runs, the pod's launcher makes the same read
-// (internal/launcher's readWorkspace).
+// replaces the pod without waiting for every role reads it to name what goes with the pod. The
+// shim runs the jj of the workspace it already works in; where no role process runs, the pod's
+// launcher makes the same read (internal/launcher's readWorkspace), which the release of a pod no
+// claim owns asks before it deletes the disk.
 
 // workspaceWork answers `workspace-work`: the read of the work the workspace this shim runs in
 // holds that origin does not, answered as the pod's launcher answers the same read
@@ -32,8 +32,8 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 }
 
 // readWorkspaceWork runs the read (workspace.ReadWork) in the workspace the shim's environment
-// names in LEGION_WORKSPACE, with the jj of PATH and within the request's budget, as the adoption
-// does (openWorkspace). It first records the working copy of each task of the issue beside it
+// names in LEGION_WORKSPACE, with the jj of PATH and within the request's budget (openWorkspace).
+// It first records the working copy of each task of the issue beside it
 // (workspace.SnapshotTaskWorkingCopies), each command run in the working copy it names, so the
 // read, which counts the working copy of every workspace of the clone, counts an edit a task's
 // agent left there as well. The read leaves out the request's merged heads and their ancestors
@@ -42,7 +42,7 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 // commit holds a change, and every work commit (workspace.WorkRevset less those heads), newest
 // first; the one thing it writes is jj's snapshot of each working copy.
 func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
-	opened, done, err := s.openWorkspace("read", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
+	opened, done, err := s.openWorkspace(time.Duration(request.TimeoutMs) * time.Millisecond)
 	if err != nil {
 		return "", false, nil, err
 	}

@@ -53,21 +53,20 @@ func byRole(backend func(claim.Role) runtime.Backend) func(context.Context, stri
 // compactDoor is one of the two ways a compaction is asked for: `legion claims compact`, which
 // names the claim by its token and carries the operator's bearer, and the controller's compact,
 // which names it by its issue and role and carries a controller grant. One effect stands behind
-// both (api's compact), so every case runs through both. by is who asks through the door, which
-// decides the suspensions that outrank it (wantHeldRefusal).
+// both (api's compact), so every case runs through both. by is who asks through the door.
 type compactDoor struct {
 	name string
-	by   supervise.SuspendSource
+	by   supervise.Asker
 	ask  func(t *testing.T, h *harness, issue string, role claim.Role) *httptest.ResponseRecorder
 }
 
 func compactDoors() []compactDoor {
 	return []compactDoor{
-		{"the operator's claims compact", supervise.SuspendedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role) *httptest.ResponseRecorder {
+		{"the operator's claims compact", supervise.AskedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role) *httptest.ResponseRecorder {
 			t.Helper()
 			return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(freshSessionToken(t, issue, role))+"/compact", nil)
 		}},
-		{"the controller's compact", supervise.SuspendedByController, func(t *testing.T, h *harness, issue string, role claim.Role) *httptest.ResponseRecorder {
+		{"the controller's compact", supervise.AskedByController, func(t *testing.T, h *harness, issue string, role claim.Role) *httptest.ResponseRecorder {
 			t.Helper()
 			grant := controllerGrant(t, h)
 			return h.request(http.MethodPost, "/legion/v1/claims/compact",
@@ -77,19 +76,11 @@ func compactDoors() []compactDoor {
 }
 
 // wantHeldRefusal holds the answer this door gave the compaction of token, an agent a suspension
-// by heldBy is held over, to the held suspension's refusal in code: the sentence every held agent
-// takes (heldSuspensionRefusal), except where the suspension outranks the door's caller. The
-// operator's outranks the controller, whose compaction the agent door lets past it but whose
-// fresh session it refuses, so that answer names the operator's resume rather than the fresh
-// session (api's refuseHeldSuspension, holdSentences); nothing outranks the operator.
-func (d compactDoor) wantHeldRefusal(t *testing.T, recorder *httptest.ResponseRecorder, token claim.Token,
-	heldBy supervise.SuspendSource, code string) {
+// is held over, to the held suspension's refusal in code: the sentence every held agent takes
+// (heldSuspensionRefusal, api's refuseHeldSuspension).
+func (d compactDoor) wantHeldRefusal(t *testing.T, recorder *httptest.ResponseRecorder, token claim.Token, code string) {
 	t.Helper()
-	message := heldSuspensionRefusal(token, freshSessionName, "a compaction", wantCompactionLive)
-	if d.by == supervise.SuspendedByController && heldBy == supervise.SuspendedByOperator {
-		message = operatorHeldCompactionRefusal(token)
-	}
-	refusedSaying(t, recorder, http.StatusConflict, code, message)
+	refusedSaying(t, recorder, http.StatusConflict, code, heldSuspensionRefusal(token, freshSessionName, "a compaction", wantCompactionLive))
 }
 
 // connected gives the claim a connection to Oh My Pi, which a compaction and a send both need;
@@ -394,8 +385,7 @@ func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
 // while, which tells an operator the worker is back and its owed task has gone. The machine
 // refuses it in the state the hold found, as it refuses every other held claim (supervise's
 // compactStart), so the answer is the one sentence both recoveries give such a claim rather
-// than a second copy written for this door alone (api's refuseHeldSuspension). The hold is the
-// operator's, so the controller's door names the operator's resume in it (wantHeldRefusal).
+// than a second copy written for this door alone (api's refuseHeldSuspension).
 func TestACompactionOfAReadyClaimUnderAHeldSuspensionIsNotTaken(t *testing.T) {
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -405,7 +395,7 @@ func TestACompactionOfAReadyClaimUnderAHeldSuspensionIsNotTaken(t *testing.T) {
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
 
-			door.wantHeldRefusal(t, recorder, token, supervise.SuspendedByOperator, claimUnsettled)
+			door.wantHeldRefusal(t, recorder, token, claimUnsettled)
 			if asked := conn.Compactions(); len(asked) != 0 {
 				t.Fatalf("Oh My Pi was asked %+v, want nothing: the claim was never taken", asked)
 			}
@@ -433,7 +423,7 @@ func suspendedCompactionRefusal(token claim.Token) string {
 
 // A suspension that arrives while the session is being compacted is held for the compaction's
 // end, and that end runs it: the claim is suspended with its process stopped and the task it
-// owes unsent, which only the operator's resume starts again. The compaction says so rather
+// owes unsent until a rule of the daemon's resumes it. The compaction says so rather
 // than answering 200 — the answer that promises the claim is back and whatever task it owed
 // has gone again (CompactResponse) — so a controller reads a recovery that did not land and
 // an operator is not told a stopped worker is running. What each hold does with the owed task
@@ -450,17 +440,14 @@ func TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack(t *tes
 			go func() { answered <- door.ask(t, h, "LEGION-209", claim.RoleImplementer) }()
 			waitForCompacting(t, h, token)
 
-			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusAccepted {
-				t.Fatalf("the suspend of the claim being compacted = %d, want the 202 of one held for the compaction's end; body %s",
-					recorder.Code, recorder.Body)
-			}
+			daemonSuspensionHeld(t, h, token)
 			release()
 
 			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
-			if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator {
-				t.Errorf("the claim is %s suspended by %q, want it suspended by the operator whose hold ended the compaction",
+			if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByDaemon {
+				t.Errorf("the claim is %s suspended by %q, want it suspended by the daemon whose hold ended the compaction",
 					after.State, after.SuspendedBy)
 			}
 			if after.Pending == nil || after.Pending.ID != owed {
@@ -501,10 +488,7 @@ func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGive
 			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 				t.Fatalf("the turn Oh My Pi started under the compaction: %v", err)
 			}
-			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusAccepted {
-				t.Fatalf("the suspend of the claim being compacted = %d, want the 202 of one held for the turn's end; body %s",
-					recorder.Code, recorder.Body)
-			}
+			daemonSuspensionHeld(t, h, token)
 			release()
 
 			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
@@ -527,14 +511,14 @@ func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGive
 	}
 }
 
-// The daemon's hold is the one that ends in no suspension at all: a newer workflow start drops
-// it, the turn then ends as any other does, and what the caller is left with is an idle claim
-// the compaction reaches. A caller told to ask again once the claim is suspended waits for that
-// state for as long as the claim runs, in the one window the compaction exists to recover from,
-// so the refusal names no end of the hold and names the door for each state instead.
+// A newer workflow start drops the daemon's hold, the turn then ends as any other does, and what
+// the caller is left with is an idle claim the compaction reaches. A caller told to ask again
+// once the claim is suspended waits for that state for as long as the claim runs, in the one
+// window the compaction exists to recover from, so the refusal names no end of the hold and
+// names the door for each state instead.
 func TestAStartDropsTheDaemonsHoldAndTheIdleClaimItLeavesIsCompacted(t *testing.T) {
 	h := compactHarness(t, nil)
-	token := suspensionHeldOverATurnByTheDaemon(t, h)
+	token := suspensionHeldOverATurn(t, h)
 	conn := connected(h, token)
 	m, _ := h.supervisor.Machine(token)
 

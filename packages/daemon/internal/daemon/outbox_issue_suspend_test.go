@@ -203,8 +203,8 @@ func issueSandboxRuntime(t *testing.T, api *issueSandboxAPI, st sandbox.Store) *
 
 // sandboxTeardowns is the idle rig's runtime with the issue's two teardowns, the close's
 // (SuspendIssue) and the release's (ReleaseIssue), made by the real Sandbox runtime over the
-// test's API. What else a release asks of the runtime — the workspace read, the role stops, and
-// the pod the idle pass reads — stays the rig's.
+// test's API. What else a release asks of the runtime — the workspace read and the pod the pass
+// reads — stays the rig's.
 type sandboxTeardowns struct {
 	*releaseRuntime
 	sandboxes *sandbox.Runtime
@@ -222,21 +222,17 @@ func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string,
 // A release leaves the issue in the workflow, so its teardown row (record.IssueRelease) asks the
 // runtime's release (runtime.IssueReleaser): the Sandbox of a kept volume stays, Suspended, with
 // the same uid, and the volume it owns with it, for the issue's next pod. A Sandbox with an
-// ephemeral volume holds nothing the next pod can use, and is deleted in the foreground. Both
-// release rules do this: the idle release, and the release of a pod no claim of the issue owns. A
-// close takes the issue out of the workflow, and its row (record.IssueSuspend) deletes the kept
-// volume's Sandbox in the foreground too.
+// ephemeral volume holds nothing the next pod can use, and is deleted in the foreground. A close
+// takes the issue out of the workflow, and its row (record.IssueSuspend) deletes the kept volume's
+// Sandbox in the foreground too.
 //
 // A teardown whose Sandbox another hand deleted after the release was marked finds none, and the
-// runtime answers that it released none. The release of a pod no claim owns then records no pod
-// release and logs no release line, since it took nothing, and logs that it found no Sandbox to
-// release. The idle release records its release and logs its line all the same, since its stops
-// suspended the roles a wake pairs with that record. Both still do what is owed whoever took the
-// pod: the end of the pod runs, the claims the idle release's stops suspended get their backstop,
-// and the mark is cleared. A kept Sandbox the release of a pod no claim owns has just released is
-// not released again by the pass after it, though the runtime's store has not yet shown the
-// release's record (INFRA-3149).
-func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
+// runtime answers that it released none. The release then records no pod release and logs no
+// release line, since it took nothing, and logs that it found no Sandbox to release; the end of the
+// pod still runs, and the mark is cleared. A kept Sandbox the release has just released is not
+// released again by the pass after it, though the runtime's store has not yet shown the release's
+// record (INFRA-3149).
+func TestAReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// overSandbox is the idle rig whose issue's Sandbox the test API holds, Running, owning a kept
@@ -267,20 +263,11 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	for _, release := range []struct {
 		name  string
 		queue func(t *testing.T, rig *idleRig)
-		// backstops is how many backstops the release arms: one for the implementer the idle
-		// release's stop suspended, none for the release that suspends no claim.
-		backstops int
-		// line is the release's own line, and recordsGone whether its teardown records the release
-		// when the runtime found no Sandbox to release: the idle release does, the release that
-		// suspends no claim does not.
-		line        string
-		recordsGone bool
 	}{
-		{"the idle release", func(_ *testing.T, rig *idleRig) { rig.w.releaseIdlePod(ctx, rig.issue.Key) }, 1, idleRigIdleTeardown, true},
 		{"the release of a pod no claim owns", func(t *testing.T, rig *idleRig) {
 			rig.stoppedImplementer(t, false)
 			rig.w.releaseUnownedPods(ctx)
-		}, 0, idleRigUnownedTeardown, false},
+		}},
 	} {
 		t.Run(release.name+" keeps a kept volume's Sandbox", func(t *testing.T) {
 			rig, api, name := overSandbox(t, true)
@@ -323,7 +310,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			rig, api, name := overSandbox(t, false)
 			var logs syncBuffer
 			rig.runner.log = jsonLogger(&logs)
-			rig.runner.backstop = time.Hour
 			var ended []string
 			rig.runner.podEnded = func(_ context.Context, issues []string) { ended = append(ended, issues...) }
 			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
@@ -340,33 +326,21 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			if rig.marked(t) {
 				t.Fatal("the release left its mark behind, so its teardown never finished")
 			}
-			records, lines, found := 1, 1, 0
-			if !release.recordsGone {
-				records, lines, found = 0, 0, 1
+			if releases := rig.records(t).Releases; len(releases) != 0 {
+				t.Fatalf("releases recorded = %+v, want none: the release took nothing", releases)
 			}
-			if releases := rig.records(t).Releases; len(releases) != records {
-				t.Fatalf("releases recorded = %+v, want %d", releases, records)
-			}
-			if got := loggedMessages(t, logs.String(), release.line); len(got) != lines {
-				t.Fatalf("the teardown logged %d lines %q, want %d", len(got), release.line, lines)
+			if got := loggedMessages(t, logs.String(), idleRigUnownedTeardown); len(got) != 0 {
+				t.Fatalf("the teardown logged %d lines %q, want none", len(got), idleRigUnownedTeardown)
 			}
 			nothing := loggedMessages(t, logs.String(), idleRigUnownedFoundNothing)
-			if len(nothing) != found || (found == 1 && nothing[0]["issue"] != rig.issue.Key) {
-				t.Fatalf("the teardown's lines saying it found no Sandbox to release = %v, want %d for %s", nothing, found, rig.issue.Key)
+			if len(nothing) != 1 || nothing[0]["issue"] != rig.issue.Key {
+				t.Fatalf("the teardown's lines saying it found no Sandbox to release = %v, want one for %s", nothing, rig.issue.Key)
 			}
 			if options, deleted := api.deleted(name); deleted {
 				t.Fatalf("the runtime sent a delete of the Sandbox another hand took (%+v), want none", options)
 			}
 			if !slices.Equal(ended, []string{rig.issue.Key}) {
 				t.Fatalf("the end of the pod ran for %v, want %s once: the pod is gone whoever took it", ended, rig.issue.Key)
-			}
-			var backstops int
-			if err := rig.pool.QueryRow(ctx, `select count(*) from pod_wake_backstops where issue = $1 and not fired`,
-				rig.issue.Key).Scan(&backstops); err != nil {
-				t.Fatal(err)
-			}
-			if backstops != release.backstops {
-				t.Fatalf("backstops armed = %d, want %d", backstops, release.backstops)
 			}
 			served(t, api)
 		})

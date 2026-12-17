@@ -279,6 +279,10 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 	}
 }
 
+// its phase reminder and leave the silence sweep to task every idle stale worker again.
+// ready_for_update from a claim in no round is refused as a current claim's is, by the round it
+// names (supervise.ErrForeignUpdateRound), and an undecodable body gets the 400 naming its field
+// that a current claim's gets.
 // An undecodable grants body (an unknown field, as 2026-10-12's "push" was) from a stale claim is
 // refused the stale-caller 409; the identical body from a current claim gets today's 400 naming
 // the field, logged with the route and the decoder's error.

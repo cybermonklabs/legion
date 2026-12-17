@@ -37,8 +37,8 @@ import (
 // tells them, so a decision another issue's claim has in flight holds no removal; only theirs is
 // read whole (supervise.Machine.Claim), which waits out a decision of its own in flight.
 //
-// The removal takes the issue's turn, then the clone's store lock, which a pane's shim takes
-// across processes while it makes a task's working copy (workspace.CloneLock), as removeWorkspace
+// The removal takes the issue's turn, then the clone's store lock, which a role's `legion
+// working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock), as removeWorkspace
 // takes them. A copy that is not there is removed as nothing (workspace.Remove).
 func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove) error {
 	if r.supervisor == nil {

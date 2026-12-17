@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -272,52 +271,48 @@ func wantRetiredOnce(h *harness, id string, prompts int) {
 	wantNoLine(h, ResentInDoubtLine)
 }
 
-// firstAdoptionGate holds the first adoption of the working copy until the test answers it, and
-// lets every later one through, where gatedAdoption holds each: the send a rebuild forgets waits
-// at its adoption, and the send after the bound adopts at once. The answer is the held adoption's
-// error, nil to let it through to the runtime.
-type firstAdoptionGate struct {
-	*fake.Runtime
+// firstMarkGate holds the first read of the issue's mark of its start at the branch
+// (Deps.BranchStarted) until the test answers it, and lets every later one through: the send a
+// rebuild forgets waits at its read, before its prompt, and the send after the bound reads at
+// once. The answer is the held read's error, nil to let it through.
+type firstMarkGate struct {
 	entered chan string
 	answer  chan error
 	calls   atomic.Int32
 }
 
-func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (g *firstMarkGate) read(ctx context.Context, c Claim, _ Delivery) (bool, error) {
 	if g.calls.Add(1) == 1 {
-		g.entered <- string(loc.Claim)
+		g.entered <- string(c.Token)
 		select {
 		case err := <-g.answer:
 			if err != nil {
-				return err
+				return false, err
 			}
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 	}
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
+	return false, nil
 }
 
-// adoptingInDoubt is a phase task whose send waits at its adoption of the working copy
-// (firstAdoptionGate) when a turn starts: the turn is taken for the task's and confirms it with the
+// readingInDoubt is a next change's task whose send waits at its read of the issue's mark
+// (firstMarkGate) when a turn starts: the turn is taken for the task's and confirms it with the
 // send in flight, and then a claim write of another decision is refused (refuseAReady), so the
 // machine is built again over the stored row, which holds the confirmation, with the send
-// forgotten (giveBackHeld). The adoption is still held. It answers the delivery in doubt.
-func adoptingInDoubt(t *testing.T) (*harness, *firstAdoptionGate, string) {
+// forgotten (giveBackHeld). The read is still held. It answers the delivery in doubt.
+func readingInDoubt(t *testing.T) (*harness, *firstMarkGate, string) {
 	t.Helper()
-	gate := &firstAdoptionGate{entered: make(chan string, 1), answer: make(chan error, 1)}
+	gate := &firstMarkGate{entered: make(chan string, 1), answer: make(chan error, 1)}
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
-		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
-		}
-		gate.Runtime = h.rt
-		h.deps.Runtime = gate
+		h.deps.BranchStarted = gate.read
 	})
 	h.reach(StateReady)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Phase: phase.Implementing, Generation: 7}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Phase: phase.Implementing, Generation: 7,
+		StartAt: nextChangeAt}); err != nil {
 		t.Fatalf("queue the phase task: %v", err)
 	}
-	waitFor(t, "the task's adoption of the working copy", gate.entered)
+	waitFor(t, "the task's read of the issue's mark", gate.entered)
 	doubt := h.pending().ID
 	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
 		t.Fatalf("the turn's start: %v", err)
@@ -452,26 +447,26 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
-	t.Run("refused write while the send adopts", func(t *testing.T) {
-		h, gate, doubt := adoptingInDoubt(t)
+	t.Run("refused write while the send reads the issue's mark", func(t *testing.T) {
+		h, gate, doubt := readingInDoubt(t)
 		before := len(h.prompts())
 
-		// The forgotten send still waits at its adoption, so no decision here waits for it.
+		// The forgotten send still waits at its read, so no decision here waits for it.
 		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, doubt, "the turn's end")
 		h.clock.Advance(pastTheWindowsBound)
-		gate.answer <- adoptRefusal("the adoption held past the bound is answered at last")
+		gate.answer <- errBoom
 		h.settle(h.m)
 
 		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
 	})
 
 	t.Run("the forgotten send lands inside the bound", func(t *testing.T) {
-		h, gate, doubt := adoptingInDoubt(t)
+		h, gate, doubt := readingInDoubt(t)
 
 		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, doubt, "the turn's end")
-		gate.answer <- nil // the forgotten send's adoption goes through, and its prompt is acknowledged
+		gate.answer <- nil // the forgotten send's read goes through, and its prompt is acknowledged
 		h.settle(h.m)
 		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != doubt {
 			t.Fatalf("fixture: the forgotten send went out as %+v, want under the delivery in doubt %s", sent, doubt)
@@ -1386,9 +1381,9 @@ func wantTaskSentToTheNextProcess(h *harness, doubt, task string, before int) {
 // a suspension that keeps the task would resume with nothing to send. Each row is a task in doubt
 // after a daemon restart while its turn runs.
 //
-//   - operator suspension, then resume: the operator's suspension, held for the turn, lands at the
-//     turn's end; the suspended claim still holds the task, unconfirmed, and after the operator's
-//     resume one prompt of the task goes to the resumed process.
+//   - daemon suspension, then resume: the daemon's suspension, held for the turn, lands at the
+//     turn's end; the suspended claim still holds the task, unconfirmed, and after the resume one
+//     prompt of the task goes to the resumed process.
 //   - death: the process dies in the turn, and the death takes the task back first (died,
 //     interrupted), so the let-go's take-back changes nothing there: the relaunch's delivery
 //     carries the task.
@@ -1398,7 +1393,7 @@ func wantTaskSentToTheNextProcess(h *harness, doubt, task string, before int) {
 func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
-	t.Run("operator suspension, then resume", func(t *testing.T) {
+	t.Run("daemon suspension, then resume", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := workingInDoubt(h, deliver)
 		holdsTheSuspension(h)
@@ -1414,7 +1409,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 			t.Fatalf("after the suspension the store holds %+v, want the task unconfirmed: the let-go took the confirmation back", stored)
 		}
 		before := len(h.prompts())
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 		h.relaunched()
 
 		wantTaskSentToTheNextProcess(h, doubt, deliver.Task, before)
@@ -1444,7 +1439,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 // starts while the send waits there and confirms the task (confirmWhileTheSendWaits); the task's
 // clean result comes while the claim still works, so the stored row holds Ran; and then a claim
 // write of another decision is refused (refuseAReady), so the machine is built again over that row
-// with the send forgotten, as adoptingInDoubt forgets its gated adoption. Then the forgotten send
+// with the send forgotten, as readingInDoubt forgets its gated read. Then the forgotten send
 // lands.
 //
 //   - late acknowledgement: the send's acknowledgement adds no wait: the turn's end retires the
@@ -2532,7 +2527,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		h.start(queuedClaim())
 		h.reach(StateReady)
 		doubt := workingInDoubt(h, phaseTask)
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 		h.wantState(StateRetired)
 		stored, ok := h.store.delivery(h.token)
 		if p := h.claim().Pending; !ok || p == nil || p.ID != doubt || !stored.ConfirmedAt.IsZero() {

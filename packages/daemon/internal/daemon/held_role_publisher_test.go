@@ -141,7 +141,7 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 		}
 	}
 
-	forgot := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator})
+	forgot := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.AskedByOperator})
 	for _, id := range []int64{90, 91, 90, 91} {
 		message(id)
 	}
@@ -149,8 +149,8 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 		t.Fatalf("while the listener names %s as the holder of %s's role, the forget = %v and the outbox published to %v: a forget admitted then sends the role's messages to the process under %s, which another claim holds",
 			shared, contained, forgot, got, shared)
 	}
-	if !strings.Contains(forgot.Error(), "legion claims suspend") {
-		t.Fatalf("the refused forget = %v, want it to name the suspend that stops the process under %s", forgot, shared)
+	if !strings.Contains(forgot.Error(), "legion claims stop") {
+		t.Fatalf("the refused forget = %v, want it to name the stop that ends the process under %s", forgot, shared)
 	}
 	const warned = "outbox: not publishing to a claim that records a session it does not hold"
 	if n := strings.Count(logs.String(), warned); n != 1 {
@@ -158,7 +158,7 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	}
 
 	listener.free(string(contained))
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator}); err != nil {
+	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("the forget once the listener names no holder of the role = %v, want it admitted", err)
 	}
 	message(92)

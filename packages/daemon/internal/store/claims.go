@@ -55,10 +55,9 @@ var _ supervise.Store = (*Store)(nil)
 // alone. The column keeps the name of the news it was first written for, and only a delivery with
 // a copy holds a credit for the mark to make final (settleDesignNews).
 //
-// Where a task of a next change written before the generation's start at the branch ran starts
-// the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
-// start_at, null for every other task: a restart between the queue and the send still starts the
-// working copy first, and one after the start neither moves it again nor loses what moved.
+// Where the role of a task of a next change written before the generation's start at the branch
+// ran starts the working copy (supervise.Delivery.StartAt) is the delivery's start_at, null for
+// every other task: a restart between the queue and the send still carries the start command.
 //
 // The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the claim's
 // latest claim_launches row, the one of the highest generation that holds a row, and "" where that
@@ -191,17 +190,32 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 		at = received
 	}
 	var known bool
+	var issue, project string
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `with reported as (
+		if err := tx.QueryRow(ctx, `with reported as (
 			update claims set activity_at = $2, activity_background = $3, activity_kinds = $4,
 				activity_next_reminder_at = $5, updated_at = now()
 			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token)
-			select exists (select 1 from claims where token = $1 and generation = $6)`,
+			select exists (select 1 from claims where token = $1 and generation = $6),
+				coalesce((select issue from claims where token = $1), ''), coalesce((select project from claims where token = $1), '')`,
 			// Only the three known kinds are kept (claim.BackgroundWork.KnownKinds): they reach the
 			// architect's worker-background-stalled notice and the daemon's log.
 			string(token), at, a.BackgroundWork.Running,
 			strings.Join(a.BackgroundWork.KnownKinds(), ","), reminder, int64(generation),
-		).Scan(&known)
+		).Scan(&known, &issue, &project); err != nil {
+			return err
+		}
+		// A report can end the reason the claim's silence was judged later (a background job, a
+		// reminder), or make its pod quiet, so its rows come due at once and the daemon judges them
+		// again.
+		if _, err := tx.Exec(ctx, `update silence_deadlines set due = 'epoch', pulls = nextval('deadline_pulls') where token = $1`, string(token)); err != nil {
+			return err
+		}
+		if err := pullQuietReplacement(ctx, tx, project, issue); err != nil {
+			return err
+		}
+		s.claimEventOnCommit(ctx, issue)
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("put the activity of claim %s: %w", token, err)
@@ -370,6 +384,18 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // whichever decision makes a write, the store holds the change and what it queued together, or
 // neither, and each row it queued is woken once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	if err := s.putClaimRow(ctx, tx, c); err != nil {
+		return err
+	}
+	if err := keepSilenceDeadline(ctx, tx, c); err != nil {
+		return fmt.Errorf("put claim %s: %w", c.Token, err)
+	}
+	s.claimEventOnCommit(ctx, c.Issue)
+	return nil
+}
+
+// putClaimRow is putClaim's write of the claim's own row and what it queues.
+func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	if !holders && state == nil && !left {
 		return upsertClaimAndWork(ctx, tx, c)
@@ -381,7 +407,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 	if err := upsertClaimAndWork(ctx, tx, c); err != nil {
 		return err
 	}
-	if holders && roleHolder(c.State, c.SuspendedBy, c.Session) != roleHolder(stored.state, stored.suspendedBy, stored.session) {
+	if holders && roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
 		if err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -491,14 +517,6 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // sequence hands out, so no owed row of it is ever ended and it behaves as it did before the
 // column existed (20261109191929_outbox_write_mark).
 //
-// The write that moves a claim into suspended or retired from a state that is neither stamps
-// stopped_at with this write's own time, Postgres's now(), a move between the
-// two keeps the moment the claim first stopped, and every write of a claim in any other state
-// clears it. It is taken from SQL on the transition, as the write mark is, so a machine's write
-// carries no time of its own for it, and supervise.Claim holds none: its one reader is the slots
-// reading, which dates a stranded claim's `stopped` by it (record.Store.HolderClaims). A claim an
-// earlier release stopped holds none, which reads as a stop the record holds no time for.
-//
 // The write that moves a claim into a state of a start under way that has not reached its agent's
 // ready — supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain, launching,
 // shim_connected, registered), the states the slots reading dates a claim's start in — from a
@@ -506,7 +524,7 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // this write's own time, Postgres's now(); a move between two of them keeps the moment the claim's
 // start first began, so a launch tried again after a refusal or a death before ready reads as the
 // one start it is; and every write of a claim in any other state clears it. It is taken from SQL
-// on the transition, as stopped_at is, and supervise.Claim holds none: its one reader is the slots
+// on the transition, as the write mark is, and supervise.Claim holds none: its one reader is the slots
 // reading, which dates a starting claim by it alongside any pending task, start row or wake of that
 // claim (record.Store.HolderClaims, record.HolderClaimFacts). A claim the upgrade found starting
 // holds none until its next move into a start.
@@ -670,14 +688,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
 		review_launch_head, review_launch_generation,
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, step_suspended, launch_failure_times, readmissions,
-		retired_at_write_mark, stopped_at, starting_since,
+		retired_at_write_mark, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
-		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
 		$81, $82, $83, $84, $85, $86, $87, $88)
 		on conflict (token) do update set
@@ -706,12 +723,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- retired and left alone by every other write (this function's doc).
 		retired_at_write_mark = case when excluded.state = 'retired' and claims.state <> 'retired'
 			then nextval('outbox_write_mark_seq') else claims.retired_at_write_mark end,
-		-- When the claim stopped, for a suspended or a retired claim (record.HolderClaim.StoppedAt):
-		-- this write's own time on the move into either from a state that is neither, the moment
-		-- already held on a move between the two, and nothing once it runs again (this function's
-		-- doc).
-		stopped_at = case when excluded.state not in ('suspended', 'retired') then null
-			when claims.state in ('suspended', 'retired') then claims.stopped_at else now() end,
 		-- When the claim's start began, for a claim in a state of a start that has not reached its
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
@@ -916,7 +927,7 @@ const ClaimsPageLimit = 1000
 // daemon that loaded it would believe in a process it has no way to act on.
 //
 // Only the three answers that hold every claim the daemon records may call it: the boot (the
-// supervisor's machines and the stranded report), the operator's list asked with no parameter, and
+// supervisor's machines), the operator's list asked with no parameter, and
 // the whole state and its view observed (EveryClaimOfProjectTx). Every other caller reads the
 // claims its answer names: one claim, one issue's or a set of issues' claims, one tree's live
 // claims or the project's live claims.
@@ -926,9 +937,9 @@ func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supe
 	})
 }
 
-// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state and the
-// stranded report read it with their durable issue and outbox reads, so a claim's state and the
-// queued start that might wake it cannot come from two moments.
+// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state reads it
+// with its durable issue and outbox reads, so a claim's state and the queued start that might
+// wake it cannot come from two moments.
 func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }

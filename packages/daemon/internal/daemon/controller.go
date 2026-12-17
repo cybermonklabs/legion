@@ -185,8 +185,8 @@ func (k *controllerKeeper) keep() error {
 		// would leave nobody able to say what that wave is doing.
 		request = supervise.RequestSpawn{Claim: token}
 	case supervise.StateSuspended:
-		// The daemon keeps its controller running by rule, which holds an operator's suspension:
-		// only the operator's resume runs a controller the operator suspended.
+		// The daemon keeps its controller running by rule, so its own suspension of the
+		// controller ends here.
 		request = supervise.RequestRuleResume{Claim: token, Reason: "the daemon keeps its controller running"}
 	case supervise.StateFailed, supervise.StateRetired:
 		now := k.now()
@@ -237,9 +237,9 @@ func (k *controllerKeeper) keep() error {
 	// A retry in a new session the hold refuses is no fault of the keeper's, and its own backoff
 	// asks again, so it returns nothing its loop logs at Error; the keeper says why once per
 	// episode, at the level the cause asks for. A role held under the recorded session by another
-	// claim's live process waits for an operator's suspend of that claim, which the reason names,
-	// with the bound: Warn (supervise.ErrForgetWaitsForRole). A lookup the listener refuses the
-	// same way every time is a fault no suspend fixes: Error, with the listener's status
+	// claim's live process waits for a stop of that claim, which the reason names, with the bound:
+	// Warn (supervise.ErrForgetWaitsForRole). A lookup the listener refuses the same way every time
+	// is a fault no stop fixes: Error, with the listener's status
 	// (notify.RoleLookupRefused). Each later retry's Warn carries the reason. Any other answer, an
 	// admitted request among them, ends the episode.
 	var refusedLookup *notify.RoleLookupRefused
@@ -284,9 +284,9 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 // A start message still pending from an
 // earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
 // instead, so none is queued behind it. The message is the daemon's own and resumes nothing
-// (RequestDeliver.ResumesNothing): a claim an operator suspended at or after this ready — between
-// the ready and the message, or while it was launching, the suspension held until this ready and
-// ended there — refuses it and stays suspended, and the next launch's ready sends it again.
+// (RequestDeliver.ResumesNothing): a claim suspended at or after this ready — between the ready
+// and the message, or while it was launching, the suspension held until this ready and ended
+// there — refuses it and stays suspended, and the next launch's ready sends it again.
 //
 // First it confirms the record of the generation whose ready the machine took (confirmLaunch),
 // which a deployment reads as the profile its controller came up on.
@@ -369,7 +369,7 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	if state := m.Claim().State; state != supervise.StateRetired {
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+		if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon}); err != nil {
 			return fmt.Errorf("stop %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", token, err)
 		}
 	}

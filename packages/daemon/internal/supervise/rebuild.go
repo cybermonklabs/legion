@@ -99,16 +99,13 @@ func (m *Machine) withheld() error {
 	return nil
 }
 
-// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop or a
-// suspension their route originated (RequestStop.Asked, RequestSuspend.Asked), or the operator's
-// close, which only the operator's close route sends and so carries no flag. Every other event
-// is the daemon's own or the agent's, whatever source it names, and is paced by the window as
-// every decision of the daemon's own is.
+// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop their
+// route originated (RequestStop.Asked), or the operator's close, which only the operator's close
+// route sends and so carries no flag. Every other event is the daemon's own or the agent's,
+// whatever source it names, and is paced by the window as every decision of the daemon's own is.
 func asksAnEnd(ev Event) bool {
 	switch r := ev.(type) {
 	case RequestStop:
-		return r.Asked
-	case RequestSuspend:
 		return r.Asked
 	case RequestOperatorClose:
 		return true
@@ -208,6 +205,7 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
 // lands (awaitRead). What the refused decision held is given back all the same, and that
 // decision's end gives back the rest (unlock's endPodPark, endRefreshLane and tellWakeQueue); it
+// decision's end gives back the rest (unlock's dropPluginIntent and endPodPark); it
 // publishes nothing, so every reader reads the claim as it was published before that decision.
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
@@ -296,7 +294,9 @@ func (m *Machine) rereadWait() error {
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
 // the decision leaves, as it does at the end of every decision (endPodPark, endRefreshLane,
-// endLoggedWake, tellWakeQueue).
+// The start parked at the issue pod's gate and the record of a logged join stay in their fields:
+// unlock gives them back against the claim the decision leaves, as it does at the end of every
+// decision (endPodPark, endLoggedWake).
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
@@ -320,11 +320,10 @@ func (m *Machine) giveBackHeld() {
 //   - mu, idle, decidingMu, deciding: the lock the decision holds, and its waiters.
 //   - ctx, deps, log: the values NewMachine was given.
 //   - onDurableState: the daemon installs it after NewMachine (internal/daemon's supervisor.add).
-//   - keptPlace: the position a suspension or stop kept for the claim's next launch
-//     (keepWakePlace), still held in memory across a refused write; a spent one reads as none (IsZero).
+//   - keptPlace: the position a stop kept for the claim's next launch (keepWakePlace), still held
+//     in memory across a refused write; a spent one reads as none (IsZero).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
-//   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
@@ -336,14 +335,10 @@ func (m *Machine) giveBackHeld() {
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
 //   - storeFaultTold: the hour bound of a session store's notice, which a rebuild must not tell
 //     again.
-//   - adoptionBackgroundHold: a daemon start begins with no adoption notice cached. Rebuild
-//     keeps the cache so a refused claim write does not repeat a log or notice already sent.
-//   - adoptionTurnHold: keeps the delivery's first turn-hold time and its notice decision. A
-//     refused claim write must neither restart the wait nor repeat a notice.
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
-//   - podPark, refreshCredit, queueTold, parkedWake: kept to the end of the decision, and settled
+//   - podPark, parkedWake: kept to the end of the decision, and settled
 //     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.

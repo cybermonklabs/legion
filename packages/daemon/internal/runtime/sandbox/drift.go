@@ -30,13 +30,17 @@ var (
 // one they cannot, which breaks. A pod whose drift only drains — its image, its reservation, the
 // operator's volumes and mounts, its disk, its sandbox, a role's overlays, its leak check digest,
 // an owner the daemon newly serves, an exchange identity its roles still trade with — keeps
-// working on what it was made with, however long, until a release of it builds the next pod from
-// the configuration then. For a kind that breaks the daemon opens an update round over the pod.
+// working on what it was made with until it is next made. A pod on an older image is next made
+// when the daemon finds it quiet, at an event of one of its claims: no turn runs and no role
+// reports work of its own running. The daemon then reads its workspace and replaces it, with no
+// round and no save (internal/daemon's
+// replaceQuietPod), and the next pod is built from the configuration then. Every other kind
+// that drains waits for the next pod. For a kind that breaks the daemon opens an update round over the pod.
 // The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
 // answer (api's claims/ready-for-update), and replaces the pod once every asked role has
 // answered, no turn runs and no claim's activity report holds it (internal/daemon's
 // roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the roles
-// answered and whatever runs, a holding suspension excepted. PodDrift is what the round is opened
+// answered and whatever runs. PodDrift is what the round is opened
 // on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is left in the
 // pod to name it through; the round itself, its ask and its sweep are the daemon's
 // (internal/daemon).
@@ -44,7 +48,7 @@ var (
 // A launch never replaces a live pod a round covers for one of these reasons (relaunch,
 // roundCovers): it keeps the pod and starts its role in it, where the pod was built with that role
 // (a role the deployment defined since waits, runtime.ErrAwaitsPodUpdate), whatever kind the
-// drift is and however old the pod, since a round, or for drift that drains a release, not the
+// drift is and however old the pod, since a round, or for a pod on an older image the quiet replacement, not the
 // launch, is what ends the roles already running there. The one exception is the round's own:
 // where the round over the pod is over and no role process runs in it (Options.RoundPodEnds), the
 // launch replaces the pod as that round's replacement, under the round's mark, rather than start a
@@ -129,8 +133,8 @@ type podShapeRecord struct {
 // and its next pod asks for the memory. A change of the microVM block's runtime class, guest
 // memory, storage class, keep_volume or metadata endpoint drifts each microVM issue pod and no
 // other, and a change of an issue's sandbox drifts that issue's pod, from null to a microVM or
-// back: drift of the sandbox kind, which drains, so each such pod keeps working until a release
-// of it and its next pod takes the new block. A change of the block's runtime class, guest memory,
+// back: drift of the sandbox kind, which drains, so each such pod keeps working until it is next
+// made, and its next pod takes the new block. A change of the block's runtime class, guest memory,
 // metadata endpoint or compute class, or of the project's type, has the controller's next launch
 // that installs nothing replace its pod, and a change of the block's storage class or keep_volume
 // alone does not (relaunch, roundCovers).
@@ -411,11 +415,12 @@ func podImageDrift(s *sandbox, want string) bool {
 // against the floor (Contracts.Below). The daemon opens an update round over the pod for a kind
 // that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built
 // without, which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound);
-// a pod whose drift only drains otherwise keeps working until a release of it. The two facets
-// whose worker cannot be reached at all stay a launch's business and are never a round's
-// (movedInPod). No reason of it says that a review role's pod lacks the role-init that prepares
-// its recorded review commits: the daemon judges that by the claim's role and the plan in force
-// (PodLacksReviewCommits, internal/daemon's groupDrift), which a slot's name does not show.
+// a pod whose drift only drains otherwise keeps working until it is next made, by the quiet
+// replacement where its image drifted. The two facets whose worker cannot be reached at all stay a
+// launch's business and are never a round's (movedInPod). No reason of it says that a review
+// role's pod lacks the role-init that prepares its recorded review commits: the daemon judges that
+// by the claim's role and the plan in force (PodLacksReviewCommits, internal/daemon's groupDrift),
+// which a slot's name does not show.
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
@@ -434,7 +439,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // displacing) and it is waiting that pod out. Such a pod is answered for as a pod that is
 // there and has not drifted — no reasons and no error — so a sweep that reads the Sandbox between
 // the suspension and the pod's end ends the round as the replacement it is. Any other suspended
-// Sandbox is some other act's: an operator's suspension, a tree moved on, or a launch replacing
+// Sandbox is some other act's: a stop, a tree moved on, or a launch replacing
 // the pod, which names it as displaced too (displacedAnnotation) and takes its disk with whatever
 // the workers have not pushed. Nothing the round decides over such a pod is true, and the round
 // that was opened on it ends as a round whose pod went.

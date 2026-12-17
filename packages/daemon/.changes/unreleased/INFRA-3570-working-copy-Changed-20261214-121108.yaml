@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  A task's delivery changes no working copy. Before it sends a phase task, the daemon no longer
+  sets the author of the working copy's commit, moves that commit, or makes a task's working copy,
+  and for a next change it no longer starts the issue's working copy at the issue's branch. The
+  role does it, by the `legion working-copy` line its task opens with, before it changes a file.
+  A task on a branch of its own names `legion working-copy --branch <branch>`, which makes the
+  task's working copy beside the issue's, or brings it up to date, and prints its directory. The
+  first task of a next change that the daemon sends names
+  `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`, which starts the
+  issue's working copy at the issue's branch and refuses, with jj's own words and the ways out, to
+  move a working copy that holds work; the role tells its architect such a refusal. Each push still
+  gives each pushed commit the author of the role its `Legion-Role` trailer names. The daemon's log
+  lines of the adoption go.
+
+  The worker image must carry a `legion` of daemon API contract entry `20261214113738`
+  (working-copy-command) or above. A start whose task names a task's own branch, or a next
+  change's start at the issue's branch, waits, with its start row's last error beginning
+  `the start waits for its issue's pod: `, while the issue's live pod was made by a daemon below
+  that entry or records no maker, whatever image the pod runs. That wait opens the pod's update
+  round, which asks each role in it to push and then replaces the pod, or keeps a pod whose
+  workspace holds work that origin does not hold. A rollback to a daemon that adopts or starts the
+  working copy needs the image rolled back with it.
+time: 2026-12-14T12:11:08Z
+custom:
+  Issue: INFRA-3570

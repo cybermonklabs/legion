@@ -64,7 +64,7 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		taker, takerBoot := h.podRole("LEGION-902", claim.RoleImplementer, 1)
 		h.readyAt(taker, "ses_taker", h.registered(takerBoot, "ses_taker"))
 		m, _ := h.supervisor.Machine(taker)
-		if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: taker, By: supervise.SuspendedByOperator}); err != nil {
+		if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: taker, By: supervise.SuspendedByDaemon}); err != nil {
 			t.Fatal(err)
 		}
 		// A record a daemon before the hold wrote: the taker's own session id, and the holder's
@@ -78,13 +78,13 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		h.runtime.ScriptResume(fake.SpawnResult{Locator: podLocator(taker, "pod-legion-902", 2)})
 		resumes := len(h.runtime.CallsOf("Resume"))
 
-		recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(taker)+"/resume", nil)
+		recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(taker)+"/deliver", DeliverRequest{Task: "carry on"})
 		// The answer is given once the start is written launching, and the start goes on past
 		// it (startUnderWay), so the runtime's calls are read once it has ended.
 		startEnded(h, taker)
 		for _, call := range h.runtime.CallsOf("Resume")[resumes:] {
 			if call.Spec.ResumeSessionFile == holderFile {
-				t.Errorf("the runtime was asked to resume %s's session file %s for %s (resume answered %d %s)",
+				t.Errorf("the runtime was asked to resume %s's session file %s for %s (the deliver that revived it answered %d %s)",
 					holder, holderFile, taker, recorder.Code, strings.TrimSpace(recorder.Body.String()))
 			}
 		}

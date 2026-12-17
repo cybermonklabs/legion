@@ -113,7 +113,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: assignedReviewerProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
+		PluginFloor:    api.PluginFloor(),
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
@@ -191,7 +191,7 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 
 	// The architect assigns pull request 42 at its head, and the failed claim is retried.
 	rig.assign(42, assignedHead)
-	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.SuspendedByController})
+	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.AskedByController})
 	spawns := rig.rt.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedHead || spawns[0].Spec.ReviewBase != assignedBase {
 		t.Fatalf("the retried reviewer's launches = %+v, want exactly one, reviewing %s..%s", spawns, assignedBase, assignedHead)
