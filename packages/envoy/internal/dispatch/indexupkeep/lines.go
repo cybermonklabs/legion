@@ -26,7 +26,8 @@ const (
 	LineCycleRestarted = "dispatch: index upkeep cycle restarted"
 	// LineNoGauge is logged once per process that has no gauge.
 	LineNoGauge = "dispatch: index upkeep has no gauge; it starts no rebuild or cleanup vacuum"
-	// LineOverdue is the warning, at each pass, of a cycle due past the overdue age.
+	// LineOverdue is the warning, at each pass, of a cycle due past its deadline; the first pass
+	// past it also carries the cycle's failure, its count of overruns in a row and its warning.
 	LineOverdue = "dispatch: index upkeep overdue"
 	// LineGaugeFailing is the warning, at each pass, of a gauge with no good reading past the
 	// failing age.
