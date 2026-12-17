@@ -157,7 +157,7 @@ case $tool in
     prints "$release" uv --version
     ;;
   nats_servers)
-    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_1 TESTNATS_SERVER_2_15_3; do
+    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}
       case $server in "$runfiles"/*) ;; *) fail "$variable is '$server', which is no runfile" ;; esac
       wanted=${variable#TESTNATS_SERVER_}
@@ -210,9 +210,9 @@ case $tool in
     # Every module of the workspace, and of one module built alone, comes from the tree.
     go mod download || fail "go mod download of the workspace failed against the declared tree"
     (cd packages/envoy && GOWORK=off go mod download) || fail "go mod download of packages/envoy alone failed against the declared tree"
-    # The releases forced-order.sh builds a hooked copy of, downloaded as it downloads them: from
-    # a directory with no go.mod, with no workspace.
-    for release in v2.15.3 v2.10.29; do
+    # The release forced-order.sh builds a hooked copy of that no module links, downloaded as it
+    # downloads it: from a directory with no go.mod, with no workspace.
+    for release in v2.10.29; do
       (cd "$TEST_TMPDIR" && GOWORK=off go mod download "github.com/nats-io/nats-server/v2@$release") ||
         fail "nats-server $release did not download from the declared tree"
     done
