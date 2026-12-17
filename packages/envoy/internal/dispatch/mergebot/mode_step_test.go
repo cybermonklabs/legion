@@ -54,6 +54,9 @@ func (s *modeStepStore) NewMergeGroups(context.Context, string, int) ([]mergebot
 func (s *modeStepStore) TreeChecksToReconcile(context.Context, string, int) ([]mergebot.TreeCheck, time.Time, error) {
 	return nil, botPassAt, nil
 }
+func (s *modeStepStore) TreeChecksWithRefsToDelete(context.Context, string, int) ([]mergebot.TreeCheck, error) {
+	return nil, nil
+}
 
 func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 	t.Parallel()
