@@ -670,7 +670,7 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 	}
 }
 
-// TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere drives the scan itself: a new
+// TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere runs one batch of the scan: a new
 // comment whose claimant copy is held back for its mention still being sent is deferred only when
 // that is all that kept the attempt from finishing. When NATS denies another destination of the
 // same event, the attempt is backed off like any denied one - counted, its retry.Delay waited, the
