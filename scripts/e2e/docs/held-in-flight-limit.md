@@ -20,8 +20,8 @@ HELD_LIMIT_PIN=2.1.310 HELD_LIMIT_PLUGIN=release HELD_LIMIT_RELEASE_TGZ=<sjawhar
 
 `held-in-flight-limit.ts read` judges eight assertions from the evidence and writes each with the values it was judged on to `report.md` and `report.json`.
 The expected text is the live view's session line for the reason shown (`sessionHeldLine` in `packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx`), with N the bridge's count: for `record_unsaved`, "N messages held: the session's record cannot be saved" ("1 message held: …" for one).
-The bridge's count is the session's `held_count` and `held_reason` that Dispatch stores from the bridge's report, which the live view's helper reads from Dispatch's agent list every second, at once after each change of the line, and just before and after reading the line at each screenshot, and logs as each changes.
-The page reads that list on its own poll, every 15 s, and again as soon as Dispatch stores a count (`session_held.updated`), so a line read at a moment is held to the records Dispatch held in the 20 s before it and to the first record logged after it within 6 s, one read's bound.
+The bridge's count is the session's `held_count` and `held_reason` that Dispatch stores from the bridge's report, which the live view's helper reads from Dispatch's agent list every second, at once after each change of the line, and just before and after reading the line at each screenshot, and logs as each changes, with every read logged beside it with the time it started.
+The page reads that list on its own poll, every 15 s, and again as soon as Dispatch stores a count (`session_held.updated`), so a line read at a moment is held to the records Dispatch held in the 20 s before it; a line the page changed to may also show the count of the first read that started within a second after the change, and a screenshot's line is held to the reads made just before and after it read the line.
 The frames in flight (`num_ack_pending`) are recorded and are not N: frames still in the plugin or the listener are not held by the bridge.
 
 | assertion | judged on |
