@@ -234,16 +234,22 @@ echo "logins $github_app_logins"`
 
   test("a missing or empty file exits non-zero and prints no token", async () => {
     const argvLog = join(plainDirectory("argv"), "calls");
-    const cases: [string, string, string, { owner?: string; readOnly?: string; role?: string }][] = [
-      ["a missing implement.json", "implement.json", "", { owner, role: "implementer" }],
-      ["an empty review.json", "review.json", "", { owner, role: "reviewer" }],
-      ["a blank read.json", "read.json", " \n", { owner, readOnly: "1" }],
-      ["an empty second owner's file", `${secondOwner}.json`, "", { owner: secondOwner }],
-      ["a missing second owner's file", `${secondOwner}.json`, "", { owner: secondOwner }],
-      ["a missing file of an owner no mint named", "elsewhere.json", "", { owner: "elsewhere", role: "implementer" }],
-      ["a missing implement.json, asked for every owner", "implement.json", "", {}],
-      ["an empty second owner's file, asked for every owner", `${secondOwner}.json`, "", {}],
-    ];
+    const cases: [string, string, string, { owner?: string; readOnly?: string; role?: string }][] =
+      [
+        ["a missing implement.json", "implement.json", "", { owner, role: "implementer" }],
+        ["an empty review.json", "review.json", "", { owner, role: "reviewer" }],
+        ["a blank read.json", "read.json", " \n", { owner, readOnly: "1" }],
+        ["an empty second owner's file", `${secondOwner}.json`, "", { owner: secondOwner }],
+        ["a missing second owner's file", `${secondOwner}.json`, "", { owner: secondOwner }],
+        [
+          "a missing file of an owner no mint named",
+          "elsewhere.json",
+          "",
+          { owner: "elsewhere", role: "implementer" },
+        ],
+        ["a missing implement.json, asked for every owner", "implement.json", "", {}],
+        ["an empty second owner's file, asked for every owner", `${secondOwner}.json`, "", {}],
+      ];
     for (const [name, file, content, asked] of cases) {
       const tokens = tokenDirectory();
       const command = await tokenCommandFor(tokens, argvLog);
@@ -299,7 +305,8 @@ echo "logins $github_app_logins"`
       .filter((line) => line !== "" && !line.startsWith("-----"))
       .join("");
     // What `openssl pkcs12 -nocerts` prints above the key.
-    const bagAttributes = "Bag Attributes\n    localKeyID: 01 00 00 00\n    friendlyName: legion\nKey Attributes: <No Attributes>\n";
+    const bagAttributes =
+      "Bag Attributes\n    localKeyID: 01 00 00 00\n    friendlyName: legion\nKey Attributes: <No Attributes>\n";
     const cases: [Record<string, string>, string][] = [
       [{ DEPLOY_SIGNING_TEXT: pem }, "DEPLOY_SIGNING_TEXT holds a PEM"],
       [{ DEPLOY_SIGNING_TEXT: `  "${pem}"` }, "DEPLOY_SIGNING_TEXT holds a PEM"],
@@ -317,7 +324,10 @@ echo "logins $github_app_logins"`
         "DEPLOY_SIGNING_B64 holds a base64 private key",
       ],
       [{ LEGION_CI_APP_PRIVATE_KEY: "set" }, "LEGION_CI_APP_PRIVATE_KEY names a private key"],
-      [{ LEGION_E2E_REVIEW_APP_KEY_COMMAND: "cat key.pem" }, "LEGION_E2E_REVIEW_APP_KEY_COMMAND is set"],
+      [
+        { LEGION_E2E_REVIEW_APP_KEY_COMMAND: "cat key.pem" },
+        "LEGION_E2E_REVIEW_APP_KEY_COMMAND is set",
+      ],
       [{ LEGION_E2E_REVIEW_APP_KEY_COMMAND: "" }, "LEGION_E2E_REVIEW_APP_KEY_COMMAND is set"],
       [{ OPERATOR_KEY_COMMAND: "printf x" }, "OPERATOR_KEY_COMMAND is set"],
     ];
@@ -357,7 +367,11 @@ echo "logins $github_app_logins"`
       [{ LEGION_E2E_TOKEN_DIR: join(tokens, "absent") }, writeBoth, "LEGION_E2E_TOKEN_DIR must be"],
       [{ LEGION_E2E_TOKEN_OWNER: "not an owner" }, writeBoth, "LEGION_E2E_TOKEN_OWNER must be"],
       [{ LEGION_E2E_REVIEW_APP_ID: "202" }, writeBoth, "LEGION_E2E_REVIEW_APP_ID is 202"],
-      [{ LEGION_E2E_IMPLEMENT_APP_SECRET: "IMPLEMENT_APP" }, writeBoth, "LEGION_E2E_IMPLEMENT_APP_SECRET"],
+      [
+        { LEGION_E2E_IMPLEMENT_APP_SECRET: "IMPLEMENT_APP" },
+        writeBoth,
+        "LEGION_E2E_IMPLEMENT_APP_SECRET",
+      ],
       [
         {},
         `require_app_inputs implement review
@@ -366,14 +380,21 @@ write_github_apps --proxy acme/widgets implement review`,
       ],
     ];
     for (const [inputs, then, want] of cases) {
-      const { code, stderr, work } = await githubApps({ ...routeInputs(tokens, argvLog), ...inputs }, then);
+      const { code, stderr, work } = await githubApps(
+        { ...routeInputs(tokens, argvLog), ...inputs },
+        then
+      );
       expect({ want, code }).toEqual({ want, code: 1 });
       expect(stderr).toContain(want);
       expect(existsSync(join(work, "github-apps.yaml"))).toBe(false);
     }
     // One id given three times over is one App, and is taken.
     const same = await githubApps(
-      { ...routeInputs(tokens, argvLog), LEGION_E2E_IMPLEMENT_APP_ID: "101", LEGION_E2E_REVIEW_APP_ID: "101" },
+      {
+        ...routeInputs(tokens, argvLog),
+        LEGION_E2E_IMPLEMENT_APP_ID: "101",
+        LEGION_E2E_REVIEW_APP_ID: "101",
+      },
       writeBoth
     );
     expect(same.stderr).toBe("");
@@ -392,7 +413,13 @@ check_github_apps implement review`
     expect(stderr).toBe("");
     expect(code).toBe(0);
     const command = await tokenCommandFor(tokens, argvLog);
-    for (const asked of [{}, { owner }, { owner, readOnly: "1" }, { owner, role: "reviewer" }, { owner: secondOwner }]) {
+    for (const asked of [
+      {},
+      { owner },
+      { owner, readOnly: "1" },
+      { owner, role: "reviewer" },
+      { owner: secondOwner },
+    ]) {
       expect(runAsDaemon(command, asked, argvLog).code).toBe(0);
     }
     expect(existsSync(argvLog)).toBe(false);

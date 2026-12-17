@@ -357,15 +357,17 @@ app_key_unsets_add_shared() {
 # profiles the route never asks, must be unset. It sets app_key_unsets as the other routes do,
 # with no implement profile of its own.
 require_token_dir_inputs() {
-  local role id name value decoded roles_read=()
+  local role id name entry value decoded roles_read=()
   local dir=$LEGION_E2E_TOKEN_DIR owner=${LEGION_E2E_TOKEN_OWNER-$default_token_owner}
   local why=" but LEGION_E2E_TOKEN_DIR runs the rig on the installation tokens minted into that directory, which takes no App key: unset it; its value is not printed"
-  while IFS= read -r name; do
+  # `env -0` lists what this shell exports, each NAME=VALUE whole, newlines and all.
+  while IFS= read -r -d '' entry; do
+    name=${entry%%=*}
     case "$name" in
       *_KEY_COMMAND) fail "$name is set,$why" ;;
       *PRIVATE_KEY*) fail "$name names a private key,$why" ;;
     esac
-    value=$(app_key_squeezed "${!name-}")
+    value=$(app_key_squeezed "${entry#*=}")
     case "$value" in
       *-----BEGIN*PRIVATEKEY-----*) fail "$name holds a PEM private key,$why" ;;
     esac
@@ -374,19 +376,14 @@ require_token_dir_inputs() {
       fail "$name holds a base64 private key (its DER in base64),$why"
     decoded=$(printf '%s' "$value" | base64 -d 2>/dev/null | LC_ALL=C tr -d '\000') || true
     [[ "$decoded" != *"PRIVATE KEY-----"* ]] || fail "$name holds a base64 private key (a PEM in base64),$why"
-  done < <(compgen -e)
+  done < <(env -0)
   [[ "$dir" == /* && "$dir" =~ ^[A-Za-z0-9_./-]+$ && -d "$dir" ]] ||
     fail "LEGION_E2E_TOKEN_DIR must be the absolute path of the directory the App's tokens were minted into, of letters, digits and _ . / - alone, which the token command carries in its shell text; its value is not printed"
   id=${LEGION_E2E_APP_ID-}
   [[ "$id" =~ ^[1-9][0-9]*$ && ${#id} -le 12 ]] ||
     fail "LEGION_E2E_APP_ID must be the numeric id of the App whose tokens LEGION_E2E_TOKEN_DIR holds (1 to 12 digits, no leading zero), which both roles act as; its value is not printed"
-  for name in LEGION_E2E_IMPLEMENT_APP_ID LEGION_E2E_REVIEW_APP_ID; do
-    [ -n "${!name+set}" ] || continue
-    [[ "${!name}" =~ ^[0-9]{1,12}$ ]] ||
-      fail "$name must be the App's numeric id (1 to 12 digits); its value is not printed"
-    [ "${!name}" = "$id" ] ||
-      fail "$name is ${!name}, but LEGION_E2E_TOKEN_DIR runs one App, $id, the one LEGION_E2E_APP_ID names: unset $name or set it to that id"
-  done
+  app_token_route_id LEGION_E2E_IMPLEMENT_APP_ID "${LEGION_E2E_IMPLEMENT_APP_ID+set}" "${LEGION_E2E_IMPLEMENT_APP_ID-}" "$id"
+  app_token_route_id LEGION_E2E_REVIEW_APP_ID "${LEGION_E2E_REVIEW_APP_ID+set}" "${LEGION_E2E_REVIEW_APP_ID-}" "$id"
   for name in LEGION_E2E_IMPLEMENT_APP_SECRET LEGION_E2E_REVIEW_APP_SECRET; do
     [ -z "${!name+set}" ] ||
       fail "$name names a secrets broker profile, but LEGION_E2E_TOKEN_DIR takes the App's tokens from that directory and asks the broker nothing: unset it; its value is not printed"
@@ -405,6 +402,17 @@ require_token_dir_inputs() {
   github_apps_token_owner=$owner
   app_key_unsets=()
   app_key_unsets_add_shared
+}
+
+# app_token_route_id NAME SET VALUE ID fails unless the per-role id input NAME, whose value is VALUE
+# where SET is not empty, is unset or ID, the minted-token route's one App id. A malformed value is
+# refused without being printed.
+app_token_route_id() {
+  [ -n "$2" ] || return 0
+  [[ "$3" =~ ^[0-9]{1,12}$ ]] ||
+    fail "$1 must be the App's numeric id (1 to 12 digits); its value is not printed"
+  [ "$3" = "$4" ] ||
+    fail "$1 is $3, but LEGION_E2E_TOKEN_DIR runs one App, $4, the one LEGION_E2E_APP_ID names: unset $1 or set it to that id"
 }
 
 # app_token_command NAME prints the token command that prints the release of the secrets broker's
