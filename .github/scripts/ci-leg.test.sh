@@ -1762,6 +1762,6 @@ leg daily test-arm64 1
 check "daily, a subcommand no more, exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|failed-targets|evidence <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|omp|prepare|service|ordinary|verdict|failed-targets|evidence <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"
