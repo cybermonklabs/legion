@@ -561,7 +561,12 @@ export function parityResultSelector(thread: ParityThread, id = thread.id): stri
  *  landed, any other settled listed row takes the selection off `row`. */
 async function leaveRow(page: Page, row: string): Promise<void> {
   await expect(selectedRow(page)).toHaveCount(1);
-  if ((await selectedRow(page).getAttribute("data-inbox-row")) !== row) return;
+  const selection = await settledState(`the selection before an open of ${row}`, [
+    ["on the row", selectedRow(page).and(inboxList(page).locator(`[data-inbox-row="${row}"]`))],
+    ["on another row", selectedRow(page)],
+  ]);
+  if (selection === "on another row") return;
+  // Any other listed row takes the selection off `row`, and this selector matches only rows that carry the attribute read.
   const other = await inboxList(page)
     .locator(`[data-inbox-row]:not([data-inbox-row="${row}"])`)
     .first()
