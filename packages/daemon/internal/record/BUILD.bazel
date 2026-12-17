@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# The tests record_check_states_test runs; record_test skips them.
+CHECK_STATES_TESTS = [
+    "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
+]
+
 go_library(
     name = "record",
     srcs = [
@@ -147,9 +152,6 @@ go_library(
 # record_copy_writers_test's, whose data is //packages/daemon:tree; record_test skips it, so a
 # change to the daemon outside this package's data reaches that part alone.
 COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
-
-# The check-states unit runs these tests, and record_test skips them, so each runs once.
-CHECK_STATES_TESTS = ["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]
 
 go_test(
     name = "record_test",
@@ -328,7 +330,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(COPY_WRITERS + CHECK_STATES_TESTS),
+        anchored(CHECK_STATES_TESTS + COPY_WRITERS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -374,8 +376,9 @@ go_test(
     ],
 )
 
-# The check-states job's plain unit (daemon-go/check-states): the store test a check names that
-# job for, under one name at every head.
+# The store test a check names, under one name at every head, and its one run in a CI run:
+# record_test skips it. Its deadline is 300 s, not record_test's 900. Its data is record_test's and
+# the check.state_changed contract, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "record_check_states_test",
@@ -384,6 +387,12 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    data = [
+        "//packages/contracts:check_state_contract",
+        "//packages/contracts:files_fixtures_dispatch_results_any",
+        "//packages/daemon/internal/store:testdata/claims-statements.txt",
+    ],
+    deadline = 300,
 )
 
 # keep
