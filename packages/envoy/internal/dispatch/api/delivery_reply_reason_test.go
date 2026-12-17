@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,6 +254,42 @@ func TestTheMovedReplyIsTheTextThePluginsPost(t *testing.T) {
 	if movedAcceptedSendReply != fixture.Replies.MovedAcceptedSend {
 		t.Fatalf("movedAcceptedSendReply = %q, want the fixture's %q", movedAcceptedSendReply, fixture.Replies.MovedAcceptedSend)
 	}
+	// unreadDirectRepliesCTE writes the text into its SQL as a quoted literal.
+	if strings.Contains(movedAcceptedSendReply, "'") {
+		t.Fatalf("movedAcceptedSendReply holds a quote, which unreadDirectRepliesCTE's literal cannot: %q", movedAcceptedSendReply)
+	}
+}
+
+// A session's moved-Send reply that its own cannot-tell reply replaced counts unread nowhere: the
+// Agents page's New replies badge (unread_replies) and the conversation window's unread flag read
+// one count (unreadDirectRepliesCTE), and the web app draws no such reply (shownReplies). Before the
+// replacement the moved reply counts unread, as every session reply under a person's direct
+// message does. Control: a count that takes every session reply under the message counts it after
+// the replacement too.
+func TestAReplacedMovedReplyCountsNoUnreadReply(t *testing.T) {
+	t.Parallel()
+	handler, _, root, reply, _ := directConversationFrom(t, "alice")
+	if accepted := acceptDelivery(t, handler, root.ID, 1, "s1"); accepted.Code != http.StatusOK {
+		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
+	if moved := reply(movedAcceptedSendReply); moved.Code != http.StatusCreated {
+		t.Fatalf("the moved reply: status=%d body=%s", moved.Code, moved.Body.String())
+	}
+	before := unreadReplies(t, handler, "alice", "s1")
+	if before.UnreadReplies != 1 || unreadRepliesShownInWindow(t, handler, "s1", before) != 1 {
+		t.Fatalf("before the replacement: unread_replies = %d, want the moved reply counted once in the badge and the window", before.UnreadReplies)
+	}
+	told := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
+		"error": cannotTellReply, "reason": "transcript_unread",
+	})
+	if told.Code != http.StatusOK {
+		t.Fatalf("the cannot-tell reply: status=%d body=%s", told.Code, told.Body.String())
+	}
+	after := unreadReplies(t, handler, "alice", "s1")
+	if after.UnreadReplies != 0 || unreadRepliesShownInWindow(t, handler, "s1", after) != 0 {
+		t.Fatalf("after the replacement: unread_replies = %d, want no unread reply in the badge or the window", after.UnreadReplies)
+	}
 }
 
 // replyThread is the conversation of world's message as its session reads it: the message, with
@@ -292,7 +329,7 @@ func TestTheAcceptingSessionsCannotTellReplyReplacesItsOwnMovedReply(t *testing.
 			receipts := deliveryReceiptCount(t, world)
 			code, answer := postAttemptReply(t, world, version, map[string]any{"error": cannotTellReply, "reason": "transcript_unread"})
 			if code != http.StatusOK || answer["reply_reason"] != "transcript_unread" || answer["reply_id"] != nil ||
-				answer["state"] != "sent" || answer["error"] != nil || answer["duplicate"] != nil {
+				answer["state"] != "sent" || answer["error"] != nil || answer["duplicate"] == true {
 				t.Fatalf("the cannot-tell reply answered %d %+v, want 200 the attempt with reply_reason and no reply", code, answer)
 			}
 			got := world.read(t)

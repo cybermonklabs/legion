@@ -54,6 +54,9 @@ import (
 // they have read by its id (user_agent_reply_read). The reads here ask that question of one root
 // at a time rather than of every root at once, and myAgentUnreadReplyTest is the one place this
 // file spells it, so the two can differ in what they cost and not in what they mean.
+// That definition also leaves out a session's moved-Send reply its own cannot-tell reply replaced,
+// and the test here need not: such a reply answers only a Send accepted as a user turn, which is no
+// Agent row (myAgentRootFilter).
 //
 // Parameters are unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), so the first free one is
 // $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from

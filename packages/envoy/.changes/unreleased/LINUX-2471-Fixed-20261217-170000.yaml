@@ -8,7 +8,9 @@ body: |-
 
   The web app no longer draws a moved-Send reply that the session's cannot-tell reply replaced, on
   the Agents page's card and thread, the Inbox's thread or the live view: the attempt reads not yet
-  known in its place, also after a reload.
+  known in its place, also after a reload. Such a reply no longer counts as an unread reply in
+  `GET /api/v1/me/agents/state`'s `unread_replies` (the Agents page's New replies badge) or in the
+  conversation window's unread flag.
 time: 2026-12-17T17:00:00Z
 custom:
     Issue: LINUX-2471

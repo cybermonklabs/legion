@@ -356,7 +356,9 @@ export const notYetKnownText =
  *  `parent` that the same session's cannot-tell reply has since replaced: no attempt of `parent`
  *  names it as its reply, and an attempt of that session holds the cannot-tell reason and no reply.
  *  Dispatch keeps such a reply as a message of the conversation, so no surface draws it or reads it
- *  as an answer (`shownReplies`), and the attempt reads not yet known in its place. */
+ *  as an answer (`shownReplies`), and the attempt reads not yet known in its place. Dispatch's
+ *  unread count leaves it out by the same rule (`unreadDirectRepliesCTE`,
+ *  `packages/envoy/internal/dispatch/api/unread_replies.go`). */
 export function replacedMovedReply(
   reply: Pick<Message, "author" | "body" | "id" | "in_reply_to">,
   parent: Pick<Message, "deliveries" | "id"> | undefined
