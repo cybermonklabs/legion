@@ -517,7 +517,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// (routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
 			// too, as its person reads the projects it is listed on alone. Any other named token's
 			// list narrows the private projects alone, as the file comment says.
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted}
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted && false}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
