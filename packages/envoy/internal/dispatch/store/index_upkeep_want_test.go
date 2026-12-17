@@ -157,8 +157,8 @@ func TestTheCleanHorizonIsTheLeastHorizonOfTheTablesGraphs(t *testing.T) {
 		t.Errorf("with public.hz_t_b retired the clean horizon is %d, %t, want %d, public.hz_t_a's", got, ok, hb)
 	}
 	for what, change := range map[string]string{
-		"OID":       `update index_upkeep set index_oid = index_oid + 1 where index_name = 'public.hz_t_b'`,
-		"file node": `update index_upkeep set rebuild_filenode = rebuild_filenode + 1 where index_name = 'public.hz_t_b'`,
+		"OID":       `update index_upkeep set index_oid = (index_oid::bigint + 1)::oid where index_name = 'public.hz_t_b'`,
+		"file node": `update index_upkeep set rebuild_filenode = (rebuild_filenode::bigint + 1)::oid where index_name = 'public.hz_t_b'`,
 	} {
 		record("public.hz_t_b", &ha)
 		if _, err := s.Pool.Exec(ctx, change); err != nil {
