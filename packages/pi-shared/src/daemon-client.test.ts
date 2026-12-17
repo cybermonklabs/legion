@@ -520,7 +520,7 @@ test("a state whose issue carries the records of a pod no path could read, as th
     fetch: daemon(() => Response.json(state)).fetch,
   });
 
-  await expect(client.state()).resolves.toEqual(state as never);
+  await expect(client.state(READER)).resolves.toEqual(state as never);
 });
 
 /** The Authorization and Legion-Claim each request carried, by method and path. */
