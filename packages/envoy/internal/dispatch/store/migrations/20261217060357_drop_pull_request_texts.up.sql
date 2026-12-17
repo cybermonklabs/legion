@@ -71,6 +71,3 @@ drop function public.dispatch_rule_pull_request_texts(text, integer);
 
 -- squawk-ignore ban-drop-function
 drop function public.dispatch_limited_rule_pull_request_texts(text, integer);
-
--- squawk-ignore ban-drop-function
-drop function public.attribution_database_refusal();
