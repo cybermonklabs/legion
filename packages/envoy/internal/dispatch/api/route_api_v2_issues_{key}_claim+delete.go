@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -19,7 +17,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: claimAnswer{}, Refusals: v2ClaimRefusals},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		LoneCRs:  loneCRV2BodyActorRule(func(in actorInput) *model.Actor { return in.Actor }),
 		Refusals: claimCycleRefusals(),
 	}
 })

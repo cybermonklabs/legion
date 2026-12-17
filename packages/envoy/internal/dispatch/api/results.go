@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // results.go records and reads the results of an issue's checks. A check is a `check` block of
@@ -168,7 +167,7 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 // recordCheckResultFrom is the record both versions of POST results make of the body each has
 // read.
 func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input, false)
+	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
 	}
@@ -329,7 +328,7 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 // dryRunCheckResultFrom is the dry run both versions of POST results/dry-run make of the body each
 // has read.
 func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input, true)
+	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
 	}
@@ -370,7 +369,7 @@ func refuseMissingNegativeControl(blockID, when string, input checkResultInput) 
 // readResultRequest judges a result's body, as the route's version decoded it, as far as the
 // record goes before it opens its transaction, for the record and its dry run alike. A refusal is
 // written to w and answers false.
-func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput, dryRun bool) (resultRequest, bool) {
+func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput) (resultRequest, bool) {
 	refused := func(err error) (resultRequest, bool) {
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
@@ -384,12 +383,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	input.Surface = pmdoc.LineFeeds(input.Surface)
 	input.Run = pmdoc.LineFeeds(input.Run)
 	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
-	}
-	if err := loneCRResultScreenshotsRefusal(input.Screenshots, dryRun); err != nil {
-		return refused(err)
 	}
 	if err := input.refusal(); err != nil {
 		return refused(err)
@@ -1461,7 +1458,7 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 		if !ok || ref.Kind != "artifact" || ref.IssueKey == "" ||
 			(ref.IssueKey != issueKey && ref.IssueKey != checkIssueKey) {
 			return errorf(apicode.ResultInput,
-				"screenshot %q names no image document of %s or %s", lonecr.Diagnostic(screenshot), issueKey, checkIssueKey)
+				"screenshot %q names no image document of %s or %s", screenshot, issueKey, checkIssueKey)
 		}
 		var found bool
 		err := q.QueryRow(ctx, `
@@ -1469,7 +1466,7 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 		`, ref.IssueKey, ref.ID).Scan(&found)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errorf(apicode.ResultInput,
-				"screenshot %q names no image document of %s or %s", lonecr.Diagnostic(screenshot), issueKey, checkIssueKey)
+				"screenshot %q names no image document of %s or %s", screenshot, issueKey, checkIssueKey)
 		}
 		if err != nil {
 			return fmt.Errorf("read screenshot %q: %w", screenshot, err)

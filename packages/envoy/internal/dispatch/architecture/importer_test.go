@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,6 +75,18 @@ func writeNoCommit(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`, r.PathValue("branch"))
 }
 
+// fakeSource is the GitHub App surface a sync walks: installation lookup,
+// token mint, branch commit, the architecture directory's subtree, and blob
+// reads. Each repository answers its own head, files and failures: archRepo,
+// the fixture's source, answers commit, files, branchMissing, treeFailure,
+// treeStatus and blobStatus, and every other repository answers its entry in
+// repos (a repository in neither has no installation, and its reads answer
+// 404). branchMissing answers the commits route as GitHub does for a branch
+// that does not exist: 422 (see writeNoCommit). files is keyed by the file name
+// inside SourceDir; the subtree sha is derived from the files, so identical
+// files under a new commit answer the same sha exactly like git would.
+// installationStatus, when not zero, answers every installation lookup with
+// that status and GitHub's error body instead of the installation.
 type fakeSource struct {
 	t                  *testing.T
 	installationID     int64
@@ -83,7 +96,6 @@ type fakeSource struct {
 	files              map[string]string
 	branchMissing      bool
 	treeFailure        bool
-	treeFailureBody    string
 	treeStatus         int
 	blobStatus         int
 	repos              map[string]*fakeRepo
@@ -163,11 +175,10 @@ func (h *releasableHold) wait(t *testing.T, r *http.Request) {
 // fakeRepo is one repository of the fake GitHub other than archRepo: its
 // branch head, its architecture files and its failures.
 type fakeRepo struct {
-	commit          string
-	files           map[string]string
-	branchMissing   bool
-	treeFailure     bool
-	treeFailureBody string
+	commit        string
+	files         map[string]string
+	branchMissing bool
+	treeFailure   bool
 	// treeStatus and blobStatus, when not zero, answer the subtree read and
 	// every blob read with that status and GitHub's error body: a 404 subtree
 	// is a commit without the directory (Dir reads it as empty), and a 422 is
@@ -185,8 +196,7 @@ func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	if name == archRepo {
 		return fakeRepo{
 			commit: f.commit, files: f.files, branchMissing: f.branchMissing,
-			treeFailure: f.treeFailure, treeFailureBody: f.treeFailureBody,
-			treeStatus: f.treeStatus, blobStatus: f.blobStatus,
+			treeFailure: f.treeFailure, treeStatus: f.treeStatus, blobStatus: f.blobStatus,
 			holdBlobs: f.holdArchBlobs,
 		}, true
 	}
@@ -277,10 +287,6 @@ func (f *fakeSource) handler() http.Handler {
 		}
 		if repo.treeFailure {
 			w.WriteHeader(http.StatusInternalServerError)
-			if repo.treeFailureBody != "" {
-				fmt.Fprint(w, repo.treeFailureBody)
-				return
-			}
 			fmt.Fprint(w, `{"message":"upstream is sad"}`)
 			return
 		}
@@ -380,6 +386,8 @@ func newGitHubClient(t *testing.T, handler http.Handler) *githubapp.Client {
 
 // newImporterFixture seeds project CORE with an architecture source pointing
 // at the fake GitHub, and returns the importer plus the database. The importer
+// names the delivery intake's hold as the server's does, so its pass skips a
+// synced source only while a test makes that hold live (holdPushIntake). It
 // is closed when the test ends, so a flight a cancelled caller left behind
 // does not outlive the pool it writes to.
 func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store) {
@@ -404,6 +412,7 @@ func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store
 		t.Fatalf("seed source: %v", err)
 	}
 	importer := NewImporter(database, client, events.NewBroker())
+	importer.PushIntakeHold = delivery.PushIntakeHold()
 	// Cleanups run last registered first, and the pool's is storetest.Open's
 	// above, so this one ends the flights before the pool closes under them.
 	t.Cleanup(importer.Close)
@@ -1253,9 +1262,10 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-// ListEnabled names every enabled source as its project and repository, ordered by project and
-// then by the order the project's sources were added (not by repository name).
-func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
+// ListDue names every enabled source no sync has succeeded on as its project and repository,
+// ordered by project and then by the order the project's sources were added (not by repository
+// name).
+func TestListDueNamesEveryEnabledSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
@@ -1269,9 +1279,9 @@ func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
-	sources, err := importer.ListEnabled(ctx)
+	sources, err := importer.ListDue(ctx)
 	if err != nil {
-		t.Fatalf("list enabled: %v", err)
+		t.Fatalf("list the sources due an import: %v", err)
 	}
 	want := []EnabledSource{{"CORE", archRepo}, {"CORE", "acme/infra"}, {"OPS", "legion/ops"}}
 	if !reflect.DeepEqual(sources, want) {

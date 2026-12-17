@@ -241,10 +241,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
-	if err := loneCRLabelsRefusal("labels", input.Labels); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	warnOfALoneCR(r, "labels", input.Labels...)
 	labels, err := normalizeIssueLabels(input.Labels)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

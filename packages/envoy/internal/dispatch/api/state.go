@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 type userIssueState struct {
@@ -110,9 +109,8 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := loneCRDismissedRefusal(input.Dismissed); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if input.Dismissed != nil {
+		warnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
 	}
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
@@ -520,7 +518,7 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	// name can own one, so any other is refused here rather than failing the write.
 	if _, err := model.ParseRoute("session:" + sessionID); err != nil {
 		return userAgentStateWrite{}, errorf(apicode.InvalidState,
-			"session id %q is not one Dispatch can route", lonecr.Diagnostic(sessionID))
+			"session id %q is not one Dispatch can route", sessionID)
 	}
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }

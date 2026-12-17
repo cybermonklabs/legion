@@ -30,6 +30,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -162,14 +163,17 @@ type Counter struct {
 	receipts *ReceiptStream
 }
 
-// registration names a token's installation or marks an App JWT, and records when it was registered.
+// registration names a token's installation or the credential of a token that is no
+// installation's, and records when it was registered.
 type registration struct {
 	installation string
 	at           time.Time
 
-	// app marks an App JWT (RegisterApp): it names no installation, so neither count nor
-	// noteSecondary takes it for an installation token, and native receipts name it app.
-	app bool
+	// credential marks a token that spends no installation's budget: "app" for an App JWT
+	// (RegisterApp), "user" for a person's user access token (RegisterUser). It names no
+	// installation, so neither count nor noteSecondary takes it for an installation token, and
+	// native receipts name it.
+	credential string
 }
 
 // window is one counter of one installation.
@@ -253,13 +257,37 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // charges an authenticated request nothing for, is ever counted. It also notes each secondary
 // limit GitHub answers a registered installation token with (SecondaryUntil). An App JWT
 // registered with RegisterApp is no installation token: its calls are counted under the App only
-// where WithApp marks them, and under None otherwise. When a receipt stream is installed, every
-// attempt is also recorded on it, apart from these counts (SetReceiptStream).
+// where WithApp marks them, and under None otherwise. Nor is a user token RegisterUser registered:
+// its calls are counted under None. When a receipt stream is installed, every attempt is also
+// recorded on it, apart from these counts (SetReceiptStream): Transport is CountingTransport over
+// ReceiptTransport.
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
+	return c.CountingTransport(c.ReceiptTransport(base))
+}
+
+// CountingTransport is Transport without the receipt stream: it counts each call and notes each
+// secondary limit as Transport does, and records no attempt. A client that reads or replaces an
+// answer's body under the counter puts ReceiptTransport under that reading and CountingTransport
+// outside it, so each answer receipt keeps the time its headers arrived. The duration it counts
+// runs to the answer's headers where a ReceiptTransport under it marks them (callSpan), and else
+// to the answer of the transport it wraps.
+func (c *Counter) CountingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	return countingTransport{counter: c, base: base}
+}
+
+// ReceiptTransport is base, or http.DefaultTransport when base is nil, recording each attempt and
+// its answer on the receipt stream (SetReceiptStream) and counting nothing. It sends nothing once
+// the stream is closed. Under a CountingTransport it also marks when it sent each call and when
+// the answer's headers arrived, and that counter counts the time between as the call's duration,
+// so where it sits decides what the duration covers.
+func (c *Counter) ReceiptTransport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return receiptTransport{counter: c, base: base}
 }
 
 type countingTransport struct {
@@ -268,17 +296,18 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	attempt, startErr := t.counter.beginNative(request)
-	if startErr != nil {
-		return nil, startErr
-	}
+	span := &callSpan{}
+	request = request.WithContext(context.WithValue(request.Context(), callSpanKey{}, span))
 	sent := time.Now()
 	response, err := t.base.RoundTrip(request)
 	took := time.Since(sent)
-	attempt.answered(request, response, err)
+	if !span.answered.IsZero() {
+		took = span.answered.Sub(span.sent)
+	}
 	free := rateLimitPaths[request.URL.Path]
 	if err != nil {
-		if !free {
+		// A closed receipt stream sent nothing, so there is no call to count.
+		if !free && !errors.Is(err, errReceiptStreamClosed) {
 			t.counter.count(request, 0, nil, took)
 		}
 		return response, err
@@ -292,14 +321,43 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	return response, nil
 }
 
-// longestSecondaryWait bounds the wait a secondary limit is noted for. GitHub counts its limits
-// within the hour, so an answer asking for longer is read as an hour, never as no wait.
-const longestSecondaryWait = time.Hour
+// callSpan is where a ReceiptTransport marks, for the CountingTransport outside it, when it sent a
+// call and when the call's answer headers arrived, so neither a body that a layer between the two
+// reads nor the receipts' own writes count toward the call's duration.
+type callSpan struct{ sent, answered time.Time }
+
+type callSpanKey struct{}
+
+type receiptTransport struct {
+	counter *Counter
+	base    http.RoundTripper
+}
+
+func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	attempt, err := t.counter.beginNative(request)
+	if err != nil {
+		return nil, err
+	}
+	span, _ := request.Context().Value(callSpanKey{}).(*callSpan)
+	if span != nil {
+		span.sent = time.Now()
+	}
+	response, err := t.base.RoundTrip(request)
+	if span != nil {
+		span.answered = time.Now()
+	}
+	attempt.answered(request, response, err)
+	return response, err
+}
 
 // limitPeek is how much of a refusal's body is read for GitHub's wording of a rate limit: its
 // refusal is a short JSON message, and the rest of the body is the caller's whether or not it was
 // read.
 const limitPeek = 64 << 10
+
+// longestSecondaryWait bounds the wait a secondary limit is noted for. GitHub counts its limits
+// within the hour, so an answer asking for longer is read as an hour, never as no wait.
+const longestSecondaryWait = time.Hour
 
 // secondaryWording is what GitHub's secondary limit says in its refusal's message: "You have
 // exceeded a secondary rate limit", and the older wording of the same limit, "You have triggered
@@ -327,20 +385,20 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	if !registered || held.app || at.Sub(held.at) > tokenLife {
+	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
 		return
 	}
-	message := strings.ToLower(peekBody(response))
+	message := peekBody(response)
 	named := false
 	for _, wording := range secondaryWording {
-		named = named || strings.Contains(message, wording)
+		named = named || ContainsFold(message, wording)
 	}
 	retryAfter := response.Header.Get("Retry-After")
 	switch {
 	case named:
 	case response.Header.Get("X-RateLimit-Remaining") == "0":
 		return
-	case retryAfter == "" && response.StatusCode == http.StatusForbidden && !strings.Contains(message, "rate limit"):
+	case retryAfter == "" && response.StatusCode == http.StatusForbidden && !ContainsFold(message, "rate limit"):
 		return
 	}
 	until := at.Add(secondaryWait(retryAfter, at))
@@ -351,22 +409,35 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	}
 }
 
-// peekBody is the head of response's body, at most limitPeek bytes, put back in front of the rest
-// so the caller reads the body whole. A body that cannot be read is "".
-func peekBody(response *http.Response) string {
+// peekBody uses the answer already buffered by a transport when available. Otherwise it
+// reads the first limitPeek bytes and puts them and any read error back for the caller.
+func peekBody(response *http.Response) []byte {
+	if body, ok := response.Body.(interface{ Bytes() []byte }); ok {
+		return body.Bytes()
+	}
 	if response.Body == nil {
-		return ""
+		return nil
 	}
 	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
+	var rest io.Reader = response.Body
+	if err != nil {
+		// Reading the prefix must not consume a transfer failure: GraphQL keeps the bytes it
+		// received and their price beside that same error.
+		rest = peekReadError{err}
+	}
 	response.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
+	}{io.MultiReader(bytes.NewReader(head), rest), response.Body}
 	if err != nil {
-		return ""
+		return nil
 	}
-	return string(head)
+	return head
 }
+
+type peekReadError struct{ err error }
+
+func (r peekReadError) Read([]byte) (int, error) { return 0, r.err }
 
 // secondaryWait is the wait a secondary limit asked for at at: Retry-After's seconds, or its HTTP
 // date, else a minute, bounded by longestSecondaryWait.
@@ -393,12 +464,13 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 
 // count counts one call to request that took took (Transport): an answer of status with headers,
 // or no answer where headers is nil. The call is the installation's of the registered
-// installation token it carries (an App JWT that RegisterApp registered is none), else the App's
-// where the App's JWT signed it (WithApp), else None's. An answer to a registered installation
-// token on core or graphql moves that installation's window (countWindow), and an
-// answer to the App counts among the App's calls (AppJWT); no window is held for the App or for
-// None, so neither counts GraphQL points. The recorder is told of the call after the lock is let
-// go, so a slow recorder holds up no other call's count.
+// installation token it carries (an App JWT that RegisterApp registered, or a user token that
+// RegisterUser registered, is none), else the App's where the App's JWT signed it (WithApp), else
+// None's. An answer to a registered installation token on core or graphql moves that
+// installation's window (countWindow), and an answer to the App counts among the App's calls
+// (AppJWT); no window is held for the App or for None, so neither counts GraphQL points. The
+// recorder is told of the call after the lock is let go, so a slow recorder holds up no other
+// call's count.
 func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration) {
 	if skip, _ := request.Context().Value(withoutCountKey{}).(bool); skip {
 		return
@@ -431,7 +503,7 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 	now := c.now()
 	held, registered := c.tokens[hash]
 	switch {
-	case bearing && registered && !held.app && now.Sub(held.at) <= tokenLife:
+	case bearing && registered && held.credential == "" && now.Sub(held.at) <= tokenLife:
 		call.Installation = held.installation
 		if headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)

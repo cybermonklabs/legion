@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -26,10 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			projectDefaultAssigneeText, contracts.ProjectNameMax),
 		Handler:  s.createProjectV2,
 		Resource: "projects", Kind: kindCollection, Key: "{key}",
-		Body:    requestBody{Kind: bodyJSON, Type: createProjectInput{}},
-		Shape:   routeShape{Status: http.StatusCreated, Response: projectV2{}},
-		Scope:   scopeDeployment,
-		LoneCRs: loneCRV2BodyActorRule(func(in createProjectInput) *model.Actor { return in.Actor }),
+		Body:  requestBody{Kind: bodyJSON, Type: createProjectInput{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: projectV2{}},
+		Scope: scopeDeployment,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectInputRefusal, assigneeNotSignedInRefusal,
 			valuePastBoundRefusal, projectKeyHeldRefusal},
 	}

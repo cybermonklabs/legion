@@ -259,6 +259,7 @@ func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
 }
 
 func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		method string
 		decide func(h *harness, pause *pauseFlag, refuse func()) error
@@ -357,6 +358,7 @@ var rebuildFields = map[string]string{
 	"startStopped":           "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":     "kept: a test's hook",
 	"launchWritten":          "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
+	"answering":              "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":      "kept: HandleTurnOutcome reads it and clears it after the rebuild",
 	"storeFaultTold":         "kept: the hour bound of a session store's notice",
 	"sentThrough":            "kept: the stream's registration sequence goes on rising in this daemon's run",
@@ -581,6 +583,7 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 // launched again at the probe interval. A turn start refused over a task leaves the agent asked its
 // state before the task is sent.
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
+	t.Parallel()
 	failed := queuedClaim()
 	failed.State, failed.Generation = StateFailed, 1
 	failed.FailureCause, failed.Failure, failed.FailedAt = CauseLaunchRefused, "launch failures ran out", epoch
@@ -740,6 +743,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 // is told once for a key is the daemon's to decide, not the machine's. The second is made a probe
 // interval after the first, past the window in which no claim write reaches the store.
 func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var told []WriteRefusal
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
@@ -793,6 +797,7 @@ func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
 }
 
 func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var told []WriteRefusal
 	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
@@ -846,6 +851,7 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 // daemon was told of and the paced wake's place in the pacing all go back, so the refusal leaks
 // none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
+	t.Parallel()
 	t.Run("a refresh credit, a told wake wait and a paced wake", func(t *testing.T) {
 		h, gate := gatedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
@@ -925,6 +931,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 }
 
 func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
+	t.Parallel()
 	type heard struct {
 		reports, confirmed, backstopped, lost, providerErrors int
 	}
@@ -1061,6 +1068,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 // the task twice. Here the claim is idle, the task sent and acknowledged, and the turn start's
 // write of its confirmation is refused.
 func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateIdle)
@@ -1091,6 +1099,7 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 // that task again, then meets the refusal of the settle's write. No prompt goes to the agent, no
 // other claim write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateReady)
@@ -1121,6 +1130,7 @@ func TestARefusedSettleEndsItsDecision(t *testing.T) {
 }
 
 func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
+	t.Parallel()
 	t.Run("a read that fails holds every decision until the read at the probe interval lands", func(t *testing.T) {
 		h, s := refusingHarness(t, queuedClaim())
 		conn := h.connectOrdered()
@@ -1271,6 +1281,7 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 // operator's resume, is taken, and the machine makes its launch at the window's end over the claim
 // as the request found it, with nothing posted again.
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
+	t.Parallel()
 	uncertain := queuedClaim()
 	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
 	for _, tc := range []struct {
@@ -1387,6 +1398,7 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 }
 
 func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
+	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
 		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = PodUpdateContract })

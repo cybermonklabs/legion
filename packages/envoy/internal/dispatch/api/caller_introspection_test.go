@@ -353,7 +353,7 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 		// Run the outer layers in their order, stopping at this gate rather than those checks.
 		admitted := served.refuseLimitedToken(route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
-		handler = withMountedRoute(route, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))
+		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))
 	} else {
 		handler = served.routeHandler(route)
 	}

@@ -342,7 +342,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The attribution backfill runs last, within its own call budget: it is the one step whose
 	// work can wait a pass, so the timeline's own facts take the rate limit first.
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
-	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, AttributionResolveBatch); err != nil {
+	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, r.events, AttributionResolveBatch); err != nil {
 		record("attribute stored pull requests", err)
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
@@ -377,8 +377,21 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 }
 
+// maxLastErrorLength bounds what fail() writes to delivery_settings.last_error: a reconcile pass
+// with many failing items (every rate-limited run in a reconcileWorkflow pass before Rev's
+// probe-driven stop-at-first-rate-limit fix, 197 of 200 requests, each contributing its own
+// error text) could otherwise grow this column without bound. Generous enough to still name
+// several distinct failures, not just one.
+const maxLastErrorLength = 4000
+
+// fail records a reconcile pass's failure reason in delivery_settings.last_error without
+// advancing last_reconcile_at (RecordReconcileError's own contract).
 func (r *Reconcile) fail(ctx context.Context, cause error) {
-	if err := RecordReconcileError(ctx, r.pool, cause.Error()); err != nil {
+	message := cause.Error()
+	if len(message) > maxLastErrorLength {
+		message = message[:maxLastErrorLength] + fmt.Sprintf(" ... (truncated from %d bytes)", len(message))
+	}
+	if err := RecordReconcileError(ctx, r.pool, message); err != nil {
 		slog.Error("dispatch delivery: record reconcile error", "error", err)
 	}
 }
@@ -728,11 +741,14 @@ func (b *callBudget) settle(reserved, used int) {
 }
 
 // reconcileAttributionInputs reads the attribution inputs of the complete rows the backfill reads
-// (attributionInputsUnread states which: inputs or trailer keys never read, or inputs an edit made
-// stale), newest first (ListUnreadAttributionPullRequests), within attributionBackfillCalls, and
-// stores them with the row's issue resolved from them. A store an edit overtook applies nothing,
-// and the row is read again at a later pass (StoreAttributionInputs). A rate limit stops the batch
-// and fails the pass, as for partial rows; a row the budget does not reach waits for a later pass.
+// (attributionInputsUnread states which: inputs, trailer keys or head repository never read, or
+// inputs an edit made stale), newest first (ListUnreadAttributionPullRequests), within
+// attributionBackfillCalls, and stores them. It leaves the row's issue as it is: the walk of the
+// stored rows, which runs after it in the same pass and takes the rows it left unchecked first,
+// judges the new inputs and records any move they make (AttributePullRequests). A store an edit
+// overtook applies nothing, and the row is read again at a later pass (StoreAttributionInputs). A
+// rate limit stops the batch and fails the pass, as for partial rows; a row the budget does not
+// reach waits for a later pass.
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
 	if err != nil {
@@ -758,7 +774,13 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // logs and skips any other failure, leaving the row listed for a later pass. Where GitHub answers
 // the pull request or its repository gone, a row whose inputs were never read is marked
 // unfetchable (MarkPullRequestUnfetchable), as completePartialPullRequest marks one, and a row
-// with stored inputs stores them back, which keeps them and ends its read (StoreAttributionInputs).
+// with stored inputs stores them back, which keeps them and ends its read
+// (StoreGoneAttributionInputs), with a head repository where none is stored (goneHeadRepository):
+// no read can name the head now, so the row takes no repository where its head row credits nobody
+// and its own where that row credits an issue, or where it has no head row. Without a stored value
+// the row would stay unread, and the backfill, newest merge first, would spend its calls on it at
+// every pass for good. A row whose inputs are stale stores nothing: they are older than an edit or
+// a newer read, and the issue that newer write gave stands until a read of GitHub answers again.
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
@@ -768,7 +790,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	if !budget.reserve(maxAttributionCalls) {
 		return nil
 	}
-	facts, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
+	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
 	budget.settle(maxAttributionCalls, calls)
 	if err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
@@ -776,10 +798,19 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			// A row with stored inputs keeps them, and storing them back ends its read; a row whose
-			// inputs were never read has none to keep and is marked unfetchable.
+			// A row with stored inputs keeps them, and storing them back ends its read, unless they
+			// are stale; a row whose inputs were never read has none to keep and is marked unfetchable.
 			if pr.Attribution != nil {
-				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, *pr.Attribution, pr.Sessions, pr.IssueKey); storeErr != nil {
+				inputs := *pr.Attribution
+				if inputs.HeadRepo == nil {
+					headRepo, err := goneHeadRepository(ctx, r.pool, pr.Repo, pr.Number)
+					if err != nil {
+						slog.Warn("dispatch delivery: read the head row of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
+						return nil
+					}
+					inputs.HeadRepo = &headRepo
+				}
+				if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
 					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
 				}
 				return nil
@@ -796,12 +827,8 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		return nil
 	}
 	inputs := r.attributor.attributionInputsFrom(facts)
-	issueKey, _, err := r.attributor.resolveStoredIssueKey(ctx, r.pool, pr.Repo, pr.URL, inputs)
-	if err != nil {
-		slog.Warn("dispatch delivery: resolve the issue of a backfilled pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-		return nil
-	}
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
+	inputs.HeadRepo = &headRepo
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages)); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil
@@ -928,8 +955,8 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			// per-run failure joined into one string.
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				blocked = true
-				return githubapp.PreparedError(fmt.Errorf("%d of %d %s runs attempted before a rate limit stopped the rest: %s: %w",
-					len(failures), attempted, kind, strings.Join(failures, "; "), limited))
+				return fmt.Errorf("%d of %d %s runs attempted before a rate limit stopped the rest: %s: %w",
+					len(failures), attempted, kind, strings.Join(failures, "; "), limited)
 			}
 		}
 		if windowFailed {
@@ -945,7 +972,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		return nil
 	}
 
-	if listErr := listWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit, reconciledView(workflowPath)); listErr != nil {
+	if listErr := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
 		return fmt.Errorf("list %s workflow runs: %w", kind, listErr)
 	}
 	if len(failures) > 0 {
@@ -961,9 +988,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 // concluded, its jobs. A run whose jobs listing already carries a jobs-unfetchable mark
 // (jobsUnfetchable, reconcileWorkflow's own bulk ListUnfetchableRunIDs read, from an earlier
 // pass's permanent 404) is skipped rather than re-fetched: the same treatment
-// completePartialPullRequest gives an already-unfetchable pull request. A failure of the jobs
-// listing, the jobs-unfetchable reason included, shows GitHub's text prepared
-// (githubapp.PreparedError), as do the client's notes of it.
+// completePartialPullRequest gives an already-unfetchable pull request.
 func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, jobsUnfetchable map[int64]bool) error {
 	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, kind, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)
@@ -974,16 +999,15 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 	if jobsUnfetchable[run.RunID] {
 		return nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(githubreads.WithView(ctx, githubapp.PreparedError), r.clock, r.github, owner, repo, run.RunID)
+	fetchedJobs, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
 	if err != nil {
-		shown := githubapp.PreparedError(err)
 		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, shown.Error()); markErr != nil {
+			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
 				slog.Warn("dispatch delivery: mark run jobs unfetchable", "repo", repoFull, "run_id", run.RunID, "error", markErr)
 			}
 			return nil
 		}
-		return fmt.Errorf("list jobs: %w", shown)
+		return fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
 	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs))

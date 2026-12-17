@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -69,13 +68,6 @@ type routeTour struct {
 // dashboard builds' files faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
-	return newRouteTourWith(t, nil)
-}
-
-// newRouteTourWith is newRouteTour on a server whose pool tracer sees every statement it sends
-// (testServerOptions.tracer); nil leaves the pool untraced.
-func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
-	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -93,6 +85,7 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	)
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
@@ -103,8 +96,10 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		agentStream:     agentStream,
 		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets: holdingSourceMap(tourSourceMap),
-		tracer:          tracer,
+		identity:        principals,
 	})
+	// The database exists once the server does, and no request has been sent yet.
+	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {

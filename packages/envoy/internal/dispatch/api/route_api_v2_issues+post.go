@@ -81,7 +81,6 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProjectInBody,
 		// The spec is seeded straight into the store (docs.SeedText), which opens no room.
-		LoneCRs: loneCRV2IssueCreateRule,
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
 			parentStatusConflictRefusal,

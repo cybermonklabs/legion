@@ -80,7 +80,6 @@
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
-      "ACT_SESSION_INPUT": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "ASK_NOT_FOUND": 404,
@@ -206,7 +205,6 @@
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
-      "ACT_SESSION_INPUT": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "ASK_NOT_FOUND": 404,

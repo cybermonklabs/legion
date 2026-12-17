@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -24,7 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Replay:   replayRecovered(s, s.replayComment),
-		LoneCRs:  loneCRV2BodyActorRule(func(in commentInput) *model.Actor { return in.Actor }),
 		Refusals: commentWriteRefusals(projectDocumentRefusals()...),
 	}
 })

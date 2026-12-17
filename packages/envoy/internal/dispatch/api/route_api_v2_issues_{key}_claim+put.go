@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -21,7 +20,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: claimIssueInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: claimAnswer{}, Refusals: v2ClaimRefusals},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		LoneCRs: loneCRV2BodyActorRule(func(in claimIssueInput) *model.Actor { return in.Actor }),
 		Refusals: claimCycleRefusals(
 			issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.ForceWithoutPersonScope, Code: apicode.OAuthScopeRequired},

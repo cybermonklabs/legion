@@ -22,14 +22,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The refusals of the objects a document route's path names (dispatch://INFRA-4071/spec R7).
@@ -56,13 +54,9 @@ var (
 	specFormBrokenRefusal = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
-// The refusals of the delete and the restore of a document that the /api/v2 rows declare: an
-// artifact that is no document of an issue or a project (deletedNotDocumentRefusal), and, of the
-// delete alone, a document the issue cannot do without (documentNotDeletableRefusal).
-var (
-	deletedKindRefusal  = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
-	notDeletableRefusal = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
-)
+// The refusal of the restore of a document that its /api/v2 row declares beside its own: an
+// artifact that is no document of an issue or a project (deletedNotDocumentRefusal).
+var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
 
 // artifactRowText is what the descriptions say of the row.
 const artifactRowText = "Each artifact is one row: its own fields " +
@@ -507,10 +501,9 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
 // /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one, a deleted
-// document left out unless the query asks include_deleted=true.
+// document left out unless the query asks include_deleted=true. include=text answers the markdown
+// in the form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -532,10 +525,9 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/projects/{key}/artifacts lists them, issue=none in place of unlinked=true, and slug=
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
 // project's own, as those reads, and without issue= each of its issues' too. A deleted document
-// is left out unless the query asks include_deleted=true.
+// is left out unless the query asks include_deleted=true. include=text answers the markdown in the
+// form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -563,10 +555,9 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 
 // getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, as GET
 // /api/v1/artifacts/{id} reads it (loadArtifactForRequest, which refuses a deleted document), with
-// what include= adds in place of the /text and /blocks reads.
+// what include= adds in place of the /text and /blocks reads. include=text answers the markdown in
+// the form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -987,10 +978,10 @@ type artifactSubscribersV2Query struct {
 }
 
 // listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document held to be of a project
-// the caller sees (seenDocument) before it is refused as no project document.
+// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document read first
+// (pathDocument) and then refused as no project document.
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.seenDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
@@ -1003,13 +994,12 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 
 // unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
 // removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
-// document read first (removedDocument), held to be of a project the caller sees unless the caller
-// removes as a person, then the writer subscriptionRemover resolves from the body the decoder read,
-// a body the request may leave out, then the refusal of an artifact that is no project document.
-// The caller is resolved once, for all three.
+// document read first (pathDocument), then the writer subscriptionRemover resolves from the body the
+// decoder read, a body the request may leave out, then the refusal of an artifact that is no project
+// document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
-	artifact, ok := s.removedDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
 	}
@@ -1107,7 +1097,7 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	}
 	number, err := strconv.Atoi(r.PathValue("number"))
 	if err != nil || !slices.ContainsFunc(artifact.Versions, func(version model.Version) bool { return version.Number == number }) {
-		s.writeHandlerError(w, r, errorf(apicode.VersionNotFound, "%s has no version %s", lonecr.Diagnostic(artifact.Name), r.PathValue("number")))
+		s.writeHandlerError(w, r, errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number")))
 		return
 	}
 	query := v2Query[artifactVersionV2Query](r)
@@ -1191,16 +1181,10 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // holds carries no approval, and an artifact it found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
+	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
-	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if mediaType == "multipart/form-data" || target.Session == "" {
-		if err := loneCRArtifactNameRefusal(body.Name); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if mediaType == "multipart/form-data" {
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
 		input, err = formUploadInput(body, v2Upload(r))
 	} else {
 		input, err = jsonUploadInput(body)

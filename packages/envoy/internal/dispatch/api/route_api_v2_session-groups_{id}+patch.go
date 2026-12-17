@@ -19,7 +19,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:    routeShape{Status: http.StatusOK, Response: delivery.SessionGroup{}},
 		Scope:    scopeDeployment,
 		IDs:      v2SessionGroupIDs(),
-		LoneCRs:  loneCRV2SessionGroupUpdateRule,
 		Refusals: sessionGroupWriteRefusals(undeclaredKeyRefusal, sessionGroupMissingRefusal),
 	}
 })

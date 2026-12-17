@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // TestReconcileCatchesAMissedPullRequest proves the plan's "a missed event appears by the next
@@ -576,6 +577,15 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 	}
 }
 
+// TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError proves the per-run rate-limit
+// stop end to end: among three completed runs in one window, the second's jobs listing
+// answering a rate limit must stop the third's jobs listing from ever being requested (the
+// un-fixed loop would send every remaining run's request after the first limit), the returned
+// error must still satisfy errors.As for a *githubapp.RateLimitError (not stringified away into
+// the per-run aggregate), and fail()'s own maxLastErrorLength bound still caps what reaches
+// delivery_settings.last_error. Removing reconcileWorkflow's unconditional per-run stop on a
+// rate limit (reverting to "log and keep going") makes this red: the third run's jobs endpoint
+// would be called, defeating the "no further GitHub request" assertion below.
 func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1403,6 +1413,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 		"GET /repos/acme/widgets/pulls/20": storedPullRequestAnswer(t, 20),
 		"GET /repos/acme/widgets/pulls/20/commits": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("page") == "1" {
+				githubtest.LinkNextPage(w, r, 2)
 				encodeCommitPage(t, w, firstPage)
 				return
 			}

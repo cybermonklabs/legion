@@ -1079,9 +1079,6 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if namesWriter && !actsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
-	if actsAsPerson && route.Method != http.MethodGet {
-		codes = append(codes, apicode.ActSessionInput)
-	}
 	named := map[string]any{}
 	for _, code := range codes {
 		named[code.Name()] = openAPICodeStatus(code)
@@ -1728,6 +1725,29 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		response, err := at.response(status)
 		if err != nil {
 			return nil, err
+		}
+		if status == shape.Status && len(shape.Headers) != 0 {
+			// Add standard Header Objects while retaining all modeled response fields.
+			encoded, err := json.Marshal(response)
+			if err != nil {
+				return nil, err
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				return nil, err
+			}
+			headers := map[string]any{}
+			for name, description := range shape.Headers {
+				headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+			}
+			fields["headers"] = headers
+			encoded, err = json.Marshal(fields)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(encoded, response); err != nil {
+				return nil, err
+			}
 		}
 		responses.WithMapOfResponseOrReferenceValuesItem(
 			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})

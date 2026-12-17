@@ -82,6 +82,10 @@ export function useReplyDraft(
   return [draft, write];
 }
 
+/** What `select` reads of an ask's draft, re-rendering only when that value changes, for the
+ *  thread's unsent reply (`useUnsentReply`, `DraftStore.useSelected`). */
+export const useReplyDraftSelected = store.useSelected;
+
 /** Writes an ask's draft by the ask's id, from outside every composer for it: where an upload
  *  pasted into a composer adds its reference once a host draws the composer for another ask
  *  (`AskReplyComposer`). */

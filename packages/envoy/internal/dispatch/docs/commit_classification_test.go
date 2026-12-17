@@ -771,7 +771,8 @@ func (w *touchWatch) check(t *testing.T, from int, want []touchExpect) {
 
 // classifiedRoom is one row's room: a service holding its rooms resident, whose settlement waits an
 // hour, with the class recorder and the head's note hook set before the room loads, and once it
-// has loaded the room instance's stream and its touch watch.
+// has loaded the room instance's stream and its touch watch. peers are the browsers connected to
+// it (connect), in the order they connected.
 type classifiedRoom struct {
 	service    *Service
 	database   *store.Store
@@ -781,6 +782,7 @@ type classifiedRoom struct {
 	stream     *commitStream
 	touches    *touchWatch
 	server     *httptest.Server
+	peers      []*docstest.Peer
 }
 
 // newClassifiedRoom is a room of fixture on a database and a service of its own. No room holds it
@@ -922,7 +924,28 @@ func (r *classifiedRoom) connect(t *testing.T, login string) *docstest.Peer {
 	if err := peer.AwaitText(t, peerMarkdown, roomMarkdown(t, r.service, r.artifactID)); err != nil {
 		t.Fatalf("the browser never held the room's document: %v", err)
 	}
+	r.peers = append(r.peers, peer)
 	return peer
+}
+
+// landAppends returns once every append of the room's updates has landed: what each connected
+// browser sent has been taken whole, its parked bytes stored on its own read loop
+// (onPeerUpdate, storeParked) - the room answers a connection's messages in order
+// (requireRoomAnswers) - and every update the room counted is durable (waitForLandedAppends),
+// which asks a lingering append to go at once. An append raises the stored head as it commits
+// and takes that version into the room instance's cursor only after (appendRoomTx), and a read
+// between the two answers the stored document merged with the room's updates
+// (heldDocument, storedWithUpdates) and renders it; and the room's own append of a browser's
+// update stores the update's class, which a live write's shadow measures then (storedClasses),
+// either at once or, where it read its batch before a publish queued its suppression slot,
+// roomAppendLinger of real time later (roomBatchThrough). Both land at a moment the scheduler
+// picks, so a reader that counts renders waits for them first.
+func (r *classifiedRoom) landAppends(t *testing.T) {
+	t.Helper()
+	for _, peer := range r.peers {
+		requireRoomAnswers(t, peer, "the room's answer to the browser once its updates are taken")
+	}
+	waitForLandedAppends(t, r.service, r.artifactID)
 }
 
 // typeAsPeer sends the room edit as peer's keystroke, made in one transaction of peer's document.
@@ -2674,25 +2697,51 @@ func installRoomHook(t *testing.T, service *Service, name string, hook func(room
 	testcleanup.Add(t, func() { method.Call([]reflect.Value{reflect.Zero(method.Type().In(0))}) })
 }
 
-// commitAsWaitingWriter applies update to live as a browser's commit and sends its result on done.
-// TestAForkPairsItsStateWithItsCommitPosition runs it on a goroutine of its own and finds that
-// goroutine among every goroutine's stack by this function's name (waitingWriterParked).
-func commitAsWaitingWriter(live *crdt.Doc, update []byte, done chan<- error) {
+// commitAsWaitingWriter applies update to live as a browser's commit, publishing its own goroutine
+// id on writer first (parkedInDocumentWrite finds it by that id) and its result on done.
+func commitAsWaitingWriter(live *crdt.Doc, update []byte, writer chan<- uint64, done chan<- error) {
+	writer <- goroutinetest.ID()
 	done <- crdt.ApplyUpdateV1(live, update, "peer")
 }
 
-// waitingWriterParked reports whether the goroutine running commitAsWaitingWriter waits for a
-// document's write lock: its stack shows sync.(*RWMutex).Lock called under ygo's transactInternal,
-// which takes the document's lock for every transaction.
-func waitingWriterParked() bool {
+// parkedInDocumentWrite reports whether the goroutine with this id waits for a document's write
+// lock: its stack shows sync.(*RWMutex).Lock called under ygo's transactInternal, which takes the
+// document's lock for every transaction. It picks that one goroutine's stack out of the dump of
+// every goroutine (goroutinetest.Traces) by its id, rather than any goroutine running a named
+// function, so a test that drives this interleave says nothing about a test beside it doing the
+// same.
+func parkedInDocumentWrite(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d ", id)
 	for _, stack := range goroutinetest.Traces() {
-		if !strings.Contains(stack, "docs.commitAsWaitingWriter(") {
+		if !strings.HasPrefix(stack, header) {
 			continue
 		}
 		lock := strings.Index(stack, "sync.(*RWMutex).Lock(")
 		return lock >= 0 && strings.Contains(stack[lock:], "crdt.(*Doc).transactInternal(")
 	}
 	return false
+}
+
+// awaitParkedInDocumentWrite waits until the goroutine with this id waits for a document's write
+// lock (parkedInDocumentWrite), where done receives that goroutine's commit result
+// (commitAsWaitingWriter). It answers an error at once if the commit ends first - a commit that
+// takes no write lock, or one the caller's read does not hold off - and at the test's deadline
+// (testwait.Context) if neither happens. done must hold that one result without blocking (a
+// buffer of one), since it is read only by its length here. Its caller is a fork read's hook,
+// which holds the document's read lock, so it fails nothing itself and leaves the verdict to its
+// test.
+func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) error {
+	ctx := testwait.Context(t)
+	for !parkedInDocumentWrite(id) {
+		if len(done) > 0 {
+			return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
+		}
+		if ctx.Err() != nil {
+			return errors.New("the writer's goroutine never parked in the document's write lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil
 }
 
 // TestAForkPairsItsStateWithItsCommitPosition holds that a write's fork is the room at the commit
@@ -2759,15 +2808,9 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 		// since the read holds the document's lock until the hook returns.
 		wait := func() {
 			started = true
-			go commitAsWaitingWriter(live, update, written)
-			ctx := testwait.Context(t)
-			for !waitingWriterParked() {
-				if ctx.Err() != nil {
-					parkErr = errors.New("the writer's goroutine never parked in the document's write lock")
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
+			writer := make(chan uint64, 1)
+			go commitAsWaitingWriter(live, update, writer, written)
+			parkErr = awaitParkedInDocumentWrite(t, <-writer, written)
 		}
 		armed.Store(&wait)
 		fork, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
@@ -2775,7 +2818,9 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 			t.Fatal("forkPoint never called afterForkPointPosition for the room")
 		}
 		if parkErr != nil {
-			t.Error(parkErr)
+			// Past a park error the writer did not commit where this test needs it, so the checks
+			// below would test nothing.
+			t.Fatal(parkErr)
 		}
 		if err != nil {
 			t.Fatalf("fork the room: %v", err)
@@ -3314,12 +3359,12 @@ type warmWriteRow struct {
 	// prepare readies the loaded room before the renders are counted, and answers the row's
 	// write, which they count.
 	prepare func(t *testing.T, room *classifiedRoom, ids []string) (write func(t *testing.T))
-	// renders is the most renders the write and the four resident reads after it make: one for
-	// each operation of the write where each publish takes its rendering; and, where one takes
-	// none, the note's whole render on top of the write's for each commit since the fork read, and
-	// the two renders of the write's fork by its shadow for a foreign commit the shadow measures
-	// (roomShadow.measure), which it makes only if the room stores that commit before the shadow
-	// is released.
+	// renders is the most renders the write, the wait for the room's appends after it
+	// (classifiedRoom.landAppends) and the four resident reads after that make: one for each
+	// operation of the write where each publish takes its rendering; and, where one takes none, the
+	// note's whole render on top of the write's for each commit since the fork read, and the two
+	// renders of the write's fork by its shadow for a foreign commit the shadow measures
+	// (roomShadow.measure), which the room's append of that commit makes inside the wait.
 	renders int
 	// reused is how many of the write's publishes take their rendering (noteReused).
 	reused int64
@@ -3493,7 +3538,8 @@ func warmWriteRows() []warmWriteRow {
 				}
 			},
 			// The write's render; the two renders of the write's fork by its shadow, which
-			// measures the keystroke's class there, before it and after it (roomShadow.measure);
+			// measures the keystroke's class there, before it and after it, as the room's append
+			// stores the keystroke inside the wait (roomShadow.measure, classifiedRoom.landAppends);
 			// and the whole renders of the keystroke's commit and of the publish after it.
 			renders: 5, reused: 0,
 			check: origins(originDirectPeer, originLiveWrite),
@@ -3508,9 +3554,10 @@ func warmWriteRows() []warmWriteRow {
 			// the paragraph's text, and ygo's cleanup deletes the redundant markers it opens with.
 			prepare: writing(agentOperations(replaceOp("holds words.", "holds *words*."), replaceOp("paragraph holds", "paragraph now holds"))),
 			// The write's two renders; the two renders of the write's fork by its shadow, which
-			// measures the cleanup commit's class there when the room stores it, before it and after
-			// it (roomShadow.measure); and the whole renders of the cleanup commit and of the second
-			// publish after it.
+			// measures the cleanup commit's class there, before it and after it, as the room's
+			// append stores that commit inside the wait (roomShadow.measure,
+			// classifiedRoom.landAppends); and the whole renders of the cleanup commit and of the
+			// second publish after it.
 			renders: 6, reused: 1,
 			check: origins(originLiveWrite, "<nil>", originLiveWrite),
 		},
@@ -3555,6 +3602,12 @@ func warmWriteRows() []warmWriteRow {
 // reads after it (Blocks, TextWithBlocks, TextWithTokenAndBlocks, BlockPath), as
 // TestAResidentRoomRendersOncePerVersion does, holds the two reads that answer markdown as the
 // replay's, and compares each delivered class with the replay at its position (checkDeliveries).
+// The room's appends land before the count starts and again between the write and the reads
+// (classifiedRoom.landAppends), so the shadow's measure of a foreign commit falls inside the count
+// and no read meets an append's cursor window: without that wait the keystroke row rendered 3, 5
+// or 6 times in CI, as the keystroke's append landed after the reads (it read its batch before
+// the publish queued its suppression slot, and lingered), before them, or with a read inside its
+// cursor window.
 // The rows where the publish takes its rendering make at most one render for each operation of the
 // write: an agent edit of a one-paragraph document; one of the 100 KiB prose fixture's footnote
 // definition, which a splice guard declines; a write of two operations; and an agent edit in a room
@@ -3585,6 +3638,7 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 			}
 			room.load(t)
 			write := row.prepare(t, room, ids)
+			room.landAppends(t)
 			reused, hasReused := residentReadCounter(t, room.service, "NoteReusedForTest")
 			renders := countRenders(t)
 			// The version before the write, read as the resident render test reads it first.
@@ -3598,6 +3652,7 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 			}
 			counted := len(renders())
 			write(t)
+			room.landAppends(t)
 			reads := readResident(t, room, ids[0])
 			rendered := renders()[counted:]
 			if hasReused {

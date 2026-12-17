@@ -19,7 +19,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		LoneCRs:  loneCRV2ResultsRule(true),
 		Refusals: checkResultRefusals(),
 	}
 })

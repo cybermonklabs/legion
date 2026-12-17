@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const SourceDir = ".dispatch/architecture"
@@ -109,6 +108,12 @@ type Importer struct {
 	// deadline once the flight has armed it, rather than waiting the deadline out on the wall
 	// clock.
 	Clock clock.Clock
+
+	// PushIntakeHold names the hold (duty_holds) under which the one process that delivers from the
+	// delivery intake's durable hands each push of a branch to its importer
+	// (delivery.PushIntakeHold), which cmd/dispatch sets before the import loop starts. Empty, as
+	// a test may leave it, it names no hold, and every pass reads every enabled source (ListDue).
+	PushIntakeHold string
 
 	// owner outlives every caller: the process stopping (Close) is the only
 	// thing that cancels a flight, since a flight runs on behalf of callers
@@ -207,14 +212,34 @@ type EnabledSource struct {
 	Repo    string
 }
 
-// ListEnabled names every enabled architecture source, ordered by project and
-// then by the source's id: the ticker's work list.
-func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
+// ListDue names the enabled architecture sources the leased pass imports, ordered by project and
+// then by the source's id. While a process holds PushIntakeHold live, so a push of a source's
+// branch reaches an importer, which imports the source at once (Pushed), that is every enabled
+// source but one whose latest sync succeeded less than syncCover ago, whatever started it: the
+// pass is the repair for a push that never reached the importer, and it reads such a source again
+// once syncCover has passed. A successful sync writes succeeded_at in the statement that writes
+// last_sync_at, so the two are equal while that sync is the latest; a failed import and a settings
+// save write last_sync_at alone, and a push the importer dropped clears succeeded_at
+// (readAtNextPass), so the pass reads such a source at its next pass. The hold is read in the same
+// statement, by the database's clock, and whichever process the pass's lease is on: where no
+// process holds it live -- no NATS, so no intake runs, or a holder that stopped and released it or
+// died and let it lapse -- no push can reach an importer, and ListDue names every enabled source.
+// A holder takes the hold before its NATS client connects and keeps it while the database answers
+// (delivery.PushIntakeHold), so while its NATS is out of reach a covered source waits for
+// syncCover, which bounds the lag.
+func (i *Importer) ListDue(ctx context.Context) ([]EnabledSource, error) {
 	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo from architecture_sources where enabled order by project_key, id
-	`)
+		select project_key, repo from architecture_sources
+		where enabled
+		  and not coalesce(
+		    succeeded_at = last_sync_at
+		    and succeeded_at > now() - make_interval(secs => $1)
+		    and exists (select 1 from duty_holds where name = $2 and expires_at > now()),
+		    false)
+		order by project_key, id
+	`, syncCover.Seconds(), i.PushIntakeHold)
 	if err != nil {
-		return nil, fmt.Errorf("list enabled architecture sources: %w", err)
+		return nil, fmt.Errorf("list the architecture sources due an import: %w", err)
 	}
 	defer rows.Close()
 	var sources []EnabledSource
@@ -410,17 +435,17 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	}
 }
 
-// touch is the unchanged-model short-circuit's only write: last_sync_at (and
-// the moved head's commit), guarded by the repo/branch/state and the row
-// version the sync began from, so neither a concurrent PUT nor another sync
-// that recorded since is overstamped. No event either way.
+// touch is the unchanged-model short-circuit's only write: last_sync_at and
+// succeeded_at (and the moved head's commit), guarded by the repo/branch/state
+// and the row version the sync began from, so neither a concurrent PUT nor
+// another sync that recorded since is overstamped. No event either way.
 func (i *Importer) touch(ctx context.Context, source loadedSource, commit string) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
-			set last_sync_at = now(), last_commit = $5
+			set last_sync_at = now(), last_commit = $5, succeeded_at = now()
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
 			  and xmin::text = $6
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version))
@@ -643,6 +668,13 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	return errors.Join(problems...)
 }
 
+// project writes the snapshot, replaces the source's own components and their
+// dependency edges, records when each was made and last changed, and updates
+// the source row — one transaction, so a reader never sees a half-projected
+// model. Every other source's components stay. The snapshot keeps each file
+// as committed; the components' rows, their digests and their display trees
+// all take the prose with its lone carriage returns read as line feeds
+// (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -652,7 +684,7 @@ func (i *Importer) project(
 	parsed notes.Model,
 	flight *syncFlight,
 ) (model.ArchitectureSource, error) {
-	parsed.Components = displayLineFeeds(parsed.Components)
+	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
@@ -747,7 +779,7 @@ func (i *Importer) project(
 
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4
+		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4, succeeded_at = now()
 		where project_key = $1 and id = $2
 		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA))
 	if err != nil {
@@ -809,19 +841,20 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	}
 }
 
-// The parsed model belongs to the caller; preparation must not change its snapshot of the source.
-func displayLineFeeds(components []notes.Component) []notes.Component {
+// proseLineFeeds is components with each prose's lone carriage returns written as line feeds
+// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
+// once, as only prose changes, so the caller's model stays as notes.Parse read it.
+func proseLineFeeds(components []notes.Component) []notes.Component {
 	out, copied := components, false
 	for index := range components {
-		title := lonecr.LoneCRLineFeeds(components[index].Title)
-		prose := lonecr.LoneCRLineFeeds(components[index].Prose)
-		if title == components[index].Title && prose == components[index].Prose {
+		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
+		if prose == components[index].Prose {
 			continue
 		}
 		if !copied {
 			out, copied = slices.Clone(components), true
 		}
-		out[index].Title, out[index].Prose = title, prose
+		out[index].Prose = prose
 	}
 	return out
 }
@@ -901,9 +934,13 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 	return results.Close()
 }
 
-// Repeated failures must not flood the event log while a source remains broken.
+// recordFailure keeps the previous projection and records why this import did
+// not replace it, capped so a pathological model cannot store tens of
+// kilobytes per event. The event fires only when the error text first appears
+// or changes, so a source that has been broken for a day emits one event, not
+// one every five minutes.
 func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight) (model.ArchitectureSource, error) {
-	message := lonecr.LoneCRLineFeeds(capFailureMessage(failure))
+	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
@@ -933,7 +970,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
 	}
-	changed := locked.lastError == nil || lonecr.LoneCRLineFeeds(*locked.lastError) != message
+	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
 		event, err = i.events.Append(ctx, tx, model.Event{

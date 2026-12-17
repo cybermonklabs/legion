@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The list of terms of The Spec (R50): what the approved covered documents under a root define,
@@ -158,9 +157,9 @@ func listedWhere(document string, version int, issue string) string {
 // root for the moves before it was named too. It reads the issues under root as everyReader: the
 // judgment is the same for each person whose request or approval it judges, and its findings are
 // kept as the reason of a request that others read, so an issue reserved for its author, and what
-// is below it, gives no text to it. A document its delete marked defines nothing while it stays
-// deleted: of the documents read, only the root's terms.md can be deleted, since a spec and a
-// Verification document are never deletable (documentNotDeletableRefusal).
+// is below it, gives no text to it. A document an earlier build's delete marked defines nothing
+// while it stays marked: of the documents read, only the root's terms.md can carry such a mark,
+// since no build deletes a spec or a Verification document (artifactRowIsUntouched refuses both).
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
@@ -221,7 +220,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	for _, each := range versions {
 		document := each.document
 		if each.stored == nil {
-			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(document.name), document.version)
+			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
 		}
 		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
@@ -336,7 +335,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 // holds a definition refuses the latest one (specform.UnreadListFinding).
 func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
-		"artifact", document.id, "document", lonecr.Diagnostic(document.name), "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
+		"artifact", document.id, "document", document.name, "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
 	cause := err.Error()
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		cause = unreadable.Err.Error()

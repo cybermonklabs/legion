@@ -22,8 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: createPlanReviewInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: model.ArtifactReview{}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs:     v2DocumentIDs(),
-		LoneCRs: loneCRV2BodyActorRule(func(in createPlanReviewInput) *model.Actor { return in.Actor }),
+		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			{Condition: apicode.NotThePlan, Code: apicode.NotPlanDocument},

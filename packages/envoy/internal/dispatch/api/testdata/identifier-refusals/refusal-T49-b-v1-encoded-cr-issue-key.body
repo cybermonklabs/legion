@@ -1,1 +1,0 @@
-{"code":"NOT_REMOVABLE","error":"session is subscribed only via a broader topic (notifications.dispatch.issue.KEYAA\rKEYBB.*); removing it would affect every other issue and document"}

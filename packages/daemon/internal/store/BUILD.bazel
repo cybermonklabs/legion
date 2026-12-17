@@ -84,7 +84,6 @@ go_test(
     ] + glob(["testdata/**"]),  # keep
     deadline = 900,  # keep
     embed = [":store"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.
     tags = [
@@ -107,6 +106,7 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/pgplan",

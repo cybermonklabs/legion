@@ -29,10 +29,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
 			"accepted": acceptDeliveryStateInput{},
 		}},
-		Shape:   routeShape{Status: http.StatusOK, Response: acceptedDelivery{}},
-		Scope:   scopeSession,
-		IDs:     v2MessageIDs(),
-		LoneCRs: loneCRV2DeliveryAcceptStateRule,
+		Shape: routeShape{Status: http.StatusOK, Response: acceptedDelivery{}},
+		Scope: scopeSession,
+		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, deliveryMissingRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},

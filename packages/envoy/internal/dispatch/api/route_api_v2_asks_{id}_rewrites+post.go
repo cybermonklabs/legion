@@ -30,8 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
-		IDs:     &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-		LoneCRs: loneCRActQueryRule,
+		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal,

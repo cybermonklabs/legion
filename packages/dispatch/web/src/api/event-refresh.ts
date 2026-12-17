@@ -1336,6 +1336,7 @@ export const QUESTION_MAP_RULES: Record<
   "decision.kept": "none",
   "deploy.recorded": "none",
   "document.retired": "none",
+  "github_repository.invalidated": "none",
   "handoff.recorded": "none",
   "issue.claimed": "none",
   "issue.closed": "none",

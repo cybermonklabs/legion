@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 type versionWrite struct {
@@ -1428,11 +1427,11 @@ func (e *ErrAnsweredAskKept) Error() string {
 	for index, ask := range e.Asks {
 		if ask.RetypedTo != "" {
 			refusals[index] = fmt.Sprintf("ask %s, asking %q, is answered; an agent cannot retype its ask block %s to %s",
-				lonecr.Diagnostic(ask.Ask), ask.Question, lonecr.Diagnostic(ask.Block), ask.RetypedTo)
+				ask.Ask, ask.Question, ask.Block, ask.RetypedTo)
 			continue
 		}
 		refusals[index] = fmt.Sprintf("ask %s, asking %q, is answered; an agent cannot remove its ask block %s from this document",
-			lonecr.Diagnostic(ask.Ask), ask.Question, lonecr.Diagnostic(ask.Block))
+			ask.Ask, ask.Question, ask.Block)
 	}
 	return strings.Join(refusals, ". ")
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The form of The Spec (R49) and its list of terms (R50) as the server holds them. A setting names
@@ -35,13 +34,13 @@ import (
 // reads the list (lockSpecTerms), and two approvals under one root take turns. A move into a root
 // changes the list too, and takes the same lock before it appends its event
 // (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
-// nothing: the read route (getArtifactSpecForm) and the restore of a reopen, of the repair pass
-// (prepareRestoration) and of a deleted document (restoreDocumentAsks), whose approval requests
-// openRestoredRequests judges, at the versions each names once a reopen ends, leaving a broken one
-// resolved rather than open it again (docs.WriteRestoredAsks, which only the restores call, writes
-// the others open). Every route that opens an approval request or
-// answers one reaches one of these calls; TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds
-// the code to that census, and to NewSpecForm as the one setter of the gate.
+// nothing: the read route (getArtifactSpecForm) and the restore of a reopen and of the repair pass
+// (prepareRestoration), whose approval requests openRestoredRequests judges, at the versions each
+// names once a reopen ends, leaving a broken one resolved rather than open it again
+// (docs.WriteRestoredAsks, which only that restore calls, writes the others open). Every route that
+// opens an approval request or answers one reaches one of these calls;
+// TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds the code to that census, and to
+// NewSpecForm as the one setter of the gate.
 //
 // One way past the gate stays open, and it is known: an approval given before the setting named
 // the root, or while the issue stood outside it, never passed the gate, and a reparent out of a
@@ -406,14 +405,13 @@ func (r *specFormRefusal) words() specform.Words {
 	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes...)
 }
 
-// Error is the refusal's words, whole, as its body shows them.
+// Error is the refusal's words, whole.
 func (r *specFormRefusal) Error() string {
-	return r.body("").Error
+	return r.words().String()
 }
 
 // body is the refusal's 409 SPEC_FORM body, its code the name the request's version answers
-// apicode.SpecForm with (refusalPair, writeHandlerError), with the document names it prints shown
-// as a stored one is shown again (specFormWithoutLoneCRNames).
+// apicode.SpecForm with (refusalPair, writeHandlerError).
 func (r *specFormRefusal) body(code string) specFormError {
 	words := r.words()
 	body := specFormError{
@@ -427,7 +425,7 @@ func (r *specFormRefusal) body(code string) specFormError {
 	if r.act == specform.ActApproval {
 		body.ChangesReason = specform.ChangesReason(r.plain(), len(r.findings), r.more, r.notes...)
 	}
-	return specFormWithoutLoneCRNames(body)
+	return body
 }
 
 // specFormOf judges the form of documents, each at the version it names, in q. A document in
@@ -727,10 +725,10 @@ func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, v
 	var markdown string
 	err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2`, artifact.ID, version).Scan(&markdown)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(artifact.Name), version)
+		return "", errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
-		return "", fmt.Errorf("read version %d of %s: %w", version, lonecr.Diagnostic(artifact.Name), err)
+		return "", fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
 	}
 	return markdown, nil
 }

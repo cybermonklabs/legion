@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const (
@@ -192,7 +191,8 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // caller that resolves to nobody is left to the 401 written further in (the keyed layer's for a
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
-// looked up.
+// looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
+// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -221,7 +221,14 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-		refusal := s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
+		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
+		refusal := err
+		switch {
+		case err == nil && !reads:
+			refusal = pgx.ErrNoRows
+		case err == nil:
+			refusal = s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
+		}
 		if refusal == nil {
 			handler(w, r)
 			return
@@ -296,7 +303,7 @@ func (s *server) replayUpload(buildBody func(context.Context, *http.Request, mod
 		if !found {
 			err := pgx.ErrNoRows
 			if requestAPIVersion(r) == apiV2 {
-				err = errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(artifact.Name), point.Version)
+				err = errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
 			}
 			s.writeHandlerError(w, r, err)
 			return
@@ -374,7 +381,7 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	var ok bool
 	switch requestType {
 	case "application/json":
-		input, ok = s.jsonArtifactUpload(w, r, target)
+		input, ok = s.jsonArtifactUpload(w, r)
 	case "multipart/form-data":
 		input, ok = s.multipartArtifactUpload(w, r)
 	default:
@@ -393,16 +400,14 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
 // in the body answer gives.
 func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
-	actor, err := s.actorFrom(r, input.supplied)
-	// An agent's JSON upload is always a document, which the checks below refuse whatever its
-	// actor (a session owns files alone), so a lone-CR actor.id there keeps that existing answer
-	// (Decision 5) and never reaches storeArtifact.
-	if err != nil && !(errors.Is(err, errLoneCRActorID) && target.Session != "" && !input.file) {
-		s.writeAuthenticationError(w, r, err)
+	actor, ok := s.requireActor(w, r, input.supplied)
+	if !ok {
 		return
 	}
 	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
-	// a write stores is.
+	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
+	// the upload warned of one that holds a lone carriage return before it trimmed the name
+	// (warnOfALoneCR).
 	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
@@ -456,7 +461,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
 // jsonArtifactUpload does not declare and logs it at debug with the route; it keeps its own size
 // refusal for the artifact cap.
-func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request, target artifactTarget) (artifactUploadInput, bool) {
+func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
 	var body jsonArtifactUpload
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
@@ -478,12 +483,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request, targ
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
-	if target.Session == "" {
-		if err := loneCRArtifactNameRefusal(body.Name); err != nil {
-			s.writeHandlerError(w, r, err)
-			return artifactUploadInput{}, false
-		}
-	}
+	warnOfALoneCR(r, "name", body.Name)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -600,10 +600,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	sentName := r.FormValue("name")
-	if err := loneCRArtifactNameRefusal(sentName); err != nil {
-		s.writeHandlerError(w, r, err)
-		return artifactUploadInput{}, false
-	}
+	warnOfALoneCR(r, "name", sentName)
 	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
@@ -965,9 +962,9 @@ func (s *server) storeArtifact(
 		s.writeHandlerError(w, r, err)
 		return
 	} else if refusal := artifactDeletedError(artifact); refusal != nil {
-		// A deleted document keeps its name and its slug, so an upload under either would be the
-		// next version of a document no reader is shown: it is refused, naming the restore that
-		// brings the document back, read under the owner's lock the delete takes too.
+		// A document an earlier build marked deleted keeps its name and its slug, so an upload under
+		// either would be the next version of a document no reader is shown: it is refused, read
+		// under the owner's lock.
 		s.writeHandlerError(w, r, refusal)
 		return
 	} else if refusal := fileUnderRoleNameRefusal(target, kind, input.name, &artifact, ""); refusal != nil {
@@ -1353,16 +1350,35 @@ type artifactText struct {
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
 
+// getArtifactText answers the text read of a document by its owner and slug,
+// GET /api/v1/issues/{key}/artifacts/{slug}/text and GET /api/v1/projects/{key}/artifacts/{slug}/text.
+// A document it does not hold is 404 ARTIFACT_NOT_FOUND, which a first upload of a name reads as
+// "no base".
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
-	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
-	// Dispatch hands a reader that sent it the answer written for one that did not.
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	s.writeArtifactText(w, r, func(err error) error { return err })
+}
+
+// getArtifactTextByID answers GET /api/v1/artifacts/{id}/text. A document Dispatch does not hold is
+// 404 ARTIFACT_TEXT_NOT_FOUND here (textNotFound, and the route's NotFoundMessage for an id the
+// prefix layer finds no document for), a document of a project the caller does not read among
+// them, whose read by id answers as one Dispatch does not hold (loadArtifactRowByID), where every
+// other read of a document by its id answers ARTIFACT_NOT_FOUND: a page of the release before the
+// delete mark deletes every edit its browser saved of a document whose by-id text read answers
+// ARTIFACT_NOT_FOUND, and those edits can be the only copy of what a person typed, so this read
+// never answers that code.
+func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
+	s.writeArtifactText(w, r, textNotFound)
+}
+
+// writeArtifactText is the text read both routes answer, with notFound the refusal each gives an
+// error of a read of the document.
+func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	if artifact.Kind != "doc" {
@@ -1371,12 +1387,12 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := s.artifactTextBody(r, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	// The count is read after the text, so it is never older than the text the page admits by.
 	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	// The tree is built only for a caller that asked for one: the command line and the agent
@@ -1395,6 +1411,22 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
+// textNotFound is the by-id text read's refusal of err (getArtifactTextByID): err, unless it says
+// the document is not held, the 404 ARTIFACT_NOT_FOUND of the document's read or pgx.ErrNoRows from
+// a read of its row after that one, which a removal that committed between the two leaves. It
+// answers those as 404 ARTIFACT_TEXT_NOT_FOUND, whose words say that the edits a browser saved of
+// the document are kept.
+func textNotFound(err error) error {
+	if !isArtifactNotFound(err) && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return errorf(apicode.ArtifactTextNotFound, "%s", textNotFoundMessage)
+}
+
+// textNotFoundMessage is the words of every 404 ARTIFACT_TEXT_NOT_FOUND: the document is gone,
+// and the edits the browser saved of it are kept for the person to copy or discard.
+const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
+
 // readsAsks reports whether this request said that it reads the asks member of the text routes'
 // answer: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and nothing else. Such a reader is
 // served markdown with none of the eight server-owned attributes on any ask block
@@ -1405,6 +1437,13 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 // token. The /api/v2 artifact reads with include=text read it as the text routes do (documentText).
 func readsAsks(r *http.Request) bool {
 	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
+}
+
+func varyOnAsks(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", contracts.DispatchAsksHeader)
+		handler(w, r)
+	}
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
@@ -1472,10 +1511,11 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 }
 
 // documentDeleteCount is how many times the document artifactID has been deleted
-// (artifact_deletions.delete_count, 0 for a document with no row there): each delete adds one, in
-// the statement that marks the document (deleteArtifactAs), and the restore leaves it. A text
-// route answers it beside the text (artifactText.DeleteCount) for the dashboard to carry on its
-// document socket, which the server holds to the document's own count (docs.Service.ServeHTTP).
+// (artifact_deletions.delete_count, 0 for a document with no row there): each delete of an earlier
+// build of the marked delete added one, in the statement that marked the document, and its restore
+// left it; no route of this build writes it. A text route answers it beside the text
+// (artifactText.DeleteCount) for the dashboard to carry on its document socket, which the server
+// holds to the document's own count (docs.Service.ServeHTTP).
 // At a past time it is the count the events before the cut give (asof), as every other column of
 // the row is read. A document with no artifacts row is an error.
 func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
@@ -2473,9 +2513,16 @@ func validateArtifactRequestRef(r *http.Request) error {
 func parseArtifactID(id string) (string, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
-		return "", errorf(apicode.ArtifactNotFound, "artifact not found")
+		return "", artifactNotFound()
 	}
 	return parsed.String(), nil
+}
+
+// artifactNotFound is the 404 every read of an artifact by its id answers for an id no artifact
+// has: one that is no uuid (parseArtifactID), one no row holds (scanArtifactOrNotFound), and one
+// of a document hidden from its request's caller (withinSeenDocument).
+func artifactNotFound() error {
+	return errorf(apicode.ArtifactNotFound, "artifact not found")
 }
 
 // loadArtifactForRequest reads the artifact the request's path names: an agent conversation's file
@@ -2617,7 +2664,7 @@ func documentReferenceError(version apiVersion, target artifactTarget, reference
 		return errorf(
 			apicode.ArtifactNotFound,
 			`document %q not found by slug; %s documents: %s`,
-			lonecr.Diagnostic(reference),
+			reference,
 			scope,
 			documentReferenceLabels(documents),
 		)
@@ -2625,7 +2672,7 @@ func documentReferenceError(version apiVersion, target artifactTarget, reference
 	return errorf(
 		apicode.ArtifactNotFound,
 		`document %q not found by slug; %s %d documents include: %s; GET %s lists them all`,
-		lonecr.Diagnostic(reference),
+		reference,
 		scope,
 		len(documents),
 		documentReferenceLabels(documentsNearest(reference, documents)),
@@ -2737,7 +2784,7 @@ func ambiguousDocumentReferenceError(target artifactTarget, reference string, do
 	return errorf(
 		apicode.ArtifactReferenceAmbiguous,
 		`%q names %d documents on this %s; use a slug: %s`,
-		lonecr.Diagnostic(reference),
+		reference,
 		len(documents),
 		scope,
 		documentReferenceLabels(documents),
@@ -2750,7 +2797,7 @@ func documentReferenceLabels(documents []model.Artifact) string {
 		if index == documentHintLimit {
 			break
 		}
-		labels = append(labels, fmt.Sprintf("%s (%s)", artifact.Slug, lonecr.Diagnostic(artifact.Name)))
+		labels = append(labels, fmt.Sprintf("%s (%s)", artifact.Slug, artifact.Name))
 	}
 	if len(labels) == 0 {
 		return "none"
@@ -2800,7 +2847,7 @@ func (s *server) loadArtifactRow(ctx context.Context, q queryer, row pgx.Row) (m
 func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 	artifact, err := docs.ScanArtifact(row)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Artifact{}, errorf(apicode.ArtifactNotFound, "artifact not found")
+		return model.Artifact{}, artifactNotFound()
 	}
 	if err != nil {
 		return model.Artifact{}, err
@@ -2813,11 +2860,17 @@ func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 // under it (beginArtifactWrite), so each of its two reads costs one round trip rather than two.
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
-// there for anything that is no uuid.
+// there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
+// ctx marks as one its request's caller does not read (hidesDocument): every read of a document by
+// the id a route's path names starts here, which is how the hidden-document rule holds the
+// handler's answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err
+	}
+	if hidesDocument(ctx, parsed) {
+		return model.Artifact{}, artifactNotFound()
 	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
@@ -3097,7 +3150,7 @@ func decisionsAreNodes(target artifactTarget, name string) error {
 	}
 	return errorf(apicode.DecisionsAreNodes,
 		"%q names a decisions document, and decisions are nodes now: write each decision as a `decision` block in the `## Decisions` part of the issue's spec (dispatch://%s/spec), with shaped, from_ask and uncertainty as it needs",
-		lonecr.Diagnostic(name), *target.IssueKey)
+		name, *target.IssueKey)
 }
 
 // retiredDocumentRefusal is the 409 refusing a write of new text to artifact, a retired document
@@ -3159,7 +3212,7 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 func documentRetiredRefusal(artifact model.Artifact, latest int) error {
 	return errorf(apicode.DocumentRetired,
 		"%s (%s, %s) was retired: it takes no new text and is in no list of its documents, though its versions stay readable, the latest at /api/v1/artifacts/%s/versions/%d; write a document of another name",
-		lonecr.Diagnostic(artifact.Name), artifact.Slug, artifact.ID, artifact.ID, latest)
+		artifact.Name, artifact.Slug, artifact.ID, artifact.ID, latest)
 }
 
 // artifactKindMismatch is the 400 refusing an upload under name, of kind, as the next version of
@@ -3167,7 +3220,7 @@ func documentRetiredRefusal(artifact model.Artifact, latest int) error {
 func artifactKindMismatch(name string, artifact model.Artifact, kind string) error {
 	return errorf(apicode.ArtifactKindMismatch,
 		"%q names artifact %s (%s), whose kind is %s; this upload's kind is %s, so it cannot be its next version: give it another name",
-		lonecr.Diagnostic(name), artifact.Slug, lonecr.Diagnostic(artifact.Name), artifact.Kind, kind)
+		name, artifact.Slug, artifact.Name, artifact.Kind, kind)
 }
 
 // blankWriteToADocumentThatExists is the 400 refusing a write with no content under name, which
@@ -3177,7 +3230,7 @@ func artifactKindMismatch(name string, artifact model.Artifact, kind string) err
 func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error {
 	return errorf(apicode.ArtifactInput,
 		"%q names artifact %s (%s), which exists; a write with no content makes no document and writes no version: edit it with dispatch doc-edit, or give the new document another name",
-		lonecr.Diagnostic(name), artifact.Slug, lonecr.Diagnostic(artifact.Name))
+		name, artifact.Slug, artifact.Name)
 }
 
 // createRoleNameRefusal is the 400 refusing a create with no content whose minted slug is the
@@ -3256,27 +3309,26 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 // beginArtifactWrite opens the transaction a write to one artifact runs in: it reads the
 // artifact the request names, takes its owner's lock and reads the row again under that lock. It
 // is the preamble of the title correction (renameArtifactTo), which holds only its own refusals
-// after it, and it refuses a closed issue's artifact and a document its delete marked; the delete
-// and the restore of a document take it with neither refusal (beginDocumentMarkWrite). Both are
+// after it, and it refuses a closed issue's artifact and a document an earlier build's delete
+// marked; the removal of a document takes it with neither refusal (beginRemovalWrite). Both are
 // openArtifactWrite.
 func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
 	tx, artifact, target, _, ok := s.openArtifactWrite(w, r, false)
 	return tx, artifact, target, ok
 }
 
-// openArtifactWrite is the preamble beginArtifactWrite and beginDocumentMarkWrite share. markWrite
-// is the write of a document's deleted mark itself, the delete or the restore, which takes a
-// closed issue's document and a deleted one; every other write refuses a closed issue's artifact
-// and a deleted document, 410 ARTIFACT_DELETED (artifactDeletedError). It answers, beside the row,
-// whether the artifact's issue is open as read under its lock, true for an artifact of no issue,
-// which the delete and the restore of a document decide their asks by.
+// openArtifactWrite is the preamble beginArtifactWrite and beginRemovalWrite share. markWrite is
+// the removal of a document (removeArtifact), which takes a closed issue's document and a deleted
+// one and answers each itself; every other write refuses a closed issue's artifact and a deleted
+// document, 410 ARTIFACT_DELETED (artifactDeletedError). It answers, beside the row, whether the
+// artifact's issue is open as read under its lock, true for an artifact of no issue, which the
+// removal refuses a closed issue's document by.
 //
 // Each write is mounted on an artifact's id alone - the correction at /api/v1/artifacts/{id} and
-// /api/v2/artifacts/{id}, the delete there too, the restore at their /restores - so the id the
-// request names is what each read takes, and each takes the row alone (loadArtifactRowByID): the
-// versions and the approval an artifact read carries cost a second round trip, which neither read
-// here needs. Each write reads them once at most, of the row it wrote, for its answer
-// (loadArtifactDetails in renameArtifactTo and restoreArtifact).
+// /api/v2/artifacts/{id}, and the removal there too - so the id the request names is what each
+// read takes, and each takes the row alone (loadArtifactRowByID): the versions and the approval an
+// artifact read carries cost a second round trip, which neither read here needs. The correction
+// reads them once, of the row it wrote, for its answer (loadArtifactDetails in renameArtifactTo).
 //
 // The owner's own refusals come first, as every write to an owner takes them: a closed issue,
 // unless markWrite holds, is refused once the document's row says which owner it hangs from,
@@ -3285,10 +3337,10 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 // artifact of a conversation gets.
 //
 // The row is read again under that lock, so every refusal of the handler, and the document its
-// event carries, read the row as it is now, its deleted mark among it: the first read ran before
-// the lock and a correction, a delete or a restore of the same document may have committed since,
-// and a delete and a restore take the same lock (deleteArtifactAs), so a write refused for the
-// deleted mark is refused for the mark as it stands under that lock.
+// event carries, read the row as it is now: the first read ran before the lock, and a correction
+// or a removal of the same document may have committed since. The deleted mark is read with it;
+// no route of this build writes or clears that mark, so a write refused for it is refused for a
+// mark an earlier build left.
 //
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.

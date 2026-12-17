@@ -68,7 +68,6 @@ var _ = declareRow(func(s *server) routeRow {
 		CreatesCredentialStates: []string{"approved", "denied"},
 		Scope:                   scopeDeployment,
 		IDs:                     &idRoute{Reason: "a credential request id"},
-		LoneCRs:                 loneCRActQueryRule,
 		Refusals:                brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),
 	}
 })

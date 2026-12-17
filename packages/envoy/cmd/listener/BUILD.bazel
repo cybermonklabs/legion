@@ -1,7 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
-# These host-Go tests are compiled only by listener_source_guards_test.
+# These go list tests are compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
 # gazelle:exclude inbox_prefix_test.go
 
@@ -16,6 +17,7 @@ go_library(
         "claim_wiring.go",
         "confirmed.go",
         "connection_probe.go",
+        "consumer_hold.go",
         "consumer_naming.go",
         "delivery.go",
         "durable.go",
@@ -86,7 +88,6 @@ go_library(
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/lonecr",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
@@ -294,6 +295,7 @@ go_test(
         "conditional_role_claim_test.go",
         "confirmed_keep_unconfirmed_test.go",
         "confirmed_test.go",
+        "consumer_hold_test.go",
         "consumer_naming_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
@@ -393,7 +395,6 @@ go_test(
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
         "lock_held_loss_test.go",
-        "lone_cr_diagnostics_test.go",
         "lookup_refusal_fields_test.go",
         "lost_reply_cursor_test.go",
         "lost_reply_keep_test.go",
@@ -733,7 +734,6 @@ go_test(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/lonecr",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
@@ -799,7 +799,7 @@ go_tagged_test(
     tags = [],
 )
 
-# The first race group; listener_test runs the rest except the separate host-Go guards.
+# The first race group; listener_test runs the rest except the separate go list guards.
 # keep
 go_test_part(
     name = "listener_group1_test",
@@ -813,9 +813,12 @@ go_test_part(
     services = ["postgres"],
 )
 
-# These guards inspect the host Go dependency graph and remain external until that graph is a
-# declared Bazel input. They run apart from listener_test, outside the sandbox, under race as
-# main's race unit ran them (#9561).
+# These guards read the listener's dependency graph with go list -deps, which they run with the
+# declared go and module proxy in the tree of the files declared here (source_tree,
+# testcheckout): the listener's sources (guards_go_srcs) and the workspace and module files (the go
+# tool's //:go_work). A file it does not declare is not in the tree, so it runs in the sandbox and
+# Bazel can reuse its result. They run apart from listener_test, under race as main's race unit ran
+# them (#9561).
 # keep
 go_test(
     name = "listener_source_guards_test",
@@ -823,12 +826,20 @@ go_test(
         "edge_link_guard_test.go",
         "inbox_prefix_test.go",
     ],
-    data = ["//packages/envoy:tree"],
+    data = [":guards_go_srcs"],
     embed = [":listener_lib"],
     race = "on",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "go",
+        "source_tree",
     ],
     deps = ["//packages/envoy/testcheckout"],
+)
+
+# The listener's sources and those of every package of this repository it imports, which
+# listener_source_guards_test's go list -deps reads (bazel/go:srcs.bzl).
+# keep
+go_srcs(
+    name = "guards_go_srcs",
+    deps = [":listener"],
 )

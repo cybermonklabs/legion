@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const (
@@ -208,15 +207,14 @@ func (c *CIResults) Read(ctx context.Context, project string, key specresults.Ru
 		return CIRunRead{}, err
 	}
 	if refused != nil {
-		words := lonecr.LoneCRLineFeeds(refused.words)
-		alreadyRead, err := specresults.RefuseRead(ctx, c.pool, read, refused.code.V1Name(), words)
+		alreadyRead, err := specresults.RefuseRead(ctx, c.pool, read, refused.code.V1Name(), refused.words)
 		switch {
 		case err != nil:
 			return CIRunRead{}, err
 		case alreadyRead:
 			return CIRunRead{Outcome: CIRunReadBefore}, nil
 		}
-		return CIRunRead{Outcome: specresults.ReadRefused, Code: refused.code.V1Name(), Words: words}, nil
+		return CIRunRead{Outcome: specresults.ReadRefused, Code: refused.code.V1Name(), Words: refused.words}, nil
 	}
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {

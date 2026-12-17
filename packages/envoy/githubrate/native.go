@@ -201,14 +201,21 @@ func (c *Counter) ReceiptStream() *ReceiptStream {
 
 // RegisterApp marks an App JWT without retaining the credential. App calls do
 // not spend an installation budget, unlike an unrecognized installation token.
-func (c *Counter) RegisterApp(token string) {
+func (c *Counter) RegisterApp(token string) { c.registerCredential(token, "app") }
+
+// RegisterUser marks a person's user access token without retaining it. Its calls spend that
+// person's GitHub budget, never an installation's. GitHub keeps such a token valid past
+// tokenLife, so a client registers it before each call it makes with it.
+func (c *Counter) RegisterUser(token string) { c.registerCredential(token, "user") }
+
+func (c *Counter) registerCredential(token, credential string) {
 	if c == nil || token == "" {
 		return
 	}
 	hash := sha256.Sum256([]byte(token))
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.register(hash, registration{at: c.now(), app: true})
+	c.register(hash, registration{at: c.now(), credential: credential})
 }
 
 type nativeAttempt struct {
@@ -232,8 +239,8 @@ func (c *Counter) beginNative(req *http.Request) (*nativeAttempt, error) {
 		held, registered := c.tokens[hash]
 		live := registered && c.now().Sub(held.at) <= tokenLife
 		switch {
-		case live && held.app:
-			credential = "app"
+		case live && held.credential != "":
+			credential = held.credential
 		case live:
 			credential, installation = "installation", held.installation
 		default:

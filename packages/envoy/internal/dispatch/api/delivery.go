@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // defaultDeliveryWindow is the timeline's default when the caller passes neither from nor to: the
@@ -188,7 +187,7 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, time.Now().UTC()))
+	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, s.clock().Now().UTC()))
 }
 
 // deliveryTimelineCompute is the body of GET /api/v1/delivery/timeline and GET
@@ -796,7 +795,7 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 		if !s.firstToWarn(ctx, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
 			continue
 		}
-		attributes := []any{"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", diagnosticStrings(production.JobNames)}
+		attributes := []any{"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", production.JobNames}
 		if jobs, err := delivery.ListRunJobs(ctx, s.deps.Store.Pool, missing.Run.Repo, missing.Run.RunID); err != nil {
 			attributes = append(attributes, "job_names_seen", missing.JobNames, "job_names_read_error", err)
 		} else {
@@ -814,22 +813,9 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 			continue
 		}
 		s.log().Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
-			"repo", run.Repo, "run_id", run.RunID, "configured_job_names", diagnosticStrings(production.JobNames), "configured_apply_step", lonecr.Diagnostic(*production.ApplyStep))
+			"repo", run.Repo, "run_id", run.RunID, "configured_job_names", production.JobNames, "configured_apply_step", *production.ApplyStep)
 	}
 	return judged.Applies
-}
-
-func diagnosticStrings(values []string) []string {
-	for i, value := range values {
-		if lonecr.HoldsALoneCR(value) {
-			shown := append([]string(nil), values...)
-			for j := i; j < len(shown); j++ {
-				shown[j] = lonecr.Diagnostic(shown[j])
-			}
-			return shown
-		}
-	}
-	return values
 }
 
 // firstToWarn reports whether this process is the one to log the warning key names, jobNames

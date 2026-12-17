@@ -26,12 +26,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Message{}},
 		Scope: scopeProject, ProjectOf: projectPathMessage,
-		IDs:     v2MessageIDs(),
-		Reread:  (*server).rereadMessage,
-		LoneCRs: loneCRV2CorrectionRule(func(in actorInput) *model.Actor { return in.Actor }),
+		IDs:    v2MessageIDs(),
+		Reread: (*server).rereadMessage,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, postDeletedRefusal,
-			deleteRacedSendRefusal, actSessionInputRefusal,
+			deleteRacedSendRefusal,
 		},
 	}
 })

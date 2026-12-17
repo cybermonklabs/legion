@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // An agent's conversation owns the files and images sent in it (LEGION-541): the third artifact
@@ -61,7 +60,7 @@ func requestSessionID(r *http.Request) (string, error) {
 	session := r.PathValue("session_id")
 	if !text.IsSessionID(session) {
 		return "", errorf(apicode.InvalidSessionID,
-			"session_id %q is not a session id: it must be non-empty and hold no /, ?, #, whitespace, control character or <>\"'`[]|", lonecr.Diagnostic(session))
+			"session_id %q is not a session id: it must be non-empty and hold no /, ?, #, whitespace, control character or <>\"'`[]|", session)
 	}
 	return session, nil
 }

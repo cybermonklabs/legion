@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
@@ -407,7 +406,7 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 			switch {
 			case text[index] == '\n':
 				weight += lineFeedWeight
-			case lonecr.At(text, index) || strings.IndexByte(plainTextSyntax, text[index]) >= 0:
+			case loneCRAt(text, index) || strings.IndexByte(plainTextSyntax, text[index]) >= 0:
 				weight += escapeWeight
 			}
 		}
