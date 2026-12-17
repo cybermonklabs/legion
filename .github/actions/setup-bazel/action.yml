@@ -2,10 +2,10 @@ name: Set up Bazel
 description: >-
   Sets a job up to run Bazel: installs bazelisk as `bazel`, with bazel-diff where the job asks,
   writes the ~/.bazelrc each later Bazel command of the job reads, runs sandboxed actions under
-  linux-sandbox, restores the shared repository cache, starts the remote cache, and exports the
-  platform identity every test's key holds (LEGION_PLATFORM). Each concern is a step below, and the
-  file beside this one that the step runs says what it does and why, so a change to one concern
-  changes its own step and file.
+  linux-sandbox, restores the shared repository cache (and, where the job asks, the repo contents
+  cache), starts the remote cache, and exports the platform identity every test's key holds
+  (LEGION_PLATFORM). Each concern is a step below, and the file beside this one that the step runs
+  says what it does and why, so a change to one concern changes its own step and file.
 inputs:
   # install.sh, go-env.sh and home-rc.sh.
   bazel-diff:
@@ -27,6 +27,17 @@ inputs:
       verify the installed binaries and run no Bazel build or test).
     required: false
     default: "true"
+  repo-contents:
+    description: >-
+      'true' to name Bazel's repo contents cache in ~/.bazelrc and restore the entry the fill
+      saved for it (bazel-repo-contents-<os>-<arch>), about 760 MB. A job whose analysis fetches
+      many Go repositories (ci.yaml's test legs and dispatch-browser.yaml's jobs) links them from
+      it instead of fetching them again; for a job that fetches few, the larger restore costs more
+      than it saves. 'name' writes the line without the restore, for the fill, which empties the
+      cache before it fetches. 'false' names an empty cache path, so Bazel keeps no repo contents
+      cache.
+    required: false
+    default: "false"
   # sandbox.sh.
   test-docker:
     description: >-
@@ -124,6 +135,7 @@ runs:
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+        REPO_CONTENTS: ${{ inputs.repo-contents }}
       run: bash "$GITHUB_ACTION_PATH/install.sh"
 
     # The shared repository cache for this OS and architecture, which ~/.bazelrc names, restored
@@ -141,6 +153,17 @@ runs:
         path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    # The repo contents cache the same fill saves for this OS and architecture, in an entry of its
+    # own, restored only for a job that asks for it (repo-contents): the entry is about 760 MB
+    # beside the repository cache's 280 MB, and only a job whose analysis fetches many Go
+    # repositories gets the longer restore back. home-rc.sh names it in ~/.bazelrc.
+    - if: inputs.restore-cache != 'false' && inputs.repo-contents == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repo-contents
+        key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-
 
     # linux-sandbox for the job's sandboxed actions, and the test Docker where the job asks
     # (sandbox.sh).
