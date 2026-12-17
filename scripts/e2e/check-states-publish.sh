@@ -38,8 +38,8 @@
 # ACME-1's due marks deleted), no envelope while the lease is held, then with the lease let go
 # exactly two envelopes, k1 and k2 at H2, carrying the states stored before, each row naming its
 # event, and their serials the two after the issue's; and withheld-set, the same with event_seq 0
-# on the set at H1 alone, the head #70 left, then exactly one envelope, the set form at H1, whose
-# seq the set's row names. Every state is read once ACME-1 owes no
+# on the set at H1 alone, the head #70 left, no envelope while the lease is held, then exactly one
+# envelope, the set form at H1, whose seq the set's row names. Every state is read once ACME-1 owes no
 # mark, and each change of one comes with exactly one check.state_changed envelope before the
 # envelope of a later event of ACME-1, a comment the driver posts once it has read the state
 # stored: its payload carries the state stored, and its event's seq is the row's event_seq. The
@@ -63,13 +63,14 @@
 # extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
 # reads it too: the states the settler stored and the seqs of the events that carried them, the
 # marks it owes, each handoff's stored serial, ACME-1's check states serial, and, in
-# test-handoff-unsettled and in withheld-row, a connection of its own that holds the settler's
-# lease, on which withheld-row writes what a settle that withholds the event writes.
+# test-handoff-unsettled, withheld-row and withheld-set, a connection of its own that holds the
+# settler's lease, on which withheld-row and withheld-set write what a settle that withholds the
+# event writes.
 # DISPATCH_BIN is optional and names a prebuilt envoy-dispatch: built from main at c508a7cd4444f,
 # whose server withholds check.state_changed, it is this proof's negative control, and every case
 # fails on its first envelope wait (no state envelope comes before the later event's), withheld-row
-# after the others on rows that never name an event; unset, the script builds ./cmd/dispatch from
-# this checkout.
+# and withheld-set after the others on rows that never name an event; unset, the script builds
+# ./cmd/dispatch from this checkout.
 #
 # Every process serves on a port the kernel picks. NATS (`-p -1`), on a loopback address natsd
 # claims for itself (never 127.0.0.1 on Linux), logs the address and port it listens on, which the

@@ -10,7 +10,7 @@
   a `test` handoff whose states cannot settle is recorded within 20 s, its serial unset, while the state stays as it was and its mark is owed;
   and the states a settle that withholds the event stored, naming no event, with no mark owed, are published by the settler's next pass once the issue's lease is free.
   The contracts schema reads every state payload the run reads, and the serials of the run's state events run 1, 2, 3 and on with no gap.
-  Run against a build that withholds the event (`DISPATCH_BIN`), the run fails, which is the proof's negative control: every case fails on its first envelope assertion, or, for `withheld-row` after the others, on rows that never name an event
+  Run against a build that withholds the event (`DISPATCH_BIN`), the run fails, which is the proof's negative control: every case fails on its first envelope assertion, or, for `withheld-row` and `withheld-set` after the others, on rows that never name an event
 
 ```sh
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -31,7 +31,7 @@ Each item below names an input and its default, then what it means.
   The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves what it wrote there for inspection.
-  The driver reads it too, as `CHECK_STATES_PUBLISH_E2E_DATABASE_URL`, with `psql`: the states the settler stored (`check_states`, with the pull requests and the `event_seq` that `check_state_sets` holds at each head), the seq of each event an envelope carried (`events`), the marks `ACME-1` owes (`check_states_owed`), its check states serial (`check_state_serials`), each handoff's stored `check_states_serial`, and, in `test-handoff-unsettled` and in `withheld-row`, a connection of its own that holds the settler's lease of the issue, on which `withheld-row` writes what a settle that withholds the event writes
+  The driver reads it too, as `CHECK_STATES_PUBLISH_E2E_DATABASE_URL`, with `psql`: the states the settler stored (`check_states`, with the pull requests and the `event_seq` that `check_state_sets` holds at each head), the seq of each event an envelope carried (`events`), the marks `ACME-1` owes (`check_states_owed`), its check states serial (`check_state_serials`), each handoff's stored `check_states_serial`, and, in `test-handoff-unsettled`, `withheld-row` and `withheld-set`, a connection of its own that holds the settler's lease of the issue, on which `withheld-row` and `withheld-set` write what a settle that withholds the event writes
 
 - `DISPATCH_BIN` — unset
 
@@ -74,7 +74,7 @@ The sentinel's envelope has 30 s to come; a window it does not end within them f
 "No envelope" is no `check.state_changed` envelope in the window.
 
 An envelope, `event_seq` or serial assertion that fails does not stop its case: the case goes on through the retractions that leave the issue as the next case needs it, and its FAIL line names each such failure.
-So a build that withholds the event fails every case on its first envelope assertion, or, for `withheld-row` after the others, on rows that never name an event, and on no state an earlier case left.
+So a build that withholds the event fails every case on its first envelope assertion, or, for `withheld-row` and `withheld-set` after the others, on rows that never name an event, and on no state an earlier case left.
 
 Each item below names a case and how it is driven, then what must hold for it to pass.
 
@@ -115,7 +115,8 @@ Each item below names a case and how it is driven, then what must hold for it to
 - `withheld-set` — as `withheld-row`, but the transaction sets `event_seq = 0` on the row of `check_state_sets` at H1 alone, the head #70 left, whose states keep the events that carried them.
   Then the lease let go
 
-  within 30 s: `k1` and `k2` at H1 stored as before, each naming the event it named, `ACME-1` owing no mark, and exactly one envelope in the window, the set form at H1 (no check), carrying the checks `k1` and `k2`, `[70]` and `acme/app` and the serial after `ACME-1`'s serial before, whose seq the set's row names.
+  while the lease is held, no envelope comes within 3 s, the set still names no event, each state still names the event it named, and `ACME-1` owes no mark.
+  With the lease let go, within 30 s: `k1` and `k2` at H1 stored as before, each naming the event it named, `ACME-1` owing no mark, and exactly one envelope in the window, the set form at H1 (no check), carrying the checks `k1` and `k2`, `[70]` and `acme/app` and the serial after `ACME-1`'s serial before, whose seq the set's row names.
   A build that does not publish such a row fails the case: the set at H1 still names no event 30 s after the lease is let go
 
 Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, then the check of the run's state envelopes prints `ok envelopes (<n>, serials 1 to <n>)` or `FAIL envelopes: <why>`: their serials run 1, 2, 3 and on with no gap, and each came in the window of a case, since one that came between two windows is one no write of the run caused.

@@ -87,11 +87,13 @@
 //     still name no event 30 s after the lease is let go;
 //   - withheld-set: as withheld-row, but the transaction sets event_seq 0 on the row of
 //     check_state_sets at H1 alone, the head #70 left, whose states keep the events that carried
-//     them. With the lease let go: k1 and k2 at H1 stored as before, each naming the event it
-//     named, ACME-1 owing no mark, and exactly one envelope in the window, the set form at H1 (no
-//     check), carrying the checks k1 and k2, [70] and acme/app and the serial after ACME-1's
-//     serial before, whose seq the set's row names. A build that does not publish such a row
-//     fails it: the set at H1 still names no event 30 s after the lease is let go.
+//     them. While the lease is held, no envelope comes within 3 s, the set still names no event,
+//     each state still names the event it named, and ACME-1 owes no mark. With the lease let go:
+//     k1 and k2 at H1 stored as before, each naming the event it named, ACME-1 owing no mark, and
+//     exactly one envelope in the window, the set form at H1 (no check), carrying the checks k1
+//     and k2, [70] and acme/app and the serial after ACME-1's serial before, whose seq the set's
+//     row names. A build that does not publish such a row fails it: the set at H1 still names no
+//     event 30 s after the lease is let go.
 // An envelope, event_seq or serial assertion that fails does not stop its case: the case goes on
 // through the retractions that leave the issue as the next case needs it, and its FAIL line names
 // each such failure. So a build that withholds the event fails every case, on its first envelope
@@ -109,10 +111,8 @@
 // project, the fake GitHub's seed, the delivery intake's bind, the issue's seed) exits 2 naming
 // it.
 import { connect, StringCodec } from "nats";
-// By path: the root package does not depend on @legion/contracts. The namespace import defers the
-// schema lookup until a state payload arrives, so a base whose contracts lack the schema runs the
-// cases and fails their assertions, rather than stopping at the import.
-import * as issueContracts from "../../packages/contracts/src/dispatch-api-issues";
+// By path: the root package does not depend on @legion/contracts.
+import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 import {
   commandText,
   type DispatchRun,
@@ -174,9 +174,9 @@ const envelopeWaitMs = 30_000;
  *  before it asks again under the write's key (DISPATCH_WRITE_RETRY.silenceMs in
  *  packages/envoy-client/src/dispatch-http.ts). */
 const handoffAtOnceMs = 20_000;
-/** How long withheld-row reads the bus while it holds the settler's lease over rows that name no
- *  event: a pass that finds the issue's lease held tries again a second later, so a hold that let
- *  a settle through would show its envelopes within this time. */
+/** How long withholdUnderLease reads the bus while it holds the settler's lease over rows that
+ *  name no event: a pass that finds the issue's lease held tries again a second later, so a hold
+ *  that let a settle through would show its envelopes within this time. */
 const heldQuietMs = 3_000;
 /** How long the setup waits for the delivery intake to bind its durable after the server answers. */
 const intakeBindWaitMs = 60_000;
@@ -255,14 +255,8 @@ void (async () => {
         seen.push(read);
         continue;
       }
-      let refused: string | undefined;
-      try {
-        const parsed = issueContracts.CheckStateChangedEventPayloadSchema.safeParse(read.payload);
-        if (!parsed.success) refused = parsed.error.message;
-      } catch (error) {
-        refused = error instanceof Error ? error.message : String(error);
-      }
-      seen.push({ ...read, refused });
+      const parsed = CheckStateChangedEventPayloadSchema.safeParse(read.payload);
+      seen.push({ ...read, refused: parsed.success ? undefined : parsed.error.message });
     } catch (error) {
       process.stderr.write(
         `an envelope on ${message.subject} did not decode: ${error instanceof Error ? error.message : error}\n`
@@ -584,39 +578,51 @@ async function checkStateEvent(
 }
 
 /** Fails the case, going on (failLater), unless the window from the first `after` to `end` holds
- *  exactly one check.state_changed envelope of ACME-1, the one of `check` at `head` that stored
- *  `stored` (checkStateEvent). Answers its event's seq where that envelope came. */
-async function checkOneEnvelope(
+ *  exactly one check.state_changed envelope of ACME-1 for each check of `checks` at `head`, each the
+ *  one that stored its state of `stored` (checkStateEvent), and no other. Answers the envelopes the
+ *  window holds and, for each check, its event's seq where its envelope came. */
+async function checkEnvelopes(
   after: number,
   end: Seen,
-  check: string,
   head: string,
-  stored: Stored,
+  checks: readonly string[],
+  stored: readonly Stored[],
   what: string
-): Promise<number | undefined> {
+): Promise<{ states: Seen[]; seqs: (number | undefined)[] }> {
   const states = statesBefore(after, end);
   for (const event of states) note(`envelope: ${stateText(event)}`);
-  const own = states.filter(
-    (event) => event.payload.check === check && event.payload.head === head
-  );
-  if (states.length === 1 && own.length === 1) {
+  const at = head.slice(0, 12);
+  const each = `one of each of ${checks.join(" and ")} at ${at}`;
+  if (states.length === checks.length) {
     note(
-      `one check.state_changed envelope of ${issue} came after ${what}, up to ${windowText(end)}`
+      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, up to ${windowText(end)}, ${each}`
     );
   } else {
     failLater(
-      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, ${own.length} of them of ${check} at ${head.slice(0, 12)}, up to ${windowText(end)}, want exactly one, of ${check} at ${head.slice(0, 12)}, where ${storedText(check, head, stored)} is stored`
+      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, up to ${windowText(end)}, want exactly ${checks.length}, ${each}`
     );
   }
-  return own.length === 1 ? checkStateEvent(own[0] as Seen, check, head, stored) : undefined;
+  const seqs: (number | undefined)[] = [];
+  for (const [index, check] of checks.entries()) {
+    const own = states.filter(
+      (event) => event.payload.check === check && event.payload.head === head
+    );
+    if (own.length !== 1) {
+      failLater(
+        `${own.length} check.state_changed envelope(s) of ${check} at ${at} came after ${what}, up to ${windowText(end)}, want 1, where ${storedText(check, head, stored[index])} is stored`
+      );
+      seqs.push(undefined);
+      continue;
+    }
+    seqs.push(await checkStateEvent(own[0] as Seen, check, head, stored[index] as Stored));
+  }
+  return { states, seqs };
 }
 
-/** Fails the case, going on (failLater), unless the window from the first `after` to `end` holds
- *  exactly one check.state_changed envelope of ACME-1 for each check of the head, k1 and k2 at
- *  `head`, each the one that stored its state of `stored` (checkStateEvent), and no other, and the
- *  row of check_state_sets at `head` names the seq of one of them: an event of a check carries the
- *  head's set, so a set that is new, or names no event, at a head where a check's event comes gets
- *  no set-form event of its own. Answers the envelopes the window holds. */
+/** checkEnvelopes for k1 and k2 at `head`, and the row of check_state_sets at `head` names the seq
+ *  of one of their events: an event of a check carries the head's set, so a set that is new, or
+ *  names no event, at a head where a check's event comes gets no set-form event of its own.
+ *  Answers the envelopes the window holds. */
 async function checkHeadEnvelopes(
   after: number,
   end: Seen,
@@ -624,33 +630,14 @@ async function checkHeadEnvelopes(
   stored: readonly Stored[],
   what: string
 ): Promise<Seen[]> {
-  const states = statesBefore(after, end);
-  for (const event of states) note(`envelope: ${stateText(event)}`);
+  const { states, seqs } = await checkEnvelopes(after, end, head, headChecks, stored, what);
   const at = head.slice(0, 12);
-  if (states.length !== headChecks.length) {
-    failLater(
-      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, up to ${windowText(end)}, want exactly ${headChecks.length}, one of each of ${headChecks.join(" and ")} at ${at}`
-    );
-  }
-  const seqs: number[] = [];
-  for (const [index, check] of headChecks.entries()) {
-    const own = states.filter(
-      (event) => event.payload.check === check && event.payload.head === head
-    );
-    if (own.length !== 1) {
-      failLater(
-        `${own.length} check.state_changed envelope(s) of ${check} at ${at} came after ${what}, up to ${windowText(end)}, want 1`
-      );
-      continue;
-    }
-    const seq = await checkStateEvent(own[0] as Seen, check, head, stored[index] as Stored);
-    if (seq !== undefined) seqs.push(seq);
-  }
+  const found = seqs.filter((seq): seq is number => seq !== undefined);
   const setSeq = stored[0]?.set_event_seq;
   note(`the row of check_state_sets at ${at} names event_seq ${setSeq}`);
-  if (setSeq == null || !seqs.includes(setSeq)) {
+  if (setSeq == null || !found.includes(setSeq)) {
     failLater(
-      `the row of check_state_sets at ${at} names event_seq ${setSeq}, want the seq of the event of ${headChecks.join(" or of ")} there${seqs.length > 0 ? ` (${seqs.join(" or ")})` : ""}`
+      `the row of check_state_sets at ${at} names event_seq ${setSeq}, want the seq of the event of ${headChecks.join(" or of ")} there${found.length > 0 ? ` (${found.join(" or ")})` : ""}`
     );
   }
   return states;
@@ -721,8 +708,8 @@ async function awaitStored(
 }
 
 /** `what`, a write, changed `check` at `head` to `want`: it is stored and ACME-1 owes no mark, and
- *  one envelope of it came in the window the sentinel ends (checkOneEnvelope). Answers the seq of
- *  its event where that envelope came. */
+ *  one envelope of it, and no other, came in the window the sentinel ends (checkEnvelopes).
+ *  Answers the seq of its event where that envelope came. */
 async function storedWithEnvelope(
   after: number,
   check: string,
@@ -731,7 +718,8 @@ async function storedWithEnvelope(
   what: string
 ): Promise<number | undefined> {
   const stored = await awaitStored(check, head, want, what);
-  return checkOneEnvelope(after, await sentinel(what), check, head, stored, what);
+  const end = await sentinel(what);
+  return (await checkEnvelopes(after, end, head, [check], [stored], what)).seqs[0];
 }
 
 /** `what` brought the pull request to `head`, a head new to it: once ACME-1 owes no mark, k1 and
@@ -1075,45 +1063,53 @@ await runCase("test-handoff-unsettled", async () => {
   );
 });
 
-await runCase("withheld-row", async () => {
-  await ensurePushed();
-  // What a settle that withholds the event writes under the lease: the mark of the write it
-  // settles, whose notification Postgres delivers at the commit and wakes the settler, the states
-  // at H2 as it computed them naming no event, and the deletion of the marks it read.
-  const withholdingSettle = [
+/** Writes, under the settler's lease of ACME-1, what a settle that withholds the event writes, as
+ *  one transaction on the lease's own session: the mark of the write it settles
+ *  (check_states_owe), whose notification Postgres delivers at the commit and so wakes the
+ *  settler, `rows`, the rows at `head` it stores naming no event, and the deletion of the marks it
+ *  read. First reads under the lease, so no settle moves them before the transaction, k1 and k2 at
+ *  `head` and ACME-1's serial. For heldQuietMs after the transaction, the lease still held, no
+ *  state envelope may come (failLater), and the rows at `head` must read as `withheld` takes them,
+ *  against the rows read before, with no mark owed: else nothing after shows such rows published
+ *  by their own pass, and the case ends there. Lets the lease go and answers the rows read before,
+ *  the serial, and where the window of the pass after it begins. */
+async function withholdUnderLease(
+  head: string,
+  label: string,
+  rows: readonly string[],
+  done: string,
+  withheld: (stored: Stored, before: Stored) => boolean
+): Promise<{ prior: Stored[]; serial: number; after: number }> {
+  const transaction = [
     "begin;",
     `select check_states_owe('${issue}');`,
-    `update check_states set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}' and check_block_id in ('k1', 'k2');`,
-    `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}';`,
+    ...rows,
     `delete from check_states_owed where issue_key = '${issue}' and due_at <= now();`,
     "commit;",
   ].join("\n");
-  const what = "the settler's lease let go over the rows at H2 that name no event";
-  const prior: Stored[] = [];
-  let serial = 0;
-  let after = 0;
   const lease = await holdSettlerLease();
   try {
-    // Read under the lease, so no settle moves them before the transaction.
+    const prior: Stored[] = [];
     for (const check of headChecks) {
-      const row = await storedState(check, H2);
-      if (row === undefined) throw new Error(`nothing is stored of ${check} at H2 to withhold`);
+      const row = await storedState(check, head);
+      if (row === undefined)
+        throw new Error(`nothing is stored of ${check} at ${label} to withhold`);
       prior.push(row);
     }
-    serial = await checkStatesSerial();
+    const serial = await checkStatesSerial();
     note(
-      `stored before, the lease held: ${headChecks.map((check, index) => storedText(check, H2, prior[index])).join("; ")}; ${issue}'s check states serial ${serial}`
+      `stored before, the lease held: ${headChecks.map((check, index) => storedText(check, head, prior[index])).join("; ")}; ${issue}'s check states serial ${serial}`
     );
-    after = seen.length;
-    await lease.run(withholdingSettle);
+    const after = seen.length;
+    await lease.run(transaction);
     note(
-      `ran in one transaction on the lease's session: check_states_owe('${issue}'), event_seq 0 on k1 and k2 at H2 and on the set at H2, ${issue}'s due marks deleted`
+      `ran in one transaction on the lease's session: check_states_owe('${issue}'), ${done}, ${issue}'s due marks deleted`
     );
     await Bun.sleep(heldQuietMs);
     const held: (Stored | undefined)[] = [];
-    for (const check of headChecks) held.push(await storedState(check, H2));
+    for (const check of headChecks) held.push(await storedState(check, head));
     const owed = await owedMarks();
-    const texts = headChecks.map((check, index) => storedText(check, H2, held[index])).join("; ");
+    const texts = headChecks.map((check, index) => storedText(check, head, held[index])).join("; ");
     note(
       `${heldQuietMs / 1_000} s on, the lease still held: ${texts}; ${issue} owes ${owed} check states mark(s)`
     );
@@ -1124,17 +1120,33 @@ await runCase("withheld-row", async () => {
         `${early.length} check.state_changed envelope(s) of ${issue} came while the settler's lease was held, want none`
       );
     }
-    const named = held.some(
-      (stored) => stored === undefined || stored.event_seq !== 0 || stored.set_event_seq !== 0
+    const moved = held.some(
+      (stored, index) => stored === undefined || !withheld(stored, prior[index] as Stored)
     );
-    if (named || owed !== 0) {
+    if (moved || owed !== 0) {
       throw new Error(
-        `${heldQuietMs / 1_000} s after the transaction, the lease still held, ${texts}, and ${issue} owes ${owed} mark(s), want the rows of k1, k2 and the set at H2 naming event_seq 0 and none owed: else nothing after shows such rows published by their own pass`
+        `${heldQuietMs / 1_000} s after the transaction, the lease still held, ${texts}, and ${issue} owes ${owed} mark(s), want ${done} as the transaction left them and none owed: else nothing after shows such rows published by their own pass`
       );
     }
+    return { prior, serial, after };
   } finally {
     await lease.release();
   }
+}
+
+await runCase("withheld-row", async () => {
+  await ensurePushed();
+  const what = "the settler's lease let go over the rows at H2 that name no event";
+  const { prior, serial, after } = await withholdUnderLease(
+    H2,
+    "H2",
+    [
+      `update check_states set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}' and check_block_id in ('k1', 'k2');`,
+      `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}';`,
+    ],
+    "event_seq 0 on k1 and k2 at H2 and on the set at H2",
+    (stored) => stored.event_seq === 0 && stored.set_event_seq === 0
+  );
   const published = (stored: Stored | undefined, index: number): stored is Stored =>
     stored !== undefined &&
     storedKey(stored) === storedKey(prior[index]) &&
@@ -1158,42 +1170,18 @@ await runCase("withheld-row", async () => {
 
 await runCase("withheld-set", async () => {
   await ensurePushed();
-  // What a settle that withholds the event writes where only a head's set moved: H1, the head #70
-  // left, keeps its states and the events that carried them, and its set names no event.
-  const withholdingSettle = [
-    "begin;",
-    `select check_states_owe('${issue}');`,
-    `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H1}';`,
-    `delete from check_states_owed where issue_key = '${issue}' and due_at <= now();`,
-    "commit;",
-  ].join("\n");
+  // Where only a head's set moved: H1, the head #70 left, keeps its states and the events that
+  // carried them, and its set names no event.
   const what = "the settler's lease let go over the set at H1 that names no event";
-  const prior: Stored[] = [];
-  let serial = 0;
-  let after = 0;
-  const lease = await holdSettlerLease();
-  try {
-    for (const check of headChecks) {
-      const row = await storedState(check, H1);
-      if (row === undefined) {
-        throw new Error(
-          `nothing is stored of ${check} at H1, the head #70 left, to withhold its set`
-        );
-      }
-      prior.push(row);
-    }
-    serial = await checkStatesSerial();
-    note(
-      `stored before, the lease held: ${headChecks.map((check, index) => storedText(check, H1, prior[index])).join("; ")}; the set at H1 names event_seq ${prior[0]?.set_event_seq}; ${issue}'s check states serial ${serial}`
-    );
-    after = seen.length;
-    await lease.run(withholdingSettle);
-    note(
-      `ran in one transaction on the lease's session: check_states_owe('${issue}'), event_seq 0 on the set at H1, ${issue}'s due marks deleted`
-    );
-  } finally {
-    await lease.release();
-  }
+  const { prior, serial, after } = await withholdUnderLease(
+    H1,
+    "H1, the head #70 left,",
+    [
+      `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H1}';`,
+    ],
+    "event_seq 0 on the set at H1",
+    (stored, before) => stored.set_event_seq === 0 && stored.event_seq === before.event_seq
+  );
   const kept = (stored: Stored | undefined, index: number): stored is Stored =>
     stored !== undefined &&
     storedKey(stored) === storedKey(prior[index]) &&

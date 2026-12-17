@@ -1,2 +1,2 @@
 301	check.state_changed	CS	CS-1	system	dispatch-check-states	k1	1111111111111111111111111111111111111111	no	fail	3
-302	check.state_changed	CS	CS-1	system	dispatch-check-states	k1	1111111111111111111111111111111111111111	no	fail	3
+302	check.state_changed	CS	CS-1	system	dispatch-check-states	k1	1111111111111111111111111111111111111111	yes		4

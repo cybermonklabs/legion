@@ -48,16 +48,24 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 
 // TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: a settle whose computed heads include one
 // that names no repository is refused before that head takes a serial, and the transaction rolls
-// back the event of the head before it, so the issue's serial stays 0; the corrected settle then
-// numbers its one event 1, with no gap.
+// back the event and the set of the head before it, so the issue's log holds no new
+// check.state_changed, no set is stored at that head and the issue's serial stays 0; the corrected
+// settle then numbers its one event 1, with no gap, and stores the head's set.
 func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	ctx := t.Context()
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
+	after := lastEventID(t, rig.database)
 	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
 		t.Fatal("a head without a repository was published, want the settle refused")
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Fatalf("the refused settle left %v in the log, want the event of the head before the one with no repository rolled back", eventLines(events))
+	}
+	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
+		t.Fatal("the refused settle stored the set of the head before the one with no repository, want it rolled back")
 	}
 	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
 		t.Fatalf("serial after the refused settle = %d, %v; want 0", serial, err)
@@ -68,6 +76,9 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Type != model.CheckStateChangedEventType {
 		t.Fatalf("corrected settle returned %v, want one check state event", events)
+	}
+	if !holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
+		t.Fatal("the corrected settle stored no set at H1")
 	}
 	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 1 {
 		t.Fatalf("serial after the corrected settle = %d, %v; want 1", serial, err)
@@ -414,9 +425,10 @@ func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 // Verification document publishes the set form, which names no check and no document; a head
 // whose set of checks moved with no check's state moving (k2 removed) publishes the set form,
 // naming k1 alone; and a head whose set is empty once its last check is reworded to `after_merge`
-// publishes the set form with no check. Every one parses with @legion/contracts' schema, and the
-// issue's serials run 1, 2, 3 across the events of both forms with no gap. It fails at main, which
-// has no settler.
+// publishes the set form with no check. Every one parses with @legion/contracts' schema, and each
+// issue's serials run on from 1 across the events of both forms with no gap: the bare issue's set
+// form carries 1, and the issue's four events, H1's two states and its two set forms, carry 1 to 4.
+// It fails at main, which has no settler.
 func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
