@@ -15,6 +15,7 @@ func TestGithubGroupsFromFile(t *testing.T) {
 	for _, tc := range []fixtureCase{
 		{"all-merge", 0, ""},
 		{"last-entry-6m", 1, "6m0s from the last entry"},
+		{"untimed-entry", 3, "#10 has an AddedToMergeQueueEvent with no time"},
 		{"one-left-out", 1, "#10"},
 		{"control-nothing-merged", 0, ""},
 		{"control-one-merged", 1, "#1"},
