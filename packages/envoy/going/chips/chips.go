@@ -233,8 +233,6 @@ var StatusWords = map[string]string{
 	"testing": "Testing", "needs_review": "Needs review", "retro": "Retro", "done": "Done",
 }
 
-// statusText is status as the chip words it: a status of the lifecycle by its words, any other as
-// it is.
 func statusText(status string) string {
 	if words, ok := StatusWords[status]; ok {
 		return words
@@ -296,7 +294,6 @@ func plainWords(out *strings.Builder, node *pmdoc.Node, code bool) {
 	}
 }
 
-// hasMark reports whether marks hold one of the type named.
 func hasMark(marks []pmdoc.Mark, name string) bool {
 	for _, mark := range marks {
 		if mark.Type == name {

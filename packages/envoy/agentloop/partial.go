@@ -8,11 +8,10 @@ import (
 )
 
 // partialEveryDelta is how long a Final reply's text may grow while each of its deltas is
-// parsed for a snapshot: 16 KiB, about the 4,096 output tokens the answer of the command bar is
-// bounded to (going's answerOutputTokens), so every reply a model writes within its bound reaches
-// OnPartial at each delta, as it streams. Past it a snapshot is parsed only once the text has
-// grown by half since the last one, so the parses past it add up to at most three times the
-// reply's length.
+// parsed for a snapshot: 16 KiB, about the 4,096 output tokens the command bar's answer is
+// bounded to, so every reply a model writes within that bound reaches OnPartial at each delta,
+// as it streams. Past it a snapshot is parsed only once the text has grown by half since the
+// last one, so the parses past it add up to at most three times the reply's length.
 const partialEveryDelta = 16 << 10
 
 // finalPartials is a Final object's output with its partial parse kept linear in the reply, and
@@ -52,14 +51,11 @@ type finalPartials struct {
 	parsed int
 }
 
-// begin starts the read of the reply of call, the model call the SDK makes next.
 func (p *finalPartials) begin(call int) {
 	*p = finalPartials{Output: p.Output, call: call}
 }
 
-// ParsePartial is a snapshot of text, a Final reply in the making, tagged with the call whose
-// reply it is (tag), where the parse is due (finalPartials), and false where it is not or the
-// text does not parse yet. The object's own parse answers a snapshot as its JSON text.
+// The object's own parse answers a snapshot as its JSON text.
 func (p *finalPartials) ParsePartial(text string) (any, bool) {
 	if !p.decided {
 		for p.blank < len(text) && isJSONSpace(text[p.blank]) {
@@ -82,17 +78,14 @@ func (p *finalPartials) ParsePartial(text string) (any, bool) {
 	return tag(p.call, raw), true
 }
 
-// tag is snapshot tagged with call, the model call whose reply it is: the JSON array
-// [call,snapshot], which the SDK checks as JSON and hands on byte for byte, as it hands on any
-// snapshot an output answers as a json.RawMessage.
+// The SDK checks a snapshot as JSON and hands it on byte for byte, so the call rides with it in
+// the JSON array [call,snapshot].
 func tag(call int, snapshot json.RawMessage) json.RawMessage {
 	tagged := make(json.RawMessage, 0, len(snapshot)+24)
 	tagged = append(strconv.AppendInt(append(tagged, '['), int64(call), 10), ',')
 	return append(append(tagged, snapshot...), ']')
 }
 
-// untag is the call and the snapshot tag tagged together: the digits before the array's first
-// comma, and the bytes between that comma and the array's end.
 func untag(tagged json.RawMessage) (int, json.RawMessage) {
 	call, at := 0, 1
 	for ; tagged[at] != ','; at++ {
@@ -101,12 +94,10 @@ func untag(tagged json.RawMessage) (int, json.RawMessage) {
 	return call, tagged[at+1 : len(tagged)-1]
 }
 
-// isJSONSpace is whether b is white space JSON allows between tokens.
 func isJSONSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// startsJSONValue is whether b can be the first byte of a JSON value.
 func startsJSONValue(b byte) bool {
 	switch b {
 	case '{', '[', '"', '-', 't', 'f', 'n':

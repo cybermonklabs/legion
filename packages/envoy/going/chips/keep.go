@@ -63,15 +63,12 @@ func (t Target) says(words, href string, items Items) bool {
 	return true
 }
 
-// terms is the words of written, case and punctuation aside: each run of its letters and digits,
-// in lower case.
 func terms(written string) []string {
 	return strings.FieldsFunc(strings.ToLower(written), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 }
 
-// holdsRun reports whether run stands in words, its words one after another.
 func holdsRun(words, run []string) bool {
 	for at := 0; at+len(run) <= len(words); at++ {
 		if slices.Equal(words[at:at+len(run)], run) {

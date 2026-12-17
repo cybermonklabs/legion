@@ -19,12 +19,9 @@ import (
 // token it reads for the attempt in its place on every request.
 const placeholderKey = "read-per-call"
 
-// SDK is agentloop.ResponsesSDK on Grafana's OpenAI provider.
 type SDK struct{}
 
-// Model is the model of an openai-responses endpoint at baseURL, called through client, which
-// puts the token on every request, with the vendor client's own retries off, so the only retry is
-// the transport's.
+// Model turns the vendor client's own retries off, so the only retry is the transport's.
 func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
 	// openai-go's own client reads a base URL, a key, an organization, a project and
 	// whatever headers OPENAI_CUSTOM_HEADERS names from the environment, and puts
@@ -37,8 +34,8 @@ func (SDK) Model(baseURL, modelID string, client *http.Client) provider.Language
 	return openai.NewResponsesWithClient(openaisdk.Client{Responses: service}, modelID)
 }
 
-// Options is a stateless Responses call (store false, the reasoning's encrypted content returned
-// so the next call can carry it) at reasoningEffort, in OpenAI's own words.
+// Options makes the call stateless: store false, and the reasoning's encrypted content returned
+// so the next call can carry it.
 func (SDK) Options(reasoningEffort string) provider.ProviderOption {
 	store := false
 	return openai.OpenAIResponsesOptions{
@@ -48,25 +45,20 @@ func (SDK) Options(reasoningEffort string) provider.ProviderOption {
 	}
 }
 
-// ReasoningOptions is the part options of a reasoning item that goes back as it came: its id and
-// its encrypted content.
 func (SDK) ReasoningOptions(itemID, encrypted string) provider.ProviderOptions {
 	return provider.BuildProviderOptions(openai.OpenAIPartOptions{ItemID: itemID, ReasoningEncryptedContent: &encrypted})
 }
 
-// PhaseOptions is the part options of text that goes back with the phase it was produced in.
 func (SDK) PhaseOptions(phase string) provider.ProviderOptions {
 	return provider.BuildProviderOptions(openai.OpenAIPartOptions{Phase: phase})
 }
 
-// Breakpoint is an explicit prompt cache breakpoint, which goes in a part's provider options.
 func (SDK) Breakpoint() provider.ProviderOption {
 	return openai.OpenAIPartOptions{PromptCacheBreakpoint: &openai.PromptCacheBreakpoint{Mode: "explicit"}}
 }
 
-// Meta is the phase, the item id and the encrypted content the OpenAI provider put in a part's
-// own metadata, each zero where it put none. The SDK's own type names every field, so a key is
-// never spelled out here.
+// Meta reads the metadata through the SDK's own type, which names every field, so a key is never
+// spelled out here.
 func (SDK) Meta(metadata provider.ProviderMetadata) (phase, itemID string, encrypted *string) {
 	var meta openai.OpenAIPartOptions
 	if raw, ok := metadata["openai"]; ok {

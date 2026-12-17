@@ -55,7 +55,6 @@ func HoldsKey(text, key string) bool {
 	return false
 }
 
-// writeLink writes a link as it was written.
 func writeLink(out *strings.Builder, written, _, _ string) {
 	out.WriteString(written)
 }
@@ -65,7 +64,6 @@ func writeLink(out *strings.Builder, written, _, _ string) {
 // one definition the bar's chips and the short answer's check (going's issueKeys) read a key by.
 const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`
 
-// issueKey is an issue's key as Dispatch writes one, wherever it stands.
 var issueKey = regexp.MustCompile(IssueKeyShape)
 
 // wholeKey reports whether the key that stands from start to end of text is a whole token: no
@@ -79,8 +77,7 @@ func wholeKey(text string, start, end int) bool {
 	return !joinsKey(before, "/:-_.#@$") && !joinsKey(after, "-_/")
 }
 
-// joinsKey reports whether r, standing beside a key, is part of the token the key stands in: a
-// letter, a digit or one of marks. No rune, at the text's start or end, joins it.
+// No rune, at the text's start or end, joins a key.
 func joinsKey(r rune, marks string) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(marks, r)
 }

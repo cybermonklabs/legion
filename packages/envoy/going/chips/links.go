@@ -35,8 +35,6 @@ func rewriteMarkdown(markdown string, link func(out *strings.Builder, written, w
 	return out.String()
 }
 
-// writeText writes the run of plain text from start to end of markdown as written, which is how
-// RewriteLinks writes all text.
 func writeText(out *strings.Builder, markdown string, start, end int) {
 	out.WriteString(markdown[start:end])
 }
@@ -285,7 +283,6 @@ func inlineLink(markdown string, open int) (int, string, string, bool) {
 	return at + 1, words, href, true
 }
 
-// skipSpace is the first byte at or after at that is no space, tab or line feed.
 func skipSpace(markdown string, at int) int {
 	for at < len(markdown) && (markdown[at] == ' ' || markdown[at] == '\t' || markdown[at] == '\n') {
 		at++

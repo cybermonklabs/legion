@@ -106,10 +106,8 @@ const (
 	filterWordsLimit = 400
 )
 
-// errStreamTooLarge is a read of a response past the transport's streamLimit.
 var errStreamTooLarge = errors.New("the model's response passed its stream limit")
 
-// overLimit reports whether a response of this transport was cut at streamLimit.
 func (t *modelTransport) overLimit() bool {
 	return t.tooLarge.Load()
 }
@@ -491,7 +489,6 @@ func (v *filterVerdict) String() string {
 	return cutBytes(strings.Join(parts, "; "), filterWordsLimit)
 }
 
-// cutBytes is text cut to at most limit bytes, at a rune's start.
 func cutBytes(text string, limit int) string {
 	if len(text) <= limit {
 		return text
