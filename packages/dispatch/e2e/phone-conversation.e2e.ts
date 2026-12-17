@@ -69,12 +69,16 @@ async function drawn(locator: Locator, count: number, step = 1): Promise<void> {
     .toBe(count);
 }
 
-/** How long React holds a route back after its loading view was drawn, once the route's code has
- *  loaded: react-dom 19 reveals it no sooner than 300 ms after that view, on a page timer (the
- *  Suspense reveal throttle, `globalMostRecentFallbackTime + 300` in its work loop). Under a paused
- *  clock a page reached by `goto` into a lazy route stays its loading view through any number of
- *  millisecond steps unless something re-renders it, so a row waiting on such a page while it arms
- *  nothing the row holds still spends the throttle whole at each step. */
+/** How long React may hold a route's content back after its loading view was drawn, once the
+ *  route's code has loaded. react-dom 19 throttles a render that only retries a suspended
+ *  boundary: when more than 10 ms remain until 300 ms after the last loading view was drawn, it
+ *  commits that render on a page timer at that mark (`globalMostRecentFallbackTime + 300` in its
+ *  work loop), and any other render commits at once. It is a retry throttle, not a minimum every
+ *  reveal waits for. Under a paused clock the throttle outlasts the polling guard at millisecond
+ *  steps: `PROBE`'s ladder polls a few dozen times in the guard's 15 s, which spends a few dozen
+ *  milliseconds of page time. So a row waiting on a page reached by `goto` into a lazy route,
+ *  while nothing else re-renders it and the row arms nothing it holds still, spends the throttle
+ *  whole at each step. */
 const LAZY_ROUTE_REVEAL_MS = 300;
 
 function commentTurn(page: Page, commentId: string): Locator {
