@@ -22,8 +22,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -34,7 +34,7 @@ var everyProfile = []string{
 	brokertokens.GITHUB_DISPATCH_CHECKS, brokertokens.GITHUB_MERGE_WINDOW_LABEL,
 }
 
-func newClient(t *testing.T, rig *brokertokenstest.Rig) *brokertokens.Client {
+func newClient(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
 	t.Helper()
 	client, err := brokertokens.New(brokertokens.Config{
 		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
@@ -46,7 +46,7 @@ func newClient(t *testing.T, rig *brokertokenstest.Rig) *brokertokens.Client {
 // Each grant is one request that names its profile alone, from a session the broker made of
 // Dispatch's account's identity token and so serves as dispatch-writer; one session serves them all.
 func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
-	rig := brokertokenstest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	client := newClient(t, rig)
 	for _, profile := range everyProfile {
 		grant, err := client.Grant(t.Context(), profile)
@@ -58,7 +58,7 @@ func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
 	require.Len(t, requests, len(everyProfile))
 	for i, request := range requests {
 		require.Equal(t, []string{everyProfile[i]}, request.Profiles)
-		require.Equal(t, brokertokenstest.WriterService, request.Service)
+		require.Equal(t, accountsessiontest.WriterService, request.Service)
 		require.Equal(t, requests[0].Enrollment, request.Enrollment)
 	}
 	require.Equal(t, 1, rig.Trades())
@@ -69,21 +69,21 @@ func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
 func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		setup func(rig *brokertokenstest.Rig)
+		setup func(rig *accountsessiontest.Rig)
 		want  string
 	}{
-		{"an account the broker maps to another service", func(rig *brokertokenstest.Rig) {
+		{"an account the broker maps to another service", func(rig *accountsessiontest.Rig) {
 			rig.MapAccount(brokertokens.Account, "box")
 		}, "GITHUB_MERGE_BOT_QUEUE: requester-not-listed"},
-		{"an account the broker lists under no service", func(rig *brokertokenstest.Rig) {
+		{"an account the broker lists under no service", func(rig *accountsessiontest.Rig) {
 			rig.MapAccount(brokertokens.Account, "")
 		}, "no entry lists the Google account " + brokertokens.Account},
-		{"a profile the broker refuses", func(rig *brokertokenstest.Rig) {
+		{"a profile the broker refuses", func(rig *accountsessiontest.Rig) {
 			rig.Refuse(brokertokens.GITHUB_MERGE_BOT_QUEUE, "requester-not-listed")
 		}, "GITHUB_MERGE_BOT_QUEUE: requester-not-listed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := brokertokenstest.NewRig(t, brokertokens.Account)
+			rig := accountsessiontest.NewRig(t, brokertokens.Account)
 			row.setup(rig)
 			_, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_QUEUE)
 			require.ErrorContains(t, err, row.want)
@@ -95,7 +95,7 @@ func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 // A session the broker no longer holds is registered again, once, under a new key; while it
 // holds it, no second trade is made.
 func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
-	rig := brokertokenstest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	client := newClient(t, rig)
 	_, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
@@ -115,7 +115,7 @@ func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
 // The probe reads the repository through the proxy once with each profile's own token; a profile
 // the broker refuses is the one failure it answers, and a call with no grant is sent nowhere.
 func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
-	rig := brokertokenstest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	rig.GitHub("api.github.test")
 	rig.Refuse(brokertokens.GITHUB_DISPATCH_CHECKS, "requester-not-listed")
 	client := newClient(t, rig)
@@ -142,7 +142,7 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 // swaps the placeholder for the token, and the origin sees the token alone. Without the proxy, or
 // trusting another authority, nothing reaches the origin.
 func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
-	rig := brokertokenstest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	origin := newHTTPOrigin(t, rig)
 	grant, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func (o *httpOrigin) ref(ref string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func newHTTPOrigin(t *testing.T, rig *brokertokenstest.Rig) *httpOrigin {
+func newHTTPOrigin(t *testing.T, rig *accountsessiontest.Rig) *httpOrigin {
 	t.Helper()
 	root := t.TempDir()
 	o := &httpOrigin{bare: filepath.Join(root, "o", "r.git")}

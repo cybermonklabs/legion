@@ -1,10 +1,10 @@
-// Package brokertokenstest stands in for what Dispatch's broker session reaches: the metadata
-// server and IAM Credentials that mint Account's identity token, the broker's exchange,
-// enrollment, request and release routes, the airlock proxy, and GitHub's repository read. Each
-// stand checks what the real one checks of the calls this package's client makes, and keeps what
-// it was asked, so a test reads which session asked for which profile and which profile's token
-// reached GitHub.
-package brokertokenstest
+// Package accountsessiontest stands in for what an account session at the broker
+// (cipherclient.AccountSession) reaches: the metadata server and IAM Credentials that mint the
+// account's identity token, the broker's exchange, enrollment, request, cancel and release routes,
+// the airlock proxy, and GitHub's repository read. Each stand checks what the real one checks of
+// the calls the session makes, and keeps what it was asked, so a test reads which session asked
+// for which profile and which profile's token reached GitHub.
+package accountsessiontest
 
 import (
 	"bufio"
@@ -45,7 +45,7 @@ import (
 const (
 	// Audience is the Google exchange audience the broker stand names.
 	Audience = "dispatch-test-exchange-audience"
-	// WriterService is the service the broker stand maps Dispatch's account to, as the broker's
+	// WriterService is the service the broker stand maps the rig's account to, as the broker's
 	// BROKER_VM_SERVICES does.
 	WriterService = "dispatch-writer"
 	// metadataBearer is the access token the metadata stand answers for this pod.
@@ -55,11 +55,13 @@ const (
 )
 
 // Request is one POST /v1/requests the broker stand took: the profiles its signed object names,
-// the service of the session that signed it, and that session's enrollment.
+// the service of the session that signed it, that session's enrollment, and whether that session
+// cancelled it while the broker held it for an approver (Hold).
 type Request struct {
 	Profiles   []string
 	Service    string
 	Enrollment string
+	Cancelled  bool
 }
 
 // Seen is one request the proxy stand carried: its method, host and path, and the profile whose
@@ -90,10 +92,13 @@ type Rig struct {
 	mu          sync.Mutex
 	services    map[string]string
 	refused     map[string]string
+	holds       map[string]bool
+	pending     map[string]bool
 	credentials map[string]credential
 	enrollments map[string]*enrollment
 	grants      map[string]*grant
 	requests    []Request
+	requestIDs  map[string]int
 	seen        []Seen
 	reads       []Read
 	trades      int
@@ -112,14 +117,17 @@ type grant struct {
 
 // NewRig serves every stand until the test ends and points GCE_METADATA_HOST at its metadata
 // stand for the test's length (t.Setenv), so a test that calls it never calls t.Parallel. The
-// broker maps the account dispatchAccount names to WriterService.
-func NewRig(t testing.TB, dispatchAccount string) *Rig {
+// broker maps account to WriterService.
+func NewRig(t testing.TB, account string) *Rig {
 	t.Helper()
 	r := &Rig{
 		t:           t,
 		upstream:    map[string]http.Handler{},
-		services:    map[string]string{dispatchAccount: WriterService},
+		services:    map[string]string{account: WriterService},
 		refused:     map[string]string{},
+		holds:       map[string]bool{},
+		pending:     map[string]bool{},
+		requestIDs:  map[string]int{},
 		credentials: map[string]credential{},
 		enrollments: map[string]*enrollment{},
 		grants:      map[string]*grant{},
@@ -182,6 +190,14 @@ func (r *Rig) Refuse(profile, rule string) {
 	r.refused[profile] = rule
 }
 
+// Hold makes the broker hold every later request of profile for an approver, as it holds one whose
+// rule names a person to decide it.
+func (r *Rig) Hold(profile string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holds[profile] = true
+}
+
 // EndSessions ends every session the broker holds, as a lapsed lease ends one.
 func (r *Rig) EndSessions() {
 	r.mu.Lock()
@@ -227,6 +243,14 @@ func (r *Rig) TokenProfile(token string) string {
 		if token != "" && g.token == token {
 			return g.profile
 		}
+	}
+	return ""
+}
+
+// PlaceholderProfile is the profile of the grant whose placeholder is placeholder, "" for none.
+func (r *Rig) PlaceholderProfile(placeholder string) string {
+	if g := r.placeholderGrant(placeholder); g != nil {
+		return g.profile
 	}
 	return ""
 }
@@ -287,9 +311,7 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && path == "/v1/requests":
 		r.serveRequest(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/requests/") && strings.HasSuffix(path, "/cancel"):
-		if _, ok := r.sessionOf(w, req); ok {
-			writeJSON(w, http.StatusOK, map[string]string{"state": "cancelled"})
-		}
+		r.serveCancel(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/grants/") && strings.HasSuffix(path, "/values"):
 		r.serveRelease(w, req)
 	default:
@@ -385,7 +407,7 @@ func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool)
 }
 
 // serveRequest grants a request signed by its session's own key, for its own audience, of profiles
-// that name the session's service, unless Refuse refused one.
+// that name the session's service, unless Refuse refused one or Hold holds it for an approver.
 func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
 	id, ok := r.sessionOf(w, req)
 	if !ok {
@@ -412,6 +434,7 @@ func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
 	}
 	r.requests = append(r.requests, Request{Profiles: profiles, Service: session.service, Enrollment: id})
 	requestID := fmt.Sprintf("request-%d", len(r.requests))
+	r.requestIDs[requestID] = len(r.requests) - 1
 	for _, profile := range profiles {
 		rule, refused := r.refused[profile]
 		if session.service != WriterService {
@@ -426,9 +449,39 @@ func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "one profile per request"})
 		return
 	}
+	if r.holds[profiles[0]] {
+		r.pending[requestID] = true
+		writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": "pending"})
+		return
+	}
 	g := &grant{id: fmt.Sprintf("grant-%d", len(r.grants)+1), profile: profiles[0], placeholder: "agent-secrets-placeholder-" + randomText(), token: "ghs_" + randomText(), enrollment: id}
 	r.grants[g.id] = g
 	writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": "granted", "grant_id": g.id})
+}
+
+// serveCancel cancels a request its calling session made, while the broker holds it for an
+// approver: a request of another session's is none, and one the broker holds no longer is
+// terminal.
+func (r *Rig) serveCancel(w http.ResponseWriter, req *http.Request) {
+	id, ok := r.sessionOf(w, req)
+	if !ok {
+		return
+	}
+	requestID := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1/requests/"), "/cancel")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	index, made := r.requestIDs[requestID]
+	if !made || r.requests[index].Enrollment != id {
+		writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such request"})
+		return
+	}
+	if !r.pending[requestID] {
+		writeJSON(w, http.StatusConflict, map[string]string{"code": "REQUEST_TERMINAL", "error": "the request is no longer pending"})
+		return
+	}
+	delete(r.pending, requestID)
+	r.requests[index].Cancelled = true
+	writeJSON(w, http.StatusOK, map[string]string{"state": "cancelled"})
 }
 
 // serveRelease releases a grant of the calling session in the airlock's form alone.
