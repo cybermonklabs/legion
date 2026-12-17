@@ -222,7 +222,7 @@ func TestTheWriteFormsHelpNamesTheOpenOutcome(t *testing.T) {
 		t.Run("secret "+c.form, func(t *testing.T) {
 			var help string
 			for _, block := range strings.Split(stderr, "usage: agent-secrets ") {
-				if strings.HasPrefix(block, "secret "+c.form+" NAME\n") {
+				if strings.HasPrefix(block, "secret "+c.form+" NAME") {
 					help = strings.Join(strings.Fields(block), " ")
 					break
 				}
