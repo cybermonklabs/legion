@@ -506,9 +506,15 @@ export interface CalibrationSummary {
   byKind: Record<string, CalibrationKindSummary>;
 }
 /** The forms of a selected conversation's current read that fail (ruling Q6): its reads by root
- *  answered `503 ENVOY_UNAVAILABLE`, its root soft-deleted, or the reader's Inbox admission of it
- *  removed. */
-export const SELECTED_FAILURES = ["unavailable", "deleted", "access-lost"] as const;
+ *  answered `503 ENVOY_UNAVAILABLE`; its root soft-deleted; the reader's Inbox admission of it
+ *  removed, which leaves the read itself as it was; or its reads answered with the refusal the
+ *  route writes for a reader it no longer knows (`401 NO_IDENTITY`). */
+export const SELECTED_FAILURES = [
+  "unavailable",
+  "deleted",
+  "admission-removed",
+  "access-lost",
+] as const;
 export type SelectedFailure = (typeof SELECTED_FAILURES)[number];
 export interface SelectedConversationProof {
   kind: "retention" | "stale-selected" | "stale-list" | SelectedFailure;
@@ -532,12 +538,34 @@ export function conversationFailureView(
 ): ConversationFailureView {
   return { pending: drawn.pending, unavailable: drawn.unavailable, turns: drawn.turns.length };
 }
+/** One page's refresh of its conversation, held while the test read the server's whole answer:
+ *  the proxy's id for the request and the process that answered it (its response attribution),
+ *  the answer's status, when the test had that answer and when the page's response finished,
+ *  and every other read of the same query the page sent from the hold to the end, each with when
+ *  it was sent and the status it was answered with (null where it was not answered). */
+export interface HeldConversationRead {
+  id: string;
+  process: string | null;
+  path: string;
+  status: number;
+  computedAt: number;
+  deliveredAt: number;
+  reads: { sentAt: number; status: number | null }[];
+}
 /** The selected conversation's read failing, in one of `SELECTED_FAILURES`, on the candidate's
- *  page and on a base page holding the same reader's control conversation, while each page holds
- *  an older answer computed before the failure, delivered once the failure is drawn. */
+ *  page and on a base page holding the same reader's control conversation. Each page's refresh
+ *  is held while its older answer is computed, the failure is made current and a refresh is
+ *  queued, and the older answer is then delivered last. Both builds' query client holds a refetch
+ *  while a read of the same query is out (`DispatchQueryClient`, `web/src/api/query-client.ts`),
+ *  so a page reads the failure only in the follow-up read that delivery lets go. */
 export interface SelectedFailureResponse {
   /** Each page's drawn conversation and interaction while its read was held unanswered. */
   held: { selected: ConversationObservation; control: ConversationObservation };
+  heldReads: { selected: HeldConversationRead; control: HeldConversationRead };
+  /** The selected page's last answer of the session's list before the failure was made current,
+   *  with when it came: the page draws the conversation from its read by root, which it reads
+   *  only while the list leaves the root out (`AgentThreadBody`'s `byRoot`). */
+  listed: { at: number; roots: string[] };
   /** The messages of the older answer each page's held read computed before the failure. */
   old: { selected: ConversationTurn[]; control: ConversationTurn[] };
   /** The frozen oracle's read of each page's conversation once the failure was current. */
@@ -548,17 +576,21 @@ export interface SelectedFailureResponse {
   /** What the frozen base answered the selected root's read by root once the failure was
    *  current. */
   rootAnswer: { status: number; roots: string[] };
-  /** What each page drew once its reads of the failure were answered. */
+  /** What each page drew once its follow-up reads of the failure were answered. */
   answered: { selected: ConversationFailureView; control: ConversationFailureView };
-  computedAt: number;
   changedAt: number;
+  /** When both pages had been handed the live event of the refresh queued behind the hold. */
+  queuedAt: number;
   releasedAt: number;
-  deliveredAt: number;
   finishedAt: number;
-  before: ConversationInteraction;
-  after: ConversationInteraction;
-  /** The selected page's observations, the late delivery's among them. */
-  observations: ConversationObservation[];
+  /** Each page's draft, caret and focus once both pages drew the failure, and once each drew the
+   *  read after recovery. */
+  interaction: {
+    failed: { selected: ConversationInteraction; control: ConversationInteraction };
+    recovered: { selected: ConversationInteraction; control: ConversationInteraction };
+  };
+  /** Each page's observations from its held sample to the end. */
+  observations: { selected: ConversationObservation[]; control: ConversationObservation[] };
 }
 /** A row's own failures after its pairs were measured, recorded on each of its records:
  *  `content` where a drawn state the row read differs, `oracle` where a stage's frozen oracle
@@ -1685,9 +1717,14 @@ export function failRow(row: RowResult, error: unknown): void {
 /** A failure proof's own rules: while each page's read was held, the candidate drew what the base
  *  control drew; once the read failed, both frozen oracle reads gave the same outcome, the form
  *  took (a root read as deleted, a reader no longer admitted), and the candidate drew what the
- *  control drew; and every observation from the late delivery of the older answer to the end
- *  still drew the failure, with the draft, caret and focus kept. The stage read after recovery is
- *  judged with every other stage. */
+ *  control drew. The selected page's last list answer before the failure left the root out, so it
+ *  drew the conversation from its read by root. Each page's older answer was computed before the
+ *  failure and delivered after the refresh was queued, the page sent no other read of its
+ *  conversation until that delivery, and then sent a follow-up read that was answered. From each
+ *  page's first observation that draws its failure on, every observation draws that failure; the
+ *  candidate's sequence of distinct views from its held sample on is the control's; and the
+ *  candidate's draft, caret and focus are the control's while held, once failed and after
+ *  recovery. The stage read after recovery is judged with every other stage. */
 function selectedFailureDifferences(
   proof: SelectedConversationProof,
   form: SelectedFailure,
@@ -1724,43 +1761,71 @@ function selectedFailureDifferences(
     failure.oracle.selected.turns[0]?.deleted !== true
   )
     out.push(`${path}: the frozen oracle does not read the root as deleted`);
-  if (form === "access-lost" && failure.oracle.selected.admitted)
+  if (form === "admission-removed" && failure.oracle.selected.admitted)
     out.push(`${path}: the frozen oracle still admits the reader`);
   differences(failure.answered.control, failure.answered.selected, `${path}.answered`, out);
-  if (
-    ![
-      failure.computedAt,
+  const sides = ["selected", "control"] as const;
+  const inOrder = sides.every((side) => {
+    const times = [
       failure.changedAt,
+      failure.queuedAt,
       failure.releasedAt,
-      failure.deliveredAt,
+      failure.heldReads[side].deliveredAt,
       failure.finishedAt,
-    ].every(Number.isFinite) ||
-    failure.computedAt >= failure.changedAt ||
-    failure.changedAt > failure.releasedAt ||
-    failure.releasedAt > failure.deliveredAt ||
-    failure.deliveredAt > failure.finishedAt
-  )
-    out.push(`${path}: invalid failure delivery order`);
-  differences(failure.before, failure.after, `${path}.interaction`, out);
-  const late = failure.observations.filter(
-    (observation) => observation.at >= failure.releasedAt && observation.at <= failure.finishedAt
+    ];
+    return (
+      Number.isFinite(failure.heldReads[side].computedAt) &&
+      times.every(Number.isFinite) &&
+      failure.heldReads[side].computedAt < failure.changedAt &&
+      times.every((time, index) => index === 0 || times[index - 1] <= time)
+    );
+  });
+  if (!inOrder) out.push(`${path}: invalid failure delivery order`);
+  if (!(failure.listed.at < failure.changedAt))
+    out.push(
+      `${path}: no answer of the session's list reached the selected page before the failure`
+    );
+  else if (failure.listed.roots.includes(proof.root))
+    out.push(
+      `${path}: the selected page's list answer before the failure holds the root, so the page draws it from the list and never reads the failure`
+    );
+  const views: Record<(typeof sides)[number], string[]> = { selected: [], control: [] };
+  for (const side of sides) {
+    const read = failure.heldReads[side];
+    if (read.id === "") out.push(`${path}.${side}: the held read has no proxy id`);
+    if (read.reads.some((later) => later.sentAt < read.deliveredAt))
+      out.push(`${path}.${side}: the page read its conversation again while its held read was out`);
+    // A dismissal leaves the conversation's read as it was (ruling Q6), so a page owes no read
+    // of it after its held answer; the row records whether each sent one.
+    if (form !== "admission-removed" && !read.reads.some((later) => later.status !== null))
+      out.push(`${path}.${side}: no follow-up read was answered after the held answer`);
+    const start = failure.held[side];
+    views[side] = [
+      start,
+      ...failure.observations[side].filter(
+        (observation) => observation.at > start.at && observation.at <= failure.finishedAt
+      ),
+    ].map((observation) => JSON.stringify(conversationFailureView(observation.drawn)));
+    const failed = JSON.stringify(failure.answered[side]);
+    const first = views[side].indexOf(failed);
+    if (first === -1) out.push(`${path}.${side}: no observation draws the failure ${failed}`);
+    for (const view of new Set(views[side].slice(first === -1 ? views[side].length : first)))
+      if (view !== failed) out.push(`${path}.${side}: ${view} drawn after the failure ${failed}`);
+  }
+  const [candidate, control] = sides.map((side) =>
+    views[side].filter((view, index) => index === 0 || view !== views[side][index - 1])
   );
-  if (late.length === 0) out.push(`${path}: no observation after late delivery`);
-  for (const observation of late) {
+  if (JSON.stringify(candidate) !== JSON.stringify(control))
+    out.push(
+      `${path}.views: the candidate drew ${candidate.join(", ")} where the control drew ${control.join(", ")}`
+    );
+  for (const stage of ["failed", "recovered"] as const)
     differences(
-      failure.answered.selected,
-      conversationFailureView(observation.drawn),
-      `${path}.late-response`,
+      failure.interaction[stage].control,
+      failure.interaction[stage].selected,
+      `${path}.interaction.${stage}`,
       out
     );
-    if (observation.interaction !== undefined)
-      differences(
-        failure.before,
-        observation.interaction,
-        `${path}.interaction-after-delivery`,
-        out
-      );
-  }
   if (!proof.stages.some((stage) => stage.key === "recovered"))
     out.push(`${path}: missing recovered stage`);
   return out;
