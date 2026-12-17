@@ -150,9 +150,10 @@ func askedInExchange(t *testing.T, r *http.Request) (string, accessTokensBody) {
 	return string(raw), asked
 }
 
-// grantedEverythingAsked is every permission readPermissions and the two writePermissions name,
-// at the highest access any of them names: what an installation whose account has approved all
-// of Legion's grants is granted.
+// grantedEverythingAsked is what an installation whose account has approved all of Legion's
+// grants is granted: every permission readPermissions and the two writePermissions name, at the
+// highest access any of them names, and checks and statuses at write, which no set asks for and
+// the implement App's installation is granted.
 var grantedEverythingAsked = map[string]string{
 	"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
 	"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "write",
@@ -1886,18 +1887,24 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 				github := &keyModeGitHub{owners: []string{"acme"}, slug: slugs[role]}
 				var mu sync.Mutex
 				var answered map[string]string
+				var minted string
 				github.answer = func(exchange int, body accessTokensBody) (int, string) {
 					mu.Lock()
 					defer mu.Unlock()
 					answered = maps.Clone(body.Permissions)
-					return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+					minted = fmt.Sprintf("ghs_%d", exchange)
+					return http.StatusOK, mintedFor(minted, now.Add(time.Hour), body.Permissions, body.Repositories...)
 				}
 				tokens := keyModeManager(t, github, &now, &stderr)
-				if _, err := mint(tokens); err != nil {
+				served, err := mint(tokens)
+				if err != nil {
 					t.Fatalf("the %s %s lease: %v", role, lease, err)
 				}
 				mu.Lock()
 				defer mu.Unlock()
+				if served.Token == "" || served.Token != minted {
+					t.Errorf("the %s %s lease served %q, want the token GitHub answered, %q", role, lease, served.Token, minted)
+				}
 				for _, name := range []string{"checks", "statuses"} {
 					if got := answered[name]; got != "read" {
 						t.Errorf("GitHub's answer to the %s %s lease holds %s %q, want read", role, lease, name, got)
