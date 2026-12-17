@@ -682,6 +682,18 @@ func routes() []apiRoute {
 		// moved to another box each time the revoke read it, three times in a row, is 409
 		// GRANT_MOVING. Each of these revokes nothing.
 		{http.MethodPost, "/v1/operator/grants/{id}/revoke", launcherEndAuth((*server).revokeOperatorGrant)},
+		// Store one of the calling machine login's operator's own credentials in their container,
+		// <kind>.<the local part of their email>, of a kind BROKER_PERSON_CONTAINERS declares, for
+		// a person of BROKER_PERSON_DOMAIN: the broker writes it with its own store credential, the
+		// person as owner and the kind's tags, makes the container where there is none, rereads
+		// the name and answers whether it serves it. The body is {"value", "tier"}, tier one the
+		// kind offers or none for its first. A person's pod login is 403 PERSON_POD_LOGIN and a
+		// service's login 403 SERVICE_CREDENTIAL; a broker that declares no kind is 403
+		// PERSON_CONTAINERS_OFF; another person's container, a namespace the profiles file declares
+		// and a person of another domain are 403 NOT_YOUR_CONTAINER; and a secret of the name that
+		// is not the person's container of the kind's type is 409 CONTAINER_HELD, which writes
+		// nothing. No answer quotes the value.
+		{http.MethodPut, "/v1/operator/containers/{name}", launcherAuth((*server).writePersonContainer)},
 		// The store, the namespace prefix, the agent-secrets key and the account or project it is
 		// in, and the Google exchange audience: what the CLI needs so it and the broker never
 		// disagree about which secret a name means. It needs no credential, because a machine's

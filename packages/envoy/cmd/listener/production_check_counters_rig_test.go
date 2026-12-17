@@ -76,11 +76,11 @@ func newProductionCounterRig(t *testing.T, client *bus.Client) *productionCounte
 	if r.client == nil {
 		r.client = setupPublishTestClient(t)
 	}
-	r.harness = newListenerDeliveryHarnessWith(t, r.client, []store.OpenOption{
-		store.WithClock(r.stamp.Now), store.WithTimerClock(r.interestTimers),
+	r.harness = newListenerDeliveryHarnessAt(t, r.client, r.stamp.Now, []store.OpenOption{
+		store.WithTimerClock(r.interestTimers),
 		store.WithReaperCounters(r.counters.reaper()),
 		store.WithBucketWrap(r.interestWrites.wrap),
-	}, session.WithSessionClock(r.stamp.Now), session.WithSessionBucketWrap(r.sessionWrites.wrap))
+	}, session.WithSessionBucketWrap(r.sessionWrites.wrap))
 	r.knownClock = &stopReportingClock{Clock: r.knownTimers, stopped: make(chan time.Duration, 32)}
 	r.known = openKnownSessionsOn(t, r.client.Conn, r.stamp.Now,
 		session.WithKnownSessionTimers(r.knownClock),

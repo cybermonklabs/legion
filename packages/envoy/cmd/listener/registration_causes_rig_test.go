@@ -188,7 +188,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.interestURL != "" {
 		interests = testnats.Connect(t, cfg.interestURL)
 	}
-	harness := newListenerDeliveryHarnessOver(t, client, interests, cfg.storeOptions, cfg.sessionOptions...)
+	harness := newListenerDeliveryHarnessOver(t, client, interests, nil, cfg.storeOptions, cfg.sessionOptions...)
 	deliveryURL := url
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
