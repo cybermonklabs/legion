@@ -37,10 +37,13 @@
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
 #     SUCCESS), fails it;
-#   - validate's change base in the checkout: origin/main pointed at base.txt's commit, which
-#     edited-migrations-base.sh --hold fetched, and a base that is not an ancestor of HEAD, or a
-#     fetch that fails, refused by name; and, with the real git, a merge group whose group ahead
-#     merged after targets ran (run 49732616412) holding targets' base rather than main's tip;
+#   - validate's change base in the checkout, read and never fetched: origin/main pointed at
+#     base.txt's commit once git finds it under HEAD in a checkout that is not shallow, and a
+#     shallow checkout, a base the checkout does not hold, a base that is no ancestor of HEAD and
+#     a git that cannot answer refused by name; and, with the real git in a checkout the real
+#     history step made, a merge group whose group ahead merged after targets ran (run
+#     49732616412) holding targets' base rather than main's tip, a base off HEAD's history
+#     refused, and a checkout the history step never ran in refused with nothing fetched;
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
 #     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner;
 #     the listener image, built in the leg (uncached) only for its inheritors and the held-port
@@ -56,18 +59,17 @@
 #     ordinary run, its files read with one cquery expression (the stand-in refuses two, as Bazel
 #     does), a failed build and a row with no sha256 refused by name; gh_read_test's
 #     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
-#     refused by name; HEAD's history, fetched once, with origin/main
-#     left alone, where a target of the part links the contract order or the part holds the worker
-#     image's target, and not otherwise, a failed fetch refused by name; the contract-order stamp,
-#     where a target of the part links it and not otherwise, its two options in the frozen
-#     runtime.bazelrc; and the usage errors.
+#     refused by name; no git call at all, so no fetch, where a target of the part links the
+#     contract order or the part holds the worker image's target, since the leg's history step
+#     fetched HEAD's history; the contract-order stamp, where a target of the part links it and
+#     not otherwise, its two options in the frozen runtime.bazelrc; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
-# $TMPDIR (mktemp -d honours it): ci-leg.sh and the three scripts it runs (leg-evidence.sh,
-# edited-migrations-base.sh and the fetch-depth-if-shallow.sh that one runs) beside a ci.yaml,
-# ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a packages/envoy directory;
-# gh-read.test.sh there is a stand-in too.
+# $TMPDIR (mktemp -d honours it): ci-leg.sh and the script it runs (leg-evidence.sh) beside a
+# ci.yaml, ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a packages/envoy
+# directory; gh-read.test.sh there is a stand-in too. The real-git cases of validate make their
+# own checkouts, with the real git and the real fetch-main-history.sh, as their comment says.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -96,8 +98,7 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
-cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$script_dir/edited-migrations-base.sh" \
-  "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
+cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
@@ -362,20 +363,22 @@ case "$*" in
   *) echo "stand-in docker: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
-# The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh
-# --hold asks (a shallow checkout; its fetch, which exits $STUB_GIT_FETCH_EXIT; whether the base
-# is an ancestor of HEAD, which exits $STUB_IS_ANCESTOR_EXIT; and a shallow file that holds no
-# commit, so the range from the base to HEAD is whole), ci-leg.sh's update-ref, and prepare's
-# fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
+# The stand-in Git: logs each call to $STUB_GIT_LOG and answers what validate asks of the leg's
+# checkout: whether it is shallow ($STUB_SHALLOW, false unless a case says otherwise), whether it
+# holds the change base ($STUB_BASE_MISSING names a commit it does not hold), whether that base is
+# an ancestor of the commit the leg tests ($STUB_ANCESTOR_EXIT, 0 unless a case says otherwise),
+# and ci-leg.sh's update-ref. A git call no step of the leg makes is an error, so a step that
+# fetched would fail the case rather than pass it.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_GIT_LOG"
 case "$*" in
-  "rev-parse --is-shallow-repository") echo true ;;
-  "fetch "*) exit "${STUB_GIT_FETCH_EXIT:-0}" ;;
-  "merge-base --is-ancestor "*) exit "${STUB_IS_ANCESTOR_EXIT:-0}" ;;
-  "rev-parse --git-path shallow") echo /dev/null ;;
+  "rev-parse --is-shallow-repository") echo "${STUB_SHALLOW:-false}" ;;
+  "cat-file -e "*)
+    [ -z "${STUB_BASE_MISSING:-}" ] || [ "$*" != "cat-file -e $STUB_BASE_MISSING^{commit}" ]
+    ;;
+  "merge-base --is-ancestor "*) exit "${STUB_ANCESTOR_EXIT:-0}" ;;
   "update-ref refs/remotes/origin/main "*) ;;
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
@@ -408,7 +411,7 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT CI_LEG_FRESH \
+    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_SHALLOW STUB_BASE_MISSING STUB_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO
@@ -548,7 +551,8 @@ select_leg test-arm64 1 '["//:pass_test"]' '[]' '.run_attempt = "1"'
 leg validate test-arm64 1
 check "validate exits 0" "$(is "$status" 0)"
 check "validate lists the part" "$(has "$out" "  //:pass_test")"
-check "points origin/main at base.txt's commit" "$(contains "$out" "origin/main is the change base $base_sha")"
+check "points origin/main at base.txt's commit" \
+  "$(contains "$out" "the checkout holds the change base $base_sha under HEAD $head_sha, and origin/main is that base")"
 leg service test-arm64 1
 check "service exits 0" "$(is "$status" 0)"
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
@@ -693,35 +697,53 @@ check "the base reaches Bazel and the no-base fact does not" \
 
 # ------------------------------------------------------------------------ the base in the checkout
 
-new_case "validate fetches the change base and points origin/main at it"
+new_case "validate finds the change base under HEAD in the checkout, fetches nothing, and points origin/main at it"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "edited-migrations-base.sh --hold fetches base.txt's commit, finds it under HEAD, and origin/main is set to it" \
+check "it reads that the checkout is whole, holds base.txt's commit under HEAD, and sets origin/main to it" \
   "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --depth=1 --no-tags origin $base_sha
+cat-file -e $base_sha^{commit}
 merge-base --is-ancestor $base_sha $head_sha
-rev-parse --git-path shallow
 update-ref refs/remotes/origin/main $base_sha")"
-check "says so" "$(contains "$out" "origin/main is the change base $base_sha")"
+check "says so" "$(contains "$out" "the checkout holds the change base $base_sha under HEAD $head_sha, and origin/main is that base")"
 
-new_case "a change base that is not an ancestor of HEAD fails validate by name, before an empty part's record"
+new_case "a shallow checkout, one the history step never ran in, fails validate by name, before an empty part's record"
 select_leg test-browser 2 '[]'
-export STUB_IS_ANCESTOR_EXIT=1
+export STUB_SHALLOW=true
 leg validate test-browser 2
 check "exits 1" "$(is "$status" 1)"
-check "names the base and HEAD" "$(contains "$err" "the change base $base_sha is not an ancestor of $head_sha")"
-check "and the step that failed" \
-  "$(contains "$err" "edited-migrations-base.sh --hold $base_sha failed, so the checkout does not hold the change base the targets job's base.txt names")"
+check "names the shallow checkout, the base and the step that fetches the history" \
+  "$(contains "$err" "this checkout is shallow (git rev-parse --is-shallow-repository printed \"true\"), so its history ends at a cut and the change base $base_sha cannot be read in it: the leg's step \"Fetch HEAD's and main's history, without their files\" runs .github/scripts/fetch-main-history.sh before this one")"
+check "asks git nothing more, and fetches nothing" "$(is "$git_calls" "rev-parse --is-shallow-repository")"
+check "records no empty part" "$(is "$(test -e "$temp/leg/empty-part" && echo yes || echo no)" no)"
+
+new_case "a change base the checkout does not hold fails validate by name"
+select_leg test-arm64 1 '["//:pass_test"]'
+export STUB_BASE_MISSING=$base_sha
+leg validate test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the commit" "$(contains "$err" "the checkout holds no commit $base_sha, the change base the targets job's base.txt names")"
+check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
+check "fetches nothing" "$(is "$(count "$git_calls" "fetch")" 0)"
+
+new_case "a change base that is no ancestor of HEAD fails validate by name, before an empty part's record"
+select_leg test-browser 2 '[]'
+export STUB_ANCESTOR_EXIT=1
+leg validate test-browser 2
+check "exits 1" "$(is "$status" 1)"
+check "names the base and HEAD" \
+  "$(contains "$err" "the change base $base_sha, which the targets job's base.txt names, is no ancestor of $head_sha, the commit this leg tests")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
 check "records no empty part" "$(is "$(test -e "$temp/leg/empty-part" && echo yes || echo no)" no)"
 
-new_case "a fetch of the change base that fails fails validate by name"
+new_case "a git that cannot read the base's ancestry fails validate by name"
 select_leg test-arm64 1 '["//:pass_test"]'
-export STUB_GIT_FETCH_EXIT=128
+export STUB_ANCESTOR_EXIT=128
 leg validate test-arm64 1
 check "exits 1" "$(is "$status" 1)"
-check "names it" "$(contains "$err" "edited-migrations-base.sh --hold $base_sha failed, so the checkout does not hold the change base the targets job's base.txt names")"
+check "names git's answer" \
+  "$(contains "$err" "git could not read whether the change base $base_sha is an ancestor of $head_sha (git merge-base --is-ancestor exited 128)")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
 
 # ------------------------------------------ the base after the group ahead merged, with real git
@@ -729,8 +751,9 @@ check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
 # 62dcd0c3, to base.txt; #9763's group ahead merged before the legs started, so main moved to that
 # group's head, 31c43bc4, which is under this group's head. A leg that worked the base out again
 # from main found 31c43bc4 and refused itself; a leg holds base.txt's commit. These cases run
-# ci-leg.sh validate with the real git (no stand-in) in a checkout of a file:// origin, one commit
-# deep as actions/checkout leaves it, with ci-leg.sh and the scripts it runs beside it.
+# ci-leg.sh validate with the real git (no stand-in) in a checkout of a file:// origin made as a
+# leg makes it: one commit deep, as actions/checkout leaves it, then the real fetch-main-history.sh,
+# the leg's history step, with ci-leg.sh beside it.
 real=$work/real-git
 mkdir -p "$real"
 rgit() {
@@ -738,9 +761,10 @@ rgit() {
     -c user.email=fixture@example.com -c init.defaultBranch=main "$@"
 }
 rgit init -q --bare "$real/origin.git"
-# GitHub serves any commit reachable from a ref by its sha; a bare repository serves only its tips
-# unless told otherwise.
+# GitHub serves any commit reachable from a ref by its sha, and a filtered fetch; a bare repository
+# serves only its tips, and no filter, unless told otherwise.
 rgit -C "$real/origin.git" config uploadpack.allowReachableSHA1InWant true
+rgit -C "$real/origin.git" config uploadpack.allowFilter true
 rgit init -q "$real/build"
 for n in 1 2 3; do
   printf '%s\n' "$n" > "$real/build/main.txt"
@@ -754,6 +778,10 @@ rgit -C "$real/build" add side.txt
 rgit -C "$real/build" commit -qm "a commit under no group's head"
 side=$(rgit -C "$real/build" rev-parse HEAD)
 rgit -C "$real/build" checkout -q --detach "$main_then"
+printf '4\n' > "$real/build/main.txt"
+rgit -C "$real/build" commit -qam "main 4, under no group's head"
+newer=$(rgit -C "$real/build" rev-parse HEAD)
+rgit -C "$real/build" checkout -q --detach "$main_then"
 printf 'ahead\n' > "$real/build/group.txt"
 rgit -C "$real/build" add group.txt
 rgit -C "$real/build" commit -qm "the group ahead's entry (#9763)"
@@ -765,8 +793,19 @@ group_ref=refs/heads/gh-readonly-queue/main/pr-9758-$ahead
 rgit -C "$real/build" push -q "$real/origin.git" "$main_then:refs/heads/main" "$side:refs/heads/side" \
   "$group_head:$group_ref"
 
-# real_checkout: a fresh checkout of the group's head, one commit deep, with ci-leg.sh and the
-# scripts it runs beside it; prints its directory.
+# The stand-ins the history step runs beside git: its own pkill and pgrep, after a fetch that does
+# not complete, would kill every git process of the machine the harness runs on, as
+# fetch-main-history.test.sh says, so each records its arguments instead and finds no process.
+real_stubs=$real/stubs
+mkdir -p "$real_stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\nexit 1\n' "$tool" "$real_stubs" > "$real_stubs/$tool"
+  chmod +x "$real_stubs/$tool"
+done
+
+# real_checkout [history]: a fresh checkout of the group's head, one commit deep, with ci-leg.sh
+# and the scripts it runs beside it, and, given history, the leg's history step run in it, which
+# points origin/main at main's tip of that moment; prints its directory.
 real_checkout() {
   local dir
   dir=$(mktemp -d "$real/checkout.XXXXXX")
@@ -775,9 +814,26 @@ real_checkout() {
   rgit -C "$dir" fetch -q --depth=1 --no-tags origin "$group_ref"
   rgit -C "$dir" checkout -q --detach FETCH_HEAD
   mkdir -p "$dir/.github/scripts"
-  cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$script_dir/edited-migrations-base.sh" \
-    "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
+  cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" \
+    "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
+  if [ "${1:-}" = history ]; then
+    (cd "$dir" && PATH="$real_stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      .github/scripts/fetch-main-history.sh) > /dev/null
+  fi
   echo "$dir"
+}
+
+# real_stored <checkout> <sha>: true when the checkout's own object store holds the object. The
+# history step makes the checkout a partial clone of origin, where a read such as `git cat-file -e`
+# fetches from origin any object it lacks, so the list of the store's objects is read instead, whole
+# before it is searched. A list git could not make answers neither true nor false.
+real_stored() {
+  local objects
+  objects=$(rgit -C "$1" cat-file --batch-all-objects --batch-check='%(objectname)' 2> /dev/null) || {
+    echo unreadable
+    return
+  }
+  grep -qxF -- "$2" <<< "$objects" && echo true || echo false
 }
 
 # real_validate <checkout> <base>: ci-leg.sh validate for test-arm64 leg 1 of the group's merge
@@ -801,31 +857,57 @@ real_validate() {
   err=$(< "$work/err")
 }
 
+# The group ahead merges between targets and this leg, as in the run: main moves onto its head
+# before the leg's checkout, so the leg's history step fetches that newer main, and validate must
+# hold base.txt's older commit all the same.
 echo "case: a merge group whose group ahead merged after targets ran holds targets' base (run 49732616412)"
-dir=$(real_checkout)
 rgit -C "$real/build" push -q -f "$real/origin.git" "$ahead:refs/heads/main"
+dir=$(real_checkout history)
+check "the control holds: the leg's history step fetched main at the group ahead's head, which is under this group's head" \
+  "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main):$(rgit -C "$real/build" rev-parse "$group_head^")" "$ahead:$ahead")"
 real_validate "$dir" "$main_then"
-check "the control holds: main moved onto the group ahead's head, which is under this group's head" \
-  "$(is "$(rgit -C "$real/origin.git" rev-parse refs/heads/main):$(rgit -C "$real/build" rev-parse "$group_head^")" "$ahead:$ahead")"
 check "validate exits 0" "$(is "$status" 0)"
-check "it computes no base of its own from the moved main" \
-  "$(is "$(contains "$err" "the checkout's change base is $ahead")" false)"
 check "origin/main is base.txt's commit, not main's tip" \
   "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$main_then")"
-check "the first-parent range from the base to the head is whole: both entries, neither cut off" \
+check "the first-parent range from the base to the head is whole: both entries" \
   "$(is "$(rgit -C "$dir" rev-list --first-parent "$group_head" "^$main_then" | tr '\n' ' ')" "$group_head $ahead ")"
-shallow_file=$(rgit -C "$dir" rev-parse --path-format=absolute --git-path shallow)
-check "and no commit of it is in the shallow file" \
-  "$(is "$({ cat "$shallow_file" 2> /dev/null || true; } | grep -cE "^($group_head|$ahead)\$" || true)" 0)"
+check "and the checkout is not shallow" "$(is "$(rgit -C "$dir" rev-parse --is-shallow-repository)" false)"
 rgit -C "$real/build" push -q -f "$real/origin.git" "$main_then:refs/heads/main"
 
-echo "case: a base.txt commit that is not an ancestor of the group's head still fails validate"
-dir=$(real_checkout)
+# Origin holds the side commit, on a branch the history step does not fetch, so the checkout is a
+# partial clone that lacks a commit its origin can serve: validate must refuse it as missing, not
+# fetch it and then judge its ancestry.
+echo "case: a base.txt commit the checkout lacks, which origin holds, is refused as missing and is not fetched"
+dir=$(real_checkout history)
+check "the control holds: the checkout lacks the side commit" "$(is "$(real_stored "$dir" "$side")" false)"
 real_validate "$dir" "$side"
 check "validate exits 1" "$(is "$status" 1)"
-check "names the base and the head" "$(contains "$err" "the change base $side is not an ancestor of $group_head")"
-check "and the step that failed" "$(contains "$err" "edited-migrations-base.sh --hold $side failed")"
+check "names the commit the checkout does not hold" \
+  "$(contains "$err" "the checkout holds no commit $side, the change base the targets job's base.txt names")"
+check "fetches nothing: the checkout still lacks the side commit" "$(is "$(real_stored "$dir" "$side")" false)"
+check "origin/main is not moved: it is still main's tip, as the history step fetched it" \
+  "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$main_then")"
+
+echo "case: a base.txt commit the checkout holds that is no ancestor of the group's head fails validate"
+rgit -C "$real/build" push -q -f "$real/origin.git" "$newer:refs/heads/main"
+dir=$(real_checkout history)
+check "the control holds: the history step fetched main's newer commit" "$(is "$(real_stored "$dir" "$newer")" true)"
+real_validate "$dir" "$newer"
+check "validate exits 1" "$(is "$status" 1)"
+check "names the base and the head" \
+  "$(contains "$err" "the change base $newer, which the targets job's base.txt names, is no ancestor of $group_head, the commit this leg tests")"
+check "origin/main is not moved" "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$newer")"
+rgit -C "$real/build" push -q -f "$real/origin.git" "$main_then:refs/heads/main"
+
+echo "case: a leg whose history step did not run fails validate, and fetches nothing to make up for it"
+dir=$(real_checkout)
+real_validate "$dir" "$main_then"
+check "validate exits 1" "$(is "$status" 1)"
+check "names the shallow checkout and the step" "$(contains "$err" "this checkout is shallow (git rev-parse --is-shallow-repository printed \"true\")")"
+check "the checkout is still one commit deep" "$(is "$(rgit -C "$dir" rev-list --count HEAD)" 1)"
 check "origin/main is not set" "$(is "$(rgit -C "$dir" rev-parse -q --verify refs/remotes/origin/main || echo unset)" unset)"
+check "no history step called pkill or pgrep: every fetch completed" \
+  "$(is "$(cat "$real_stubs/calls" 2> /dev/null || echo none)" none)"
 
 new_case "a non-empty part whose ordinary run left no BEP fails by name"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -1613,9 +1695,8 @@ export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which target it stamps for: the wrapper's inner" "$(has "$out" "  ${merge_order_test}_inner")"
-check "fetches HEAD's whole history without its files, and moves no ref" \
-  "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+check "asks git nothing, so fetches nothing: the leg's history step fetched HEAD's history" \
+  "$(is "$git_calls" "")"
 check "writes daemon-go's merge-order options for the service step" \
   "$(is "$(cat "$temp/runtime.bazelrc.d/stamp.bazelrc")" "test:ci --stamp=true
 test:ci --workspace_status_command=bazel/go/contract-order-status.sh")"
@@ -1630,52 +1711,24 @@ leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
-new_case "a failed fetch of HEAD's history fails the leg by name"
-select_leg test-arm64 1 "[\"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_GIT_FETCH_EXIT=128
-leg prepare test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the fetch and the target" \
-  "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for ${merge_order_test}_inner")"
-check "writes no stamp option" "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo yes || echo no)" no)"
-
-new_case "prepare fetches HEAD's history once, before any test, where the part holds the worker image's target"
+new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
 select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "says which target it fetches for" "$(has "$out" "  //packages/daemon:worker_image")"
-check "fetches HEAD's whole history without its files, and moves no ref" \
-  "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+check "asks git nothing, so fetches nothing: the leg's history step fetched HEAD's history" \
+  "$(is "$git_calls" "")"
 check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
 check "writes no stamp option or record, since the target links no contract order" \
   "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
-leg service test-arm64 1
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-arm64 1
-check "the ordinary run exits 0" "$(is "$status" 0)"
-check "the leg fetched once in all, in prepare, before its test run" \
-  "$(is "$(count "$git_calls" "fetch ")" 1)"
 
-new_case "a part that holds the worker image's target and a target that links the contract order fetches once"
+new_case "a part that holds the worker image's target and a target that links the contract order stamps for the latter alone"
 select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "fetches once" "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
-check "names both targets it fetches for" \
-  "$(is "$(has "$out" "  ${merge_order_test}_inner") $(has "$out" "  //packages/daemon:worker_image")" "true true")"
+check "asks git nothing" "$(is "$git_calls" "")"
 check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
-
-new_case "a failed fetch for the worker image's target fails the leg by name"
-select_leg test-arm64 1 '["//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_GIT_FETCH_EXIT=128
-leg prepare test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the fetch and the target" \
-  "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for //packages/daemon:worker_image")"
 
 new_case "prepare needs no host PostgreSQL client for api_group2_test"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

@@ -447,12 +447,14 @@ func (m *Machine) endJudgedGrant(ctx context.Context, grantID string, chainErr e
 // are read into memory before the first value is fetched.
 //
 // A granted name the airlock's rules name is released as placeholders instead of as its value:
-// its value is read or minted exactly as every other name's is, which is what says the value
-// exists and which slots it fills, and is then discarded, a minted one given back to its upstream
-// once the release is recorded (giveBack, heldBack), since the proxy mints a value of its own
-// (AirlockValues). Such a name is left out of Values altogether — a CLI from before the airlock
-// finds it missing and runs nothing, rather than running the command with a placeholder it does
-// not understand — and what the session needs to reach it is Release.Airlock.
+// its value is read, and minted or served from its scope's token (release), which is what says
+// the value exists and which slots it fills and what the cut of its permissions left out, and is
+// then discarded. A value the release minted alone is given back to its upstream once the release
+// is recorded (giveBack, heldBack), since the proxy reads or mints a value of its own
+// (AirlockValues); a scope's token is not, since the proxy's release of the grant is served it.
+// Such a name is left out of Values altogether — a CLI from before the airlock finds it missing
+// and runs nothing, rather than running the command with a placeholder it does not understand —
+// and what the session needs to reach it is Release.Airlock.
 //
 // call is what the session says of this release: the command it starts and the reason its own
 // call gave. The release records both, with the reason of the grant's request, in its grant.used
@@ -562,9 +564,10 @@ func grantLocations(granted []requestedSecret) []string {
 // what it was minted from (mintedFrom), with the refusals every release answers: a name the store
 // no longer holds (ErrSecretNotInStore), a profile's scope the minter refused, which is logged as
 // a refused scope and handed back as it is, and any other failure named with the secret. project
-// is what the release read of the session's projects' repositories (grantRelease.repositories).
-func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, project *projectRepositories) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, g, served, project)
+// is what the release read of the session's projects' repositories (grantRelease.repositories),
+// and airlock says the airlock holds the name back (release).
+func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
+	minted, from, err := m.release(ctx, g, served, project, airlock)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
 	}
@@ -845,7 +848,17 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 // away meanwhile refuses it all the same, under the release's bound and not its caller's
 // cancellation (withoutCaller). A deleted secret stops releasing once the policy drops it:
 // `agent-secrets secret delete` rereads the name at once.
-func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, project *projectRepositories) (secrets.Minted, mintedFrom, error) {
+//
+// project is what the release read of the session's projects' repositories
+// (grantRelease.repositories). airlock says the airlock holds this name back, its value going to
+// the proxy or to nobody. Such a release of a github-app secret's value-token profile
+// (scopeKeyOf) is served the token of its scope that an earlier release minted, while at least
+// MintAgainBefore of it is left, and else mints the token later releases of the scope are served
+// (scopeTokens.serve), counted by ScopeTokenReleases: the release's own checks have all run by
+// now, and only its mint is shared. Its mintedFrom says whether other releases hold its token
+// (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
+// its own.
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
@@ -882,7 +895,28 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, err
 	}
 	spend := m.trimmedValue(value, g.name)
-	token, err := mint(ctx, mintRequest(g.name, secretType, served, spend, scope))
+	from := mintedFromOf(secretType, spend, scope)
+	request := mintRequest(g.name, secretType, served, spend, scope)
+	var token secrets.Minted
+	outcome := ""
+	if key, keyed := scopeKeyOf(secretType, spend, scope); airlock && keyed {
+		var taken, shared bool
+		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
+			return mint(minting, request)
+		})
+		switch {
+		case taken:
+			from.scope, outcome = scopeServed, "hit"
+		case shared:
+			from.scope, outcome = scopeMinted, "miss"
+		default:
+			// Minted for the scope, but neither held for it nor waited for: this release's
+			// alone, which it gives back as any value it minted.
+			outcome = "miss"
+		}
+	} else {
+		token, err = mint(ctx, request)
+	}
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
@@ -903,10 +937,13 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		}
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
 	}
+	if outcome != "" {
+		m.ScopeTokenReleases.Inc([2]string{"profile", g.name}, [2]string{"outcome", outcome})
+	}
 	if scope != nil {
 		m.noteLeftOut(g.name, scope, token)
 	}
-	return token, mintedFromOf(secretType, spend, scope), nil
+	return token, from, nil
 }
 
 // withoutCaller is ctx's values and deadline without the cancellation its caller's leaving
