@@ -41,8 +41,33 @@ type graphMigrationObservation struct {
 	backend                     uint32
 	serverVersion, trackCounts  string
 	// graphSafetyOnly marks a file below the foundation with no matrix row: the observer refuses
-	// only a lock above ACCESS SHARE on a graph or protocol table (pgmigrate.GraphTable).
+	// only a lock above ACCESS SHARE on a graph or protocol table (pgmigrate.GraphTable), but for
+	// schemaLocks, the locks of the file's rowless DDL on a graph data table (graphSchemaLocks).
 	graphSafetyOnly bool
+	schemaLocks     map[string][]string
+}
+
+// graphSchemaFormLocks is each lock the observer records on a graph data table for a form of DDL
+// the reader reads as schema there (pgmigrate.GraphSchemaForms): ACCESS EXCLUSIVE for row security,
+// a policy and an added column; SHARE ROW EXCLUSIVE for a trigger; SHARE for an index, beside the
+// new index's own ACCESS EXCLUSIVE, which graphObserverLiveLocks reads as its table's; and a
+// concurrent build's IndexTarget row. None is ROW EXCLUSIVE, the lock of a row write.
+var graphSchemaFormLocks = map[pgmigrate.GraphSchemaKind][]string{
+	pgmigrate.GraphSchemaRowSecurity:     {"AccessExclusiveLock"},
+	pgmigrate.GraphSchemaPolicy:          {"AccessExclusiveLock"},
+	pgmigrate.GraphSchemaColumn:          {"AccessExclusiveLock"},
+	pgmigrate.GraphSchemaTrigger:         {"ShareRowExclusiveLock"},
+	pgmigrate.GraphSchemaIndex:           {"ShareLock", "AccessExclusiveLock"},
+	pgmigrate.GraphSchemaConcurrentIndex: {"IndexTarget"},
+}
+
+// graphSchemaLocks maps each graph data table to the locks of m's rowless DDL on it.
+func graphSchemaLocks(m pgmigrate.Migration) map[string][]string {
+	locks := map[string][]string{}
+	for _, form := range pgmigrate.GraphSchemaForms(m) {
+		locks[form.Table] = append(locks[form.Table], graphSchemaFormLocks[form.Kind]...)
+	}
+	return locks
 }
 
 type graphMigrationIdentity struct {
@@ -85,13 +110,15 @@ func (o graphMigrationObservation) check() error {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(o.locked)) {
-		strong := slices.ContainsFunc(o.locked[name], func(mode string) bool { return mode != "AccessShareLock" })
 		if o.graphSafetyOnly {
-			if strong && pgmigrate.GraphTable(name) {
-				return fmt.Errorf("migration %s has no matrix row and locks graph/protocol table %s above ACCESS SHARE in %v: take no such lock, or give it a row in %s (README.md, \"A later migration's matrix row\")", o.name, name, o.locked[name], graphMatrixDir)
+			if pgmigrate.GraphTable(name) && slices.ContainsFunc(o.locked[name], func(mode string) bool {
+				return mode != "AccessShareLock" && !slices.Contains(o.schemaLocks[name], mode)
+			}) {
+				return fmt.Errorf("migration %s has no matrix row and locks graph/protocol table %s above ACCESS SHARE in %v, outside the locks of its rowless DDL on it %v: take no such lock, or give it a row in %s (README.md, \"A later migration's matrix row\")", o.name, name, o.locked[name], o.schemaLocks[name], graphMatrixDir)
 			}
 			continue
 		}
+		strong := slices.ContainsFunc(o.locked[name], func(mode string) bool { return mode != "AccessShareLock" })
 		if !o.allowed[name] && strong {
 			return fmt.Errorf("migration %s locks %s above ACCESS SHARE in %v, outside its operation/table matrix", o.name, name, o.locked[name])
 		}
@@ -178,6 +205,9 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 			name: m.Name, allowed: map[string]bool{}, required: map[string]bool{}, locked: map[string][]string{},
 			nonTransactional: m.NonTransactional, backend: conn.PgConn().PID(),
 			requiresIdentity: slices.Contains(row.Operations, "open"), graphSafetyOnly: !rowed,
+		}
+		if !rowed {
+			next.schemaLocks = graphSchemaLocks(m)
 		}
 		for _, table := range row.Allowed {
 			next.allowed[table] = true
@@ -680,6 +710,64 @@ func TestTheMigrationObserverDetectsAnUnexpectedZeroRowWrite(t *testing.T) {
 	if err := observed[file].check(); err == nil || !strings.Contains(err.Error(), "graph_observer_unexpected") {
 		t.Fatalf("unexpected zero-row write was not detected: %v", err)
 	}
+}
+
+// In files below the foundation with no matrix row, the observer admits the locks PostgreSQL takes
+// for each form of DDL the reader reads as schema on a graph data table, and each observation's
+// check refuses the same locks once its rowless DDL is not read. A row write beside such DDL is
+// refused.
+func TestTheObserverAdmitsTheLocksOfAnUnrowedFilesRowlessGraphDDL(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	files := []struct{ name, sql, table, lock string }{
+		{"20261201000001_rowless_columns.up.sql", `alter table graph_nodes add column rowless_owner text; alter table graph_tuples add column if not exists rowless_target text not null default '';`, "graph_tuples", "AccessExclusiveLock"},
+		{"20261201000002_rowless_row_security.up.sql", `alter table graph_nodes enable row level security, force row level security;`, "graph_nodes", "AccessExclusiveLock"},
+		{"20261201000003_rowless_policies.up.sql", `create policy rowless_every on graph_nodes using (true) with check (true);
+alter policy rowless_every on graph_nodes rename to rowless_all;
+drop policy rowless_all on graph_nodes;
+create policy rowless_reader on graph_tuples for select using (true);`, "graph_tuples", "AccessExclusiveLock"},
+		{"20261201000004_rowless_trigger.up.sql", `create function rowless_keys() returns trigger language plpgsql as $$ begin new.rowless_owner := coalesce(new.rowless_owner, 'deployment'); return new; end $$;
+create trigger rowless_keys before insert on graph_nodes for each row execute function rowless_keys();`, "graph_nodes", "ShareRowExclusiveLock"},
+		{"20261201000005_rowless_index.up.sql", `create index rowless_graph_nodes_owner on graph_nodes (rowless_owner);`, "graph_nodes", "ShareLock"},
+		{"20261201000006_rowless_concurrent_index.up.sql", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists rowless_graph_tuples_target on graph_tuples (rowless_target);", "graph_tuples", "IndexTarget"},
+	}
+	db := openTestStore(t)
+	set := migrationsThrough(t, latestVersion)
+	for _, file := range files {
+		set["migrations/"+file.name] = &fstest.MapFile{Data: []byte(file.sql)}
+	}
+	observed, err := runObservedGraphMigrations(ctx, db, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		o, ok := observed[file.name]
+		if !ok || !o.graphSafetyOnly || !slices.Contains(o.locked[file.table], file.lock) {
+			t.Errorf("%s: observed=%v unrowed=%v locks=%v; want an unrowed observation holding %s on %s", file.name, ok, o.graphSafetyOnly, o.locked, file.lock, file.table)
+			continue
+		}
+		t.Logf("%s locks=%v rowless DDL locks=%v", file.name, o.locked, o.schemaLocks)
+		if err := o.check(); err != nil {
+			t.Error(err)
+		}
+		o.schemaLocks = nil
+		if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+file.table) {
+			t.Errorf("%s with its rowless DDL not read: err=%v; want a refusal naming %s", file.name, err, file.table)
+		}
+	}
+	t.Run("a row write beside rowless DDL", func(t *testing.T) {
+		db := openTestStore(t)
+		const file = "20261201000007_rowless_and_a_write.up.sql"
+		set := migrationsThrough(t, latestVersion)
+		set["migrations/"+file] = &fstest.MapFile{Data: []byte(`alter table graph_nodes enable row level security; update graph_nodes set state = state where false;`)}
+		observed, err := runObservedGraphMigrations(ctx, db, set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := observed[file].check(); err == nil || !strings.Contains(err.Error(), "RowExclusiveLock") {
+			t.Fatalf("a row write beside rowless DDL: err=%v; want a refusal of RowExclusiveLock on graph_nodes", err)
+		}
+	})
 }
 
 func TestTheDocumentFreeObserverDetectsAnUnconditionalGateLock(t *testing.T) {

@@ -581,7 +581,8 @@ func (l *fieldList) admits(m protoreflect.Message) bool {
 // The graph migration reader's field allow-lists, one for each use, their words named by
 // FieldDescriptor.JSONName(), libpg_query's JSON keys: a constant, a type name, the RangeVar of a
 // close firing, a graph_nodes insert of VALUES rows, a graph_nodes update by its primary key and
-// its parts, a cast of a literal, and the protocol's direct statements (selectedCall, closeFiring).
+// its parts, a cast of a literal, a column ADD COLUMN adds and its constraints (rowlessColumn), and
+// the protocol's direct statements (selectedCall, closeFiring).
 var (
 	constantFields        = &fieldList{kind: "A_Const", fields: []string{"ival", "fval", "sval", "bsval", "boolval", "isnull", "location"}}
 	typeNameFields        = &fieldList{kind: "TypeName", fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"}}
@@ -597,6 +598,8 @@ var (
 	keyRowFields          = &fieldList{kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
 	columnReferenceFields = &fieldList{kind: "ColumnRef", fields: []string{"fields", "location"}}
 	keyCastFields         = &fieldList{kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
+	addedColumnFields     = &fieldList{kind: "ColumnDef", fields: []string{"colname", "typeName", "is_local", "collClause", "constraints", "location"}}
+	addedConstraintFields = &fieldList{kind: "Constraint", fields: []string{"contype", "conname", "raw_expr", "location"}}
 	protocolSelectFields  = &fieldList{kind: "SelectStmt", fields: []string{"targetList", "limitOption", "op"}}
 	protocolTargetFields  = &fieldList{kind: "ResTarget", fields: []string{"val", "location"}}
 	protocolCallFields    = &fieldList{kind: "FuncCall", fields: []string{"funcname", "args", "funcformat", "location"}}

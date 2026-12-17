@@ -620,7 +620,7 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 		sql  string
 		want []string
 	}{
-		{`alter table graph_tuples add column probe bigint;`, graphWrite},
+		{`alter table graph_tuples alter column kind type varchar(64);`, graphWrite},
 		{`update graph_nodes set state = 'gone' where kind = 'person' and id = 'unlisted';`, graphWrite},
 		{`create function w() returns void language sql as $$ delete from graph_tuples where false $$; select w();`, graphWrite},
 		{`create table ordinary_table (id integer);`, nil},
@@ -656,6 +656,97 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 	historical[file] = sha256Hex(m.SQL)
 	if got := GraphMigrationRefusals(m, foundation, false, historical); len(got) != 0 {
 		t.Errorf("updated receipt: refusals=%q; want none", got)
+	}
+}
+
+// In a file that writes no graph data, DDL on graph_nodes or graph_tuples that writes no row is
+// schema, not a graph write: a file below the foundation with no receipt that holds it is admitted,
+// as is a file above the foundation, and GraphSchemaForms names each such statement's table and
+// kind. Each control is the nearest DDL that writes a row, or whose writes the reader cannot read,
+// and stays a graph write: refused by name below the foundation, and above it, where the file
+// becomes graph-writing, refused as S3.
+func TestTheGraphReaderReadsRowlessGraphDDLAsSchema(t *testing.T) {
+	t.Parallel()
+	const foundation = 20261210183000
+	const file = "20261201120000_rowless.up.sql"
+	const keys = `create function dispatch_keys_of_node() returns trigger language plpgsql as $$
+begin
+  if new.owner is null then
+    new.owner := (select owner from graph_nodes where kind = 'issue' and id = split_part(new.id, '#', 1));
+  end if;
+  return new;
+end $$;
+`
+	const keysTrigger = `create trigger graph_nodes_keys before insert or update on graph_nodes for each row execute function dispatch_keys_of_node();`
+	const writer = `create function dispatch_keys_of_node() returns trigger language plpgsql as $$ begin insert into graph_tuples (from_kind) values (new.kind); return new; end $$;
+`
+	graphWrite := []string{"unlisted migration " + file + " predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol"}
+	form := func(table string, kind GraphSchemaKind) GraphSchemaForm {
+		return GraphSchemaForm{Table: table, Kind: kind}
+	}
+	for _, tc := range []struct {
+		name, sql string
+		schema    bool
+		forms     []GraphSchemaForm
+	}{
+		{"ENABLE ROW LEVEL SECURITY", `alter table public.graph_nodes enable row level security;`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaRowSecurity)}},
+		{"FORCE ROW LEVEL SECURITY", `alter table graph_tuples enable row level security, force row level security;`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaRowSecurity), form("graph_tuples", GraphSchemaRowSecurity)}},
+		{"DISABLE ROW LEVEL SECURITY", `alter table graph_tuples disable row level security;`, false, nil},
+		{"row security beside a rewrite", `alter table graph_nodes enable row level security, alter column state type varchar(64);`, false, nil},
+		{"CREATE POLICY", `create policy viewer on public.graph_nodes for all to dispatch_app using (public.dispatch_rule_g(kind, id, project_key, parties)) with check (public.dispatch_rule_g(kind, id, project_key, parties));`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaPolicy)}},
+		{"ALTER POLICY", `alter policy viewer on graph_tuples to dispatch_app using (true);`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaPolicy)}},
+		{"ALTER POLICY RENAME", `alter policy viewer on graph_tuples rename to reader;`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaPolicy)}},
+		{"DROP POLICY", `drop policy if exists viewer on graph_nodes;`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaPolicy)}},
+		{"row security and three policies", `alter table public.graph_nodes enable row level security;
+create policy viewer on public.graph_nodes for all to dispatch_app using (public.dispatch_rule_g(kind, id, project_key, parties)) with check (public.dispatch_rule_g(kind, id, project_key, parties));
+create policy other_roles on public.graph_nodes for all to public using (not public.dispatch_request_role()) with check (not public.dispatch_request_role());
+create policy limited_reader on public.graph_nodes as restrictive for select to dispatch_row_limited using (public.dispatch_limited_rule_g(kind, id, project_key, parties));`, true, []GraphSchemaForm{
+			form("graph_nodes", GraphSchemaRowSecurity), form("graph_nodes", GraphSchemaPolicy), form("graph_nodes", GraphSchemaPolicy), form("graph_nodes", GraphSchemaPolicy),
+		}},
+		{"a policy in DO", `do $$ begin if not exists (select from pg_policies where tablename = 'graph_nodes' and policyname = 'viewer') then create policy viewer on graph_nodes using (true); end if; end $$;`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaPolicy)}},
+		{"a policy on another table", `create policy viewer on issues using (true);`, true, nil},
+		{"CREATE RULE", `create rule graph_nodes_quiet as on insert to graph_nodes do instead nothing;`, false, nil},
+		{"CREATE INDEX", `create index graph_nodes_owner on graph_nodes (owner);`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaIndex)}},
+		{"CREATE INDEX CONCURRENTLY", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_target on graph_tuples (target_project_key);", true, []GraphSchemaForm{form("graph_tuples", GraphSchemaConcurrentIndex)}},
+		{"ADD COLUMN", `alter table graph_nodes add column owner text;`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaColumn)}},
+		{"ADD COLUMN with a constant default", `alter table graph_tuples add column if not exists target_project_key text not null default '' collate "C", add column parties text[] default '{}'::text[];`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaColumn), form("graph_tuples", GraphSchemaColumn)}},
+		{"ADD COLUMN with a volatile default", `alter table graph_nodes add column token uuid default gen_random_uuid();`, false, nil},
+		{"ADD COLUMN with a computed default", `alter table graph_nodes add column noted timestamptz default now();`, false, nil},
+		{"ADD COLUMN of an identity", `alter table graph_tuples add column n bigint generated always as identity;`, false, nil},
+		{"ADD COLUMN of a serial", `alter table graph_tuples add column n bigserial;`, false, nil},
+		{"ADD COLUMN of a stored generated column", `alter table graph_tuples add column k text generated always as (kind || '') stored;`, false, nil},
+		{"ADD COLUMN with a reference", `alter table graph_nodes add column project text references projects (key);`, false, nil},
+		{"CREATE TRIGGER on a function the file defines", keys + keysTrigger, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaTrigger)}},
+		{"CREATE TRIGGER on a function writing graph data", writer + keysTrigger, false, nil},
+		{"CREATE TRIGGER on a function the file does not define", keysTrigger, false, nil},
+		{"CREATE TRIGGER on a function of another schema", keys + strings.Replace(keysTrigger, "function dispatch_keys_of_node", "function private.dispatch_keys_of_node", 1), false, nil},
+	} {
+		for _, mode := range []struct {
+			name    string
+			version int
+		}{{"below", foundation - 1}, {"above", foundation + 1}} {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				m := Migration{Version: mode.version, Name: file, SQL: tc.sql}
+				got := GraphMigrationRefusals(m, foundation, false, nil)
+				switch {
+				case tc.schema:
+					if len(got) != 0 {
+						t.Errorf("refusals=%q; want none", got)
+					}
+				case mode.version < foundation:
+					if !slices.Equal(got, graphWrite) {
+						t.Errorf("refusals=%q; want %q", got, graphWrite)
+					}
+				case !slices.ContainsFunc(got, func(refusal string) bool {
+					return strings.Contains(refusal, "S3: graph/protocol table DDL is forbidden: graph_")
+				}):
+					t.Errorf("refusals=%q; want an S3 refusal of the graph-table DDL", got)
+				}
+				if forms := GraphSchemaForms(m); !slices.Equal(forms, tc.forms) {
+					t.Errorf("GraphSchemaForms=%v; want %v", forms, tc.forms)
+				}
+			})
+		}
 	}
 }
 

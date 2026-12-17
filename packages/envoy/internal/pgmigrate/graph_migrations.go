@@ -21,7 +21,8 @@ import (
 // listed file whose bytes changed is refused before its SQL is read. legacy is true only for one
 // of the pinned historical graph writers, whose receipt must still match. A file below the
 // foundation with no receipt is read as a file above it, and refused only for a graph or protocol
-// write, which takes a version after foundation. Every other graph writer must follow the
+// write, which takes a version after foundation; DDL on a graph data table that writes no row is
+// none (graphSchemaForms). Every other graph writer must follow the
 // direct-literal open/append/seal/close protocol after foundation. A later migration cannot
 // hide a writer in executable code, branch around one, compute a protocol argument, modify the
 // marker helper or its schema, read or write the migration file setting elsewhere, or create a
@@ -55,12 +56,16 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool, historical
 	}
 	// Exact historical receipts admit schema history, not data or protocol writes. Executable
 	// bodies and routes through another relation use the same reader in both version modes.
+	// A later file that writes no graph data may hold the DDL on a graph data table that writes no
+	// row (graphSchemaForms); in a graph-writing file S3 still refuses it.
 	later := !receipted
-	hidden := hiddenGraphWriters(statements, later)
-	graph := writesGraph(statements, hidden, later)
+	definitions := graphDefinitions(statements, later)
+	hidden := hiddenGraphWriters(definitions, later)
+	schema := graphSchemaFunctions(definitions, hidden)
+	graph := writesGraph(statements, hidden, schema, later)
 	var refusals []string
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
-	scope := graphSafetyScope{beforeFoundation: receipted, afterFoundation: later && m.Version != foundation, graphWriting: graph && m.Version > foundation}
+	scope := graphSafetyScope{beforeFoundation: receipted, afterFoundation: later && m.Version != foundation, graphWriting: graph && m.Version > foundation, schema: schema}
 	if receipted && graph {
 		refuse("historical graph-writing migration is not one of the pinned legacy graph writers")
 	}
@@ -240,18 +245,19 @@ func graphDocument(kind, id string) (string, bool) {
 
 // writesGraph reads executed statements, including DO branches and calls of locally defined
 // hidden writers. A definition alone does not execute its body; graphStatementSafety judges it.
-// includeDDL also counts a graph or protocol table's DDL as a write (graphStatementWithDDL).
-func writesGraph(statements []sqlStatement, hidden map[string]bool, includeDDL bool) bool {
+// includeDDL also counts a graph or protocol table's DDL as a write (graphStatementWithDDL), except
+// a statement of graphSchemaForms, for which schema names the functions a trigger may execute.
+func writesGraph(statements []sqlStatement, hidden, schema map[string]bool, includeDDL bool) bool {
 	for _, s := range statements {
 		if s.node == "CreateFunctionStmt" {
 			continue
 		}
-		if graphStatementWithDDL(s.tree, includeDDL) {
+		if graphStatementWithDDL(s.tree, includeDDL && graphSchemaForms(s, schema) == nil) {
 			return true
 		}
 		if s.node == "DoStmt" {
 			bodies, _ := executableBodies(s)
-			if writesGraph(bodies, hidden, includeDDL) {
+			if writesGraph(bodies, hidden, schema, includeDDL) {
 				return true
 			}
 		} else if callOfHiddenWriter(s, hidden) != "" {
@@ -261,15 +267,18 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool, includeDDL b
 	return false
 }
 
-// hiddenGraphWriters names functions and procedures whose executable bodies write graph data,
-// call the protocol, or reach another hidden writer. includeDDL also counts graph-table DDL;
-// only that mode exempts approved protocol replacements.
-func hiddenGraphWriters(statements []sqlStatement, includeDDL bool) map[string]bool {
-	type definition struct {
-		name   string
-		bodies []sqlStatement
-	}
-	var definitions []definition
+// graphDefinition is a function or procedure a migration defines, at any depth: the parts of its
+// name as written and its executable bodies.
+type graphDefinition struct {
+	name   []string
+	bodies []sqlStatement
+}
+
+// graphDefinitions collects the functions and procedures statements define, in their own text and
+// in executable bodies. includeDDL leaves out an approved protocol replacement, which only that
+// mode exempts.
+func graphDefinitions(statements []sqlStatement, includeDDL bool) []graphDefinition {
+	var definitions []graphDefinition
 	var collect func([]sqlStatement)
 	collect = func(statements []sqlStatement) {
 		for _, s := range statements {
@@ -283,18 +292,27 @@ func hiddenGraphWriters(statements []sqlStatement, includeDDL bool) map[string]b
 				if len(parts) == 0 || (includeDDL && protocolReplacement(function, parts[len(parts)-1])) {
 					continue
 				}
-				definitions = append(definitions, definition{parts[len(parts)-1], bodies})
+				definitions = append(definitions, graphDefinition{parts, bodies})
 			}
 			collect(bodies)
 		}
 	}
 	collect(statements)
+	return definitions
+}
+
+// hiddenGraphWriters names, by the last part of their names, the definitions whose executable
+// bodies write graph data, call the protocol, or reach another hidden writer. includeDDL also
+// counts graph-table DDL.
+func hiddenGraphWriters(definitions []graphDefinition, includeDDL bool) map[string]bool {
+	defined := graphSchemaFunctions(definitions, nil)
 	hidden := map[string]bool{}
 	for {
 		changed := false
 		for _, definition := range definitions {
-			if !hidden[definition.name] && writesGraph(definition.bodies, hidden, includeDDL) {
-				hidden[definition.name] = true
+			name := definition.name[len(definition.name)-1]
+			if !hidden[name] && writesGraph(definition.bodies, hidden, defined, includeDDL) {
+				hidden[name] = true
 				changed = true
 			}
 		}
@@ -302,6 +320,29 @@ func hiddenGraphWriters(statements []sqlStatement, includeDDL bool) map[string]b
 			return hidden
 		}
 	}
+}
+
+// graphSchemaFunctions names each definition outside hidden by its whole name (qualifiedFunction):
+// the functions a trigger on graph_nodes or graph_tuples may execute as schema (graphSchemaForms).
+// A trigger of a hidden writer stays a graph write, which callOfHiddenWriter also finds.
+func graphSchemaFunctions(definitions []graphDefinition, hidden map[string]bool) map[string]bool {
+	functions := map[string]bool{}
+	for _, definition := range definitions {
+		if !hidden[definition.name[len(definition.name)-1]] {
+			functions[qualifiedFunction(definition.name)] = true
+		}
+	}
+	return functions
+}
+
+// qualifiedFunction joins a function name's parts, reading an unqualified name as public's, the
+// schema the migrations run in. A trigger is schema only for a function of the same whole name, so
+// a trigger that executes another schema's function of a defined name stays a graph write.
+func qualifiedFunction(parts []string) string {
+	if len(parts) == 1 {
+		return "public." + parts[0]
+	}
+	return strings.Join(parts, ".")
 }
 
 // callOfHiddenWriter names the first function of hidden that s calls, in its own parse tree or,
@@ -389,6 +430,155 @@ func graphStatementWithDDL(node *pg_query.Node, includeDDL bool) bool {
 // the graph transaction protocol.
 func GraphTable(name string) bool {
 	return slices.Contains([]string{"graph_nodes", "graph_tuples", "graph_transactions", "graph_commit_positions", "graph_tuple_transactions", "graph_document_gates", "graph_node_heads", "graph_relation_heads", "graph_value_heads", "graph_head_state", "graph_horizon", "graph_legacy_arrivals", "graph_read_epochs", "graph_transaction_events"}, name)
+}
+
+// GraphSchemaKind names a form of DDL on graph_nodes or graph_tuples that writes no row.
+type GraphSchemaKind string
+
+const (
+	GraphSchemaRowSecurity     GraphSchemaKind = "row security"
+	GraphSchemaPolicy          GraphSchemaKind = "policy"
+	GraphSchemaColumn          GraphSchemaKind = "column"
+	GraphSchemaTrigger         GraphSchemaKind = "trigger"
+	GraphSchemaIndex           GraphSchemaKind = "index"
+	GraphSchemaConcurrentIndex GraphSchemaKind = "concurrent index"
+)
+
+// GraphSchemaForm is one statement, or one command of an ALTER TABLE, of that DDL.
+type GraphSchemaForm struct {
+	Table string
+	Kind  GraphSchemaKind
+}
+
+// GraphSchemaForms names each statement m runs directly or in a DO block that the graph migration
+// reader reads as schema on graph_nodes or graph_tuples (graphSchemaForms), for the store's
+// observer of a file with no matrix row; nil where m does not parse.
+func GraphSchemaForms(m Migration) []GraphSchemaForm {
+	statements, ok := graphStatements(m.SQL)
+	if !ok {
+		return nil
+	}
+	definitions := graphDefinitions(statements, true)
+	schema := graphSchemaFunctions(definitions, hiddenGraphWriters(definitions, true))
+	var forms []GraphSchemaForm
+	var read func([]sqlStatement)
+	read = func(statements []sqlStatement) {
+		for _, s := range statements {
+			if s.node == "DoStmt" {
+				bodies, _ := executableBodies(s)
+				read(bodies)
+				continue
+			}
+			forms = append(forms, graphSchemaForms(s, schema)...)
+		}
+	}
+	read(statements)
+	return forms
+}
+
+// graphSchemaForms reads s as DDL on graph_nodes or graph_tuples that writes no row of the table,
+// one form for each statement or command of an ALTER TABLE: ENABLE or FORCE ROW LEVEL SECURITY;
+// CREATE, ALTER (its RENAME included) or DROP POLICY; ADD COLUMN of a column that writes no value
+// (rowlessColumn); CREATE TRIGGER that executes a function of schema; CREATE INDEX, concurrent or
+// not. It is nil for any other statement, for another table, and for an ALTER TABLE with any other
+// command, such as one that rewrites the table.
+func graphSchemaForms(s sqlStatement, schema map[string]bool) []GraphSchemaForm {
+	var table string
+	var kinds []GraphSchemaKind
+	switch s.node {
+	case "AlterTableStmt":
+		alter := s.tree.GetAlterTableStmt()
+		table = alter.GetRelation().GetRelname()
+		for _, raw := range alter.GetCmds() {
+			command := raw.GetAlterTableCmd()
+			switch command.GetSubtype() {
+			case pg_query.AlterTableType_AT_EnableRowSecurity, pg_query.AlterTableType_AT_ForceRowSecurity:
+				kinds = append(kinds, GraphSchemaRowSecurity)
+			case pg_query.AlterTableType_AT_AddColumn:
+				if !rowlessColumn(command.GetDef().GetColumnDef()) {
+					return nil
+				}
+				kinds = append(kinds, GraphSchemaColumn)
+			default:
+				return nil
+			}
+		}
+	case "CreatePolicyStmt":
+		table, kinds = s.tree.GetCreatePolicyStmt().GetTable().GetRelname(), []GraphSchemaKind{GraphSchemaPolicy}
+	case "AlterPolicyStmt":
+		table, kinds = s.tree.GetAlterPolicyStmt().GetTable().GetRelname(), []GraphSchemaKind{GraphSchemaPolicy}
+	case "RenameStmt":
+		if rename := s.tree.GetRenameStmt(); rename.GetRenameType() == pg_query.ObjectType_OBJECT_POLICY {
+			table, kinds = rename.GetRelation().GetRelname(), []GraphSchemaKind{GraphSchemaPolicy}
+		}
+	case "DropStmt":
+		if drop := s.tree.GetDropStmt(); drop.GetRemoveType() == pg_query.ObjectType_OBJECT_POLICY && len(drop.GetObjects()) == 1 {
+			if parts := names(drop.GetObjects()[0].GetList().GetItems()); len(parts) > 1 {
+				table, kinds = parts[len(parts)-2], []GraphSchemaKind{GraphSchemaPolicy}
+			}
+		}
+	case "CreateTrigStmt":
+		if trigger := s.tree.GetCreateTrigStmt(); schema[qualifiedFunction(names(trigger.GetFuncname()))] {
+			table, kinds = trigger.GetRelation().GetRelname(), []GraphSchemaKind{GraphSchemaTrigger}
+		}
+	case "IndexStmt":
+		index := s.tree.GetIndexStmt()
+		kind := GraphSchemaIndex
+		if index.GetConcurrent() {
+			kind = GraphSchemaConcurrentIndex
+		}
+		table, kinds = index.GetRelation().GetRelname(), []GraphSchemaKind{kind}
+	}
+	if table != "graph_nodes" && table != "graph_tuples" {
+		return nil
+	}
+	forms := make([]GraphSchemaForm, len(kinds))
+	for i, kind := range kinds {
+		forms[i] = GraphSchemaForm{Table: table, Kind: kind}
+	}
+	return forms
+}
+
+// rowlessColumn says whether ADD COLUMN of def writes no value into any row: def sets no field
+// outside addedColumnFields, its type is no serial, which PostgreSQL expands into a nextval()
+// default, and its only constraints are NULL, NOT NULL and a DEFAULT of a constant or a cast of one.
+// A volatile or computed default, an identity, a generated column, a reference and a check are
+// outside the form.
+func rowlessColumn(def *pg_query.ColumnDef) bool {
+	if !addedColumnFields.admits(def.ProtoReflect()) {
+		return false
+	}
+	if typeName := names(def.GetTypeName().GetNames()); len(typeName) == 1 && slices.Contains([]string{"smallserial", "serial", "bigserial", "serial2", "serial4", "serial8"}, typeName[0]) {
+		return false
+	}
+	for _, raw := range def.GetConstraints() {
+		constraint := raw.GetConstraint()
+		if !addedConstraintFields.admits(constraint.ProtoReflect()) {
+			return false
+		}
+		switch constraint.GetContype() {
+		case pg_query.ConstrType_CONSTR_NULL, pg_query.ConstrType_CONSTR_NOTNULL:
+			if constraint.GetRawExpr() != nil {
+				return false
+			}
+		case pg_query.ConstrType_CONSTR_DEFAULT:
+			if !constantDefault(constraint.GetRawExpr()) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// constantDefault says whether a column default is a constant or a cast of one: a value every
+// existing row reads the same, so adding the column changes no row's data.
+func constantDefault(expr *pg_query.Node) bool {
+	if cast := expr.GetTypeCast(); cast != nil {
+		return keyCastFields.admits(cast.ProtoReflect()) && constantDefault(cast.GetArg())
+	}
+	return constant(expr)
 }
 
 // graphDDLTable reads only DDL target fields, never strings in expressions or comments.
@@ -611,6 +801,9 @@ type graphSafetyScope struct {
 	beforeFoundation bool
 	afterFoundation  bool
 	graphWriting     bool
+	// schema names the functions a trigger on a graph data table may execute as schema
+	// (graphSchemaForms), for the DDL a body holds.
+	schema map[string]bool
 }
 
 // graphStatementSafety compares decoded names in statements and executable bodies. Strings in a
@@ -763,7 +956,7 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 		}
 		for _, body := range bodies {
 			refusals = append(refusals, graphStatementSafety(body, false, allowed, scope)...)
-			if !allowed && graphStatementWithDDL(body.tree, !scope.beforeFoundation) {
+			if !allowed && graphStatementWithDDL(body.tree, !scope.beforeFoundation && graphSchemaForms(body, scope.schema) == nil) {
 				refuse("function or procedure body hides a graph/protocol writer")
 			}
 		}
@@ -778,7 +971,7 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 		}
 		for _, body := range bodies {
 			refusals = append(refusals, graphStatementSafety(body, false, false, scope)...)
-			if graphStatementWithDDL(body.tree, !scope.beforeFoundation) {
+			if graphStatementWithDDL(body.tree, !scope.beforeFoundation && graphSchemaForms(body, scope.schema) == nil) {
 				refuse("DO body hides a graph/protocol writer")
 			}
 		}

@@ -310,4 +310,33 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 	if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table graph_nodes") {
 		t.Fatalf("an unrowed migration's ShareLock on graph_nodes: err=%v; want a refusal naming graph_nodes", err)
 	}
+	// The lock each rowless form of DDL on a graph data table takes is admitted in a file that holds
+	// it, and refused in a file that does not; a row write beside it is refused.
+	for _, tc := range []struct {
+		name, sql, table string
+		locks            []string
+	}{
+		{"row security", `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"AccessExclusiveLock"}},
+		{"a policy", `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"AccessExclusiveLock"}},
+		{"an added column", `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"AccessExclusiveLock"}},
+		{"a trigger", `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"ShareRowExclusiveLock"}},
+		{"an index", `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"AccessExclusiveLock", "ShareLock"}},
+		{"a concurrent index", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"IndexTarget"}},
+	} {
+		observe := func(sql string, locks ...string) graphMigrationObservation {
+			m := pgmigrate.Migration{Version: 20261201000000, Name: "20261201000000_unrowed.up.sql", SQL: sql}
+			return graphMigrationObservation{name: m.Name, graphSafetyOnly: true, schemaLocks: graphSchemaLocks(m), locked: map[string][]string{
+				tc.table: append([]string{"AccessShareLock"}, locks...),
+			}}
+		}
+		if err := observe(tc.sql, tc.locks...).check(); err != nil {
+			t.Errorf("%s: its locks %v were refused: %v", tc.name, tc.locks, err)
+		}
+		if err := observe(`create table unrowed (id integer);`, tc.locks...).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
+			t.Errorf("%s's locks %v in a file without it: err=%v; want a refusal naming %s", tc.name, tc.locks, err, tc.table)
+		}
+		if err := observe(tc.sql, append(slices.Clone(tc.locks), "RowExclusiveLock")...).check(); err == nil || !strings.Contains(err.Error(), "RowExclusiveLock") {
+			t.Errorf("%s beside a row write: err=%v; want a refusal of RowExclusiveLock", tc.name, err)
+		}
+	}
 }
