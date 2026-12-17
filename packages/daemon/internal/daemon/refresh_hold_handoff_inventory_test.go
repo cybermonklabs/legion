@@ -10,12 +10,12 @@ import (
 	"testing"
 )
 
-// heldCopyHandOff is the one function that hands an undelivered telling to the controller, which
-// every undelivered ending of a notice calls.
-const heldCopyHandOff = "handToController"
+// unheardWriter is the one function that writes a telling its owner did not take on the held
+// role's issue and alerts it, which every undelivered ending of a notice calls.
+const unheardWriter = "writeUnheardTelling"
 
-// heldCopySource is every non-test Go file of this package, parsed.
-func heldCopySource(t *testing.T) (*token.FileSet, []*ast.File) {
+// unheardSource is every non-test Go file of this package, parsed.
+func unheardSource(t *testing.T) (*token.FileSet, []*ast.File) {
 	t.Helper()
 	names, err := filepath.Glob("*.go")
 	if err != nil {
@@ -47,15 +47,21 @@ func callsNamed(node ast.Node, name string) bool {
 		if !ok {
 			return !found
 		}
-		switch fun := call.Fun.(type) {
-		case *ast.Ident:
-			found = found || fun.Name == name
-		case *ast.SelectorExpr:
-			found = found || fun.Sel.Name == name
-		}
+		found = found || calleeName(call) == name
 		return !found
 	})
 	return found
+}
+
+// calleeName is the name of the function or method call calls, "" for any other callee.
+func calleeName(call *ast.CallExpr) string {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return fun.Name
+	case *ast.SelectorExpr:
+		return fun.Sel.Name
+	}
+	return ""
 }
 
 // namesIdent is whether node names the identifier name, alone or as a selector's field.
@@ -68,6 +74,12 @@ func namesIdent(node ast.Node, name string) bool {
 		return !found
 	})
 	return found
+}
+
+// isIdent is whether expr is the identifier name alone.
+func isIdent(expr ast.Expr, name string) bool {
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == name
 }
 
 // architectEnding is whether call ends a notice undelivered to its architect: the write of how it
@@ -88,9 +100,9 @@ func architectEnding(call *ast.CallExpr) bool {
 	})
 }
 
-// handedBefore is whether the statement list that holds the statement on path, innermost first,
-// calls the hand-off before that statement.
-func handedBefore(path []ast.Node) bool {
+// writtenBefore is whether the statement list that holds the statement on path, innermost first,
+// calls the writer before that statement.
+func writtenBefore(path []ast.Node) bool {
 	for i := len(path) - 2; i >= 0; i-- {
 		var list []ast.Stmt
 		switch block := path[i].(type) {
@@ -105,23 +117,25 @@ func handedBefore(path []ast.Node) bool {
 		if at < 0 {
 			continue
 		}
-		return slices.ContainsFunc(list[:at], func(stmt ast.Stmt) bool { return callsNamed(stmt, heldCopyHandOff) })
+		return slices.ContainsFunc(list[:at], func(stmt ast.Stmt) bool { return callsNamed(stmt, unheardWriter) })
 	}
 	return false
 }
 
-// Every place the daemon ends a notice undelivered to its owner hands the telling to the controller
-// before it ends the row. The endings are read from the package's own source, not listed here: each
-// write of how a notice ended for its architect (noReaderNoticeEnded and noReaderRecordEnded with
-// store.NoReaderArchitect), finishRefused's branch for a message the listener refused, gated on the
-// owner's notice row, and deliverNotice's check of an owner whose claim is suspended, before the
-// wake and the fence. The one ending exempt is the row deleted under its lease (errNoticeRowGone):
-// a drop of a catch-up or a changes request, or another run's lease, took the row, so this run ends
-// nothing. A new ending without the hand-off fails the test.
+// Every place the daemon ends a notice undelivered to its owner calls the writer of a telling its
+// owner did not take before it ends the row. The endings are read from the package's own source,
+// not listed here: each write of how a notice ended for its architect (noReaderNoticeEnded and
+// noReaderRecordEnded with store.NoReaderArchitect), finishRefused's branch for a message the
+// listener refused, gated on the owner's notice row, and deliverNotice's check of an owner whose
+// claim is suspended, before the wake and the fence. The one ending exempt is the row deleted under
+// its lease (errNoticeRowGone): a drop of a catch-up or a changes request, or another run's lease,
+// took the row, so this run ends nothing. A new ending without the call fails the test. Every hand
+// of a notice to the controller (handToController) takes a disk notice alone (diskNotice), so no
+// telling of a held refresh reaches the controller.
 func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T) {
 	t.Parallel()
-	fset, files := heldCopySource(t)
-	var endings, exempt, missing []string
+	fset, files := unheardSource(t)
+	var endings, exempt, missing, handed []string
 	var refusedBranch, suspendedCheck bool
 	for _, file := range files {
 		for _, decl := range file.Decls {
@@ -137,10 +151,16 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 				}
 				path = append(path, n)
 				call, isCall := n.(*ast.CallExpr)
-				if !isCall || !architectEnding(call) {
+				if !isCall {
 					return true
 				}
 				where := fn.Name.Name + " at " + fset.Position(call.Pos()).String()
+				if calleeName(call) == "handToController" && (len(call.Args) < 2 || !isIdent(call.Args[1], "diskNotice")) {
+					handed = append(handed, where)
+				}
+				if !architectEnding(call) {
+					return true
+				}
 				rowGone := slices.ContainsFunc(path, func(node ast.Node) bool {
 					branch, isIf := node.(*ast.IfStmt)
 					return isIf && namesIdent(branch.Cond, "errNoticeRowGone")
@@ -148,7 +168,7 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 				switch {
 				case rowGone:
 					exempt = append(exempt, where)
-				case handedBefore(path):
+				case writtenBefore(path):
 					endings = append(endings, where)
 				default:
 					missing = append(missing, where)
@@ -157,15 +177,15 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 			})
 			switch fn.Name.Name {
 			case "finishRefused":
-				refusedBranch = refusedHandsTheOwnersNotice(fn)
+				refusedBranch = refusedWritesTheOwnersNotice(fn)
 			case "deliverNotice":
-				suspendedCheck = suspendedOwnerHandsBeforeTheWake(fn)
+				suspendedCheck = suspendedOwnerWrittenBeforeTheWake(fn)
 			}
 		}
 	}
-	t.Logf("undelivered endings that hand the telling over: %v", endings)
+	t.Logf("undelivered endings that call the writer: %v", endings)
 	if len(missing) != 0 {
-		t.Errorf("these endings of a notice undelivered to its architect hand nothing to the controller (%s): %v", heldCopyHandOff, missing)
+		t.Errorf("these endings of a notice undelivered to its architect call no %s: %v", unheardWriter, missing)
 	}
 	if len(exempt) != 1 {
 		t.Errorf("the endings of a row deleted under its lease are %v, want the one of deliverNotice", exempt)
@@ -174,34 +194,37 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 		t.Error("read no undelivered ending of a notice from this package's source")
 	}
 	if !refusedBranch {
-		t.Errorf("finishRefused's branch for a message the listener refused does not hand the owner's notice row to the controller (%s)", heldCopyHandOff)
+		t.Errorf("finishRefused's branch for a message the listener refused does not call %s for the owner's notice row", unheardWriter)
 	}
 	if !suspendedCheck {
-		t.Errorf("deliverNotice has no check of an owner whose claim is suspended (waitsOnSuspendedOwner) that hands the telling to the controller (%s) before the wake and the fence", heldCopyHandOff)
+		t.Errorf("deliverNotice has no check of an owner whose claim is suspended (waitsOnSuspendedOwner) that calls %s before the wake and the fence", unheardWriter)
+	}
+	if len(handed) != 0 {
+		t.Errorf("these hands of a notice to the controller take more than a disk notice (diskNotice): %v", handed)
 	}
 }
 
-// refusedHandsTheOwnersNotice is whether finishRefused's branch for a message the listener
-// refused (messageRefused) calls the hand-off under a check that the row is the owner's notice
-// row: a condition that names record.OutboxKindNotice, or an assertion of the row's payload to
+// refusedWritesTheOwnersNotice is whether finishRefused's branch for a message the listener
+// refused (messageRefused) calls the writer under a check that the row is the owner's notice row: a
+// condition that names record.OutboxKindNotice, or an assertion of the row's payload to
 // record.Notice, which only such a row decodes to.
-func refusedHandsTheOwnersNotice(fn *ast.FuncDecl) bool {
-	handed := false
+func refusedWritesTheOwnersNotice(fn *ast.FuncDecl) bool {
+	written := false
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		branch, ok := n.(*ast.IfStmt)
 		if !ok || !callsNamed(branch.Cond, "messageRefused") {
-			return !handed
+			return !written
 		}
 		ast.Inspect(branch.Body, func(inner ast.Node) bool {
 			gate, ok := inner.(*ast.IfStmt)
-			if ok && (namesIdent(gate.Cond, "OutboxKindNotice") || assertsTheOwnersNotice(gate.Init)) && callsNamed(gate.Body, heldCopyHandOff) {
-				handed = true
+			if ok && (namesIdent(gate.Cond, "OutboxKindNotice") || assertsTheOwnersNotice(gate.Init)) && callsNamed(gate.Body, unheardWriter) {
+				written = true
 			}
-			return !handed
+			return !written
 		})
 		return false
 	})
-	return handed
+	return written
 }
 
 // assertsTheOwnersNotice is whether init, an if statement's init or nil, asserts a value to
@@ -222,15 +245,15 @@ func assertsTheOwnersNotice(init ast.Stmt) bool {
 	return found
 }
 
-// suspendedOwnerHandsBeforeTheWake is whether deliverNotice checks for an owner whose claim is
-// suspended (waitsOnSuspendedOwner) and hands the telling over there, before its wake of a
-// released owner (wakeForDelivery) and its fence (earlierNoticeFor).
-func suspendedOwnerHandsBeforeTheWake(fn *ast.FuncDecl) bool {
+// suspendedOwnerWrittenBeforeTheWake is whether deliverNotice checks for an owner whose claim is
+// suspended (waitsOnSuspendedOwner) and calls the writer there, before its wake of a released owner
+// (wakeForDelivery) and its fence (earlierNoticeFor).
+func suspendedOwnerWrittenBeforeTheWake(fn *ast.FuncDecl) bool {
 	var check, wake, fence token.Pos
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.IfStmt:
-			if check == token.NoPos && callsNamed(node.Cond, "waitsOnSuspendedOwner") && callsNamed(node.Body, heldCopyHandOff) {
+			if check == token.NoPos && callsNamed(node.Cond, "waitsOnSuspendedOwner") && callsNamed(node.Body, unheardWriter) {
 				check = node.Pos()
 			}
 		case *ast.CallExpr:

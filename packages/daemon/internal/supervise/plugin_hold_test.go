@@ -98,6 +98,8 @@ func TestReplacementHoldOfEachReading(t *testing.T) {
 		{name: "no-process", claim: noProcess, report: running(lastTurn), readErr: errActivityRead, want: HoldNone},
 		{name: "controller-idle", claim: controller, readErr: errActivityRead, want: HoldNone},
 		{name: "controller-turn", claim: controllerWorking, report: running(lastTurn), readErr: errActivityRead, want: HoldNone},
+		{name: "controller-running", claim: controller, report: running(lastTurn), want: HoldNone},
+		{name: "controller-unreported", claim: controller, want: HoldNone},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := ReplacementHold(row.claim, row.report, row.readErr); got != row.want {

@@ -46,26 +46,27 @@ func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID 
 	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
 }
 
-// onceNotice is a notice a caller decided, inside the transaction of enqueueOutboxOnceWith, to
+// onceNotice is a row a caller decided, inside the transaction of enqueueOutboxOnceWith, to
 // queue once: the event id that queues it once (processed_events), the further once-only ids the
-// notice covers (covers), each marked processed with it, so a later notice under one of them is
-// not queued, the notice, and the caller's own write, nil for none, which commits with the notice
-// and only with it.
+// row covers (covers), each marked processed with it, so a later row under one of them is not
+// queued, the row's payload (a notice, or the alert of a role held on another project's issue, which
+// the caller queues under its own project's key), and the caller's own write, nil for none, which
+// commits with the row and only with it.
 type onceNotice struct {
 	eventID string
 	covers  []string
-	notice  record.Notice
+	payload record.OutboxPayload
 	written func(ctx context.Context, tx pgx.Tx) error
 }
 
-// enqueueOutboxOnceWith runs decide in one transaction of its own, and queues on issue the notice
+// enqueueOutboxOnceWith runs decide in one transaction of its own, and queues on issue the row
 // decide answers, once under its event id, then marks the ids it covers and runs its write, all in
-// that same transaction: a caller whose notice depends on what it reads and writes there (the
-// teller of a held refresh, supervision.refreshHeld) decides and tells in one commit, so a restart
-// or a second teller between its read and its telling tells nobody twice. decide answering nil
-// queues nothing and commits what decide wrote. It answers whether it queued the notice: not for an
-// issue of another project, where decide does not run (enqueueOutbox), nor where the event was
-// marked already, where neither the covered ids nor the write are.
+// that same transaction: a caller whose row depends on what it reads and writes there (the teller
+// of a held refresh, supervision.refreshHeld) decides and tells in one commit, so a restart or a
+// second teller between its read and its telling tells nobody twice. decide answering nil queues
+// nothing and commits what decide wrote. It answers whether it queued the row: not for an issue of
+// another project, where decide does not run (enqueueOutbox), nor where the event was marked
+// already, where neither the covered ids nor the write are.
 func (w *workflowRuntime) enqueueOutboxOnceWith(ctx context.Context, issue string, decide func(context.Context, pgx.Tx) (*onceNotice, error)) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
@@ -76,7 +77,7 @@ func (w *workflowRuntime) enqueueOutboxOnceWith(ctx context.Context, issue strin
 		if err != nil || once == nil {
 			return err
 		}
-		rows, err := newOutboxRows(issue, []record.OutboxPayload{once.notice})
+		rows, err := newOutboxRows(issue, []record.OutboxPayload{once.payload})
 		if err != nil {
 			return err
 		}

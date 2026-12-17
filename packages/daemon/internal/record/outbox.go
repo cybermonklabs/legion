@@ -466,15 +466,16 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // refreshHeld) once for each launch of the held claim, once the hold of that launch has stood past
 // the limit, and once more for each waiting task that no telling named, once that task has waited
 // past the limit. HeldSince is when the hold of that launch began, which the store keeps across
-// restarts (store.StartStaleRefreshHold), and Reason names the held role and its issue, the
-// hold's class, the last report of the process, the waiting task, the limit and the acts that end
-// the hold. The owner walk starts at the issue (NoticeStartsAtParent), so a held architect is told
-// itself. Where the delivery to the owner ends undelivered, or waits on an owner whose claim is
-// suspended, the project's controller is given a copy of the same kind and words
-// (ControllerNotice, a wake); where that copy cannot be published, the daemon queues one
-// refresh-held-alert for it (RefreshHeldAlertNotice), which the alert route delivers. The telling
-// does not release the hold. No earlier release decodes either kind, so the way back of the
-// migration that adds stale_refresh_holds deletes their unsent rows.
+// restarts (store.StartStaleRefreshHold), Claim is the held claim where it is not its role's own,
+// and Reason names the held role and its issue, the hold's class, the last report of the process,
+// the waiting task, the limit and the acts that end the hold. The owner walk starts at the issue
+// (NoticeStartsAtParent), so a held architect is told itself. Where the owner does not take it,
+// because its delivery ends undelivered or waits on an owner whose claim is suspended, the daemon
+// writes its words on the issue as a Dispatch message and queues one refresh-held-alert of them
+// (RefreshHeldAlertNotice), each with the operator's commands that end the hold (internal/daemon's
+// writeUnheardTelling); the controller gets no copy. The telling does not release the hold. No
+// earlier release decodes either kind, so the way back of the migration that adds
+// stale_refresh_holds deletes their unsent rows.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -709,19 +710,17 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
-// evidence (MergeUnreadNotice, workflow's tellMergeUnread), an issue whose next changes reached
+// evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
 // a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount), or a stale-plugin refresh held past its limit
-// whose telling no architect will hear, where the controller sends the reason to the issue's
-// architect when one holds its role and leaves the held work running unless the tree's record
-// shows the work is not wanted (RefreshHeldNotice, the daemon's handToController). An escalation
+// (`next-change-count`, workflow's tellChangeCount). An escalation
 // is an architect's hand-off: the escalated hold (`held`, workflow's retryOrEscalate) and the
 // architect's own escalation (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
 // (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
-// stopped short of the step that would free its stuck call (StallStoppedNotice), and a refresh-held
-// telling whose controller copy cannot be published (RefreshHeldAlertNotice).
+// stopped short of the step that would free its stuck call (StallStoppedNotice), and the telling
+// of a held refresh that its owner architect did not take, or of a role held on another project's
+// issue (RefreshHeldAlertNotice).
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:              ClassWake,
 	SlotFreeNotice:            ClassWake,
@@ -744,7 +743,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ClosedCheckFailedNotice:   ClassWake,
 	MergeUnreadNotice:         ClassWake,
 	"next-change-count":       ClassWake,
-	RefreshHeldNotice:         ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
 	ClaimWriteRefusedNotice:   ClassAlert,

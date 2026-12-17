@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -161,47 +162,23 @@ func diskNotice(kind record.NoticeKind) bool {
 	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
 }
 
-// tellsHeldRefresh is whether kind is the telling of a stale-plugin refresh the replacement hold
-// has held past its limit (record.RefreshHeldNotice). The hold goes on and the held role's work
-// runs, and the telling is the one word of it, so it goes to the controller wherever its delivery
-// to its owner ends undelivered or waits on an owner whose claim is suspended (handToController).
-func tellsHeldRefresh(kind record.NoticeKind) bool {
-	return kind == record.RefreshHeldNotice
-}
-
-// noArchitectWillHear is whether an ending where no architect will hold the owner's role hands a
-// notice of kind to the controller: a notice of the issue pod's disk (diskNotice) or the telling
-// of a held refresh (tellsHeldRefresh).
-func noArchitectWillHear(kind record.NoticeKind) bool {
-	return diskNotice(kind) || tellsHeldRefresh(kind)
-}
-
 // handToController hands notice, whose delivery to its owning architect ends undelivered for why,
-// or waits on that architect, to the project's controller, where takes says the ending hands a
-// notice of its kind over. The controller gets a controller notice of its own with the notice's
-// words (record.ControllerNotice, published on the controller's role topic by its own row once
-// the registered controller session holds that role live, controllerNotice), queued once under key
-// in a transaction that marks key processed, so a row whose finish did not commit runs again and
-// queues nothing more. The caller then ends its row, or, for an owner whose claim is suspended,
-// leaves it waiting for that owner.
+// to the project's controller, where takes says the ending hands a notice of its kind over. The
+// controller gets a controller notice of its own with the notice's words (record.ControllerNotice,
+// published on the controller's role topic by its own row once the registered controller session
+// holds that role live, controllerNotice), queued once under key in a transaction that marks key
+// processed, so a row whose finish did not commit runs again and queues nothing more. The caller
+// then ends its row.
 //
 // A notice of an issue pod's disk (diskNotice) is handed over where no architect will hold the
 // owner's role again: the daemon counts a kept pod told when it queues the notice (store's
 // recordDecline), and keeps the pod until a read finds it clean, and a workspace-taken notice is
-// the one word of a disk that is gone, so neither must finish with nobody told. Those endings take
-// noArchitectWillHear: an architect that will not hold its role again (noticeAnswered), and one
-// that stopped with its finished tree, found before a publish (deliverNotice) or before a re-hold
-// (reholdNotice). The telling of a held refresh (tellsHeldRefresh) is handed over there too, and
-// at every other place where its delivery ends undelivered, which take tellsHeldRefresh alone: no
-// architect found for its issue (deliverNotice), a holder that does not take the delivery mode and
-// a forward the listener's grant denies (noticeAnswered), copies spent (reholdNotice) and a
-// message the listener refused (finishRefused). It is handed over as well where it waits on an
-// owner whose claim is suspended by anyone but the idle release (deliverNotice,
-// waitsOnSuspendedOwner), whose resume can be as far off as the hold's end. A kind an ending does
-// not take is left to that ending, as parkDecision leaves a kind that is no spec decision. Every
-// outcome logs one line that pairs the row with what became of its notice once the transaction
-// has committed: sent, or, at Debug, handed over before under the same key, which a row that
-// waits on a suspended owner meets at each attempt.
+// the one word of a disk that is gone, so neither must finish with nobody told. Those endings are
+// an architect that will not hold its role again (noticeAnswered), and one that stopped with its
+// finished tree, found before a publish (deliverNotice) or before a re-hold (reholdNotice). A kind
+// an ending does not take is left to that ending, as parkDecision leaves a kind that is no spec
+// decision. Every outcome logs one line that pairs the row with what became of its notice once the
+// transaction has committed: sent, or, at Debug, handed over before under the same key.
 func (r *outbox) handToController(ctx context.Context, takes func(record.NoticeKind) bool, issue string, row int64,
 	notice record.Notice, key string, architect claim.Token, why string) error {
 	if !takes(notice.Kind) {
@@ -232,6 +209,101 @@ func (r *outbox) handToController(ctx context.Context, takes func(record.NoticeK
 		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
+}
+
+// unheardTellingSource is the processed-event source of the message and the alert the outbox
+// writes for a telling of a held refresh that its owning architect does not take
+// (writeUnheardTelling). Its event id is the dedupe key the telling went under
+// (record.Notice.Published: a re-held copy's is its original row's), so one telling writes one
+// message and one alert however often its row runs, however many copies carry it and at however
+// many of its endings it meets. The value is what processed_events holds.
+const unheardTellingSource = "refresh-held-unheard"
+
+// writeUnheardTelling writes notice, the telling of a held stale-plugin refresh
+// (record.RefreshHeldNotice) that its owning architect does not take, for why, for the operator who
+// runs the daemon: on the held role's issue as the outbox's Dispatch message row
+// (record.MessagePost), as the update round writes on an issue (podWentWithoutItsRound), and as one
+// refresh-held-alert, which the alert route delivers (controllerNotice) and no controller reads.
+// Both carry the same words (unheardTellingWords): the telling whole, that the architect did not
+// take it and why, and the operator's commands that end the hold of the held claim
+// (heldOperatorActs); the alert names the hold's start beside them. The two rows and the mark of key
+// are one transaction, so a row whose finish did not commit runs again and writes nothing more, and
+// the copies of one telling write one message and one alert. Neither row waits for the other, and
+// the caller's row waits for neither: it ends, or, for an owner whose claim is suspended, keeps
+// waiting for that owner. A notice of any other kind writes nothing, as parkDecision does nothing
+// for a kind that is no spec decision, so every place where a notice's delivery ends undelivered,
+// or waits on a suspended owner, calls it.
+//
+// The held claim is the one the telling names (record.Notice.Claim), else the role's own on issue.
+// The daemon refuses to stop a tree's root architect, so its commands name no stop: whether the held
+// role is one is read from the record of issue in the same transaction. Every outcome logs one line
+// once the transaction has committed: written, or, at Debug, written before under the same key,
+// which a row that waits on a suspended owner meets at each attempt.
+func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+	architect claim.Token, why string) error {
+	if notice.Kind != record.RefreshHeldNotice {
+		return nil
+	}
+	held, _, err := claim.ResolveSlot(r.project, issue, notice.Role, notice.Claim)
+	if err != nil {
+		return fmt.Errorf("the held claim of the %s notice of %s: %w", notice.Kind, issue, err)
+	}
+	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
+		if err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			if !fresh {
+				r.log.Debug("outbox refresh-held telling written on its issue before under this key", args...)
+				return
+			}
+			r.log.Info("outbox refresh-held telling written on its issue and sent to the alert route: its architect did not take it", args...)
+		})
+		if !fresh {
+			return nil
+		}
+		recorded, err := r.records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		tree := ""
+		if recorded != nil {
+			tree = recorded.Tree
+		}
+		words := unheardTellingWords(notice.Reason, architect, why, heldOperatorActs(held, claim.IsTreeArchitect(notice.Role, issue, tree)))
+		now := r.now().UTC()
+		for _, payload := range []record.OutboxPayload{record.MessagePost{Body: words}, record.ControllerNotice{Kind: record.RefreshHeldAlertNotice,
+			Role: notice.Role, Claim: notice.Claim, Reason: words, HeldSince: notice.HeldSince}} {
+			written, err := record.NewOutboxRow(issue, payload, now)
+			if err != nil {
+				return fmt.Errorf("the %s row of the telling is one the outbox refuses: %w", payload.OutboxKind(), err)
+			}
+			if err := r.records.Enqueue(ctx, tx, written); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write the %s notice of %s on the issue and alert it: %w", notice.Kind, issue, err)
+	}
+	return nil
+}
+
+// unheardTellingWords is the message and the alert of a telling of a held refresh that its owning
+// architect, architect ("" where the delivery found none), did not take for why: the telling's
+// reason whole, a sentence that the architect did not take it and why, and the operator's commands
+// that end the hold (acts), since the reader of both runs the daemon. Every part has a bound
+// (heldTelling.reason, and why is one of the endings' own sentences), so the message stays within
+// Dispatch's block and body bounds.
+func unheardTellingWords(reason string, architect claim.Token, why string, acts []string) string {
+	owner := "The architect that owns this issue"
+	if architect != "" {
+		owner += " (" + string(architect) + ")"
+	}
+	return reason + "\n\n" + owner + " did not take this notice. Reason: " + why + ".\n\n" +
+		"The operator of the daemon can end the hold. Do one of these:\n\n- " + strings.Join(acts, "\n- ")
 }
 
 // settleKept settles what an architect start row's task named of what its tree is owed, once the

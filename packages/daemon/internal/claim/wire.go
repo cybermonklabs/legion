@@ -276,7 +276,8 @@ type BackgroundWork struct {
 
 // KnownKinds is w's kinds with every string that is none of the three known kinds dropped, in
 // the session's own order; nil when none is left. The session chooses every word it sends, and
-// the kinds reach the architect's worker-background-stalled notice and the daemon's log, so the
+// the kinds reach the architect's worker-background-stalled notice, a refresh-held telling (with
+// the Dispatch message and the alert of one its owner does not take) and the daemon's log, so the
 // store keeps only these three (store's PutClaimActivity).
 func (w BackgroundWork) KnownKinds() []string {
 	var known []string

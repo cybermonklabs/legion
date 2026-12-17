@@ -1,256 +1,289 @@
 package daemon
 
 import (
-	"context"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// heldAlertIssue is the issue of the held role whose telling every alert test hands to the
-// controller: no architect is found for it, which is a hand-off ending.
-const heldAlertIssue = "LEGION-9"
+// unheardIssue is the issue of the held role whose telling the tests of this file queue: no
+// architect is found for it, which is an undelivered ending, so its owner's row ends after the
+// message and the alert are queued.
+const unheardIssue = "LEGION-9"
 
-// heldAlertTelling is the telling of the implementer of heldAlertIssue every alert test queues.
-func heldAlertTelling() record.Notice {
-	return heldCopyTelling(claim.RoleImplementer, heldAlertIssue, phase.Implementing, "outbox:41")
+// unheardIssueTelling is the telling of the implementer of unheardIssue, and unheardIssueWant what its
+// message and alert say.
+func unheardIssueTelling() record.Notice {
+	return unheardTelling(claim.RoleImplementer, unheardIssue, phase.Implementing, "outbox:41")
 }
 
-// handOver queues told on heldAlertIssue and drains the outbox once, which hands it to the
-// controller: it fails the test unless the controller's copy is queued and the owner's row ended.
-func (r *heldCopyRig) handOver(told record.Notice) {
-	r.t.Helper()
-	r.queue(heldAlertIssue, told)
-	r.drain(1)
-	if copies, tellings := r.copies(), r.tellings(); len(copies) != 1 || len(tellings) != 0 {
-		r.t.Fatalf("after the owner's row ran, controller copy rows %v and telling rows %v; want one copy and the telling ended", copies, tellings)
-	}
+func unheardIssueWant(t *testing.T) unheardWant {
+	return unheardWant{told: unheardIssueTelling(), sentences: unheardSentences(claim.RoleImplementer, unheardIssue, "outbox:41"),
+		issue: unheardIssue, why: "the issue has no architect the notice can reach",
+		commands: unheardCommands(mustClaimToken(t, unheardIssue, claim.RoleImplementer), false)}
+}
+
+// suspendedOwner suspends the root's architect by the operator, whose topic no live session holds:
+// the ending where the owner's row keeps waiting after the message and the alert are queued.
+func suspendedOwner(r *unheardRig) {
+	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)})
+	rootUnheld(r)
+}
+
+// suspendedWant is what the message and the alert of the implementer of LEGION-2's telling say,
+// which waits on the suspended owner.
+func suspendedWant(t *testing.T) unheardWant {
+	return unheardWant{told: unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41"),
+		sentences: unheardSentences(claim.RoleImplementer, "LEGION-2", "outbox:41"), issue: "LEGION-2", architect: "LEGION-1",
+		why: "its architect's claim is suspended", commands: unheardCommands(mustClaimToken(t, "LEGION-2", claim.RoleImplementer), false)}
 }
 
 // refuseAlerts has the alert topic refuse every publish from now on, or take them again.
-func (r *heldCopyRig) refuseAlerts(refusing bool) {
+func (r *unheardRig) refuseAlerts(refusing bool) {
 	r.topic.mu.Lock()
 	defer r.topic.mu.Unlock()
 	r.topic.refusing = refusing
 }
 
-// oneAlert fails the test unless exactly one refresh-held-alert row is queued, and answers its id.
-func (r *heldCopyRig) oneAlert() int64 {
+// wantNothingQueued fails the test unless no message row, no alert row and no once-only mark of the
+// telling under key stand, while the owner's telling row does.
+func (r *unheardRig) wantNothingQueued(key string) {
 	r.t.Helper()
-	alerts := r.alerts()
-	if len(alerts) != 1 {
-		r.t.Fatalf("refresh-held-alert rows %v, want one", alerts)
+	if messages, alerts := r.messages(), r.alerts(); len(messages) != 0 || len(alerts) != 0 {
+		r.t.Errorf("message rows %v and alert rows %v after the failed run, want none", messages, alerts)
 	}
-	return alerts[0]
-}
-
-// wantAlertLines fails the test unless the route wrote lines alert lines of row id, each naming
-// the held role and its issue and carrying told's words.
-func (r *heldCopyRig) wantAlertLines(told record.Notice, id int64, lines int) {
-	r.t.Helper()
-	written := r.alertLines()
-	if len(written) != lines {
-		r.t.Errorf("the route wrote %d alert lines of refresh-held-alert, want %d: %v", len(written), lines, written)
+	if r.unheardMarked(key) {
+		r.t.Errorf("the once-only mark under %s stands after the failed run, want it rolled back with the rows", key)
 	}
-	for _, line := range written {
-		if line["issue"] != heldAlertIssue || line["role"] != string(told.Role) || line["key"] != "outbox/"+strconv.FormatInt(id, 10) {
-			r.t.Errorf("the alert line %v, want issue %s, role %s and key outbox/%d", line, heldAlertIssue, told.Role, id)
-		}
-		if text, _ := line["text"].(string); !strings.HasPrefix(text, told.Reason) {
-			r.t.Errorf("the alert line's text is %q, want the telling's words first", text)
-		}
+	if tellings := r.tellings(); len(tellings) != 1 {
+		r.t.Errorf("the owner's telling rows %v after the failed run, want the one row standing for its next run", tellings)
 	}
 }
 
-// wantAlertTaken fails the test unless the alert topic took one refresh-held-alert, that of row
-// id, naming the held role, its issue and the hold's start, with told's words.
-func (r *heldCopyRig) wantAlertTaken(told record.Notice, id int64) {
-	r.t.Helper()
-	taken := r.alertsTaken()
-	if len(taken) != 1 {
-		r.t.Fatalf("the alert topic took %d refresh-held-alerts, want one: %v", len(taken), taken)
-	}
-	want := map[string]string{"key": "legion/LEGION/outbox/" + strconv.FormatInt(id, 10),
-		"summary": "refresh-held-alert on " + heldAlertIssue + ", role " + string(told.Role) + ": " + heldCopySinceText}
-	for key, value := range want {
-		if taken[0][key] != value {
-			r.t.Errorf("the alert's %s is %q, want %q", key, taken[0][key], value)
-		}
-	}
-	if !strings.HasPrefix(taken[0]["instructions"], told.Reason) {
-		r.t.Errorf("the alert's instructions are %q, want the telling's words first", taken[0]["instructions"])
-	}
-}
-
-// wantCopyWaits fails the test unless the controller's copy is still queued and unpublished.
-func (r *heldCopyRig) wantCopyWaits() {
-	r.t.Helper()
-	if copies, taken := r.copies(), r.copiesTaken(); len(copies) != 1 || len(taken) != 0 {
-		r.t.Fatalf("controller copy rows %v and copies taken %v, want the one copy still waiting", copies, taken)
-	}
-}
-
-// wantCopyTaken fails the test unless the controller's role topic took told's copy once and the
-// copy's row is gone.
-func (r *heldCopyRig) wantCopyTaken(told record.Notice) {
-	r.t.Helper()
-	taken := r.copiesTaken()
-	if len(taken) != 1 {
-		r.t.Fatalf("the controller's role topic took %d copies, want one", len(taken))
-	}
-	wantHeldCopy(r.t, taken[0], told, heldCopySentences(told.Role, heldAlertIssue, "outbox:41"))
-	if copies := r.copies(); len(copies) != 0 {
-		r.t.Errorf("controller copy rows %v still queued, want the copy published", copies)
-	}
-}
-
-// alertsWhileTheCopyWaits is what the three no-publish cases share: the telling is handed to the
-// controller, whose copy cannot be published; exactly one refresh-held-alert row is queued, and the
-// route takes one alert from it with the telling's words, the held role and issue and the hold's
-// start; later attempts, and a new outbox over the same store, queue and publish no more, and the
-// copy keeps waiting. Once live makes the copy publishable, it is published once.
-func (r *heldCopyRig) alertsWhileTheCopyWaits(live func()) {
-	r.t.Helper()
-	told := heldAlertTelling()
-	r.handOver(told)
-	r.drain(1)
-	id := r.oneAlert()
-	r.drain(1)
-	r.wantAlertTaken(told, id)
-	r.wantAlertLines(told, id, 1)
-	r.drain(3)
-	again := r.newRunner(r.runner.records)
-	for range 3 {
-		if err := again.RunOnce(r.ctx); err != nil {
-			r.t.Fatalf("drain a new outbox over the same store: %v", err)
-		}
-		r.clock = r.clock.Add(2 * time.Minute)
-	}
-	if alerts := r.alerts(); len(alerts) != 0 {
-		r.t.Errorf("refresh-held-alert rows %v after later attempts, want none queued again", alerts)
-	}
-	r.wantAlertTaken(told, id)
-	r.wantAlertLines(told, id, 1)
-	r.wantCopyWaits()
-
-	live()
-	r.drain(1)
-	r.wantCopyTaken(told)
-	if attempts := r.listener.attemptsOf(controllerRoleTopic); attempts != 1 {
-		r.t.Errorf("%d publishes to the controller's role topic, want one", attempts)
-	}
-	r.wantAlertTaken(told, id)
-}
-
-// No controller is registered, and the held role's telling reaches a hand-off ending.
-// The controller's copy is queued, and the route takes exactly one refresh-held-alert of it, keyed
-// by the alert's row, whose role, issue and hold's start are the telling's own: the start the
-// store kept for the held launch, though another held claim of the same role and issue (a
-// numbered agent) and a later launch of the same claim each stand beside it with a start of their
-// own. No later attempt and no new outbox over the same store alerts again; the copy waits, each
-// wait settle's own line, until a registered session holds the controller's role live, and is
-// published once.
-func TestAHeldRefreshTellsItsOwnerByAnAlertWhileNoControllerIsRegistered(t *testing.T) {
-	t.Parallel()
-	r := newHeldCopyRig(t, heldCopyOptions{unregistered: true})
-	held := mustClaimToken(t, heldAlertIssue, claim.RoleImplementer)
-	numbered, err := claim.AgentToken("legion", heldAlertIssue, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
-	if err != nil {
-		t.Fatalf("the numbered implementer's token: %v", err)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, start := range []struct {
-			token      claim.Token
-			generation uint64
-			at         time.Time
-		}{{held, 3, heldCopySince}, {numbered, 1, heldCopySince.Add(-time.Hour)}, {held, 4, heldCopySince.Add(time.Hour)}} {
-			if _, err := store.StartStaleRefreshHold(ctx, tx, start.token, start.generation, start.at); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("keep the holds' starts: %v", err)
-	}
-	r.alertsWhileTheCopyWaits(r.registerController)
-	var waits int
-	for _, line := range loggedMessages(t, r.logged.String(), "outbox row waits") {
-		if line["kind"] == string(record.OutboxKindControllerNotice) {
-			waits++
-		}
-	}
-	if waits == 0 {
-		t.Errorf("settle wrote no \"outbox row waits\" line of the controller's copy, want its own line of the wait")
-	}
-}
-
-// A controller is registered, but its session does not hold the controller's role live: no session
-// holds it, its holder is unresponsive, or another session holds it live. The outcome is the one
-// where no controller is registered, as a copy of its own, until the registered session holds the
-// role live.
-func TestAHeldRefreshTellsItsOwnerByAnAlertWhileTheControllersSessionIsGone(t *testing.T) {
+// At an ending, the queue of the message alone (L4m) or of the alert alone (L4m1) fails once, as a
+// store that fails the write: the run writes no mark, no message row and no alert row, and the
+// owner's row stands. Its next run queues both and the mark, and Dispatch and the alert topic each
+// take one.
+func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertQueuedAgainAfterAQueueFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, holder, state string
+		name    string
+		message bool
 	}{
-		{"no holder", "", ""},
-		{"an unresponsive holder", "ses_controller", notify.StateUnresponsive},
-		{"another session holding the role live", "ses_other", notify.StateLive},
+		{name: "L4m the message's queue fails", message: true},
+		{name: "L4m1 the alert's queue fails"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newHeldCopyRig(t, heldCopyOptions{})
-			r.listener.holds(legionController, tc.holder, tc.state)
-			r.alertsWhileTheCopyWaits(func() { r.listener.holds(legionController, "ses_controller", notify.StateLive) })
+			r := newUnheardRig(t, unheardOptions{records: func(records record.Store) record.Store {
+				return &unheardWriteFault{Store: records, message: tc.message, fails: 1}
+			}})
+			row := r.queue(unheardIssue, unheardIssueTelling())
+			key := record.OutboxKey(row.ID)
+			r.drain(1)
+			r.wantNothingQueued(key)
+
+			r.drain(4)
+			r.wantUnheard(unheardIssueWant(t))
+			if !r.unheardMarked(key) {
+				t.Errorf("no once-only mark under %s after the run that queued the message and the alert", key)
+			}
+			if tellings := r.tellings(); len(tellings) != 0 {
+				t.Errorf("the owner's telling rows %v, want the row ended", tellings)
+			}
 		})
 	}
 }
 
-// Under `controller: daemon`, a registered, live controller holds the role topic, but the daemon's
-// controller claim does not hold its session, which another claim recorded first (as
-// TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController builds it). The outcome is the one
-// where no controller is registered, as a copy of its own; once that name is settled, the copy is
-// published once.
-func TestAHeldRefreshTellsItsOwnerByAnAlertWhileTheDaemonsControllerDoesNotHoldItsSession(t *testing.T) {
+// The outbox runs the owner's row again after the message and the alert were queued (its finish
+// lost), and then a restarted daemon's outbox runs over the same store: Dispatch takes one message
+// and the alert topic one alert, and no second row of either is queued.
+func TestAHeldRefreshTellsItsOwnerByOneMessageAndOneAlertAcrossARunAgainAndARestart(t *testing.T) {
 	t.Parallel()
-	r := newHeldCopyRig(t, heldCopyOptions{launched: true})
-	claimStore := r.withClaims(nil, "ses_controller")
-	r.alertsWhileTheCopyWaits(func() {
-		holder := supervise.Claim{Token: mustClaimToken(t, "LEGION-943", claim.RoleImplementer), Project: "legion"}
-		if _, err := claimStore.ReleaseHolds(r.ctx, holder, supervise.RecordedHolds("ses_controller", "")); err != nil {
-			t.Fatalf("settle the name ses_controller: %v", err)
-		}
-	})
+	r := newUnheardRig(t, unheardOptions{})
+	row := r.queue(unheardIssue, unheardIssueTelling())
+	r.runLost(row)
+	if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
+		t.Fatalf("after the run whose finish was lost, message rows %v and alert rows %v; want one each", messages, alerts)
+	}
+	r.runLost(row)
+	r.runner = r.newRunner(r.runner.records)
+	r.withClaims(nil)
+	r.drain(4)
+	r.wantUnheard(unheardIssueWant(t))
+	r.wantNoControllerCopy()
 }
 
-// No alert topic and no live controller. The alert row writes one alert line and the
-// route's ERROR line, and ends with the outbox's own ERROR line; no further alert is written. The
-// copy's row stays, and reaches the controller once a registered session holds the role live.
+// Dispatch does not answer the message's posts while the owner's claim is suspended: the alert is
+// taken at once while the message is still owed, and the owner's row keeps waiting. The owner
+// resumes while the message is still owed and is told; then Dispatch answers, and the message is
+// written once.
+func TestAHeldRefreshTellsItsOwnerByAnAlertWhileDispatchDoesNotAnswerTheMessage(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{})
+	suspendedOwner(r)
+	r.dispatch.refuse(errors.New("post Dispatch message: context deadline exceeded"))
+	want := suspendedWant(t)
+	r.queue("LEGION-2", want.told)
+	r.drain(2)
+	if alerts := r.alertsOn("LEGION-2"); len(alerts) != 1 {
+		t.Fatalf("the alert topic took %d alerts while Dispatch does not answer, want one", len(alerts))
+	}
+	if messages, posts := r.messages(), r.dispatch.postsTo("LEGION-2"); len(messages) != 1 || len(posts) != 0 || r.dispatch.asked() == 0 {
+		t.Fatalf("message rows %v, %d posts taken of %d asked; want the message still owed after a post Dispatch did not answer", messages, len(posts), r.dispatch.asked())
+	}
+	if tellings := r.tellings(); len(tellings) != 1 {
+		t.Fatalf("the owner's telling rows %v, want the row still waiting for the owner", tellings)
+	}
+
+	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, "")})
+	r.listener.refuse(architectTopic(t, "LEGION-1"), nil)
+	r.drain(3)
+	if told := r.listener.taken(architectTopic(t, "LEGION-1"), record.RefreshHeldNotice); len(told) != 1 || told[0].Reason != want.told.Reason {
+		t.Fatalf("the resumed owner took %v, want the telling once", told)
+	}
+	if messages := r.messages(); len(messages) != 1 {
+		t.Fatalf("message rows %v once the owner was told, want the message still owed", messages)
+	}
+
+	r.dispatch.refuse(nil)
+	r.drain(3)
+	r.wantUnheard(want)
+	r.wantNoControllerCopy()
+}
+
+// Dispatch refuses the daemon's credential (403) at the message's first post: the message's row is
+// tried again and written once, and the alert is taken once.
+func TestAHeldRefreshTellsItsOwnerByAMessageTriedAgainAfterDispatchRefusedTheCredential(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{})
+	r.dispatch.refuse(&dispatch.Error{Status: http.StatusForbidden, Code: "FORBIDDEN", Message: "the token is not allowed"})
+	r.queue(unheardIssue, unheardIssueTelling())
+	r.drain(2)
+	messages := r.messages()
+	if len(messages) != 1 || r.dispatch.asked() == 0 {
+		t.Fatalf("message rows %v after %d refused posts, want the row kept to be tried again", messages, r.dispatch.asked())
+	}
+	if alerts := r.alertsOn(unheardIssue); len(alerts) != 1 {
+		t.Fatalf("the alert topic took %d alerts while Dispatch refuses the credential, want one", len(alerts))
+	}
+	r.dispatch.refuse(nil)
+	r.drain(3)
+	r.wantUnheard(unheardIssueWant(t))
+}
+
+// Dispatch refuses the message for good (a coded 4xx other than 401 and 403: the issue is gone):
+// the message's row ends with one line at ERROR that names it, and the alert is still published
+// once.
+func TestAHeldRefreshTellsItsOwnerByAnAlertWhereDispatchRefusesTheMessageForGood(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{})
+	r.dispatch.refuse(&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"})
+	r.queue(unheardIssue, unheardIssueTelling())
+	r.drain(4)
+	messages := r.messageIDs[unheardIssue]
+	if len(messages) != 1 {
+		t.Fatalf("message rows %v were queued, want one", messages)
+	}
+	if left := r.messages(); len(left) != 0 {
+		t.Errorf("message rows %v still queued, want the refused row ended", left)
+	}
+	var refused []map[string]any
+	for _, line := range loggedMessages(t, r.logged.String(), "outbox Dispatch message refused and dropped; its architect is told") {
+		if line["row"] == float64(messages[0]) {
+			refused = append(refused, line)
+		}
+	}
+	if len(refused) != 1 || refused[0]["level"] != "ERROR" || refused[0]["issue"] != unheardIssue {
+		t.Errorf("the lines of the refused message row %d are %v, want one at ERROR naming %s", messages[0], refused, unheardIssue)
+	}
+	alerts := r.alertsOn(unheardIssue)
+	if len(alerts) != 1 {
+		t.Fatalf("the alert topic took %d alerts, want one", len(alerts))
+	}
+	if want := "legion/LEGION/outbox/" + strconv.FormatInt(r.alertIDs[unheardIssue][0], 10); alerts[0]["key"] != want {
+		t.Errorf("the alert's key is %q, want %q", alerts[0]["key"], want)
+	}
+	words, _, _ := strings.Cut(alerts[0]["instructions"], "\nnotice: ")
+	r.wantUnheardWords("the alert", words, unheardIssueWant(t))
+}
+
+// The alert topic refuses every publish until the test lets one through: while the alert is owed,
+// the message is written once and the owner's row ends (no architect for the issue) or keeps
+// waiting (an owner whose claim is suspended), as the ending says; the alert is then published once
+// at a later attempt, with its summary and its row's key.
+func TestAHeldRefreshTellsItsOwnerByAMessageWhileTheAlertTopicRefusesTheAlert(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		owner   func(r *unheardRig)
+		want    func(t *testing.T) unheardWant
+		waiting int
+	}{
+		{name: "no architect for the issue", want: unheardIssueWant},
+		{name: "an owner whose claim is suspended", owner: suspendedOwner, want: suspendedWant, waiting: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{})
+			if tc.owner != nil {
+				tc.owner(r)
+			}
+			want := tc.want(t)
+			r.refuseAlerts(true)
+			r.queue(want.issue, want.told)
+			r.drain(3)
+			if posts := r.dispatch.postsTo(want.issue); len(posts) != 1 {
+				t.Fatalf("Dispatch took %d messages while the alert topic refuses, want one", len(posts))
+			}
+			if alerts, taken := r.alerts(), r.alertsTaken(); len(alerts) != 1 || len(taken) != 0 {
+				t.Fatalf("alert rows %v and alerts taken %v while the topic refuses, want the alert row kept and nothing taken", alerts, taken)
+			}
+			if tellings := r.tellings(); len(tellings) != tc.waiting {
+				t.Fatalf("the owner's telling rows %v while the alert is owed, want %d", tellings, tc.waiting)
+			}
+			r.refuseAlerts(false)
+			r.drain(3)
+			r.wantUnheard(want)
+			if alerts := r.alerts(); len(alerts) != 0 {
+				t.Errorf("alert rows %v once the topic took the alert, want none", alerts)
+			}
+		})
+	}
+}
+
+// No alert topic: the alert row writes one alert line and the route's ERROR line, and ends with the
+// outbox's own ERROR line; no further alert is written. The message is written once.
 func TestAHeldRefreshTellsItsOwnerByAnAlertLineWhereNoAlertTopicIsSet(t *testing.T) {
 	t.Parallel()
-	r := newHeldCopyRig(t, heldCopyOptions{unregistered: true, noTopic: true})
-	told := heldAlertTelling()
-	r.handOver(told)
-	r.drain(1)
-	id := r.oneAlert()
-	r.drain(1)
+	r := newUnheardRig(t, unheardOptions{noTopic: true})
+	r.queue(unheardIssue, unheardIssueTelling())
+	r.drain(4)
+	want := unheardIssueWant(t)
 	if alerts := r.alerts(); len(alerts) != 0 {
 		t.Fatalf("refresh-held-alert rows %v after the route found no topic, want the alert's row ended", alerts)
 	}
-	r.drain(3)
-	r.wantAlertLines(told, id, 1)
+	alerts := r.alertIDs[unheardIssue]
+	if len(alerts) != 1 {
+		t.Fatalf("refresh-held-alert rows %v were queued, want one", alerts)
+	}
+	lines := r.alertLines()
+	if len(lines) != 1 || lines[0]["issue"] != unheardIssue || lines[0]["role"] != string(claim.RoleImplementer) ||
+		lines[0]["key"] != "outbox/"+strconv.FormatInt(alerts[0], 10) {
+		t.Fatalf("the alert lines are %v, want one naming %s, the implementer and outbox/%d", lines, unheardIssue, alerts[0])
+	}
+	text, _ := lines[0]["text"].(string)
+	words, _, _ := strings.Cut(text, "\nnotice: ")
+	r.wantUnheardWords("the alert line", words, want)
 	for _, msg := range []string{alertline.NoRecipientMessage, "outbox alert finished undelivered"} {
 		var written int
 		for _, line := range loggedMessages(t, r.logged.String(), msg) {
@@ -265,170 +298,8 @@ func TestAHeldRefreshTellsItsOwnerByAnAlertLineWhereNoAlertTopicIsSet(t *testing
 			t.Errorf("%d lines %q of the alert, want one", written, msg)
 		}
 	}
-	r.wantCopyWaits()
-	r.registerController()
-	r.drain(1)
-	r.wantCopyTaken(told)
-}
-
-// An alert topic that refuses the first publish, and no live controller. The alert row
-// stays at the refused publish and is published at a later attempt, once, with an alert line at
-// each attempt; the copy still waits.
-func TestAHeldRefreshTellsItsOwnerByAnAlertTheTopicTakesAtALaterAttempt(t *testing.T) {
-	t.Parallel()
-	r := newHeldCopyRig(t, heldCopyOptions{unregistered: true})
-	r.refuseAlerts(true)
-	told := heldAlertTelling()
-	r.handOver(told)
-	r.drain(1)
-	id := r.oneAlert()
-	r.drain(1)
-	if alerts, taken := r.alerts(), r.alertsTaken(); len(alerts) != 1 || len(taken) != 0 {
-		t.Fatalf("after the refused publish, refresh-held-alert rows %v and alerts taken %v; want the alert's row kept and nothing taken", alerts, taken)
-	}
-	r.wantCopyWaits()
-	r.refuseAlerts(false)
-	r.drain(3)
-	r.wantAlertTaken(told, id)
-	r.wantAlertLines(told, id, 2)
-	if alerts := r.alerts(); len(alerts) != 0 {
-		t.Errorf("refresh-held-alert rows %v once the topic took the alert, want none", alerts)
-	}
-	r.wantCopyWaits()
-}
-
-// The listener refuses the controller's copy itself. The copy ends with its own refusal at that
-// attempt, and one alert row is queued, whose alert is published once: at once where the topic
-// takes it, or at a later attempt where the topic refuses its first publish. No second copy is
-// queued, and the controller's topic is asked once.
-func TestAHeldRefreshTellsItsOwnerByAnAlertWhenTheListenerRefusesTheControllersCopy(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		refusesFirst  bool
-		alertAttempts int
-	}{
-		{"L4l8 the topic takes the alert", false, 1},
-		{"L4l9 the topic refuses the alert's first publish", true, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newHeldCopyRig(t, heldCopyOptions{})
-			r.listener.refuse(controllerRoleTopic, notify.ErrMessageRefused{Status: 400, Message: "payload.reason: must be at most 4096 characters"})
-			r.refuseAlerts(tc.refusesFirst)
-			told := heldAlertTelling()
-			r.handOver(told)
-			r.drain(1)
-			if copies := r.copies(); len(copies) != 0 {
-				t.Fatalf("controller copy rows %v after the listener refused the copy, want it ended at that attempt", copies)
-			}
-			var refused int
-			for _, line := range loggedMessages(t, r.logged.String(), messageRefusedLine) {
-				if line["kind"] == string(record.OutboxKindControllerNotice) {
-					refused++
-				}
-			}
-			if refused != 1 {
-				t.Errorf("%d refused-message lines of the copy, want one", refused)
-			}
-			id := r.oneAlert()
-			if tc.refusesFirst {
-				r.drain(1)
-				if alerts, taken := r.alerts(), r.alertsTaken(); len(alerts) != 1 || len(taken) != 0 {
-					t.Fatalf("after the refused publish, refresh-held-alert rows %v and alerts taken %v; want the alert's row kept", alerts, taken)
-				}
-				r.refuseAlerts(false)
-			}
-			r.drain(3)
-			r.wantAlertTaken(told, id)
-			r.wantAlertLines(told, id, tc.alertAttempts)
-			if copies, alerts := r.copies(), r.alerts(); len(copies) != 0 || len(alerts) != 0 {
-				t.Errorf("controller copy rows %v and refresh-held-alert rows %v, want none queued again", copies, alerts)
-			}
-			if attempts := r.listener.attemptsOf(controllerRoleTopic); attempts != 1 {
-				t.Errorf("%d publishes to the controller's role topic, want the one refused", attempts)
-			}
-		})
-	}
-}
-
-// The topic refuses every post, and no controller is live; then a registered, live
-// controller holds the role. The copy reaches the controller at its next attempt, while the alert
-// row still waits; once the topic takes a post, the alert is published once, and no second alert
-// row is queued.
-func TestAHeldRefreshTellsItsOwnerThroughTheControllerOnceItIsLiveWhileTheAlertStillWaits(t *testing.T) {
-	t.Parallel()
-	r := newHeldCopyRig(t, heldCopyOptions{unregistered: true})
-	r.refuseAlerts(true)
-	told := heldAlertTelling()
-	r.handOver(told)
-	r.drain(1)
-	id := r.oneAlert()
-	r.drain(1)
-	r.wantCopyWaits()
-	r.registerController()
-	r.drain(1)
-	r.wantCopyTaken(told)
-	if alerts, taken := r.alerts(), r.alertsTaken(); len(alerts) != 1 || len(taken) != 0 {
-		t.Fatalf("once the copy was published, refresh-held-alert rows %v and alerts taken %v; want the alert's row still waiting", alerts, taken)
-	}
-	r.refuseAlerts(false)
-	r.drain(3)
-	r.wantAlertTaken(told, id)
-	if alerts := r.alerts(); len(alerts) != 0 {
-		t.Errorf("refresh-held-alert rows %v, want none queued again", alerts)
-	}
-}
-
-// At a refused copy, the alert's queue fails once with a store error (a fault
-// stand-in). The copy's row runs again, rather than end on its refusal, queues one alert row, and
-// then ends with its refusal; one alert is published.
-func TestAHeldRefreshTellsItsOwnerByAnAlertQueuedAgainAfterTheStoreRefusedIt(t *testing.T) {
-	t.Parallel()
-	fault := &heldCopyAlertFault{fails: 1}
-	r := newHeldCopyRig(t, heldCopyOptions{records: func(records record.Store) record.Store {
-		fault.Store = records
-		return fault
-	}})
-	r.listener.refuse(controllerRoleTopic, notify.ErrMessageRefused{Status: 400, Message: "payload.reason: must be at most 4096 characters"})
-	told := heldAlertTelling()
-	r.handOver(told)
-	r.drain(1)
-	if copies, alerts := r.copies(), r.alerts(); len(copies) != 1 || len(alerts) != 0 {
-		t.Fatalf("after the alert's queue failed, controller copy rows %v and refresh-held-alert rows %v; want the copy kept to run again and no alert", copies, alerts)
-	}
-	r.drain(1)
-	if copies := r.copies(); len(copies) != 0 {
-		t.Fatalf("controller copy rows %v after its second refused attempt, want it ended", copies)
-	}
-	id := r.oneAlert()
-	r.drain(3)
-	r.wantAlertTaken(told, id)
-	if attempts := r.listener.attemptsOf(controllerRoleTopic); attempts != 2 {
-		t.Errorf("%d publishes to the controller's role topic, want the two refused", attempts)
-	}
-	if alerts := r.alerts(); len(alerts) != 0 {
-		t.Errorf("refresh-held-alert rows %v, want none queued again", alerts)
-	}
-}
-
-// A registered, live controller holds the role topic, and the copy's publish fails once
-// with an error that is neither a wait nor a refusal (a listener outage). One alert row is queued
-// and its alert is published once; the copy is tried again and reaches the controller once the
-// publish succeeds; no second alert row is queued.
-func TestAHeldRefreshTellsItsOwnerByAnAlertWhenTheCopysPublishFails(t *testing.T) {
-	t.Parallel()
-	r := newHeldCopyRig(t, heldCopyOptions{})
-	r.listener.refuseNext(controllerRoleTopic, errors.New("publish to the listener: dial tcp 127.0.0.1:13370: connect: connection refused"))
-	told := heldAlertTelling()
-	r.handOver(told)
-	r.drain(1)
-	id := r.oneAlert()
-	r.wantCopyWaits()
-	r.drain(3)
-	r.wantCopyTaken(told)
-	r.wantAlertTaken(told, id)
-	if alerts := r.alerts(); len(alerts) != 0 {
-		t.Errorf("refresh-held-alert rows %v, want none queued again", alerts)
+	posts := r.dispatch.postsTo(unheardIssue)
+	if len(posts) != 1 {
+		t.Fatalf("Dispatch took %d messages, want one", len(posts))
 	}
 }

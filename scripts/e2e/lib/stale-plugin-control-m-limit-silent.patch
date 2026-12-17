@@ -1,13 +1,14 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 7b6ae60..c6f8dfb 100644
+index 52c9ff3..d549f90 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -85,7 +85,8 @@ func (s *supervision) refreshHeld(ctx context.Context, c supervise.Claim, held s
- 			}
+@@ -115,7 +115,9 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
  		}
- 		told = hold
+ 		once := owed.once(c.Token, held.Generation, now, payload)
+ 		told = owed.hold
 -		return once, nil
 +		// Control arm m-limit-silent: the telling is built and never queued, so no owner is told.
++		_ = once
 +		return nil, nil
  	})
  	if err != nil {

@@ -110,6 +110,85 @@ func (r *heldRig) daemonWith(records record.Store, engine *workflow.Engine) *sup
 			enqueueOnceWith: w.enqueueOutboxOnceWith, processed: w.processed, leaveKeeps: engine.LeaveKeeps}}
 }
 
+// noWorkflow is a supervision over the rig's store and clock as a daemon with no workflow builds
+// it: no once-only queue of the workflow, and the daemon's own store for the hold's start, its told
+// mark and the telling's once-only marks (supervision.heldStore). A second call is a restarted
+// daemon.
+func (r *heldRig) noWorkflow() *supervision {
+	return &supervision{cfg: config.Config{Project: "LEGION", WorkerBackground: tellerLimit, WorkerSilence: 30 * time.Minute},
+		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion"}, heldStore: r.pool}
+}
+
+// heldOperatorLine is the line, at Warn, that tells the operator of a held refresh in a daemon
+// with no workflow.
+const heldOperatorLine = "supervise: a held stale-plugin refresh has passed its limit; the daemon has no workflow, so this line is the telling to the operator"
+
+// operatorLines is every line that told the operator of a held refresh in a daemon with no
+// workflow.
+func operatorLines(t *testing.T, logs *syncBuffer) []map[string]any {
+	t.Helper()
+	return loggedMessages(t, logs.String(), heldOperatorLine)
+}
+
+// operatorActions is the sentence of a telling to the operator that names the commands that end
+// the hold of held, as the tests write it: the suspend and then the resume, and the stop except for
+// a tree's root architect (root).
+func operatorActions(held claim.Token, root bool) string {
+	actions := []string{"run `legion claims suspend --claim " + string(held) + "`, then run `legion claims resume --claim " + string(held) + "`"}
+	if !root {
+		actions = append(actions, "run `legion claims stop --claim "+string(held)+"`")
+	}
+	return heldActions(actions...)
+}
+
+// heldAlert is one refresh-held-alert row the outbox holds: its row id, the issue it is keyed by
+// and the notice.
+type heldAlert struct {
+	id     int64
+	issue  string
+	notice record.ControllerNotice
+}
+
+// heldAlerts is every refresh-held-alert row the outbox holds, oldest first.
+func (r *heldRig) heldAlerts() []heldAlert {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox where kind = $1 and payload->>'kind' = $2 order by id`,
+		string(record.OutboxKindControllerNotice), string(record.RefreshHeldAlertNotice))
+	if err != nil {
+		r.t.Fatalf("read the refresh-held-alert rows: %v", err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var out record.OutboxRow
+		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload)
+	})
+	if err != nil {
+		r.t.Fatalf("scan the refresh-held-alert rows: %v", err)
+	}
+	alerts := make([]heldAlert, 0, len(queued))
+	for _, row := range queued {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			r.t.Fatalf("decode refresh-held-alert row %d: %v", row.ID, err)
+		}
+		notice, ok := payload.(record.ControllerNotice)
+		if !ok {
+			r.t.Fatalf("refresh-held-alert row %d carries %T, want a record.ControllerNotice", row.ID, payload)
+		}
+		alerts = append(alerts, heldAlert{id: row.ID, issue: row.Issue, notice: notice})
+	}
+	return alerts
+}
+
+// outboxRowCount is how many outbox rows the rig's store holds, of any kind.
+func (r *heldRig) outboxRowCount() int {
+	r.t.Helper()
+	var n int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox`).Scan(&n); err != nil {
+		r.t.Fatalf("count the outbox rows: %v", err)
+	}
+	return n
+}
+
 // tellerIssue is the issue key in the tree of tellerRoot, standing in at with status, whose parent
 // is parent ("" for the root).
 func tellerIssue(key, parent string, at phase.Phase, status string) record.Issue {

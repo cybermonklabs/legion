@@ -11,6 +11,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -88,7 +89,10 @@ func (r *heldRig) leaveKeeps(engine *workflow.Engine, token claim.Token) bool {
 // architect here, neither the stop nor that move. A done child's checking worker under a project
 // whose production check is off is stopped by that move, and its telling names it. Each row
 // first holds its premise: what the workflow answers of the move, which is the workflow's own test
-// to hold for each kind (TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares).
+// to hold for each kind (TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares). The same role's next
+// launch, held past the limit in a daemon with no workflow, is told to the operator in the daemon's
+// log, and that line names the operator's commands for the kind as each row writes them: the
+// suspend and then the resume, and the stop for every kind but a tree's root architect (root).
 func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 	t.Parallel()
 	every := heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog)
@@ -98,6 +102,7 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 		// build seeds the kind's state and answers its held claim, and the engine the daemon runs.
 		build   func(r *heldRig) (supervise.Claim, *workflow.Engine)
 		kept    bool
+		root    bool
 		actions string
 	}{
 		{name: "a phase worker", actions: every, build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
@@ -118,7 +123,7 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			r.seedIssue(tellerIssue(tellerChild, tellerRoot, phase.Implementing, "in_progress"), architect)
 			return architect, r.engine
 		}},
-		{name: "a root's architect", actions: heldActions(endInTheSession, askToSuspend, askFresh, moveToBacklog), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
+		{name: "a root's architect", root: true, actions: heldActions(endInTheSession, askToSuspend, askFresh, moveToBacklog), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
 			architect := tellerClaim(r.t, tellerRoot, claim.RoleArchitect)
 			r.seedRoot(tellerIssue(tellerRoot, "", phase.Implementing, "in_progress"), architect)
 			return architect, r.engine
@@ -155,7 +160,7 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			r.heldCheckOpen(tellerRoot)
 			return tester, r.engine
 		}},
-		{name: "a role of a tree the operator runs", kept: true, actions: heldActions(endInTheSession, askToSuspend, askFresh), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
+		{name: "a role of a tree the operator runs", kept: true, root: true, actions: heldActions(endInTheSession, askToSuspend, askFresh), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
 			architect := tellerClaim(r.t, tellerRoot, claim.RoleArchitect)
 			root := tellerIssue(tellerRoot, "", phase.Admitted, "todo")
 			r.inTx(func(tx pgx.Tx) error {
@@ -206,6 +211,21 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 				tc.actions,
 				heldLastSentence,
 			})
+
+			r.s = r.noWorkflow()
+			relaunched, next := held, supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 2}
+			relaunched.Generation = 2
+			r.tell(relaunched, next)
+			r.clock.advance(tellerLimit + time.Second)
+			r.tell(relaunched, next)
+			lines := operatorLines(t, r.logs)
+			if len(lines) != 1 {
+				t.Fatalf("the daemon with no workflow wrote %d lines to the operator of the next launch, want one: %v", len(lines), lines)
+			}
+			telling, _ := lines[0]["telling"].(string)
+			if got, want := operatorCommands(telling), unheardCommands(held.Token, tc.root); !slices.Equal(got, want) {
+				t.Errorf("the line to the operator names the commands %q, want %q", got, want)
+			}
 		})
 	}
 }

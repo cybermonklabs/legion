@@ -12,79 +12,94 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// heldCopyEnding is one place where the delivery of a held role's telling to its owner ends
+// unheardEnding is one place where the delivery of a held role's telling to its owner ends
 // undelivered: the tree it is in (lingers), the architects' claims, the telling (of role on issue
 // in ph, as the teller queues it, then as asTold makes it), what the listener answers before the
 // run (answer), how the row is driven to its ending (run, which by default runs it once with its
 // finish lost and then drains the outbox), how many times the owner was told before that ending
-// (told), and whether no architect will hold the owner's role there (diskToo), which hands a
-// notice of the issue pod's disk over as well.
-type heldCopyEnding struct {
-	name    string
-	lingers bool
-	claims  func(r *heldCopyRig) []supervise.Claim
-	issue   string
-	role    claim.Role
-	ph      phase.Phase
-	asTold  func(record.Notice) record.Notice
-	answer  func(r *heldCopyRig)
-	run     func(r *heldCopyRig, row record.OutboxRow, told record.Notice)
-	told    int
-	diskToo bool
+// (told), whether no architect will hold the owner's role there (diskToo), which hands a notice of
+// the issue pod's disk to the controller as well, and the issue of the architect that did not take
+// the telling ("" for none) with why, as the message and the alert say it.
+type unheardEnding struct {
+	name      string
+	lingers   bool
+	claims    func(r *unheardRig) []supervise.Claim
+	issue     string
+	role      claim.Role
+	ph        phase.Phase
+	asTold    func(record.Notice) record.Notice
+	answer    func(r *unheardRig)
+	run       func(r *unheardRig, row record.OutboxRow, told record.Notice)
+	told      int
+	diskToo   bool
+	architect string
+	why       string
 }
 
 // rootWorking is the architect of the tree's root, working on its session; rootRefusing is the
 // listener answering every publish to that architect's topic with err, and rootUnheld its answer
 // that no live session holds that topic.
-func rootWorking(r *heldCopyRig) []supervise.Claim {
+func rootWorking(r *unheardRig) []supervise.Claim {
 	return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, "")}
 }
 
-func rootRefusing(err error) func(r *heldCopyRig) {
-	return func(r *heldCopyRig) { r.listener.refuse(architectTopic(r.t, "LEGION-1"), err) }
+func rootRefusing(err error) func(r *unheardRig) {
+	return func(r *unheardRig) { r.listener.refuse(architectTopic(r.t, "LEGION-1"), err) }
 }
 
-func rootUnheld(r *heldCopyRig) {
+func rootUnheld(r *unheardRig) {
 	topic := architectTopic(r.t, "LEGION-1")
-	r.listener.refuse(topic, heldCopyNoHolder(topic))
+	r.listener.refuse(topic, unheardNoHolder(topic))
 }
 
-// heldCopyEndings is each undelivered ending: an owner walk that reaches the architect a finished
-// tree suspended, a root architect that will not hold its role again, no architect for the issue,
-// and each failure ending of the shared delivery: a holder that does not take the delivery mode, a
-// forward the listener's NATS grant denies, copies spent, a message the listener refuses (to the
-// owner's topic alone) and the finished-tree check at a re-hold.
-func heldCopyEndings() []heldCopyEnding {
-	return []heldCopyEnding{
+// unheardEndings is each undelivered ending: an owner walk that reaches the architect a finished
+// tree suspended, a root architect that will not hold its role again (failed, retired, or released
+// in a tree that lingers, past any retro's wake), no architect for the issue, and each failure
+// ending of the shared delivery: a holder that does not take the delivery mode, a forward the
+// listener's NATS grant denies, copies spent, a message the listener refuses (to the owner's topic
+// alone) and the finished-tree check at a re-hold.
+func unheardEndings() []unheardEnding {
+	const endedClaim = "its claim has failed, retired, or is not supervised"
+	return []unheardEnding{
 		{name: "L4f an owner the finished tree suspended", lingers: true, issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying,
-			claims: func(r *heldCopyRig) []supervise.Claim {
+			claims: func(r *unheardRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)}
-			}, answer: rootUnheld, diskToo: true},
+			}, answer: rootUnheld, diskToo: true, architect: "LEGION-1", why: "it stopped with its finished tree"},
 		{name: "L4g a root architect that failed", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
-			claims: func(r *heldCopyRig) []supervise.Claim {
+			claims: func(r *unheardRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateFailed, "")}
-			}, answer: rootUnheld, diskToo: true},
+			}, answer: rootUnheld, diskToo: true, architect: "LEGION-1", why: endedClaim},
 		{name: "L4g a root architect that retired", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
-			claims: func(r *heldCopyRig) []supervise.Claim {
+			claims: func(r *unheardRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateRetired, "")}
-			}, answer: rootUnheld, diskToo: true},
-		{name: "L4h no architect for the issue", issue: "LEGION-9", role: claim.RoleImplementer, ph: phase.Implementing},
+			}, answer: rootUnheld, diskToo: true, architect: "LEGION-1", why: endedClaim},
+		{name: "L4g a root architect released in a tree that lingers past any retro's wake", lingers: true, issue: "LEGION-2",
+			role: claim.RoleImplementer, ph: phase.Implementing,
+			claims: func(r *unheardRig) []supervise.Claim {
+				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByReleased)}
+			}, answer: rootUnheld, diskToo: true, architect: "LEGION-1", why: "its tree lingers or has closed"},
+		{name: "L4h no architect for the issue", issue: "LEGION-9", role: claim.RoleImplementer, ph: phase.Implementing,
+			why: "the issue has no architect the notice can reach"},
 		{name: "L4i a holder that does not take the delivery mode", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
-			claims: rootWorking, answer: rootRefusing(notify.ErrRefusedByHolder{Holder: "ses_architect_legion-1"})},
+			claims: rootWorking, answer: rootRefusing(notify.ErrRefusedByHolder{Holder: "ses_architect_legion-1"}),
+			architect: "LEGION-1", why: "its architect's session does not take the notice's delivery mode"},
 		{name: "L4i a forward the listener's NATS grant denies", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
 			claims: rootWorking, answer: rootRefusing(notify.ErrPublishDenied{
-				Message: "envoy: the message bus denied the publish under this listener's own permissions: Permissions Violation for Publish"})},
+				Message: "envoy: the message bus denied the publish under this listener's own permissions: Permissions Violation for Publish"}),
+			architect: "LEGION-1", why: "the listener's NATS grant denied the forward to its architect"},
 		{name: "L4i copies spent", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing, claims: rootWorking,
 			asTold: func(notice record.Notice) record.Notice {
 				notice.Resends, notice.ResendOf = len(noticeReholdDelays), 77
 				return notice
 			},
-			answer: rootRefusing(notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_architect_legion-1"})},
+			answer:    rootRefusing(notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_architect_legion-1"}),
+			architect: "LEGION-1", why: "it was sent again the most times a notice is"},
 		{name: "L4i a message the listener refuses", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
-			claims: rootWorking, answer: rootRefusing(notify.ErrMessageRefused{Status: 413, Message: "nats: maximum payload exceeded"})},
+			claims: rootWorking, answer: rootRefusing(notify.ErrMessageRefused{Status: 413, Message: "nats: maximum payload exceeded"}),
+			why: "the listener refused the message itself"},
 		{name: "L4i the finished-tree check at a re-hold", lingers: true, issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying,
-			claims: rootWorking, told: 1, diskToo: true,
-			run: func(r *heldCopyRig, row record.OutboxRow, told record.Notice) {
+			claims: rootWorking, told: 1, diskToo: true, architect: "LEGION-1", why: "it stopped with its finished tree",
+			run: func(r *unheardRig, row record.OutboxRow, told record.Notice) {
 				r.drain(1)
 				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)})
 				for _, event := range []string{"evt-failed", "evt-failed-again"} {
@@ -99,9 +114,9 @@ func heldCopyEndings() []heldCopyEnding {
 	}
 }
 
-// endAt builds tc's tree, claims and listener on the rig, queues told on tc's issue and drives
-// its row to tc's ending.
-func (r *heldCopyRig) endAt(tc heldCopyEnding, told record.Notice) {
+// endAt builds tc's tree, claims and listener on the rig, queues told on tc's issue, drives its row
+// to tc's ending and answers the key the telling went out under (record.Notice.Published).
+func (r *unheardRig) endAt(tc unheardEnding, told record.Notice) string {
 	r.t.Helper()
 	if tc.claims != nil {
 		r.withClaims(tc.claims(r))
@@ -113,24 +128,28 @@ func (r *heldCopyRig) endAt(tc heldCopyEnding, told record.Notice) {
 		told = tc.asTold(told)
 	}
 	row := r.queue(tc.issue, told)
+	_, key := told.Published(row.ID)
 	if tc.run != nil {
 		tc.run(r, row, told)
-		return
+		return key
 	}
 	r.runLost(row)
 	r.drain(3)
+	return key
 }
 
 // Wherever the delivery of a held role's refresh-held telling to its owner ends undelivered
-// (heldCopyEndings), the telling reaches the controller's role topic as a refresh-held controller
-// notice, once, with the telling's own fields, and the owner's row ends after it; in the
-// refused-message row the listener refuses the owner's message alone, and the controller's copy
-// reaches the controller once. Each row runs with a registered, live controller, under
-// `controller: operator` and under `controller: daemon`, and no refresh-held-alert is queued. A run
-// whose finish was lost runs the ending twice, and the controller is still told once.
-func TestAHeldRefreshTellsItsOwnerThroughTheControllerWhereItsDeliveryEndsUndelivered(t *testing.T) {
+// (unheardEndings), the telling is written on the held role's issue as one Dispatch message and
+// alerted once, both with the telling's reason field by field, why its owner did not take it and
+// the operator's commands that end the hold; the alert topic takes the alert with the summary that
+// names the held role, its issue and the hold's start and the key of its row, and the owner's row
+// ends after the write. Each row runs with a registered, live controller, under `controller:
+// operator` and under `controller: daemon`, and the controller gets nothing. A run whose finish was
+// lost runs the ending twice, and the message and the alert are still made once; later runs make
+// none more. The once-only mark of the telling's key stands.
+func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndelivered(t *testing.T) {
 	t.Parallel()
-	for _, tc := range heldCopyEndings() {
+	for _, tc := range unheardEndings() {
 		for _, launched := range []bool{false, true} {
 			name := tc.name + ", controller: operator"
 			if launched {
@@ -138,24 +157,17 @@ func TestAHeldRefreshTellsItsOwnerThroughTheControllerWhereItsDeliveryEndsUndeli
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				r := newHeldCopyRig(t, heldCopyOptions{lingers: tc.lingers, launched: launched})
-				sentences := heldCopySentences(tc.role, tc.issue, "outbox:41")
-				told := heldCopyTelling(tc.role, tc.issue, tc.ph, "outbox:41")
-				r.endAt(tc, told)
+				r := newUnheardRig(t, unheardOptions{lingers: tc.lingers, launched: launched})
+				told := unheardTelling(tc.role, tc.issue, tc.ph, "outbox:41")
+				key := r.endAt(tc, told)
 
-				copies := r.copiesTaken()
-				if len(copies) != 1 {
-					t.Fatalf("the controller's role topic took %d copies of the telling, want one", len(copies))
-				}
-				wantHeldCopy(t, copies[0], told, sentences)
-				if attempts := r.listener.attemptsOf(controllerRoleTopic); attempts != 1 {
-					t.Errorf("%d publishes to the controller's role topic, want the one that took the copy", attempts)
+				r.wantUnheard(unheardWant{told: told, sentences: unheardSentences(tc.role, tc.issue, "outbox:41"), issue: tc.issue,
+					architect: tc.architect, why: tc.why, commands: unheardCommands(mustClaimToken(t, tc.issue, tc.role), false)})
+				if !r.unheardMarked(key) {
+					t.Errorf("no once-only mark of the message and the alert of the telling under %s", key)
 				}
 				if left := r.tellings(); len(left) != 0 {
-					t.Errorf("the owner's telling rows %v are still queued, want the row ended after the hand-off", left)
-				}
-				if left := r.copies(); len(left) != 0 {
-					t.Errorf("the controller's copy rows %v are still queued, want them published", left)
+					t.Errorf("the owner's telling rows %v are still queued, want the row ended after the write", left)
 				}
 				owner := 0
 				for _, issue := range []string{"LEGION-1", "LEGION-2", "LEGION-3"} {
@@ -164,28 +176,69 @@ func TestAHeldRefreshTellsItsOwnerThroughTheControllerWhereItsDeliveryEndsUndeli
 				if owner != tc.told {
 					t.Errorf("architects were told %d times, want %d", owner, tc.told)
 				}
-				r.wantNoAlert()
+				r.wantNoControllerCopy()
 
 				r.drain(2)
-				if copies := r.copiesTaken(); len(copies) != 1 {
-					t.Errorf("the controller's role topic took %d copies after later runs, want still one", len(copies))
+				if posts, alerts := r.dispatch.postsTo(tc.issue), r.alertsOn(tc.issue); len(posts) != 1 || len(alerts) != 1 {
+					t.Errorf("after later runs, Dispatch took %d messages and the alert topic %d alerts of %s, want still one each", len(posts), len(alerts), tc.issue)
 				}
 			})
 		}
 	}
 }
 
-// The kind gate of the hand-off: a notice of an issue pod's disk is handed to the controller where
-// no architect will hold the owner's role again (a finished tree's suspended architect, a root
-// architect that will not hold its role again and the finished-tree check at a re-hold), and at
-// none of the endings that hand over the telling of a held refresh alone, where it ends with
-// nobody told.
-func TestADiskNoticeIsHandedToTheControllerOnlyWhereNoArchitectWillHoldTheRole(t *testing.T) {
+// The message and the alert of a telling its owner did not take name the operator's commands for
+// the held role's kind, as each row writes them: the suspend and then the resume, and the stop for
+// every role but a tree's root architect, whose stop the daemon refuses; a role that holds a claim
+// other than its role's own is named by that claim. Each telling ends at a forward the listener's
+// NATS grant denies.
+func TestAHeldRefreshTellsItsOwnerTheOperatorsCommandsForEachKindOfRole(t *testing.T) {
 	t.Parallel()
-	for _, tc := range heldCopyEndings() {
+	numbered, err := claim.AgentToken("legion", "LEGION-2", claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+	if err != nil {
+		t.Fatalf("the numbered implementer's token: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		issue string
+		role  claim.Role
+		held  claim.Token
+		root  bool
+	}{
+		{name: "a root's architect", issue: "LEGION-1", role: claim.RoleArchitect, root: true},
+		{name: "a child's architect", issue: "LEGION-2", role: claim.RoleArchitect},
+		{name: "a phase worker", issue: "LEGION-2", role: claim.RoleImplementer},
+		{name: "a numbered agent, whose claim is not its role's own", issue: "LEGION-2", role: claim.RoleImplementer, held: numbered},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newHeldCopyRig(t, heldCopyOptions{lingers: tc.lingers})
+			r := newUnheardRig(t, unheardOptions{})
+			r.withClaims(rootWorking(r))
+			rootRefusing(notify.ErrPublishDenied{Message: "Permissions Violation for Publish"})(r)
+			told := unheardTelling(tc.role, tc.issue, phase.Implementing, "outbox:41")
+			held := mustClaimToken(t, tc.issue, tc.role)
+			if tc.held != "" {
+				told.Claim, held = tc.held, tc.held
+			}
+			r.queue(tc.issue, told)
+			r.drain(3)
+			r.wantUnheard(unheardWant{told: told, sentences: unheardSentences(tc.role, tc.issue, "outbox:41"), issue: tc.issue,
+				architect: "LEGION-1", why: "the listener's NATS grant denied the forward to its architect", commands: unheardCommands(held, tc.root)})
+		})
+	}
+}
+
+// A notice of an issue pod's disk is handed to the controller where no architect will hold the
+// owner's role again (a finished tree's suspended architect, a root architect that will not hold
+// its role again and the finished-tree check at a re-hold), and at none of the other endings, where
+// it ends with nobody told. No ending writes a disk notice on the issue or alerts it: the message
+// and the alert are a held refresh's alone.
+func TestADiskNoticeIsHandedToTheControllerOnlyWhereNoArchitectWillHoldTheRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range unheardEndings() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{lingers: tc.lingers})
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 				Reason: "The daemon did not delete the pod of " + tc.issue + " (pod pod-a)."}
 			r.endAt(tc, kept)
@@ -200,20 +253,50 @@ func TestADiskNoticeIsHandedToTheControllerOnlyWhereNoArchitectWillHoldTheRole(t
 			if want == 1 && taken[0].Reason != kept.Reason {
 				t.Errorf("the controller's copy says %q, want the notice's words %q", taken[0].Reason, kept.Reason)
 			}
+			r.wantNoUnheard()
 		})
 	}
 }
 
-// A held worker of a child whose own architect failed is told by the architect above
-// that child, which the owner walk reaches past the failed one, and the controller is told
-// nothing: the delivery ends delivered.
+// Where the owner takes the telling, of whichever hold class, nothing is written on the issue and
+// nothing is alerted.
+func TestAHeldRefreshTellsItsOwnerNoMessageAndNoAlertWhereTheOwnerTakesIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, reason string }{
+		{name: "turn", reason: "Reason: the role is in a turn."},
+		{name: "background", reason: "Reason: the process reported that its background work runs."},
+		{name: "unreported", reason: "Reason: the process did not report its work after its last turn started."},
+		{name: "read-failed", reason: "Reason: the daemon could not read the last report of the process: the store did not answer within its bound."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{})
+			r.withClaims(rootWorking(r))
+			sentences := unheardSentences(claim.RoleImplementer, "LEGION-2", "outbox:41")
+			sentences[2] = tc.reason
+			told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+			told.Reason = strings.Join(sentences, " ")
+			r.queue("LEGION-2", told)
+			r.drain(3)
+			if taken := r.listener.taken(architectTopic(t, "LEGION-1"), record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
+				t.Fatalf("LEGION-1's architect took %v, want the telling once", taken)
+			}
+			r.wantNoUnheard()
+			r.wantNoControllerCopy()
+		})
+	}
+}
+
+// A held worker of a child whose own architect failed is told by the architect above that child,
+// which the owner walk reaches past the failed one: the delivery ends delivered, and nothing is
+// written on the issue or alerted.
 func TestAHeldRefreshTellsItsOwnerAboveAChildArchitectThatFailed(t *testing.T) {
 	t.Parallel()
-	r := newHeldCopyRig(t, heldCopyOptions{})
+	r := newUnheardRig(t, unheardOptions{})
 	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, ""), r.architectOf("LEGION-2", supervise.StateFailed, "")})
 	child := architectTopic(t, "LEGION-2")
-	r.listener.refuse(child, heldCopyNoHolder(child))
-	told := heldCopyTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	r.listener.refuse(child, unheardNoHolder(child))
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
 	r.queue("LEGION-2", told)
 	r.drain(3)
 
@@ -224,27 +307,25 @@ func TestAHeldRefreshTellsItsOwnerAboveAChildArchitectThatFailed(t *testing.T) {
 	if attempts := r.listener.attemptsOf(child); attempts != 0 {
 		t.Errorf("%d publishes to the failed child architect's topic, want none: the walk passes over it", attempts)
 	}
-	if copies, taken := r.copies(), r.copiesTaken(); len(copies) != 0 || len(taken) != 0 {
-		t.Errorf("controller copy rows %v and copies taken %v, want none: the telling reached an architect", copies, taken)
-	}
+	r.wantNoUnheard()
+	r.wantNoControllerCopy()
 	if left := r.tellings(); len(left) != 0 {
 		t.Errorf("the telling rows %v are still queued, want the row finished", left)
 	}
 }
 
 // A telling whose owner walk cannot read the tree at its delivery, the store failing the read, has
-// met no ending: nothing is published, nothing is handed to the controller, and its row stands with
-// that failure as its last error. Its next attempt, with the read answered, tells the owning
-// architect once.
+// met no ending: nothing is published, written or alerted, and its row stands with that failure as
+// its last error. Its next attempt, with the read answered, tells the owning architect once.
 func TestAHeldRefreshTellsItsOwnerOnTheAttemptAfterItsOwnerWalkFailed(t *testing.T) {
 	t.Parallel()
 	armed := &armedFailure{}
-	r := newHeldCopyRig(t, heldCopyOptions{records: func(records record.Store) record.Store {
+	r := newUnheardRig(t, unheardOptions{records: func(records record.Store) record.Store {
 		return failingIssueRecords{Store: records, armed: armed}
 	}})
 	r.withClaims(rootWorking(r))
 	root := architectTopic(t, "LEGION-1")
-	told := heldCopyTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
 	row := r.queue("LEGION-2", told)
 	armed.on.Store(true)
 	r.drain(1)
@@ -263,9 +344,7 @@ func TestAHeldRefreshTellsItsOwnerOnTheAttemptAfterItsOwnerWalkFailed(t *testing
 	if published := r.listener.attemptsOf(root) + r.listener.attemptsOf(controllerRoleTopic); published != 0 {
 		t.Fatalf("%d publishes after the failed read, want none", published)
 	}
-	if copies := r.copies(); len(copies) != 0 {
-		t.Fatalf("controller copy rows %v after the failed read, want none: the read's failure is no ending", copies)
-	}
+	r.wantNoUnheard()
 
 	r.drain(1)
 	if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
@@ -274,18 +353,18 @@ func TestAHeldRefreshTellsItsOwnerOnTheAttemptAfterItsOwnerWalkFailed(t *testing
 	if left := r.tellings(); len(left) != 0 {
 		t.Errorf("the telling rows %v are still queued, want the row finished", left)
 	}
-	if copies, taken := r.copies(), r.copiesTaken(); len(copies) != 0 || len(taken) != 0 {
-		t.Errorf("controller copy rows %v and copies taken %v, want none: the telling reached its owner", copies, taken)
-	}
+	r.wantNoUnheard()
+	r.wantNoControllerCopy()
 }
 
 // The owner's claim is suspended, not by the idle release, in a tree that does not linger, with or
-// without an earlier notice to that owner still waiting. Two tellings follow: each reaches the
-// controller once, with the telling's own fields, ahead of any fence that holds it behind the
-// earlier notice; the owner's rows keep waiting, and once its claim resumes, the owner is told the
-// earlier notice where one waits and then each telling, in order, and the controller nothing more.
-// No refresh-held-alert is queued.
-func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedThroughTheControllerAheadOfTheFence(t *testing.T) {
+// without an earlier notice to that owner still waiting. Two tellings follow: each is written on
+// its issue and alerted once, ahead of any fence that holds it behind the earlier notice, with the
+// telling's own fields, why the owner did not take it and the operator's commands; the owner's rows
+// keep waiting, and once its claim resumes, the owner is told the earlier notice where one waits and
+// then each telling, in order. The controller is told nothing, and the resume writes and alerts
+// nothing more.
+func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAheadOfTheFence(t *testing.T) {
 	t.Parallel()
 	for _, earlierWaits := range []bool{true, false} {
 		for _, launched := range []bool{false, true} {
@@ -300,10 +379,10 @@ func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedThroughTheControllerAhead
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				r := newHeldCopyRig(t, heldCopyOptions{launched: launched})
+				r := newUnheardRig(t, unheardOptions{launched: launched})
 				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)})
 				root := architectTopic(t, "LEGION-1")
-				r.listener.refuse(root, heldCopyNoHolder(root))
+				r.listener.refuse(root, unheardNoHolder(root))
 				var want []string
 				if earlierWaits {
 					earlier := record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: claim.RolePlanner, Phase: phase.Planning,
@@ -311,26 +390,29 @@ func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedThroughTheControllerAhead
 					r.queue("LEGION-2", earlier)
 					want = append(want, string(earlier.Kind)+": "+earlier.Reason)
 				}
-				first := heldCopyTelling(claim.RoleTester, "LEGION-3", phase.Testing, "outbox:41")
-				second := heldCopyTelling(claim.RolePlanner, "LEGION-2", phase.Planning, "outbox:52")
-				r.queue("LEGION-3", first)
-				r.queue("LEGION-2", second)
+				first := unheardTelling(claim.RoleTester, "LEGION-3", phase.Testing, "outbox:41")
+				second := unheardTelling(claim.RolePlanner, "LEGION-2", phase.Planning, "outbox:52")
+				firstRow, secondRow := r.queue("LEGION-3", first), r.queue("LEGION-2", second)
 				want = append(want, string(first.Kind)+": "+first.Reason, string(second.Kind)+": "+second.Reason)
 				r.drain(3)
 
-				copies := r.copiesTaken()
-				if len(copies) != 2 {
-					t.Fatalf("the controller's role topic took %d copies, want one for each telling", len(copies))
+				const why = "its architect's claim is suspended"
+				r.wantUnheard(unheardWant{told: first, sentences: unheardSentences(claim.RoleTester, "LEGION-3", "outbox:41"), issue: "LEGION-3",
+					architect: "LEGION-1", why: why, commands: unheardCommands(mustClaimToken(t, "LEGION-3", claim.RoleTester), false)})
+				r.wantUnheard(unheardWant{told: second, sentences: unheardSentences(claim.RolePlanner, "LEGION-2", "outbox:52"), issue: "LEGION-2",
+					architect: "LEGION-1", why: why, commands: unheardCommands(mustClaimToken(t, "LEGION-2", claim.RolePlanner), false)})
+				for _, row := range []record.OutboxRow{firstRow, secondRow} {
+					if !r.unheardMarked(record.OutboxKey(row.ID)) {
+						t.Errorf("no once-only mark of the message and the alert of telling row %d", row.ID)
+					}
 				}
-				wantHeldCopy(t, copies[0], first, heldCopySentences(claim.RoleTester, "LEGION-3", "outbox:41"))
-				wantHeldCopy(t, copies[1], second, heldCopySentences(claim.RolePlanner, "LEGION-2", "outbox:52"))
 				if waiting := r.tellings(); len(waiting) != 2 {
 					t.Fatalf("the owner's telling rows %v, want both still waiting for the owner", waiting)
 				}
 				if told := r.listener.takenBy(root); len(told) != 0 {
 					t.Fatalf("the suspended owner took %v, want nothing", told)
 				}
-				r.wantNoAlert()
+				r.wantNoControllerCopy()
 
 				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, "")})
 				r.listener.refuse(root, nil)
@@ -338,26 +420,28 @@ func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedThroughTheControllerAhead
 				if told := r.listener.takenBy(root); !slices.Equal(told, want) {
 					t.Fatalf("the resumed owner took %q, want %q in that order", told, want)
 				}
-				if copies := r.copiesTaken(); len(copies) != 2 {
-					t.Errorf("the controller's role topic took %d copies once the owner resumed, want still two", len(copies))
-				}
 				if waiting := r.tellings(); len(waiting) != 0 {
 					t.Errorf("the owner's telling rows %v are still queued, want them published", waiting)
 				}
+				if posts, alerts := len(r.dispatch.postsTo("LEGION-3"))+len(r.dispatch.postsTo("LEGION-2")), len(r.alertsTaken()); posts != 2 || alerts != 2 {
+					t.Errorf("once the owner resumed, Dispatch took %d messages and the alert topic %d alerts, want still two each", posts, alerts)
+				}
+				r.wantNoControllerCopy()
 			})
 		}
 	}
 }
 
-// The owner's claim was suspended by the idle release, so the telling wakes its pod and
-// waits, and the woken owner is told; the controller is told nothing.
+// The owner's claim was suspended by the idle release, so the telling wakes its pod and waits, and
+// the woken owner is told; nothing is written on the issue, nothing is alerted and the controller
+// is told nothing.
 func TestAHeldRefreshTellsItsOwnerTheIdleReleaseStoppedByWakingIt(t *testing.T) {
 	t.Parallel()
 	r := newCloseWaitRig(t, claim.RoleTester)
 	registerProjectControllerAs(t, r.pool.Config().ConnString(), "LEGION", "ses_controller")
 	r.publisher.holds(legionController, "ses_controller")
 	r.release()
-	told := heldCopyTelling(claim.RoleTester, "LEGION-2", phase.Verifying, "outbox:41")
+	told := unheardTelling(claim.RoleTester, "LEGION-2", phase.Verifying, "outbox:41")
 	row := r.enqueue("LEGION-2", told)
 	r.attempt(row)
 	if resumes := podResumes(t, r.pool, "LEGION-1"); resumes != 1 {
@@ -391,11 +475,14 @@ func TestAHeldRefreshTellsItsOwnerTheIdleReleaseStoppedByWakingIt(t *testing.T) 
 		t.Fatalf("the woken owner was told %d times and the controller %d times, row %d still queued: %t; want the owner told once and the controller never",
 			toOwner, toController, row.ID, r.stands(row.ID))
 	}
-	var copies int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'refresh-held'`).Scan(&copies); err != nil {
-		t.Fatalf("count the controller's copies: %v", err)
+	var written int
+	if err := r.pool.QueryRow(t.Context(), `select (select count(*) from outbox where kind = $1 or (kind = $2 and payload->>'kind' in ($3, $4)))
+		+ (select count(*) from processed_events where source = 'refresh-held-unheard')`,
+		string(record.OutboxKindDispatchMessage), string(record.OutboxKindControllerNotice),
+		string(record.RefreshHeldNotice), string(record.RefreshHeldAlertNotice)).Scan(&written); err != nil {
+		t.Fatalf("count the messages, alerts and controller copies: %v", err)
 	}
-	if copies != 0 {
-		t.Fatalf("%d controller copy rows queued, want none for an owner the idle release stopped", copies)
+	if written != 0 {
+		t.Fatalf("%d message, alert, controller copy rows and marks of the telling, want none for an owner the idle release stopped", written)
 	}
 }

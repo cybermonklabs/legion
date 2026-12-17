@@ -147,14 +147,16 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
 // says which architect is told, and for which claim none.
 //
-// A refresh-held notice is the controller's copy of the telling of a stale-plugin refresh held past
-// its limit (validNoticeKinds says what it tells), with the owner's words and its HeldSince, given
-// where the delivery to the owner ends undelivered or waits on an owner whose claim is suspended.
-// A refresh-held-alert is queued once for each such copy the daemon cannot publish to the
-// controller: its Role is the held role, its Reason the telling's words and its HeldSince the
-// hold's start, and the daemon's alert route delivers it, since the people who run the deployment
-// are then the only readers left. No earlier release decodes either kind, so the way back of the
-// migration that adds stale_refresh_holds deletes their unsent rows.
+// A refresh-held-alert is the telling of a stale-plugin refresh held past its limit
+// (RefreshHeldNotice) for the people who run the deployment, which the daemon's alert route
+// delivers and no controller reads. The daemon queues one where the telling's owner architect does
+// not take it, beside the Dispatch message on the held role's issue, and one for each telling of a
+// role held on another project's issue, which has no owner the daemon routes to. Its Role is the
+// held role, its Claim the held claim where that is not its role's own, its Reason the telling's
+// words with the operator's commands that end the hold, its HeldSince the hold's start, and its
+// HeldIssue the issue of a role held on another project's issue, whose alert is keyed by the
+// daemon's project. No earlier release decodes it, so the way back of the migration that adds
+// stale_refresh_holds deletes its unsent rows.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"

@@ -10,10 +10,17 @@ package daemon
 // their own, at the moments they name.
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -566,4 +573,319 @@ func TestAHeldRefreshWhoseRecordReadFailsTellsNothing(t *testing.T) {
 	r.s = r.daemon()
 	r.tell(worker, held)
 	r.soleTelling("at the next decision")
+}
+
+// A telling of a role whose claim is not its role's own (a numbered agent's) names that claim, so
+// the message and the alert of a telling its owner does not take name the claim the operator's
+// commands act on; a telling of a role's own claim names none, as every other notice does.
+func TestAHeldRefreshTellsItsOwnerTheClaimOfARoleWhoseClaimIsNotItsRolesOwn(t *testing.T) {
+	t.Parallel()
+	numbered, err := claim.AgentToken("legion", tellerRoot, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+	if err != nil {
+		t.Fatalf("the numbered implementer's token: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		token claim.Token
+		want  claim.Token
+	}{
+		{name: "the role's own claim"},
+		{name: "a numbered agent's claim", token: numbered, want: numbered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldRig(t)
+			worker := r.heldWorker()
+			if tc.token != "" {
+				worker.Token = tc.token
+			}
+			held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
+			r.tell(worker, held)
+			r.clock.advance(tellerLimit + time.Second)
+			r.tell(worker, held)
+			if got := r.soleTelling("past the limit").notice.Claim; got != tc.want {
+				t.Fatalf("the telling names the claim %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A role held on an issue of another project (the operator's spawn) has no owner this daemon routes
+// to and no issue it writes on, so past the limit the alert route alone is told: one
+// refresh-held-alert row keyed by this daemon's project, naming the held issue and the hold's
+// start, whose words are the telling with the operator's commands for the held role's kind as its
+// only actions; no notice and no message. The route takes it under the key of its own row, with the
+// summary that names the held role, its issue and the hold's start. A restarted daemon alerts
+// nothing more; a task that starts to wait after the telling and waits past the limit draws one
+// more alert, naming that task, once.
+func TestAHeldRefreshTellsItsOwnerTheOperatorByAnAlertOfARoleOnAnotherProjectsIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		role claim.Role
+		root bool
+	}{
+		{name: "a worker", role: claim.RoleImplementer},
+		{name: "a root's architect", role: claim.RoleArchitect, root: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldRig(t)
+			held := withWaitingTask(tellerClaim(t, "OTHER-5", tc.role), tellerTask, phase.Implementing, tellerStart)
+			held.Tree = "OTHER-5"
+			decision := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
+			r.tell(held, decision)
+			r.clock.advance(tellerLimit)
+			r.tell(held, decision)
+			if alerts := r.heldAlerts(); len(alerts) != 0 {
+				t.Fatalf("at the limit the outbox holds the alerts %+v, want none", alerts)
+			}
+			r.clock.advance(time.Second)
+			told := r.clock.Now()
+			r.tell(held, decision)
+
+			alerts := r.heldAlerts()
+			if len(alerts) != 1 {
+				t.Fatalf("past the limit the outbox holds %d refresh-held-alerts, want one: %+v", len(alerts), alerts)
+			}
+			alert := alerts[0]
+			if alert.issue != "LEGION" || alert.notice.HeldIssue != "OTHER-5" || alert.notice.Role != tc.role || alert.notice.Claim != "" {
+				t.Errorf("the alert is keyed by %s, of %s held on %q naming the claim %q; want keyed by LEGION, of the %s held on OTHER-5, naming no claim",
+					alert.issue, alert.notice.Role, alert.notice.HeldIssue, alert.notice.Claim, tc.role)
+			}
+			if alert.notice.HeldSince == nil || !alert.notice.HeldSince.Equal(tellerStart) {
+				t.Errorf("the alert's hold began at %v, want %s", alert.notice.HeldSince, tellerStart)
+			}
+			wantSentences(t, alert.notice.Reason, []string{
+				"The plugin refresh of " + string(tc.role) + " on OTHER-5 is held since " + tellerStartText + ".",
+				"The limit is " + tellerLimitText + ".",
+				"Reason: the process reported that its background work runs.",
+				"Last report: none for this launch.",
+				"Task " + tellerTask + " (implementing) waits for the refresh.",
+				"The hold continues and the work continues.",
+				operatorActions(held.Token, tc.root),
+				heldLastSentence,
+			})
+			if got, want := operatorCommands(alert.notice.Reason), unheardCommands(held.Token, tc.root); !slices.Equal(got, want) {
+				t.Errorf("the alert names the operator's commands %q, want %q", got, want)
+			}
+			if told := r.tellings(); len(told) != 0 || r.outboxRowCount() != 1 {
+				t.Errorf("the outbox holds the tellings %+v and %d rows, want the alert alone", told, r.outboxRowCount())
+			}
+			r.wantHold(held.Token, 1, tellerStart, told)
+			if !r.marked(refreshHoldEventID(held.Token, 1, tellerStart)) {
+				t.Errorf("no once-only mark of the alert of %s's launch 1", held.Token)
+			}
+
+			// The once-only queue stamps the row due on the wall clock (newOutboxRows), so the
+			// outbox that runs it reads that clock, not the rig's.
+			var logged bytes.Buffer
+			topic := &pubsubStandin{}
+			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records,
+				project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic)}
+			if err := runner.RunOnce(r.ctx); err != nil {
+				t.Fatalf("run the outbox: %v", err)
+			}
+			_, taken := topic.state()
+			if len(taken) != 1 {
+				t.Fatalf("the alert topic took %v, want the alert once", taken)
+			}
+			for key, value := range map[string]string{"key": "legion/LEGION/outbox/" + strconv.FormatInt(alert.id, 10),
+				"summary": "refresh-held-alert on LEGION, role " + string(tc.role) + ": " + tellerStartText + ", issue OTHER-5"} {
+				if taken[0][key] != value {
+					t.Errorf("the alert's %s is %q, want %q", key, taken[0][key], value)
+				}
+			}
+
+			r.s = r.daemon()
+			r.clock.advance(time.Hour)
+			r.tell(held, decision)
+			if alerts := r.heldAlerts(); len(alerts) != 0 {
+				t.Fatalf("a restarted daemon queued the alerts %+v, want none", alerts)
+			}
+			later := withWaitingTask(held, "outbox:9", phase.Implementing, r.clock.Now())
+			r.clock.advance(tellerLimit)
+			r.tell(later, decision)
+			if alerts := r.heldAlerts(); len(alerts) != 0 {
+				t.Fatalf("at the waiting task's limit the outbox holds the alerts %+v, want none", alerts)
+			}
+			r.clock.advance(time.Second)
+			r.tell(later, decision)
+			r.tell(later, decision)
+			alerts = r.heldAlerts()
+			if len(alerts) != 1 || !strings.Contains(alerts[0].notice.Reason, "Task outbox:9 (implementing) waits for the refresh.") {
+				t.Fatalf("past the waiting task's limit the outbox holds the alerts %+v, want one naming outbox:9", alerts)
+			}
+			if told := r.tellings(); len(told) != 0 {
+				t.Errorf("the outbox holds the tellings %+v, want none", told)
+			}
+		})
+	}
+}
+
+// A deployment with no workflow tells the operator of a held refresh in one line of the daemon's
+// log, at Warn: none at the limit less a second or at the limit, one at the limit and a second that
+// carries the telling's fields with the operator's commands as its only actions, none at later
+// decisions and none after a restart. A task that starts to wait after the telling and waits past
+// the limit draws one more line, naming that task, once across later decisions and a restart, and
+// no line names the first task again. The store keeps the hold's start and its told mark, and
+// processed_events the telling's once-only marks, and no outbox row is written.
+func TestAHeldRefreshTellsItsOwnerTheOperatorInTheLogWhereNoWorkflowRuns(t *testing.T) {
+	t.Parallel()
+	r := newHeldRig(t)
+	worker := r.heldWorker()
+	r.s = r.noWorkflow()
+	held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
+	wantLines := func(when string, n int) []map[string]any {
+		t.Helper()
+		lines := operatorLines(t, r.logs)
+		if len(lines) != n {
+			t.Fatalf("%s the daemon wrote %d lines to the operator, want %d: %v", when, len(lines), n, lines)
+		}
+		return lines
+	}
+	r.tell(worker, held)
+	r.clock.advance(tellerLimit - time.Second)
+	r.tell(worker, held)
+	wantLines("at the limit less a second", 0)
+	r.clock.advance(time.Second)
+	r.tell(worker, held)
+	wantLines("at the limit", 0)
+	r.clock.advance(time.Second)
+	told := r.clock.Now()
+	r.tell(worker, held)
+
+	line := wantLines("at the limit and a second", 1)[0]
+	if line["level"] != "WARN" || line["claim"] != string(worker.Token) || line["issue"] != tellerRoot ||
+		line["role"] != string(claim.RoleImplementer) || line["task"] != tellerTask {
+		t.Errorf("the line to the operator is %v, want at WARN naming %s, %s, the implementer and %s", line, worker.Token, tellerRoot, tellerTask)
+	}
+	if since, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(line["heldSince"])); !since.Equal(tellerStart) {
+		t.Errorf("the line names the hold's start %v, want %s", line["heldSince"], tellerStart)
+	}
+	telling, _ := line["telling"].(string)
+	wantSentences(t, telling, []string{
+		"The plugin refresh of implementer on " + tellerRoot + " is held since " + tellerStartText + ".",
+		"The limit is " + tellerLimitText + ".",
+		"Reason: the process reported that its background work runs.",
+		"Last report: none for this launch.",
+		"Task " + tellerTask + " (implementing) waits for the refresh.",
+		"The hold continues and the work continues.",
+		operatorActions(worker.Token, false),
+		heldLastSentence,
+	})
+	r.wantHold(worker.Token, 1, tellerStart, told)
+	since := r.heldSince(worker.Token, 1)
+	if !r.marked(refreshHoldEventID(worker.Token, 1, since)) || !r.marked(refreshHoldTaskEventID(worker.Token, 1, since, tellerTask)) {
+		t.Errorf("the once-only marks of the telling and of %s are not both written", tellerTask)
+	}
+
+	r.clock.advance(time.Hour)
+	r.tell(worker, held)
+	wantLines("at a later decision", 1)
+	r.s = r.noWorkflow()
+	r.tell(worker, held)
+	wantLines("after a restart", 1)
+
+	later := withWaitingTask(worker, "outbox:9", phase.Implementing, r.clock.Now())
+	r.clock.advance(tellerLimit)
+	r.tell(later, held)
+	wantLines("at the waiting task's limit", 1)
+	r.clock.advance(time.Second)
+	r.tell(later, held)
+	second := wantLines("past the waiting task's limit", 2)[1]
+	if second["task"] != "outbox:9" || !strings.Contains(fmt.Sprint(second["telling"]), "Task outbox:9 (implementing) waits for the refresh.") {
+		t.Errorf("the second line to the operator is %v, want it to name outbox:9", second)
+	}
+	r.tell(later, held)
+	r.s = r.noWorkflow()
+	r.tell(later, held)
+	r.tell(worker, held)
+	wantLines("after later decisions and a restart", 2)
+	if rows := r.outboxRowCount(); rows != 0 {
+		t.Errorf("the outbox holds %d rows, want none in a deployment with no workflow", rows)
+	}
+}
+
+// The message of a telling its owner did not take, built at its largest as the outbox posts it (the
+// telling, why the owner did not take it, the operator's commands and the outbox's own marker,
+// record.LongestPost), is within Dispatch's block and body bounds: for a phase worker and a root's
+// architect, with a role name and an issue key at their longest, a failed read's error past the
+// daemon's cut of a far side's error text (storetext.FarSideErrorRunes), the longest delivery id,
+// the longest reason the endings give, and a report that repeats the longest known kind up to the
+// activity route's 1 MiB request bound or whose read failed with that error. The telling names the
+// report's kinds with repeats removed, each once in the order each first appears, and reads a
+// report with no repeats as it always did.
+func TestAHeldRefreshTellsItsOwnerByAMessageWithinDispatchsBounds(t *testing.T) {
+	t.Parallel()
+	const issue = "ABCDEFGHIJ-9223372036854775807"
+	huge := errors.New(strings.Repeat("e", 40000))
+	var repeated []string
+	for size := 0; size <= 1<<20; size += len(`"claude-background-task",`) {
+		repeated = append(repeated, "claude-background-task")
+	}
+	whys := []string{"it stopped with its finished tree", "its claim has failed, retired, or is not supervised",
+		"its tree lingers or has closed", "the issue has no architect the notice can reach",
+		"its architect's session does not take the notice's delivery mode", "the listener's NATS grant denied the forward to its architect",
+		"it was sent again the most times a notice is", "the listener refused the message itself", "its architect's claim is suspended"}
+	longest := slices.MaxFunc(whys, func(a, b string) int { return len(a) - len(b) })
+	architect, err := claim.NewToken("legion", issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatalf("the architect's token: %v", err)
+	}
+	for _, kind := range []struct {
+		name string
+		role claim.Role
+		root bool
+	}{
+		{name: "a phase worker", role: claim.Role("r" + strings.Repeat("o", 31))},
+		{name: "a root's architect", role: claim.RoleArchitect, root: true},
+	} {
+		for _, report := range []struct {
+			name      string
+			report    supervise.ActivityReport
+			reported  bool
+			reportErr error
+		}{
+			{name: "a report that repeats one kind", report: supervise.ActivityReport{At: tellerStart, Background: true, Kinds: repeated}, reported: true},
+			{name: "a report whose read failed", reportErr: huge},
+		} {
+			t.Run(kind.name+", "+report.name, func(t *testing.T) {
+				t.Parallel()
+				held, err := claim.AgentToken("legion", issue, claim.Agent(kind.role))
+				if err != nil {
+					t.Fatalf("the held claim's token: %v", err)
+				}
+				tree := ""
+				if kind.root {
+					tree = issue
+				}
+				c := supervise.Claim{Token: held, Role: kind.role, Issue: issue, Tree: tree}
+				telling := heldTelling{role: kind.role, issue: issue, since: tellerStart, limit: tellerLimit, hold: supervise.HoldReadFailed, holdErr: huge,
+					report: report.report, reported: report.reported, reportErr: report.reportErr,
+					task: &supervise.Delivery{ID: "outbox:9223372036854775807", Phase: phase.Implementing}, actions: heldRefreshActions(c, false)}
+				words := unheardTellingWords(telling.reason(), architect, longest, heldOperatorActs(held, kind.root))
+				if over := dispatchbody.Check(record.LongestPost(words)); over != nil {
+					t.Fatalf("the message at its largest (%d bytes) is one Dispatch refuses: %v", len(words), over)
+				}
+			})
+		}
+	}
+	t.Run("the report's kinds with repeats removed", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			kinds []string
+			want  string
+		}{
+			{kinds: []string{"subagent", "async-job", "subagent", "claude-background-task", "async-job", "subagent"},
+				want: "Last report: " + tellerStartText + ", background work runs (subagent, async-job, claude-background-task)."},
+			{kinds: []string{"async-job", "subagent"}, want: "Last report: " + tellerStartText + ", background work runs (async-job, subagent)."},
+			{kinds: repeated, want: "Last report: " + tellerStartText + ", background work runs (claude-background-task)."},
+		} {
+			telling := heldTelling{report: supervise.ActivityReport{At: tellerStart, Background: true, Kinds: tc.kinds}, reported: true}
+			if got := telling.lastReport(); got != tc.want {
+				t.Errorf("the telling of a report of %d kinds reads %.200q, want %q", len(tc.kinds), got, tc.want)
+			}
+		}
+	})
 }
