@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -84,5 +86,58 @@ func TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	requireRetiredMachines(t, rebuilt, true)
 	if got := stepAgentIn(t, st, rebuilt, token); got != want {
 		t.Fatalf("the retired tester's step agent read off a machine built from its row = %+v, want %+v", got, want)
+	}
+}
+
+// errEndTheFact ends the test's fact transaction with a rollback, so the claims table the test
+// hides comes back.
+var errEndTheFact = errors.New("end the fact")
+
+// A step's end is written in the fact's transaction after the read of its agent, so a read of an
+// evicted retired claim that fails names no agent and leaves that transaction usable: the read runs
+// under a savepoint (storedClaimIn), which a failed read rolls back. The claims table is hidden
+// inside the transaction, so the read fails there; the statement after it must still run. The
+// same read with the table in place names the claim's session and kept model, which is the control.
+func TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st := openClaimsStore(t, pool)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	onTheClaimsStore(sup, st, false)
+	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl", Generation: 3,
+		AnsweredModel: "second/tester-model"}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if holders, err := st.HoldSessions(ctx, "legion", token, supervise.RecordedHolds(c.Session, c.SessionFile)); err != nil {
+		t.Fatalf("hold the session names: holders %v, %v", holders, err)
+	}
+	requireRetiredMachines(t, sup, false)
+	if got, want := stepAgentIn(t, st, sup, token), (workflow.StepAgent{Session: "ses-fixed", Model: "second/tester-model"}); got != want {
+		t.Fatalf("the evicted claim's step agent with its row readable = %+v, want %+v", got, want)
+	}
+	w := &workflowRuntime{log: quietLogger()}
+	w.outboxWake.Store(&outbox{supervisor: sup, project: "legion"})
+	var agent workflow.StepAgent
+	var after error
+	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table claims rename to claims_hidden_by_the_test`); err != nil {
+			return fmt.Errorf("hide the claims table: %w", err)
+		}
+		agent = w.stepAgent(ctx, tx, token)
+		_, after = tx.Exec(ctx, `select 1`)
+		return errEndTheFact
+	})
+	if !errors.Is(err, errEndTheFact) {
+		t.Fatalf("the fact's transaction: %v", err)
+	}
+	if agent != (workflow.StepAgent{}) {
+		t.Errorf("the step agent of a failed read = %+v, want none", agent)
+	}
+	if after != nil {
+		t.Errorf("the fact's statement after the failed read: %v, want it to run", after)
 	}
 }

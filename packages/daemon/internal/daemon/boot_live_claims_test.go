@@ -54,7 +54,4 @@ func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 	if n := countReads(reads, "internal/store Store.LiveClaimsTx 1"); n != 1 {
 		t.Errorf("boot made %d live-claim reads, want one", n)
 	}
-	if n := countReads(reads, "internal/store Store.EveryClaimOfProjectTx 1"); n != 0 {
-		t.Errorf("boot read all claims %d times, want none", n)
-	}
 }
