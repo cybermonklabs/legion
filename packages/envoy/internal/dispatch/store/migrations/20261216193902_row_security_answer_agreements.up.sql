@@ -1,10 +1,9 @@
--- 20261216193824_row_security_search_items_bm25_counts.up.sql — row security on public.search_items_bm25_counts, admitting every row.
+-- 20261216193902_row_security_answer_agreements.up.sql — row security on public.answer_agreements, admitting every row.
 --
--- public.search_items_bm25_counts is class X of store.RowSecurityClasses.
--- Its policies call public.dispatch_rule_x() and public.dispatch_limited_rule_x(), which take no
--- column: the request role reads and writes every row of a class-X table as it does on main, and
--- dispatch_rule_x() stays `select true`. Slice 11 gives dispatch_limited_rule_x() the body
--- `select false`, which is what hides the table from the read login; until then it admits every row.
+-- public.answer_agreements is class K of store.RowSecurityClasses.
+-- Its policies call public.dispatch_rule_k(ask_id) and
+-- public.dispatch_limited_rule_k(ask_id), each `select true`, so every row is
+-- admitted and no answer changes; flip slice 5 alters this table's viewer policy to its stored-key form (plan v195, "The schema").
 --
 -- viewer names dispatch_app alone, so no other role ever evaluates a request's rule, and a function
 -- in a policy expression is checked for EXECUTE against the querying role. other_roles admits every
@@ -21,12 +20,12 @@
 -- predicate is true for every row and every role in this release. The release before this one runs as
 -- the table's owner, which row security does not hold, so it reads and writes as it did. Rollback is
 -- an image rollback.
-alter table public.search_items_bm25_counts enable row level security;
-create policy viewer on public.search_items_bm25_counts for all to dispatch_app
-	using (public.dispatch_rule_x())
-	with check (public.dispatch_rule_x());
-create policy other_roles on public.search_items_bm25_counts for all to public
+alter table public.answer_agreements enable row level security;
+create policy viewer on public.answer_agreements for all to dispatch_app
+	using (public.dispatch_rule_k(ask_id))
+	with check (public.dispatch_rule_k(ask_id));
+create policy other_roles on public.answer_agreements for all to public
 	using (not public.dispatch_request_role())
 	with check (not public.dispatch_request_role());
-create policy limited_reader on public.search_items_bm25_counts as restrictive for select to dispatch_row_limited
-	using (public.dispatch_limited_rule_x());
+create policy limited_reader on public.answer_agreements as restrictive for select to dispatch_row_limited
+	using (public.dispatch_limited_rule_k(ask_id));
