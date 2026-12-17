@@ -1045,11 +1045,21 @@ st_evidence_boot() {
     st_refuse "the server of $baseline_log did not take the transaction evidence setting: $(tail -n 1 "$st_out/logs/transaction-evidence.log")"
 }
 
+# st_counted_base: whether this drive is the counted base (--expect baseline with no lock-wait
+# phase), inside st_drive, whose locals it reads. It runs as main runs in production, with no role
+# default: a commit the role's 5 s cuts never enters pg_stat_statements, so under it the base would
+# give no time per block read. Every other drive and every cold case runs under the role's timer.
+st_counted_base() {
+  [[ "${expect:-}" == baseline && "${lock_waits:-}" == none ]]
+}
+
 # st_timer_mark WINDOW start|end: reads the Dispatch role's defaults at a window's start, with the
 # census of every backend of the run's database, or at its end, into role-timer.json
 # (short-transactions.ts role-timer --action mark), inside st_drive, whose locals it reads. A read
-# that fails leaves the mark missing, which the analysis fails the run on.
+# that fails leaves the mark missing, which the analysis fails the run on. The counted base, which
+# makes no role default, reads none.
 st_timer_mark() {
+  ! st_counted_base || return 0
   ST_TIMER_DATABASE="$admin_conninfo" bun "$st_ts" role-timer --action mark --database-env ST_TIMER_DATABASE \
     --role "$st_app_role" --window "$1" --at "$2" --record "$st_out/role-timer.json" \
     >>"$st_out/logs/role-timer.log" 2>&1 ||
@@ -1061,8 +1071,10 @@ st_timer_mark() {
 # the tested commit's timers, read through git from --server-repo or else the workspace, and the
 # Dispatch role's defaults in the run's database, made after the first boot's migrations and
 # background builds and before the measured boot, so every Dispatch login of the window takes
-# them. Dispatch's own connection string is read for startup options of either.
+# them. Dispatch's own connection string is read for startup options of either. The counted base
+# makes none (st_counted_base).
 st_timer_setup() {
+  ! st_counted_base || return 0
   bun "$st_ts" timer-inventory --repo "${server_repo:-$baseline_workspace}" --commit "$commit" \
     --out "$st_out/timer-inventory.json" >"$st_out/logs/timer-inventory.log" 2>&1 ||
     st_log "the inventory of $commit's timers could not be read (logs/timer-inventory.log): the analysis fails the run on it"
@@ -2268,6 +2280,7 @@ st_drive() {
   [[ -z "$interval" ]] || inputs_args+=(--sample-interval-ms "$interval")
   [[ -z "$site_times" ]] || inputs_args+=(--site-times "$site_times")
   inputs_args+=(--lock-waits "$lock_waits")
+  if st_counted_base; then inputs_args+=(--role-timer-ms 0); else inputs_args+=(--role-timer-ms 5000); fi
   # A cold-case restart's cache preparation names its admission session, which a drive's and a
   # failover's do not run.
   [[ -z "$st_case" ]] || inputs_args+=(--case "$st_case")
