@@ -76,6 +76,14 @@ func StaleCycle(lastRebuild time.Time, cleanupStarted bool, now time.Time, windo
 	return !cleanupStarted && !lastRebuild.IsZero() && now.Sub(lastRebuild) > window
 }
 
+// CycleTakesEveryTurn reports whether a cycle due since dueAt has been due for half the cycle
+// deadline: it then takes every turn, and wants wait until it completes. Before that, a wanted
+// rebuild and the cycle's next rebuild take turns. Half the deadline leaves the cycle the other half
+// for its own rebuilds and cleanup, whatever a want's rebuild costs.
+func CycleTakesEveryTurn(dueAt, now time.Time, deadline time.Duration) bool {
+	return now.Sub(dueAt) >= deadline/2
+}
+
 // WantedIndex is one valid HNSW index of a wanted table that the retired-index list does not name,
 // as a pass reads it: its size, and the horizon the record keeps for it at its present OID and file
 // node, nil where the record keeps none or keeps one for another OID or file node.

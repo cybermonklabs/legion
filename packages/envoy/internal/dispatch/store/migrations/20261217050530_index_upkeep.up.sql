@@ -24,14 +24,18 @@
 -- cleanup's end as a rebuild's does; and the last progress sample of that cleanup.
 --
 -- index_upkeep_wants keeps one row for each transaction that wants a rebuild of a table's HNSW
--- indexes (store.WantIndexUpkeep): its transaction ID and time. A want's insert locks no row the
+-- indexes (store.WantIndexUpkeep): its transaction ID and time, and when a pass first held it behind
+-- a cycle past half its deadline, so that hold is logged once. A want's insert locks no row the
 -- upkeep writes, so a caller's open transaction holds back no pass. A pass deletes the rows of a
 -- table whose clean horizon has passed their transaction ID.
 --
 -- index_upkeep_state keeps one row: the gauge's configuration and its health; the operator's
 -- pause, which `update public.index_upkeep_state set paused = true;` sets and
--- `... set paused = false;` clears; and whose turn it is when a want and a cycle's rebuild both
--- wait (cycle_turn, set when a wanted rebuild starts and cleared when a cycle's statement starts).
+-- `... set paused = false;` clears; whose turn it is when a want and a cycle's rebuild both
+-- wait (cycle_turn, set when a wanted rebuild starts and cleared when a cycle's statement starts);
+-- and when the last maintenance statement's end was decided, from which, as from a cycle's last
+-- rebuild, the restart window runs, so time another table's statement held the key counts for no
+-- cycle's restart.
 --
 -- It only creates tables and inserts their one state row, so it takes no lock on an existing table
 -- and is safe while the release before still serves the same database, which reads none of them.
@@ -82,6 +86,7 @@ create table public.index_upkeep_wants (
   table_name text not null,
   wanted_xid xid8 not null,
   wanted_at timestamptz not null,
+  held_at timestamptz,
   primary key (table_name, wanted_xid)
 );
 create table public.index_upkeep_state (
@@ -91,6 +96,7 @@ create table public.index_upkeep_state (
   gauge_good_at timestamptz,
   gauge_error text,
   paused boolean not null default false,
-  cycle_turn boolean not null default false
+  cycle_turn boolean not null default false,
+  statement_ended_at timestamptz
 );
 insert into public.index_upkeep_state default values;

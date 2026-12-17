@@ -131,6 +131,29 @@ func TestAStaleCycleStartsAgainFromItsFirstRebuild(t *testing.T) {
 	}
 }
 
+// TestACycleTakesEveryTurnFromHalfItsDeadline: a cycle takes every turn from the moment it has been
+// due for half the cycle deadline, 10 h of the default 20 h, and not a nanosecond before; half of a
+// lowered deadline counts the same way.
+func TestACycleTakesEveryTurnFromHalfItsDeadline(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		due      time.Duration
+		deadline time.Duration
+		every    bool
+	}{
+		{"just due", 0, DefaultCycleDeadline, false},
+		{"one nanosecond short of 10 h", 10*time.Hour - time.Nanosecond, DefaultCycleDeadline, false},
+		{"10 h, half the default deadline", 10 * time.Hour, DefaultCycleDeadline, true},
+		{"past the deadline", 21 * time.Hour, DefaultCycleDeadline, true},
+		{"half of a lowered deadline", time.Second, 2 * time.Second, true},
+	} {
+		if got := CycleTakesEveryTurn(cycleDue, cycleDue.Add(row.due), row.deadline); got != row.every {
+			t.Errorf("%s: CycleTakesEveryTurn = %t, want %t", row.name, got, row.every)
+		}
+	}
+}
+
 // TestTheCleanHorizonAndTheWantedRebuild: a table's clean horizon is the least horizon of its
 // graphs, none while one graph has none or it has none; a want's next rebuild is its smallest graph
 // whose horizon is not above the want's transaction ID, by name between equal sizes, and none once

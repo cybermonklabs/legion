@@ -10,15 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// stateRow is index_upkeep_state's one row: the gauge's configuration and health, the pause, and
-// whether a cycle's rebuild goes before a want at the next start (cycleTurn).
+// stateRow is index_upkeep_state's one row: the gauge's configuration and health, the pause,
+// whether a cycle's rebuild goes before a want at the next start (cycleTurn), and when the last
+// maintenance statement's end was decided (statementEndedAt), from which the restart window runs.
 type stateRow struct {
-	gauge       string
-	firstPassAt *time.Time
-	goodAt      *time.Time
-	gaugeError  *string
-	paused      bool
-	cycleTurn   bool
+	gauge            string
+	firstPassAt      *time.Time
+	goodAt           *time.Time
+	gaugeError       *string
+	paused           bool
+	cycleTurn        bool
+	statementEndedAt *time.Time
 }
 
 // tableRow is one table's row of index_upkeep_tables.
@@ -62,12 +64,19 @@ type indexRow struct {
 
 // startReadings is what the record keeps beside a start, which the line of its end repeats when a
 // later pass finds that end: the readings that admitted it and, for a rebuild, the index's size and
-// population at the start and the build memory.
+// population at the start, the build memory, whether a want started it, the horizon it read before
+// its REINDEX, and the OID and file node of the index it builds, which a pass reads from
+// pg_stat_progress_create_index while it runs: a later pass that finds the rebuild completed records
+// the horizon only where the index's name now names that OID and file node.
 type startReadings struct {
-	Reading    map[string]any `json:"reading"`
-	SizeBefore int64          `json:"size_before,omitempty"`
-	Population float64        `json:"population,omitempty"`
-	Memory     string         `json:"memory,omitempty"`
+	Reading     map[string]any `json:"reading"`
+	SizeBefore  int64          `json:"size_before,omitempty"`
+	Population  float64        `json:"population,omitempty"`
+	Memory      string         `json:"memory,omitempty"`
+	Wanted      bool           `json:"wanted,omitempty"`
+	Horizon     uint64         `json:"horizon,omitempty"`
+	NewOID      uint32         `json:"new_oid,omitempty"`
+	NewFilenode uint32         `json:"new_filenode,omitempty"`
 }
 
 // readings decodes a start's readings, the zero value where they do not decode.
@@ -110,8 +119,8 @@ func xidText(value uint64) *string {
 
 func (u *Upkeep) readState(ctx context.Context) (stateRow, error) {
 	var s stateRow
-	if err := u.store.Pool.QueryRow(ctx, `select gauge, gauge_first_pass_at, gauge_good_at, gauge_error, paused, cycle_turn
-		from public.index_upkeep_state`).Scan(&s.gauge, &s.firstPassAt, &s.goodAt, &s.gaugeError, &s.paused, &s.cycleTurn); err != nil {
+	if err := u.store.Pool.QueryRow(ctx, `select gauge, gauge_first_pass_at, gauge_good_at, gauge_error, paused, cycle_turn, statement_ended_at
+		from public.index_upkeep_state`).Scan(&s.gauge, &s.firstPassAt, &s.goodAt, &s.gaugeError, &s.paused, &s.cycleTurn, &s.statementEndedAt); err != nil {
 		return stateRow{}, fmt.Errorf("read the upkeep's state: %w", err)
 	}
 	return s, nil
