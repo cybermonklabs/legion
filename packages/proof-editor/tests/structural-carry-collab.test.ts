@@ -3651,20 +3651,24 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       if (merged || via === "a reconnect") {
         for (const [index, source] of aliceModel.entries()) {
           if (!typedBefore.has(source)) continue;
-          const taken = [...bobGone].some(([deleted, { after, before }]) => {
+          const taken = [...bobGone.keys()].some((deleted) => {
             if (aliceModel.includes(deleted) || letterOf(deleted) !== letterOf(source))
               return false;
             if (looks.get(deleted) !== looks.get(source)) return false;
-            // Its place in Bob's view, read in Alice's copy by the nearest tokens it holds.
+            // Its place as his log holds it, between the nearest tokens of the seed he kept, read
+            // in Alice's copy by the nearest tokens it holds.
+            const stood = seedView.indexOf(deleted);
+            const after = seedView.slice(stood + 1).find((each) => keptByBob.has(each));
+            const before = seedView
+              .slice(0, Math.max(stood, 0))
+              .reverse()
+              .find((each) => keptByBob.has(each));
             const at =
-              after !== null && bobView.includes(after)
+              after !== undefined
                 ? bobView.indexOf(after)
-                : before !== null && bobView.includes(before)
+                : before !== undefined
                   ? bobView.indexOf(before) + 1
-                  : before === null
-                    ? 0
-                    : -1;
-            if (at < 0) return false;
+                  : 0;
             const lo = (firstIn(bobView.slice(0, at).reverse()) ?? -1) + 1;
             const hi = firstIn(bobView.slice(at)) ?? aliceModel.length;
             return lo <= index && index < hi;
