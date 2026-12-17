@@ -105,6 +105,24 @@ test("another person's sign-in forgets every draft in the tab too, and a lapse k
   });
 });
 
+// Another person's sign-in forgets every draft the store can read, in the page and in the tab, and
+// leaves byte for byte an entry under the store's name it cannot read that names nobody: whose it
+// is, nothing here says.
+test("another person's sign-in leaves an entry the store cannot read that names nobody byte for byte", () => {
+  const { storage } = keptTab();
+  const nobodys = JSON.stringify({ text: "A later build's answer", version: 2 });
+  const store = createDraftStore("answer", storage);
+  store.signedIn("alice");
+  store.set("ask-1", "My answer");
+  storage.setItem(entry("ask-2"), nobodys);
+  store.signedIn("bob");
+  expect({
+    alices: storage.getItem(entry("ask-1")),
+    nobodys: storage.getItem(entry("ask-2")),
+    read: store.read("ask-2"),
+  }).toEqual({ alices: null, nobodys, read: "" });
+});
+
 // No store reads back the entries of a store name the app does not have - a later build's, or one
 // the app no longer has - and a load leaves each as it stands, but for one whose text does not
 // parse, which no build can read, and one another person kept, which it drops. An entry of a store

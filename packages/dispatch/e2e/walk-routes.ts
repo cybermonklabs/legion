@@ -14,8 +14,6 @@ export interface WalkRoute {
   readonly page: string;
 }
 
-/** One row for each path of each entry of `ROUTES` but the redirect, which renders no page of its
- *  own. */
 export const walkRoutes = ROUTES.flatMap((route) =>
   "redirectTo" in route ? [] : route.paths.map((path) => ({ page: route.component, path }))
 ) satisfies readonly WalkRoute[];

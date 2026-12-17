@@ -41,9 +41,6 @@ export interface DraftStore<D = string> {
    *  and every word that one is not kept, and leaves what the tab keeps, which the next sign-in
    *  takes up (`signedIn`). */
   reload(): void;
-  /** Forgets every draft, and whose they were, in the page, and every entry of this store's in
-   *  the tab but one it cannot read, which stays as it stands. The unit-test preload calls it
-   *  after each test, since the store outlives any one render. */
   reset(): void;
   /** Writes the key's draft - the draft, or an updater, which reads the draft as it is now - and
    *  tells every field holding that key. An empty draft, as defined by `DraftKind`, forgets it.

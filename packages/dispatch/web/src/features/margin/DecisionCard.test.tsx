@@ -491,10 +491,6 @@ function TwoCopies(): ReactNode {
   );
 }
 
-// R21: a decision beside two statements draws two cards, each with Keep and Change. Both read
-// the one decisions read, so a Keep pressed on one is drawn on both. The Keep names the document
-// its card's item names (`DecisionMarginItem.documentId`, here `DOCUMENT_ID`), and the card reads
-// no issue for it.
 test("Keep on one copy settles the other", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

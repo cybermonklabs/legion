@@ -846,10 +846,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     },
   });
 
-  // A held press the shell's Retry lands, or the shell's Discard drops (the hook's doc says what
-  // follows): it is let go, and where it is the press the hook made last, its error is cleared.
-  // That is read from the press as it was made (`newestMade`) and not as React last drew it, so a
-  // press made just before the landing, which React has not drawn yet, keeps its own state.
   const { reset } = mutation;
   useEffect(
     () =>

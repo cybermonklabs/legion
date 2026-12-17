@@ -631,8 +631,6 @@ test("a block whose live text names no source takes no other document's ask unde
   });
   // Until the live text is read, nothing names a source.
   expect(servedAskOfBlock([sameIdElsewhere], undefined, "artifact-copy", "b-1")).toBeUndefined();
-  // Nor does a text with no `asks` member, whatever its words say: an opener in its markdown that
-  // names a source is not read.
   const noAsks: ArtifactText = {
     markdown: `:::ask{#b-1 state="answered" copied_from="ask-elsewhere"}\nShip it?\n:::\n`,
     token: "sha256:notes",

@@ -485,12 +485,6 @@ function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentReque
   };
 }
 
-/** The first part of the name a save held to the body its editor read is kept under in the tab,
- *  before its composer's own (`composerSend.keep`): a build that saved edits over the old route
- *  looks for an edit under its composer's name alone, or names that begin with it, so it never
- *  takes this one up in its editor, whose Save and Retry would make it a save over the old route.
- *  This build reads the name back as its composer's (`composerSend.restore`), and finds a record
- *  of that build's under the composer's name itself, as it was kept. */
 const HELD_EDIT_NAME = "comment-body-save";
 
 /** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`): one

@@ -49,20 +49,11 @@ export interface PRListRow {
   leadTimeMinutes: number | undefined;
 }
 
-/** A PR's lead time: merge to production, in minutes; undefined while it isn't deployed, and
- *  where the server does not say it is lead-timed (`lead_timed`, which it sends on every row):
- *  one merged before its repository's first recorded deploy reads deployed, but Dispatch has no
- *  record of the deploy that shipped it first, so it has no lead time. */
 export function leadTimeMinutes(pr: DeliveryPR): number | undefined {
   if (pr.merged_at === null || pr.deployed_at === null || pr.lead_timed !== true) return undefined;
   return (Date.parse(pr.deployed_at) - Date.parse(pr.merged_at)) / 60_000;
 }
 
-/** A PR's issue with the priority it works at, as the list's Issue cell and the drill-down's
- *  Priority row say it: "ACME-100 · P1", "ACME-100 · P0 · from ACME-1" where the issue inherits
- *  it (`priority_from`), "ACME-100 · No priority", or "No issue". `priority` is already the
- *  priority the issue resolves to, as Dispatch labels it. The source is text, not a link, so a
- *  row and the drill-down hold one link to the issue each. */
 export function issuePriorityLabel(pr: DeliveryPR): string {
   if (pr.issue === null) return PLACEHOLDER_LABELS[NO_ISSUE];
   const from = pr.priority === null ? null : pr.priority_from;

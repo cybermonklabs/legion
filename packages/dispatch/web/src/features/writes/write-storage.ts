@@ -187,15 +187,6 @@ const keptRequestShape = shape.either(
   shape.record({ ...keptRequestFields, body: shape.unknown })
 ) satisfies Shape<KeptRequest>;
 
-/** An entry as it is read back: a kept write, whose `carried`, `keyed`, `made` and `subject` can
- *  be missing, and the format's version. The version stands still while a field is only added:
- *  the release before this one writes `carried` and `keyed` and no `made` or `subject`, the one
- *  before that `carried` alone, and the one before that none of them, so an entry of theirs holds
- *  every other field this shape names and still loads here. Every entry this release writes
- *  holds `carried`, `keyed` and `made`, and `subject` only where its press named one
- *  (`KeptWrite.subject`); a missing one of the first three is an entry of an older shape, and
- *  `load` is the one place that converts it, so this shape is the only one that has any of them
- *  absent and nothing downstream of `load` reads one. */
 type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
   readonly carried?: WriteMethod | null;
   readonly keyed?: boolean;
@@ -465,7 +456,7 @@ export class WriteStorage {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return;
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const judged = judgeEntry(storage, name, WriteStorage.#readableAt(name), undefined);
+      const judged = judgeEntry(storage, name, shape.unknown, undefined);
       const goes =
         judged.verdict === "damaged" || ("value" in judged && loginOf(judged.value) === login);
       if (!goes) continue;

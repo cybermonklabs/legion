@@ -187,9 +187,6 @@ export interface WriteKind<D, K = D> {
   /** This write's composer cannot be remounted after a reload. The shell then owns its Retry
    *  and offers its draft to copy on any refusal. */
   readonly recoverInIndicator?: (detail: D) => boolean;
-  /** Whether a record of this kind kept as one Pending changes shows (`indicator`) goes back to
-   *  its composer at a take-up (`resume`). This build keeps every write where it shows. Left out,
-   *  a record is taken up where it was kept. */
   readonly keptInIndicator?: (detail: D) => boolean;
   /** Whether `refusal`, which a kept write of this kind stands refused with, answered only the
    *  request a build before this one made of it, one no attempt of this build makes, so it is no

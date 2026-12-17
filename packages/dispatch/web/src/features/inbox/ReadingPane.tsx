@@ -388,8 +388,6 @@ function ApprovalBody({
    *  the question all the same. A version the column could not read, and a document it could
    *  not read, each hold no text and write nothing, which leaves the reader where they were. */
   const opened = isText(versionQuery.data) ? ask.id : undefined;
-  // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
-  // column has moved it for the request they moved it in, and the next request is placed.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {

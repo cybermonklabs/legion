@@ -329,7 +329,6 @@ export function buildItems(
   const byKey = new Map<string, EpicAncestor>(
     [...ancestors, ...issues].map((issue) => [issue.key, issue])
   );
-  // Rank's alphabet is byte-ordered, not locale-ordered.
   const queue = issues
     .filter((issue) => !isEpic(issue) && isQueued(issue))
     .sort((a, b) =>

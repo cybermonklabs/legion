@@ -54,8 +54,6 @@ test("the PR list sorts an inherited P0 with P0 and names its source", () => {
   );
 });
 
-// A pull request merged before its repository's first recorded deploy reads deployed, but the
-// server sends `lead_timed: false`: Dispatch has no record of the deploy that shipped it first.
 test("a pull request that is not lead-timed has no lead time", () => {
   const deployed = {
     ...pr(1, null),

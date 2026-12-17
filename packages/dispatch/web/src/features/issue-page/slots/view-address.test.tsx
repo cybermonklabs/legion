@@ -789,10 +789,10 @@ test("a Spec address whose absent line arrives after the reader's act and a live
   }
 });
 
-// The address waits for every read of its view, and the row it names takes the focus in the frame
-// after the last of them answers (the held frame), which the reader's act or an unrelated loss of
-// focus before that frame ends. The decisions read answers last here, once every other read has
-// answered and the row is drawn from them, so the address is still waiting when the row draws.
+// While a read of the view is still out when the addressed row draws, the row takes the focus only
+// in the frame after the last read answers (the held frame), and the reader's act or an unrelated
+// loss of focus before that frame ends the take. So each row holds the decisions read until every
+// other read has answered and the row is drawn, and only then answers it.
 test.each([
   ["conversation", "reader stays"],
   ["conversation", "unrelated focus loss"],

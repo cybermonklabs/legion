@@ -1052,3 +1052,13 @@ test("a writer's editor hosts the reference picker under the description's row o
   await reader.editor();
   expect(reader.pickers).toEqual([]);
 });
+
+test("an editor drawn from the server's reading for a reader who may not write takes the same text in as markdown once they may write", async () => {
+  const tree = displayTree(PLAN);
+  const { editor, imports, rerender } = described(PLAN, false, tree, true);
+  const { box } = await editor();
+  expect(imports).toEqual([]);
+  rerender(PLAN, true, tree, true);
+  expect(imports).toEqual([PLAN.length]);
+  expect(within(box).getByRole("heading", { name: "Why" })).toBeDefined();
+});

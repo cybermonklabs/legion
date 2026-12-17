@@ -266,18 +266,6 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
  * An answer that carries no tree at all is taken in as its markdown, by every reader, and so is a
  * text of the reader's own the server has not stored (one put back from beside the editor,
  * `putBack`).
- *
- * An editor already drawn moves between the markdown and the reading as the server's word on its
- * text changes - another person writes a text its parser does not take whole, or one it does -
- * and as the reader comes to write it or stops: to the markdown once the reader writes in it, so
- * no keystroke reaches a reading, and to the reading once they do not, so every reader of a text
- * the server does not say its parser takes whole is shown the server's reading. A writer's editor
- * moves once they are settled (`follow`): with a write of theirs out, its answer would come back
- * to a reading drawn over the markdown it was written from, and a reading would draw over typing
- * not yet written. So the typing is written, as typed, and the editor moves once the answer is
- * in, or once the page says the write ended without landing (`onSave`'s answer), when no answer
- * is coming. An editor drawn from a reading holds nothing of the reader's: no text of it is kept
- * beside the editor as theirs, and none is written.
  */
 export function PriorityDescription({
   boxed = true,
@@ -299,11 +287,6 @@ export function PriorityDescription({
    *  answer that carries none: a read made without `Dispatch-Trees: 1`, and an empty
    *  description. */
   descriptionTree: DisplayTree | undefined;
-  /** Whether the server's parser takes `description` whole (the priority's
-   *  `description_tree_exact`), so a writer's editor may take its markdown in. It says nothing
-   *  more of `descriptionTree`, which gives every attribute the server owns its default either
-   *  way. The server sends it exactly where it sends the tree; a tree with no word on it is drawn
-   *  read-only, as one the parser does not take whole. */
   descriptionTreeExact: boolean | undefined;
   /** The reader's texts kept beside the editor, where the page holds them rather than the
    *  editor - in the write store (`usePriorityWrites`): `onKeptChange` hears each change of
@@ -335,11 +318,7 @@ export function PriorityDescription({
   const [ownKept, setOwnKept] = useState(NOTHING_KEPT);
   const kept = keptByPage ?? ownKept;
   const setKept = onKeptChange ?? setOwnKept;
-  // The server's reading of a description it does not say its parser takes whole: drawn
-  // read-only for every reader, a writer too, and never written back.
   const unreadable = descriptionTree !== undefined && descriptionTreeExact !== true;
-  // Whether the reader writes in the editor: one who may write the description, where the
-  // server's parser takes it whole or the answer carries no tree.
   const writes = canWrite && !unreadable;
   // The tree the editor draws the server's text from (`draw`): none for an editor the reader
   // writes in, which takes its markdown in, and the server's reading for every other.
@@ -510,10 +489,6 @@ export function PriorityDescription({
     if (next.take) redraw(current, description, latest.current.reading, setFailure);
   }, [description]);
 
-  // The form the editor holds the text in follows `reading` (`follow`): as the form the server's
-  // text is drawn in changes, and after each text that arrives (the effect above), which may
-  // answer the last write of the writer's still out and leave them settled. The text and the form
-  // are its triggers; it reads both as they stand (`latest`).
   useEffect(() => {
     const current = held.current;
     if (current !== undefined) follow(current, latest.current, setFailure);
