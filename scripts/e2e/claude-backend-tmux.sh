@@ -700,12 +700,8 @@ EOF
 # it. A placeholder stops working when its run ends, so the run outlasts the daemon: 6h, well past
 # this script's waits, which add up to under two hours. The sh copies the run's bundle to
 # airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs the daemon,
-# since the bundle's path is known only inside the run, after legion.yaml is written. It also adds
-# the model endpoint's host (LEGION_E2E_MODEL_BASE_URL) to NO_PROXY and no_proxy: every pane keeps
-# the airlock's HTTPS_PROXY (runtime.PaneVariableRefusal), and the airlock opens no tunnel to a
-# host its grant does not name, so without the host there the Claude Code pane's model calls get
-# ERR_PROXY_TUNNEL (403). A devbox's model gateway is no cluster name the run's NO_PROXY already
-# holds. The listener and Dispatch run outside any such run.
+# since the bundle's path is known only inside the run, after legion.yaml is written. The listener
+# and Dispatch run outside any such run.
 start_daemon() {
   # The broker's trade environment is the daemon's alone: env sets it right before legion start,
   # inside the proxy run below, so neither agent-secrets run sees the fake broker.
@@ -713,16 +709,11 @@ start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
   if [ "$github_route" = proxy ]; then
-    local model_host=${model_base_url#*://}
-    model_host=${model_host%%/*}
-    model_host=${model_host%%:*}
-    [ -n "$model_base_url" ] || model_host=''
     # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
     daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
       --reason "${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) runs its Legion daemon as the implement App on $repo through the airlock proxy" --
       sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-if [ -n "$2" ]; then NO_PROXY="${NO_PROXY:+$NO_PROXY,}$2" no_proxy="${no_proxy:+$no_proxy,}$2"; export NO_PROXY no_proxy; fi
-cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$model_host" "${daemon[@]}")
+cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
   fi
   # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
   # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
