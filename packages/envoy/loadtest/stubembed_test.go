@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -186,6 +188,166 @@ func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
 		t.Errorf("error %v is not a throttle, so the queue would not back off", err)
 	}
 	t.Logf("every second batch: %v (a throttle: %t)", err, embed.IsThrottled(err))
+}
+
+// armStubThrottle posts digest to the stub's throttle route with key and returns the status.
+func armStubThrottle(t *testing.T, client *http.Client, endpoint, key, digest string) int {
+	t.Helper()
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint+stubThrottleRoute,
+		strings.NewReader(fmt.Sprintf(`{"sha256":%q}`, digest)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(stubEmbedKeyHeader, key)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	return response.StatusCode
+}
+
+// TestStubEmbedThrottlesAnArmedTextOnce: with -throttle-control the stub answers 429 to the one
+// next batch carrying the armed text, whatever other batch came first, and to it once; it refuses
+// an arming with a wrong key or no digest. The control: a stub without the flag answers the route
+// as no route, and throttles the same text nothing.
+func TestStubEmbedThrottlesAnArmedTextOnce(t *testing.T) {
+	const target = "the drive's own row"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+	endpoint, client, _ := startStubEmbedWith(t, stubEmbedOptions{key: "stub-key", throttleControl: true})
+	if status := armStubThrottle(t, client, endpoint, "stub-key", digest); status != http.StatusAccepted {
+		t.Fatalf("arming answered %d, want 202", status)
+	}
+	azure := azureClientFor(t, endpoint, "stub-key", client)
+	if _, err := azure.Embed(context.Background(), []string{"another row"}, embed.InputDocument); err != nil {
+		t.Fatalf("a batch without the armed text was refused: %v", err)
+	}
+	_, err := azure.Embed(context.Background(), []string{"another row", target}, embed.InputDocument)
+	if !embed.IsThrottled(err) {
+		t.Fatalf("the batch carrying the armed text answered %v, want a throttle", err)
+	}
+	if _, err := azure.Embed(context.Background(), []string{target}, embed.InputDocument); err != nil {
+		t.Fatalf("the armed text was throttled twice: %v", err)
+	}
+	if status := armStubThrottle(t, client, endpoint, "wrong-key", digest); status != http.StatusUnauthorized {
+		t.Errorf("arming with a wrong key answered %d, want 401", status)
+	}
+	if status := armStubThrottle(t, client, endpoint, "stub-key", "not-a-digest"); status != http.StatusBadRequest {
+		t.Errorf("arming with no digest answered %d, want 400", status)
+	}
+
+	plain, plainClient, _ := startStubEmbed(t, "stub-key", 0)
+	if status := armStubThrottle(t, plainClient, plain, "stub-key", digest); status != http.StatusNotFound {
+		t.Errorf("a stub without -throttle-control answered the route %d, want 404", status)
+	}
+	plainAzure := azureClientFor(t, plain, "stub-key", plainClient)
+	if _, err := plainAzure.Embed(context.Background(), []string{target}, embed.InputDocument); err != nil {
+		t.Errorf("a stub without -throttle-control throttled the text: %v", err)
+	}
+}
+
+// TestStubEmbedThrottleArmsExpireAndCancel: each arming answers an id of its own, and each line
+// of an arm's life names it: an arm no batch met within stubThrottleArmLife expires and throttles
+// nothing; a DELETE of a standing arm cancels it; a DELETE of an arm already expired, cancelled or
+// consumed answers 409 with that state, and of an id the stub never made 404; and arming the same
+// text again gets a new id, whose consumption is a line of its own. The control: an arm within
+// its life throttles its batch.
+func TestStubEmbedThrottleArmsExpireAndCancel(t *testing.T) {
+	const target = "short-transactions throttle target"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+	var logged bytes.Buffer
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	stub := &stubEmbedder{key: "stub-key", throttleControl: true, lg: log.New(&logged, "", 0), now: func() time.Time { return now }}
+	control := func(method, body string) (int, stubThrottleAnswer) {
+		request := httptest.NewRequest(method, stubThrottleRoute, strings.NewReader(body))
+		request.Header.Set(stubEmbedKeyHeader, "stub-key")
+		answer := httptest.NewRecorder()
+		stub.ServeHTTP(answer, request)
+		var state stubThrottleAnswer
+		_ = json.Unmarshal(answer.Body.Bytes(), &state)
+		return answer.Code, state
+	}
+	arm := func() string {
+		status, armed := control(http.MethodPost, fmt.Sprintf(`{"sha256":%q}`, digest))
+		if status != http.StatusAccepted || armed.Arm == "" || armed.State != stubArmArmed || armed.SHA256 != digest {
+			t.Fatalf("arming answered %d %+v, want 202 with an id", status, armed)
+		}
+		return armed.Arm
+	}
+	cancel := func(id string) (int, string) {
+		status, answer := control(http.MethodDelete, fmt.Sprintf(`{"arm":%q}`, id))
+		return status, answer.State
+	}
+	embedTarget := func() int {
+		payload, err := json.Marshal(stubEmbedRequest{Input: []string{target}, InputType: "document", Dimensions: stubEmbedDimension})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, stubEmbedRoute+"?api-version="+stubEmbedAPIVersion, bytes.NewReader(payload))
+		request.Header.Set(stubEmbedKeyHeader, "stub-key")
+		answer := httptest.NewRecorder()
+		stub.ServeHTTP(answer, request)
+		return answer.Code
+	}
+	saw := func(line string) bool { return strings.Contains(logged.String(), line+"\n") }
+
+	expired := arm()
+	now = now.Add(stubThrottleArmLife + time.Second)
+	if status := embedTarget(); status != http.StatusOK {
+		t.Errorf("a batch after the arm's life answered %d, want 200", status)
+	}
+	if !saw("throttle: expired " + expired + " " + digest) {
+		t.Errorf("the expired arm was not logged by its id:\n%s", logged.String())
+	}
+	if status, state := cancel(expired); status != http.StatusConflict || state != stubArmExpired {
+		t.Errorf("cancelling the expired arm answered %d %q, want 409 expired", status, state)
+	}
+
+	cancelled := arm()
+	if cancelled == expired {
+		t.Fatalf("arming the same text again answered the old id %s", expired)
+	}
+	if status, state := cancel(cancelled); status != http.StatusOK || state != stubArmCancelled {
+		t.Fatalf("cancelling a standing arm answered %d %q, want 200 cancelled", status, state)
+	}
+	if status := embedTarget(); status != http.StatusOK {
+		t.Errorf("a batch after the cancellation answered %d, want 200", status)
+	}
+	if !saw("throttle: cancelled " + cancelled + " " + digest) {
+		t.Errorf("the cancellation was not logged by its id:\n%s", logged.String())
+	}
+	if status, state := cancel(cancelled); status != http.StatusConflict || state != stubArmCancelled {
+		t.Errorf("cancelling the arm again answered %d %q, want 409 cancelled", status, state)
+	}
+
+	consumed := arm()
+	now = now.Add(stubThrottleArmLife - time.Second)
+	if status := embedTarget(); status != http.StatusTooManyRequests {
+		t.Errorf("a batch within the arm's life answered %d, want 429", status)
+	}
+	if !saw("throttle: consumed " + consumed + " " + digest) {
+		t.Errorf("the consumed arm was not logged by its id:\n%s", logged.String())
+	}
+	if status, state := cancel(consumed); status != http.StatusConflict || state != stubArmConsumed {
+		t.Errorf("cancelling the consumed arm answered %d %q, want 409 consumed", status, state)
+	}
+
+	again := arm()
+	if saw("throttle: consumed " + again + " " + digest) {
+		t.Fatalf("the new arm %s took the consumption of %s:\n%s", again, consumed, logged.String())
+	}
+	if status := embedTarget(); status != http.StatusTooManyRequests {
+		t.Errorf("a batch within the new arm's life answered %d, want 429", status)
+	}
+	if !saw("throttle: consumed " + again + " " + digest) {
+		t.Errorf("the new arm's consumption was not logged by its id:\n%s", logged.String())
+	}
+	if status, _ := cancel("arm-0"); status != http.StatusNotFound {
+		t.Errorf("cancelling an id the stub never made answered %d, want 404", status)
+	}
+	if status, _ := control(http.MethodPut, "{}"); status != http.StatusMethodNotAllowed {
+		t.Errorf("a PUT to the control answered %d, want 405", status)
+	}
 }
 
 // postStubEmbed sends one request the way Dispatch's client does and returns the status and the
