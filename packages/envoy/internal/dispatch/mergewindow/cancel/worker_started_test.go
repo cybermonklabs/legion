@@ -75,8 +75,8 @@ var startedRows = []traceCase{
 		b := olderGroups(r)
 		id := r.record(startedOf("guid-b", b))
 		r.drain(r.worker("a", r.db.Pool))
-		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{3 * time.Minute}) {
-			t.Fatalf("the asking run was looked up at %v, want once, at the three-minute bound, with no run recorded before it", got)
+		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{30 * time.Second}) {
+			t.Fatalf("the asking run was looked up at %v, want once, at 30s, the first look at or after 30 s from its receipt, with no run recorded before it", got)
 		}
 		listed := map[string]bool{}
 		for _, req := range r.gh.of("list") {
@@ -252,7 +252,7 @@ var startedRows = []traceCase{
 			t.Fatalf("the asking run was read at %v, want once, at 30s, the first look after its delivery reached Dispatch", got)
 		}
 		if lists := r.gh.of("list"); len(lists) != 0 {
-			t.Fatalf("listings %v, want none before the three-minute bound", lists)
+			t.Fatalf("listings %v, want none: the look at 30s found the asking run recorded", lists)
 		}
 		if got := moments(r.gh.of("cancel")); !slices.Equal(got, []time.Duration{30 * time.Second}) || len(passes) != 3 {
 			t.Fatalf("force-cancels at %v by passes at %v, want one at 30s by the third pass", got, passes)
@@ -273,8 +273,8 @@ var startedRows = []traceCase{
 		if got := moments(r.readsOfRun(b.ID)); !slices.Equal(got, []time.Duration{3 * time.Minute}) {
 			t.Fatalf("the asking run was read at %v, want once, at the last look, 3m0s, when its delivery reached Dispatch", got)
 		}
-		if lists := r.gh.of("list"); len(lists) != 0 {
-			t.Fatalf("listings %v, want none: the last look found the asking run recorded", lists)
+		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{30 * time.Second}) || len(r.gh.of("list")) != 1 {
+			t.Fatalf("listings %v, want one, the asking run's at 30s, which lists it not yet, and none at the last look, which found it recorded", r.gh.of("list"))
 		}
 		r.requirePosts(801)
 		if got := moments(r.gh.of("cancel")); !slices.Equal(got, []time.Duration{3 * time.Minute}) {
@@ -288,11 +288,11 @@ var startedRows = []traceCase{
 		r.gh.add(a)
 		id := r.record(startedOf("guid-b", b))
 		r.drain(r.worker("a", r.db.Pool))
-		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{3 * time.Minute}) {
-			t.Fatalf("the asking run was listed at %v, want once, at the last look, 3m0s", got)
+		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{30 * time.Second, 3 * time.Minute}) {
+			t.Fatalf("the asking run was listed at %v, want twice: at 30s, the first look at or after 30 s from its receipt, and at the last look, 3m0s", got)
 		}
-		if lists := r.gh.of("list"); len(lists) != 1 {
-			t.Fatalf("%d listings, want the one listing of the asking run and nothing else", len(lists))
+		if lists := r.gh.of("list"); len(lists) != 2 {
+			t.Fatalf("%d listings, want the two listings of the asking run and nothing else", len(lists))
 		}
 		if reads := r.gh.of("run"); len(reads) != 0 {
 			t.Fatalf("run reads %v, want none: no run of the asking group was recorded", reads)
@@ -306,6 +306,10 @@ var startedRows = []traceCase{
 	{"asking-last-look-pass-on-time", lastLookLate(0, cancel.OutcomeCancelled)},
 	{"asking-last-look-pass-1ms-late", lastLookLate(time.Millisecond, cancel.OutcomeCancelled)},
 	{"asking-last-look-pass-past-gap", lastLookLate(cancel.PassGap+time.Millisecond, cancel.OutcomeHandedOff)},
+	{"asking-lost-listed-at-30s", firstListing(0, 0, 30*time.Second)},
+	{"asking-lost-first-look-1ms-before-30s", firstListing(30*time.Second-time.Millisecond, 0, 15*time.Second)},
+	{"asking-lost-first-look-at-30s", firstListing(30*time.Second, 0, 0)},
+	{"asking-lost-listed-by-a-late-pass", firstListing(0, 14*time.Second, 58*time.Second)},
 	{"events-out-of-order", func(t *testing.T, r *rig) {
 		a := groupRun(1001, 7, 1, 1001, ago(10))
 		b := groupRun(1002, 7, 2, 1002, ago(5))
@@ -350,15 +354,17 @@ func olderGroups(r *rig) *fakeRun {
 	return b
 }
 
-// lastLookLate is a row whose asking run no workflow_run delivery recorded and whose event was
-// received 165 s before the worker's first pass, so that look leaves the next one due at the
-// three-minute bound, and whose passes each start late after the time the one before answered.
-// A pass at most passGap late makes the last look, which lists the asking run and cancels the
-// older group (want OutcomeCancelled); a later one hands the event off with no listing.
+// lastLookLate is a row whose asking run no workflow_run delivery recorded and GitHub lists only
+// from the three-minute bound, whose event was received 165 s before the worker's first pass, so
+// that look, the first at or after 30 s, lists the asking run not yet and leaves the next look due
+// at the bound, and whose passes each start late after the time the one before answered. A pass
+// at most passGap late makes the last look, which lists the asking run and cancels the older group
+// (want OutcomeCancelled); a later one hands the event off with no second listing.
 func lastLookLate(late time.Duration, want cancel.Outcome) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		r.loseWebhooks()
 		a, b := r.olderAndAsking(2101, 2102)
+		r.gh.change(func(f *fakeGitHub) { b.ListedFrom = t0.Add(15 * time.Second) })
 		id := r.recordAt(startedOf("guid-b", b), t0.Add(-165*time.Second))
 		w := r.worker("a", r.db.Pool)
 		for range 40 {
@@ -370,16 +376,48 @@ func lastLookLate(late time.Duration, want cancel.Outcome) func(t *testing.T, r 
 		}
 		lookups := moments(r.lookups())
 		if want == cancel.OutcomeHandedOff {
-			if len(lookups) != 0 {
-				t.Fatalf("the asking run was listed at %v by a pass %v late, want no listing past the bound", lookups, late)
+			if !slices.Equal(lookups, []time.Duration{0}) {
+				t.Fatalf("the asking run was listed at %v with a pass %v late, want once, by the first pass, and no listing past the bound", lookups, late)
 			}
 			r.requirePosts()
 		} else {
-			if !slices.Equal(lookups, []time.Duration{15*time.Second + late}) {
-				t.Fatalf("the asking run was listed at %v, want once, by the pass due at the bound and started %v late", lookups, late)
+			if !slices.Equal(lookups, []time.Duration{0, 15*time.Second + late}) {
+				t.Fatalf("the asking run was listed at %v, want by the first pass and by the pass due at the bound and started %v late", lookups, late)
 			}
 			r.requirePosts(a.ID)
 		}
 		r.requireOutcome(id, "guid-b", want)
+	}
+}
+
+// firstListing is a row whose asking run no workflow_run delivery recorded and GitHub lists, whose
+// event was received before the worker's first pass by received, and whose passes each start late
+// after the time the one before answered. The first look that starts at or after 30 s from the
+// receipt lists the asking run, and no look before it lists anything, whenever that first look
+// starts: the row wants one listing, at want from t0, and the older group cancelled then.
+func firstListing(received, late, want time.Duration) func(t *testing.T, r *rig) {
+	return func(t *testing.T, r *rig) {
+		r.loseWebhooks()
+		a, b := r.olderAndAsking(2501, 2502)
+		id := r.recordAt(startedOf("guid-b", b), t0.Add(-received))
+		w := r.worker("a", r.db.Pool)
+		for range 40 {
+			next := w.Pass(t.Context())
+			if next.IsZero() {
+				break
+			}
+			r.clock.Set(next.Add(late))
+		}
+		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{want}) {
+			t.Fatalf("the asking run was listed at %v, want once, at %v: the first look at or after 30 s from its receipt", got, want)
+		}
+		if got := moments(r.gh.of("cancel")); !slices.Equal(got, []time.Duration{want}) {
+			t.Fatalf("force-cancels at %v, want one at %v, by the pass that listed the asking run", got, want)
+		}
+		r.requirePosts(a.ID)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if line := r.outcome("guid-b"); line["runs_read_from"] != "listing" {
+			t.Fatalf("the outcome line %v names no runs read from a listing", line)
+		}
 	}
 }

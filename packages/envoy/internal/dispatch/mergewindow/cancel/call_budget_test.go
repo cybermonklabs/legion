@@ -35,11 +35,11 @@ const (
 // the client keeps beside the installation (githubapp's installationsCacheTTL), so a mint reads no
 // grant of its own. Every run of a case has its delivery recorded (rig.deliverWebhooks), so no
 // case lists the runs its decision judges; a started case whose asking run is not among its runs
-// lists the asking run once, at its last look.
+// lists the asking run twice, at its first look at or after 30 s and at its last look.
 var sharedMostKinds = map[string]map[string]int{
 	"started": {
 		"installation_lookup": 1, "token_mint": 2,
-		"asking_list": 1, "stored_run_read": 3, "run_read": 1, "force_cancel": 2,
+		"asking_list": 2, "stored_run_read": 3, "run_read": 1, "force_cancel": 2,
 	},
 	"removal": {
 		"installation_lookup": 1, "token_mint": 2,
@@ -273,20 +273,20 @@ func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 }
 
 // budgetBoundaries are the boundaries of an event's calls past the shared table: the asking run's
-// delivery reaching Dispatch at its last look and never, the listing that last look makes with no
-// delivery recorded answered 304, paged listings, the 1,000-result split and the size refusal of
-// the listings an event makes with no delivery recorded, every read tried as often as the worker
-// permits, the removal's wait to 60 s, a cold, a warm and an expired token, a missing grant and an
-// unknown attempt's recovery. Each holds the attempts of its one event, by delivery GUID, and
-// those answered 304, to the constants it names. A row that names a TestMergeGroupCancelCases row
-// runs that row, whose own checks hold the path it counts.
+// delivery reaching Dispatch at its last look and never, the listing that the first look at or
+// after 30 s makes with no delivery recorded answered 304, paged listings, the 1,000-result split
+// and the size refusal of the listings an event makes with no delivery recorded, every read tried
+// as often as the worker permits, the removal's wait to 60 s, a cold, a warm and an expired token,
+// a missing grant and an unknown attempt's recovery. Each holds the attempts of its one event, by
+// delivery GUID, and those answered 304, to the constants it names. A row that names a
+// TestMergeGroupCancelCases row runs that row, whose own checks hold the path it counts.
 var budgetBoundaries = []struct {
 	name, mode, event string
 	attempts          int
 	notModified       int
 	run               func(t *testing.T, r *rig)
 }{
-	{"asking-found-on-last-read", "started", "guid-b", 6, 0, func(t *testing.T, r *rig) {
+	{"asking-found-on-last-read", "started", "guid-b", 7, 0, func(t *testing.T, r *rig) {
 		a, b := groupRun(801, 7, 1, 801, ago(10)), groupRun(802, 7, 2, 802, ago(5))
 		b.ListedFrom = t0.Add(3 * time.Minute)
 		r.gh.add(a, b)
@@ -295,7 +295,7 @@ var budgetBoundaries = []struct {
 		r.requirePosts(a.ID)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
-	{"asking-absent-three-minutes", "started", "guid-b", 3, 0, func(t *testing.T, r *rig) {
+	{"asking-absent-three-minutes", "started", "guid-b", 4, 0, func(t *testing.T, r *rig) {
 		a, b := groupRun(901, 7, 1, 901, ago(10)), groupRun(902, 7, 2, 902, ago(5))
 		r.gh.add(a) // b is never listed, and its delivery never reaches Dispatch
 		id := r.record(startedOf("guid-b", b))
@@ -306,7 +306,7 @@ var budgetBoundaries = []struct {
 	{"asking-list-answered-304", "started", "guid-b", 3, 1, func(t *testing.T, r *rig) {
 		// The worker sends no If-None-Match, so GitHub answers it no 304; one that came would cost
 		// nothing, and the worker, whose listing reads no run from it, hands the event off. No
-		// run's delivery reached Dispatch, so the asking run's last look lists it.
+		// run's delivery reached Dispatch, so the first look at or after 30 s lists the asking run.
 		r.loseWebhooks()
 		_, b := r.olderAndAsking(1001, 1002)
 		r.gh.change(func(f *fakeGitHub) {
@@ -323,7 +323,7 @@ var budgetBoundaries = []struct {
 		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
 	}},
 	{"paged-lists", "started", "guid-b", 17, 0, func(t *testing.T, r *rig) {
-		// No run's delivery reached Dispatch, so the asking run's last look lists the runs: 24
+		// No run's delivery reached Dispatch, so the first look at or after 30 s lists the runs: 24
 		// queued runs, three pages of the queued listing.
 		r.loseWebhooks()
 		for i := range 23 {

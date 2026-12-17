@@ -1145,9 +1145,11 @@ The takeover's mark therefore finds every committed attempt, including one that 
 A record using the previous owner's token after takeover writes nothing.
 
 A `checks_requested` event looks for the group's own run, the asking run, among the recorded runs of its branch and head, and reads each such run by its ID: at receipt, then 15 seconds after the start of each look that did not find it, at most 13 looks through three minutes (`askingEvery`, `askingBound`).
-The last look also lists the asking run from GitHub, for a run none of whose deliveries reached Dispatch; a pass that starts up to a second past the bound (`passGap`), as the pass due at it may, still makes it, and with no asking run by then the event is handed off and the runs are left to CI.
+Two looks also list the asking run from GitHub, for a run none of whose deliveries reached Dispatch: the first look that starts 30 seconds or more after the receipt (`askingListAfter`), however late its pass starts, and the last look.
+That first one follows a look that started less than 30 seconds after the receipt, so it is due less than 45 seconds after the receipt (the event's first look is due at the receipt itself).
+A pass that starts up to a second past the bound (`passGap`), as the pass due at it may, still makes the last look, and with no asking run by then the event is handed off and the runs are left to CI.
 Found by its ID, the pass reads by its ID each run recorded unfinished on a queue branch of the asking group's pull request, the only runs the decision may cancel; reads by ID each run a replacement's title names that those leave out; and hands them to `mergegroupcancel.DecideStarted`.
-Found by the listing, the pass lists the workflow's unfinished `merge_group` runs and its unfinished `workflow_dispatch` runs on queue branches instead, one listing for each of the five unfinished statuses, every page of ten runs (`runsPageSize`: a page of a hundred passes the client's 1 MiB answer limit), splitting a creation window whose first page counts more than GitHub's 1,000 results (`resultCap`).
+Found by a listing, the pass lists the workflow's unfinished `merge_group` runs and its unfinished `workflow_dispatch` runs on queue branches instead, one listing for each of the five unfinished statuses, every page of ten runs (`runsPageSize`: a page of a hundred passes the client's 1 MiB answer limit), splitting a creation window whose first page counts more than GitHub's 1,000 results (`resultCap`).
 A `destroyed` event of reason `merged` is kept with no request.
 Any other reads the removed branch alone every 5 seconds while it still names the destroyed head, and keeps the runs once 60 seconds from receipt have passed (`refEvery`, `refBound`); the first read whose branch no longer names that head, with the base read right after it, is the first snapshot, and the second, the branch and its base again, follows 10 seconds after it (`snapshotGap`).
 It then reads by its ID each run recorded unfinished of the destroyed head on the branch, or, where no run of that head and branch is recorded, lists them from GitHub, both events and every page; reads the named runs, compares each distinct unfinished head with the base once, and hands them to `mergegroupcancel.DecideRemoval`; a snapshot that read no base decides nothing, and the event is handed off.
@@ -1221,7 +1223,7 @@ The table's most for one event, which bounds no event the table holds no case of
 
 | Event | Attempts | Charged to the installation's core budget | Under the App's JWT | Most of each kind over the table |
 | --- | --- | --- | --- | --- |
-| `checks_requested` | 8 | 5 | 3 | 1 installation lookup, 2 mints, 1 asking-run listing (the case whose asking run is not among its runs, at its last look), 3 reads of recorded runs, 1 run read, 2 force-cancels |
+| `checks_requested` | 8 | 5 | 3 | 1 installation lookup, 2 mints, 2 asking-run listings (the case whose asking run is not among its runs, at its first look 30 seconds or more after the receipt and at its last look), 3 reads of recorded runs, 1 run read, 2 force-cancels |
 | `destroyed` | 12 | 9 | 3 | 1 installation lookup, 2 mints, 2 branch reads, 2 base reads, 2 reads of recorded runs, 1 run read, 1 compare, 2 force-cancels |
 
 A `destroyed` event of reason `merged` makes no call.
@@ -1229,9 +1231,9 @@ The boundaries, each one event:
 
 | Boundary | Event | Attempts | Charged to the installation's core budget | Answered 304 |
 | --- | --- | --- | --- | --- |
-| The asking run's delivery recorded by the 13th look, at three minutes | `checks_requested` | 6 | 3 | 0 |
-| The asking run never recorded and never listed through three minutes | `checks_requested` | 3 | 1 | 0 |
-| With no delivery recorded, the asking run's listing answered 304, which the worker, sending no `If-None-Match`, never asks for, and which hands the event off | `checks_requested` | 3 | 0 | 1 |
+| The asking run's delivery recorded by the 13th look, at three minutes, after the listing at 30 seconds found no asking run | `checks_requested` | 7 | 4 | 0 |
+| The asking run never recorded, and absent from GitHub's listings at 30 seconds and at three minutes | `checks_requested` | 4 | 2 | 0 |
+| With no delivery recorded, the asking run's listing at 30 seconds answered 304, which the worker, sending no `If-None-Match`, never asks for, and which hands the event off | `checks_requested` | 3 | 0 | 1 |
 | With no delivery recorded, 24 queued runs, three pages of their listing | `checks_requested` | 17 | 14 | 0 |
 | With no delivery recorded, 1,004 queued runs, their creation window split until GitHub serves each whole | `checks_requested` | 132 | 129 | 0 |
 | With no delivery recorded, a page past the 1 MiB answer limit, asked once and handed off | `checks_requested` | 8 | 6 | 0 |

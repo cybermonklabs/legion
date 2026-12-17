@@ -296,7 +296,7 @@ var lifeRows = []traceCase{
 			t.Fatalf("the asking run was read by %v, want once, by worker one at 30s", reads)
 		}
 		if lists := r.gh.of("list"); len(lists) != 0 {
-			t.Fatalf("listings %v, want none before the three-minute bound", lists)
+			t.Fatalf("listings %v, want none: the look at 30s found the asking run recorded", lists)
 		}
 		r.requirePosts(a.ID)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
@@ -614,8 +614,8 @@ var lifeRows = []traceCase{
 		// GitHub takes worker one's force-cancel of run a, and the store refuses the record of
 		// its 202, so the row stays attempting under worker one's token; the run has completed by
 		// the time the next worker reads it, and the runs' recorded deliveries are gone, so the
-		// next worker lists the runs at the asking run's last look, as they list a still unfinished,
-		// and judges the earlier result by its read of the run.
+		// next worker lists the runs, as they list a still unfinished, and judges the earlier
+		// result by its read of the run.
 		a, b := r.olderAndAsking(4301, 4302)
 		id := r.record(startedOf("guid-b", b))
 		failing := &failingDB{DB: r.db.Pool, fail: recordAnswerSQL}

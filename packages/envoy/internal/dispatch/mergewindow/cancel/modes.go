@@ -31,14 +31,15 @@ const (
 // started works a checks_requested event: it finds the group's own merge_group run, the asking
 // run, by the group's branch (the event's head_ref less refs/heads/) and head, among the runs the
 // intake recorded, reading each such run by its ID, and looks again askingEvery after the start of
-// each look that did not find it. The last look askingBound allows also lists the asking run from
-// GitHub, for a run none of whose workflow_run deliveries reached Dispatch; a pass that starts at
-// most passGap past the bound, as a pass due at it may, still makes that look. With no asking run
-// by then the event is CI's. Found by its ID, the asking run goes to mergegroupcancel.DecideStarted
-// beside the runs startedFromStore reads; found by the listing, beside the unfinished merge-group
-// runs and the unfinished replacement dispatches on queue branches, every status and every page,
-// and each run a replacement names that those leave out. The decision cancels no run created at or
-// after the asking run's whole second.
+// each look that did not find it. Two looks also list the asking run from GitHub, for a run none of
+// whose workflow_run deliveries reached Dispatch: the first that starts askingListAfter or more
+// after the receipt, and the last look askingBound allows, which a pass that starts at most passGap
+// past the bound, as a pass due at it may, still makes. With no asking run by then the event is
+// CI's. Found by its ID, the asking run goes to mergegroupcancel.DecideStarted beside the runs
+// startedFromStore reads; found by a listing, beside the unfinished merge-group runs and the
+// unfinished replacement dispatches on queue branches, every status and every page, and each run a
+// replacement names that those leave out. The decision cancels no run created at or after the
+// asking run's whole second.
 func (p *pass) started(ctx context.Context) result {
 	branch := strings.TrimPrefix(p.ev.HeadRef, "refs/heads/")
 	start := p.clock.Now()
@@ -62,7 +63,14 @@ func (p *pass) started(ctx context.Context) result {
 			return p.startedFromStore(ctx, branch, asking)
 		}
 	}
-	if next := start.Add(askingEvery); !next.After(bound) {
+	// The first look at or after listAt follows a look that started before listAt, so it is due
+	// before listAt plus askingEvery (the event's first look is due at the receipt), however late
+	// its own pass starts.
+	listAt := p.ev.ReceivedAt.Add(askingListAfter)
+	firstListing := !start.Before(listAt) && p.ev.NextDueAt.Before(listAt.Add(askingEvery))
+	next := start.Add(askingEvery)
+	last := next.After(bound)
+	if !firstListing && !last {
 		return result{disposition: dispositionWait, next: next, why: "the asking run is not recorded yet"}
 	}
 	if err := p.readToken(ctx); err != nil {
@@ -73,6 +81,9 @@ func (p *pass) started(ctx context.Context) result {
 		return p.failed(err, result{})
 	}
 	asking, found := askingRun(runs, branch, p.ev.HeadSHA)
+	if !found && !last {
+		return result{disposition: dispositionWait, next: next, why: "the asking run is neither recorded nor listed yet"}
+	}
 	if !found {
 		p.log.Warn("dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act",
 			"branch", branch, "bound", bound)

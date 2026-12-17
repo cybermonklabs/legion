@@ -23,11 +23,14 @@ import (
 // measured from the event's receipt or from the start of the read before it, never a tick.
 const (
 	// askingEvery is how long after the start of a look that did not find the asking run the next
-	// look is due, and askingBound how long after the receipt the last look may be due, its pass
-	// starting up to passGap later: looks at 0, 15, 30 s and on, at most 13 through the three
-	// minutes, the last of them listing GitHub too, then a hand-off to CI's own act.
-	askingEvery = 15 * time.Second
-	askingBound = 3 * time.Minute
+	// look is due, askingListAfter how long after the receipt the first look that also lists the
+	// asking run from GitHub starts at the earliest, and askingBound how long after the receipt the
+	// last look may be due, its pass starting up to passGap later: looks at 0, 15, 30 s and on, at
+	// most 13 through the three minutes, the first at or after 30 s and the last of them listing
+	// GitHub too, then a hand-off to CI's own act.
+	askingEvery     = 15 * time.Second
+	askingListAfter = 30 * time.Second
+	askingBound     = 3 * time.Minute
 	// refEvery is how long after the start of a read that found the removed branch still at the
 	// destroyed head the next read is due, and refBound how long after the receipt the branch may
 	// keep naming that head before the runs are kept: GitHub sends destroyed before it deletes the
@@ -113,10 +116,11 @@ var errShutdown = errors.New("the process is stopping")
 // mergegroupcancel.DecideRemoval. Each finds its runs among those the intake recorded from their
 // workflow_run deliveries (RecordRun), reading each by its ID, so the decision judges each as
 // GitHub answers it, and lists them from GitHub only where no delivery was recorded: at the
-// asking run's last look, and for a destroyed head of no recorded run. The decision is the shared
-// one, never a rule of the worker's own. Each force-cancel the decision gives is recorded
-// attempting before its POST, a compare-and-set on the run's row as the pass read it
-// (RecordAttempt), and its answer after it (RecordAnswer): a 202 or a 409 is never asked again.
+// asking run's first look 30 s or more after the receipt and at its last look, and for a
+// destroyed head of no recorded run. The decision is the shared one, never a rule of the worker's
+// own. Each force-cancel the decision gives is recorded attempting before its POST, a
+// compare-and-set on the run's row as the pass read it (RecordAttempt), and its answer after it
+// (RecordAnswer): a 202 or a 409 is never asked again.
 type Worker struct {
 	// DB is the shared pool every statement goes to: a *store.Pool in a deployment.
 	DB DB
