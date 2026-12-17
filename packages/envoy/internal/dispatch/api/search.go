@@ -1910,7 +1910,10 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 // so it ranks as it did before the arms until the arm can: an owner moved into the project whose
 // repair has not yet copied its windows there, and one each of whose windows the reader may see
 // changed text since it was embedded, which the walk leaves out until the new vector is written
-// (TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning).
+// (TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning). Where the statement's
+// graph check is false (meaningVectorGraphsGate: a rebuild swapped a walked project's graph in
+// after the search read its record), no walk starts, and every candidate keeps the meaning of its
+// own windows, as the statement of before the arms gives it.
 func searchOwnWindowLegs(kinds searchKinds, seen, vectorProjects int) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
