@@ -35,6 +35,7 @@ func recordsNaming(t *testing.T, logs, text string) []map[string]any {
 // chose cut to paneuser.LineKept, the record naming the bytes cut, and, of what its search
 // skipped, the first paneuser.EntriesLogged entries and a count of the rest.
 func TestALaunchLogsABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	long := strings.Repeat("x", paneuser.LineKept)
 
@@ -109,6 +110,7 @@ func TestALaunchLogsABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
 // error, and the kind of a line out of the carry's order. Each is a megabyte, as a pane may write
 // it.
 func TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	wrote := paneChoseMark + strings.Repeat("Q", 1<<20)
 	searched := "/home/legion-pane/" + wrote

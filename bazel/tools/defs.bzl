@@ -252,19 +252,26 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. A tool's own
-    repository is not copied: harness.sh copies the main tree alone. A requires-docker harness
-    names its images (with_tools_test), with tools = [] where it runs no tool."""
+    src is a file of this package; data, every file it reads; args, its arguments. parts and
+    deadline_variable are harness_test's: the flag that makes src list its parts, each one call of
+    src, and the variable each part reads its deadline from. A tool's own repository is not
+    copied: harness.sh copies the main tree alone. A requires-docker harness names its images
+    (with_tools_test), with tools = [] where it runs no tool."""
+    if deadline_variable and not parts:
+        fail("%s: deadline_variable is a part's, so it takes parts" % name)
+    if parts and args:
+        fail("%s: a harness run in parts takes no argument but its part" % name)
     package = native.package_name()
+    runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
     with_tools_test(
         name = name,
         test = "//bazel/sh:harness.sh",
         tools = tools,
-        args = [package + "/" + src if package else src] + args,
+        args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
