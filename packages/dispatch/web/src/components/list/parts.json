@@ -105,7 +105,7 @@
       ],
       "retiredNames": ["RowPriorityTag"],
       "forms": ["control", "design", "header", "tag", "badge", "details", "word"],
-      "signals": []
+      "signals": [{ "module": "theme/classes", "names": ["priorityBadge"] }]
     },
     {
       "part": "urgency",

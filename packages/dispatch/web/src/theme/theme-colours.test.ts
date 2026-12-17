@@ -720,6 +720,7 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "badgeMed",
   "badgeLow",
   "badgePrimary",
+  "priorityBadge",
   "askUrgencyBlockingBorder",
   "askUrgencyHighBorder",
   "askUrgencyMedBorder",

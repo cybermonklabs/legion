@@ -16,7 +16,7 @@ import { inheritedPriorityWords, type PriorityView } from "../../features/issue/
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
-import { badgeLow, dsStrokePaper, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
 import {
   pageInkText,
   pageMutedText,
@@ -157,8 +157,8 @@ export function PriorityEditor({
   const waitsForAnswer = write.pending && own === null;
   // The list picks the issue's own priority, so for an inherited one it marks Unset.
   const value = own === null ? UNSET : String(own);
-  // Every level is grey: how urgent a priority is reads by its word, never by a colour.
-  const tone = badgeLow;
+  // Every level is grey (`priorityBadge`): how urgent a priority is reads by its word.
+  const tone = priorityBadge[priority ?? 3];
   // Inside `NoTooltips` the badge is the new issue page's label chip, and the word Priority its
   // quiet words on the same ground, as the header variant says it in the quiet grey: each colour
   // there is one of that page's. The prototype's `.prio` draws how urgent a priority is by its
@@ -400,7 +400,7 @@ export function PriorityTag({ priority }: { priority: PriorityView }): ReactNode
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
     <span
-      className={`${badgeSelectBadge} shrink-0 whitespace-nowrap ${badgeLow.bg} ${badgeLow.text}`}
+      className={`${badgeSelectBadge} shrink-0 whitespace-nowrap ${priorityBadge[level].bg} ${priorityBadge[level].text}`}
       data-inbox-priority={`P${level}`}
       data-list-part="priority"
       data-list-form="tag"
@@ -420,7 +420,9 @@ export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNo
       data-list-part="priority"
       data-list-form="badge"
     >
-      <span className={`${badgeSelectBadge} shrink-0 ${badgeLow.bg} ${badgeLow.text}`}>
+      <span
+        className={`${badgeSelectBadge} shrink-0 ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
+      >
         P{priority.level}
       </span>
       {priority.from === null ? null : (

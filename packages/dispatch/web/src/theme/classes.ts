@@ -612,6 +612,10 @@ registerText(
   THEME_COLORS["badge-danger-hover"]
 );
 
+/** Priority's badge, by level: one grey for every level, since how urgent a priority is reads by
+ *  its word, never by a colour (the design's Part 5, rule 7). Only the priority part draws it. */
+export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
+
 /** Ask cards use a left border for urgency, keeping the distinction visible without spending
  * space in the card's content flow. */
 export const askUrgencyBlockingBorder = "border-l-dot-danger";

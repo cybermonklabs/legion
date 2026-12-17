@@ -342,8 +342,8 @@ const cases: {
   {
     name: "aliased raw drawing tokens outside their owner fail",
     source:
-      'import {statusPill as tone} from "../../theme/classes"; export const Renamed = () => <span className={String(tone)}/>;',
-    hits: ["outside-the-set status"],
+      'import {priorityBadge as tone} from "../../theme/classes"; export const Renamed = () => <span className={tone[1]}/>;',
+    hits: ["outside-the-set priority"],
   },
   {
     name: "durationText is not an age mark",
