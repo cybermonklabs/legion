@@ -620,8 +620,9 @@ real_tools() {
 }
 
 # install_leak_check writes the run's stand-in shared public leak check, $work/bin's
-# public-leak-check.sh — the name the guard looks for on PATH, and $work/bin is the first entry of
-# the PATH every daemon of this run boots with (real_tools, start_daemon). The real check is a
+# public-leak-check.sh — the name the guard looks for on PATH, and $work/bin is the first entry
+# past the daemon's launcher directory, which holds only the daemon's gh, git and jj wrappers, of
+# the PATH every daemon of this run boots with (real_tools, daemon_environment). The real check is a
 # private script no clone of this repository holds (a pod installs it from a private repository),
 # and the guard refuses a write it can run no check for, so without this file every gh call of the
 # answer loop would be refused before gh started and every other gh leg of this run — A15's two
@@ -1232,14 +1233,17 @@ write_legion_config() {
 
 # daemon_environment HOME PROFILE OMP sets daemon_env, every variable a daemon of this run
 # boots with (start_daemon), and `legion config check` reads its environment as boot does
-# (config_check_tools): the run's HOME and profile, the run's tools first on PATH, the run's Oh My
-# Pi (LEGION_OMP_PATH: the daemon takes omp_invocation only as `mise x <tool> -- omp`), the run's
-# tmux directory, bun, and the dispatch command the loop's dispatch tool
+# (config_check_tools): the run's HOME and profile, a PATH led by the launcher directory under the
+# pass's state directory and then the run's tools (legion_path, lib/rig.sh: a tmux daemon's boot
+# and `legion config check` refuse a PATH that does not lead with `<state_dir>/bin`,
+# tmux.CheckLauncherFirst), the run's Oh My Pi (LEGION_OMP_PATH: the daemon takes omp_invocation
+# only as `mise x <tool> -- omp`), the run's tmux directory, bun, and the dispatch command the
+# loop's dispatch tool
 # runs (LEGION_DISPATCH_PATH, daemon_dispatch), where one is set. Of the host's own variables it
 # passes the three a pane's jj and Oh My Pi need, each only when this shell has it: a pod has no
 # mise and no MISE_DATA_DIR, and an empty one names the working directory.
 daemon_environment() {
-  daemon_env=("LEGION_E2E_RUN=$work" "HOME=$1" "OMP_PROFILE=$2" "PATH=$daemon_path" "TMPDIR=$work/tmp"
+  daemon_env=("LEGION_E2E_RUN=$work" "HOME=$1" "OMP_PROFILE=$2" "PATH=$(legion_path "$state" "$daemon_path")" "TMPDIR=$work/tmp"
     "TMUX_TMPDIR=$work/tmux" "XDG_STATE_HOME=$work/xdg")
   [ -z "${XDG_CONFIG_HOME:-}" ] || daemon_env+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
   [ -z "${MISE_DATA_DIR:-}" ] || daemon_env+=("MISE_DATA_DIR=$MISE_DATA_DIR")

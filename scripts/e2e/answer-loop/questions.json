@@ -294,16 +294,12 @@
         "text": "  Never give a peer the `subagent` field of `envoy_whoami`: it is not an address."
       },
       {
-        "file": "skills/legion-worker/references/tools.md",
-        "text": "- Never give a test, a migration or anything that creates or drops a database the URL in `OMP_SESSION_SQL_DSN_FILE`: it is the live sessions database every pod shares."
+        "file": "packages/daemon/internal/prompts/roles/pod.md",
+        "text": "- **An isolated database for each test:** `$LEGION_TEST_PG_DSN`, or a database that you made on its server. For migrations, make your own database, empty or copied with `createdb -T <seeded database>`. The URL in `OMP_SESSION_SQL_DSN_FILE` is the sessions database that every pod shares. Never give it to a test, a migration or a `createdb`."
       },
       {
         "file": "docs/testing/a-test-databases-teardown-waits-for-its-binary.md",
         "text": "Never give `Drop` `context.Background()`."
-      },
-      {
-        "file": "./packages/pi-envoy/AGENTS.md",
-        "text": "- Never give a `task` subagent the reply address of an unrelated live session: one whose parent no published session matches has none."
       }
     ]
   }
