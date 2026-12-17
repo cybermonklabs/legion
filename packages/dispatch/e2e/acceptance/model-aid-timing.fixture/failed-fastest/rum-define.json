@@ -5,10 +5,7 @@
       "id": "event-1",
       "attributes": {
         "timestamp": "2026-12-20T11:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-before00.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -33,10 +30,7 @@
       "id": "event-2",
       "attributes": {
         "timestamp": "2026-12-20T12:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-before00.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -61,10 +55,7 @@
       "id": "event-3",
       "attributes": {
         "timestamp": "2026-12-20T13:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -89,10 +80,7 @@
       "id": "event-4",
       "attributes": {
         "timestamp": "2026-12-20T14:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -117,10 +105,7 @@
       "id": "event-5",
       "attributes": {
         "timestamp": "2026-12-20T15:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -145,10 +130,7 @@
       "id": "event-6",
       "attributes": {
         "timestamp": "2026-12-20T16:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -173,10 +155,7 @@
       "id": "event-7",
       "attributes": {
         "timestamp": "2026-12-20T17:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",

@@ -5,10 +5,7 @@
       "id": "event-1",
       "attributes": {
         "timestamp": "2026-12-20T11:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-before00.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -33,10 +30,7 @@
       "id": "event-2",
       "attributes": {
         "timestamp": "2026-12-20T12:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-before00.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -61,10 +55,7 @@
       "id": "event-3",
       "attributes": {
         "timestamp": "2026-12-20T13:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-before00.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -89,10 +80,7 @@
       "id": "event-4",
       "attributes": {
         "timestamp": "2026-12-20T14:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-before00.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -115,10 +103,7 @@
       "id": "event-5",
       "attributes": {
         "timestamp": "2026-12-20T15:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -143,10 +128,7 @@
       "id": "event-6",
       "attributes": {
         "timestamp": "2026-12-20T16:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -171,10 +153,7 @@
       "id": "event-7",
       "attributes": {
         "timestamp": "2026-12-20T17:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -199,10 +178,7 @@
       "id": "event-8",
       "attributes": {
         "timestamp": "2026-12-20T18:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -227,10 +203,7 @@
       "id": "event-9",
       "attributes": {
         "timestamp": "2026-12-20T19:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -255,10 +228,7 @@
       "id": "event-10",
       "attributes": {
         "timestamp": "2026-12-20T20:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -283,10 +253,7 @@
       "id": "event-11",
       "attributes": {
         "timestamp": "2026-12-20T21:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -311,10 +278,7 @@
       "id": "event-12",
       "attributes": {
         "timestamp": "2026-12-20T22:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -339,10 +303,7 @@
       "id": "event-13",
       "attributes": {
         "timestamp": "2026-12-20T23:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -367,10 +328,7 @@
       "id": "event-14",
       "attributes": {
         "timestamp": "2026-12-21T00:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -395,10 +353,7 @@
       "id": "event-15",
       "attributes": {
         "timestamp": "2026-12-21T01:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -421,10 +376,7 @@
       "id": "event-16",
       "attributes": {
         "timestamp": "2026-12-21T02:00:00.000Z",
-        "tags": [
-          "env:prod",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
@@ -447,10 +399,7 @@
       "id": "event-17",
       "attributes": {
         "timestamp": "2026-12-21T03:00:00.000Z",
-        "tags": [
-          "env:staging",
-          "version:/assets/index-after111.js"
-        ],
+        "tags": ["env:staging", "version:/assets/index-after111.js"],
         "service": "dispatch",
         "attributes": {
           "type": "action",
