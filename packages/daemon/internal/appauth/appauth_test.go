@@ -1868,9 +1868,10 @@ func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
 // GitHub mints what a request names and says in its answer what it minted, so the answer is where
 // a token's reach shows. Against an installation granted checks and statuses at write, as the
 // implement App's is, no lease of either App is served with an answer that holds either at write:
-// each request asks for both at read and GitHub's answer to it holds them at read, and an answer
-// that holds one at write, a request widened on its way, is refused and serves no token. So no
-// role's token posts the commit status or the check run that a branch rule requires from the App.
+// each request asks for both at read and GitHub's answer to it holds them at read, the first
+// mint's and the refresh's alike, and an answer that holds one at write, a request widened on its
+// way, is refused and serves no token, neither to that ask nor to the next. So no role's token
+// posts the commit status or the check run that a branch rule requires from the App.
 func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	slugs := map[AppRole]string{Implement: "legion-implementer", Review: "legion-reviewer"}
@@ -1883,6 +1884,8 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 				return tokens.Token(context.Background(), role, "acme", []string{"legion"})
 			}
 			t.Run(fmt.Sprintf("%s %s lease as GitHub answers it", role, lease), func(t *testing.T) {
+				// This subtest moves its own clock to the lease's refresh; the others keep theirs.
+				now := now
 				var stderr bytes.Buffer
 				github := &keyModeGitHub{owners: []string{"acme"}, slug: slugs[role]}
 				var mu sync.Mutex
@@ -1896,19 +1899,26 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 					return http.StatusOK, mintedFor(minted, now.Add(time.Hour), body.Permissions, body.Repositories...)
 				}
 				tokens := keyModeManager(t, github, &now, &stderr)
-				served, err := mint(tokens)
-				if err != nil {
-					t.Fatalf("the %s %s lease: %v", role, lease, err)
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				if served.Token == "" || served.Token != minted {
-					t.Errorf("the %s %s lease served %q, want the token GitHub answered, %q", role, lease, served.Token, minted)
-				}
-				for _, name := range []string{"checks", "statuses"} {
-					if got := answered[name]; got != "read" {
-						t.Errorf("GitHub's answer to the %s %s lease holds %s %q, want read", role, lease, name, got)
+				previous := ""
+				for _, ask := range []string{"lease", "lease's refresh"} {
+					served, err := mint(tokens)
+					if err != nil {
+						t.Fatalf("the %s %s %s: %v", role, lease, ask, err)
 					}
+					mu.Lock()
+					if served.Token == "" || served.Token == previous || served.Token != minted {
+						t.Errorf("the %s %s %s served %q, want a new token, the one GitHub answered, %q", role, lease, ask, served.Token, minted)
+					}
+					for _, name := range []string{"checks", "statuses"} {
+						if got := answered[name]; got != "read" {
+							t.Errorf("GitHub's answer to the %s %s %s holds %s %q, want read", role, lease, ask, name, got)
+						}
+					}
+					mu.Unlock()
+					previous = served.Token
+					// Forty-five minutes into the hour-long lease, fewer than refreshWindow's twenty
+					// minutes remain of it, so the next ask mints it again.
+					now = now.Add(45 * time.Minute)
 				}
 			})
 			for _, name := range []string{"checks", "statuses"} {
@@ -1921,15 +1931,18 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 						return http.StatusOK, mintedFor("ghs_wide", now.Add(time.Hour), widened, body.Repositories...)
 					}
 					tokens := keyModeManager(t, github, &now, &stderr)
-					served, err := mint(tokens)
-					if err == nil || served.Token != "" {
-						t.Fatalf("the %s %s lease answered with %s: write = %q, %v; want no lease and a refusal", role, lease, name, served.Token, err)
-					}
-					if !strings.Contains(err.Error(), name+": write") {
-						t.Errorf("the refusal does not name %s: write, what the answer held: %v", name, err)
-					}
-					if strings.Contains(err.Error(), "ghs_wide") {
-						t.Errorf("the refusal carries the token it refused: %v", err)
+					// The refused answer leaves nothing in the cache for the next ask to be served.
+					for ask := 1; ask <= 2; ask++ {
+						served, err := mint(tokens)
+						if err == nil || served.Token != "" {
+							t.Fatalf("ask %d of the %s %s lease answered with %s: write = %q, %v; want no lease and a refusal", ask, role, lease, name, served.Token, err)
+						}
+						if !strings.Contains(err.Error(), name+": write") {
+							t.Errorf("the refusal of ask %d does not name %s: write, what the answer held: %v", ask, name, err)
+						}
+						if strings.Contains(err.Error(), "ghs_wide") {
+							t.Errorf("the refusal of ask %d carries the token it refused: %v", ask, err)
+						}
 					}
 				})
 			}
