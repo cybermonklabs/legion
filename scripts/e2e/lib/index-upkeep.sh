@@ -2,7 +2,8 @@
 # Shared build route of the index upkeep's proofs. Run only in a builds Job.
 #   rebuild      cf-rebuild's cases (--case a..p or all) against servers built from the head, after the
 #                mutation controls of the cases' judgements, then the wrong builds of those cases.
-#   cycle-copy   cf-cycle-copy: the server's own cycle on the production-shaped copy under its writer.
+#   cycle-copy   cf-cycle-copy: the server's own cycle on the production-shaped copy under its writer,
+#                then the same run with its wrong build and with main's server (--base-commit).
 #   copy-inputs  the copy's inputs alone: the copy built in a migrated database and its writer's rates.
 set -euo pipefail
 
@@ -18,7 +19,8 @@ mix=today
 scale=1.0
 build_workers=''
 build_memory=''
-usage='usage: --output <absolute directory> [--case a..p|all] [--live-rows <count> --pgvector-version <x.y.z> [--cycle-limit <duration>] [--mix today|post6816] [--scale <n>] [--build-workers <n>] [--build-memory <size>]]'
+base=''
+usage='usage: --output <absolute directory> [--case a..p|all] [--live-rows <count> --pgvector-version <x.y.z> [--cycle-limit <duration> --base-commit <full40hex>] [--mix today|post6816] [--scale <n>] [--build-workers <n>] [--build-memory <size>]]'
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) output=${2:?--output needs an absolute directory}; shift 2 ;;
@@ -30,6 +32,7 @@ while [ "$#" -gt 0 ]; do
     --scale) scale=${2:?--scale needs a number}; shift 2 ;;
     --build-workers) build_workers=${2:?--build-workers needs a count}; shift 2 ;;
     --build-memory) build_memory=${2:?--build-memory needs a PostgreSQL size}; shift 2 ;;
+    --base-commit) base=${2:?--base-commit needs a full commit}; shift 2 ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
@@ -43,6 +46,10 @@ case "$mode" in
     [[ "$mix" =~ ^(today|post6816)$ ]] || { echo '--mix must be today or post6816' >&2; exit 2; }
     if [ "$mode" = cycle-copy ] && [ -z "$cycle_limit" ]; then
       echo '--cycle-limit is required for cycle-copy, with no default' >&2
+      exit 2
+    fi
+    if [ "$mode" = cycle-copy ] && ! [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+      echo '--base-commit must be a recorded full 40-hex main commit for cycle-copy' >&2
       exit 2
     fi
     python3 -c 'import numpy, psycopg2' 2>/dev/null ||
@@ -255,23 +262,78 @@ case "$mode" in
       exit 1
     fi
     [ "$head_rc" -eq 0 ] || { echo "the head's cases did not pass (exit $head_rc)" >&2; exit "$head_rc"; }
-    # Every wrong build the driver writes is one a control runs, so none is written and left unjudged.
+    # Every wrong build of cf-rebuild the driver writes is one a control runs, so none is written and
+    # left unjudged.
     if [ "$which" = all ]; then
-      diff <(jq -r 'keys[]' "$output/mutants/identities.json" | sort) <(printf '%s\n' "${controlled[@]}" | sort -u)
+      diff <(jq -r 'to_entries[] | select(.value.check == "cf-rebuild") | .key' "$output/mutants/identities.json" | sort) \
+        <(printf '%s\n' "${controlled[@]}" | sort -u)
     fi
     jq -n --arg case "$which" --argjson rejected "${#controlled[@]}" --slurpfile verdicts <(cat "$output"/run/*/verdict.json) \
       'if ($verdicts | length) > 0 and ($verdicts | all(.pass == true)) then {check: "cf-rebuild", case: $case, pass: true,
        cases: [$verdicts[] | .case], wrong_build_controls_failed_as_named: $rejected} else error("a case did not pass") end' > "$output/verdict.json"
     ;;
   cycle-copy)
-    run_stage cycle-copy "$output/cycle-copy.log" \
-      "$output/bin/upkeep-test" --mode cycle-copy --binary "$output/bin/dispatch-head" --root "$root" --output "$output/run" \
-      --live-rows "$live_rows" --mix "$mix" --scale "$scale" --cycle-limit "$cycle_limit" \
-      --pgvector-version "$pgvector_version" --build-workers "$build_workers" --build-memory "$build_memory" --timeout 30h
+    # copy_run <binary> <output> runs the copy's cycle against one server build.
+    copy_run() {
+      "$output/bin/upkeep-test" --mode cycle-copy --binary "$1" --root "$root" --output "$2" \
+        --live-rows "$live_rows" --mix "$mix" --scale "$scale" --cycle-limit "$cycle_limit" \
+        --pgvector-version "$pgvector_version" --build-workers "$build_workers" --build-memory "$build_memory" --timeout 30h
+    }
+    # copy_run_unstored is copy_run with RT_STORE empty, so the driver stores nothing itself.
+    copy_run_unstored() {
+      RT_STORE='' copy_run "$@"
+    }
+    # copy_control <label> <binary> runs the same copy against a server that must not complete the
+    # cycle within the limit: it must fail cycle_within_limit with no rebuild started. Its JSON
+    # evidence is checkpointed here, as control's is.
+    copy_control() {
+      local label=$1 binary=$2 dir="$output/controls/$1" evidence stored=0 store_rc
+      run_stage "control-$label" "$output/controls-$label.log" copy_run_unstored "$binary" "$dir" || :
+      for evidence in "$dir/server.json" "$dir/cycle-copy/"*.json; do
+        if [ -f "$evidence" ]; then
+          store_rc=0
+          checkpoint "$evidence" "${evidence#"$output/"}" || store_rc=$?
+          if [ "$stored" -eq 0 ]; then stored=$store_rc; fi
+        fi
+      done
+      [ "$stage_exit" -eq 1 ] || { echo "the $label server did not fail the copy behaviorally (exit $stage_exit)" >&2; return 1; }
+      jq -e '.pass == false and .predicate == "cycle_within_limit" and (.error | contains("the cycle'"'"'s first rebuild"))' \
+        "$dir/cycle-copy/verdict.json" > /dev/null ||
+        { echo "the $label server failed the copy otherwise: $(jq -c '{predicate, error}' "$dir/cycle-copy/verdict.json")" >&2; return 1; }
+      [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
+      return "$stored"
+    }
+    head_rc=0
+    run_stage cycle-copy "$output/cycle-copy.log" copy_run "$output/bin/dispatch-head" "$output/run" || head_rc=$?
+    run_stage mutant-overlays "$output/mutants.log" \
+      "$output/bin/upkeep-test" --mode mutants --root "$root" --output "$output/mutants"
+    checkpoint "$output/mutants/identities.json" mutants/identities.json
+    build cleanup-first "$root" ./cmd/dispatch -overlay "$output/mutants/cleanup-first/overlay.json"
+    # main is a real recorded tree, never a switch that disables the feature in the head.
+    fetch_baseline() {
+      git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$root" fetch --depth 1 origin "$base"
+    }
+    archive_baseline() {
+      git -C "$root" archive --format=tar "$base" | tar -xf - -C "$work/base"
+    }
+    run_stage baseline-fetch "$output/builds/baseline-fetch.log" fetch_baseline
+    mkdir "$work/base"
+    run_stage baseline-archive "$output/builds/baseline-archive.log" archive_baseline
+    build dispatch-main "$work/base" ./cmd/dispatch
+    failed_controls=()
+    copy_control cleanup-first "$output/bin/cleanup-first" || failed_controls+=(cleanup-first)
+    copy_control main "$output/bin/dispatch-main" || failed_controls+=(main)
+    if [ "${#failed_controls[@]}" -gt 0 ]; then
+      printf 'control did not fail as named: %s\n' "${failed_controls[@]}" >&2
+      exit 1
+    fi
+    [ "$head_rc" -eq 0 ] || { echo "the head's cycle did not pass (exit $head_rc)" >&2; exit "$head_rc"; }
     jq -e --arg version "$pgvector_version" '.pass == true and .pgvector_version == $version' \
       "$output/run/cycle-copy/verdict.json" > /dev/null
     jq -n --arg version "$pgvector_version" --argjson rows "$live_rows" --arg mix "$mix" --arg scale "$scale" --arg limit "$cycle_limit" \
-      '{check: "cf-cycle-copy", pass: true, pgvector_version: $version, live_rows: $rows, mix: $mix, scale: $scale, cycle_limit: $limit}' \
+      --arg base "$base" \
+      '{check: "cf-cycle-copy", pass: true, pgvector_version: $version, live_rows: $rows, mix: $mix, scale: $scale, cycle_limit: $limit,
+        controls: {"cleanup-first": "cycle_within_limit", main: {commit: $base, failed: "cycle_within_limit"}}}' \
       > "$output/verdict.json"
     ;;
   copy-inputs)
