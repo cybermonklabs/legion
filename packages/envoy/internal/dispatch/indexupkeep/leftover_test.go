@@ -132,8 +132,9 @@ func TestAnUnfinishedRebuildsLeftoverIsDroppedAndNoOtherIndex(t *testing.T) {
 
 // TestTheLeftoverCheckDropsWhatEveryUnfinishedEndLeaves (cf-rebuild g, h, i, j, o): after a rebuild
 // ended by a give-way, the near-limit cancel, pg_cancel_backend, pg_terminate_backend, its lock wait
-// and a 53100 refusal, each of which leaves an invalid _ccnew, the next pass, paused so it starts
-// nothing, leaves no invalid _ccnew or _ccold on the table and logs the drop of each.
+// and a 53100 refusal, from more build memory than the server's /dev/shm holds (refusedBuildMemory),
+// each of which leaves an invalid _ccnew, the next pass, paused so it starts nothing, leaves no
+// invalid _ccnew or _ccold on the table and logs the drop of each.
 func TestTheLeftoverCheckDropsWhatEveryUnfinishedEndLeaves(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -161,15 +162,15 @@ func TestTheLeftoverCheckDropsWhatEveryUnfinishedEndLeaves(t *testing.T) {
 		{name: "pg_cancel_backend", end: func(h *harness, pid uint32) { h.signal(pid, false) }},
 		{name: "pg_terminate_backend", end: func(h *harness, pid uint32) { h.signal(pid, true) }},
 		{name: "its lock wait", config: Config{RebuildWait: time.Second}, snap: true},
-		{name: "a 53100 refusal", config: Config{BuildMemory: "2GB", BuildWorkers: 2}, shm: true},
+		{name: "a 53100 refusal", config: Config{BuildWorkers: 2}, shm: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, Config{})
-			if row.shm {
-				h.sharedMemoryType()
-			}
 			config := row.config
+			if row.shm {
+				config.BuildMemory = h.refusedBuildMemory()
+			}
 			config.Tables = named(t, "public.lo")
 			h.upkeep = h.buildWith(config)
 			h.graphTable("lo", true, "all")
