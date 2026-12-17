@@ -28,11 +28,6 @@ const (
 	Interval = time.Hour
 	// Margin is the transaction-ID headroom below autovacuum_freeze_max_age.
 	Margin int64 = 50_000_000
-	// NearLimitMargin puts the near-limit bound 25,000,000 transaction IDs below
-	// autovacuum_freeze_max_age. Below it the freeze leaves a table whose cycle cleanup vacuum
-	// indexupkeep has started and not yet decided to that cleanup, so the cleanup's end can be read
-	// from the table's vacuum_count; from the bound on, wraparound comes first and the freeze runs.
-	NearLimitMargin int64 = 25_000_000
 	// Lease names the normal duty lease and its recorded periods.
 	Lease = "hnsw-freeze"
 	// WorkNamespace is FRZE in PostgreSQL's two-int advisory-lock space. Key zero is
@@ -49,13 +44,11 @@ const (
 
 // Worker owns one process's inventory barrier. Run and Pass must not be called concurrently
 // on the same Worker. The direct per-pass connection is counted by store.HNSWFreezeConnections.
-// Threshold, NearLimit and Every are test-only overrides; zero keeps the server limit minus Margin,
-// the server limit minus NearLimitMargin and Interval. A nil Logger uses the process's default
-// logger.
+// Threshold and Every are test-only overrides; zero keeps the server limit minus Margin and
+// Interval. A nil Logger uses the process's default logger.
 type Worker struct {
 	Pool        *store.Pool
 	Threshold   int64
-	NearLimit   int64
 	Every       time.Duration
 	Logger      *slog.Logger
 	inventoried bool
@@ -147,17 +140,13 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	var database string
-	var threshold, nearLimit int64
-	if err := conn.QueryRow(ctx, `select current_database(), current_setting('autovacuum_freeze_max_age')::bigint - $1,
-		current_setting('autovacuum_freeze_max_age')::bigint - $2`, Margin, NearLimitMargin).Scan(&database, &threshold, &nearLimit); err != nil {
+	var threshold int64
+	if err := conn.QueryRow(ctx, `select current_database(), current_setting('autovacuum_freeze_max_age')::bigint - $1`, Margin).Scan(&database, &threshold); err != nil {
 		w.log().Error("dispatch: HNSW freeze pass", "error", err)
 		return
 	}
 	if w.Threshold > 0 {
 		threshold = w.Threshold
-	}
-	if w.NearLimit > 0 {
-		nearLimit = w.NearLimit
 	}
 	rows, err := conn.Query(ctx, catalog)
 	if err != nil {
@@ -184,18 +173,6 @@ func (w *Worker) Pass(ctx context.Context) {
 	for _, t := range tables {
 		if t.Age <= threshold {
 			continue
-		}
-		if t.Age < nearLimit {
-			owed, err := cleanupOwed(ctx, conn, t)
-			if err != nil {
-				ordinary = false
-				w.log().Warn("dispatch: HNSW freeze", "table", t.Table, "age_before", t.Age, "outcome", "error", "error", err)
-				continue
-			}
-			if owed {
-				w.log().Info("dispatch: HNSW freeze", "table", t.Table, "age_before", t.Age, "outcome", "skipped_cleanup_owed")
-				continue
-			}
 		}
 		target, report = database+"."+t.Schema+"."+t.Name, ""
 		started := time.Now()
@@ -257,16 +234,6 @@ func (w *Worker) readOldest(ctx context.Context) (Relation, error) {
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionTimeout)
 	defer cancel()
 	return Oldest(read, w.Pool)
-}
-
-// cleanupOwed reads whether indexupkeep's record holds a cycle cleanup vacuum of the table that has
-// started and whose end is not yet decided. After a shutdown cut an earlier VACUUM short, it
-// reports the shutdown's own error rather than the closed connection's, as vacuum does.
-func cleanupOwed(ctx context.Context, conn *pgx.Conn, t table) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return store.CycleCleanupUndecided(ctx, conn, t.Schema+"."+t.Name)
 }
 
 type frozen struct {

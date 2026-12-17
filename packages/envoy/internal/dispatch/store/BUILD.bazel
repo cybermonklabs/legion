@@ -22,7 +22,6 @@ go_library(
         "github_read_attempts.go",
         "github_snippets.go",
         "github_token_seal.go",
-        "index_upkeep_cycle_cleanup.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "kept_delivery_expiries.go",
