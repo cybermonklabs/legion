@@ -275,6 +275,16 @@ func TestAStatementMarkedWronglyIsStillCaught(t *testing.T) {
 			t.Errorf("canScanMeasuredIndex(%q) = %t, want %t", sql, got, want)
 		}
 	}
+	record, err := readRecord(recordPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := deriveCycle(record)
+	record.Statements.Statements = append(record.Statements.Statements, Statement{At: c.Start.Add(time.Hour), Purpose: "marked as a catalog read",
+		SQL: "explain (analyze, format json) select 1 from embeddings e order by e.embedding <=> $1::vector limit 20"})
+	if rules := failedRules(evaluate(record, deadline)); !slices.Equal(rules, []string{"statement-in-window"}) {
+		t.Fatalf("an EXPLAIN (ANALYZE) inside the window marked as unable to scan an index failed on %v, want statement-in-window alone", rules)
+	}
 }
 
 // TestThePlanScansAreReadFromThePlan: the indexes a plan scans are read from its nodes, nested
@@ -334,6 +344,32 @@ func TestTheWriteRateComparesTheQuietestSameHour(t *testing.T) {
 			t.Errorf("update_vector at %s with %d writes, the quietest same hour's %d: write-rate failed %t, want %t",
 				hour.Format(time.RFC3339), row.n, quietest, failed, row.fail)
 		}
+	}
+}
+
+// TestThePlatformReadingIsCheckedPartByPart: a platform reading whose estimate is not the
+// formula's at its own factor, whose verdict against the deadline is the wrong one, or whose rebuild
+// window or copy's build setting is not the server's lines' fails on platform-factor alone.
+func TestThePlatformReadingIsCheckedPartByPart(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*Platform){
+		"an estimate an hour long":        func(p *Platform) { p.Estimate += Duration(time.Hour) },
+		"the estimate past the deadline":  func(p *Platform) { p.EstimatePassesDeadline = true },
+		"another deadline":                func(p *Platform) { p.Deadline = Duration(24 * time.Hour) },
+		"a rebuild window a minute short": func(p *Platform) { p.RebuildWindow -= Duration(time.Minute) },
+		"the copy under another setting":  func(p *Platform) { p.Copy.BuildSetting.Workers = 8 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			record, err := readRecord(recordPass)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(record.Platform)
+			if rules := failedRules(evaluate(record, deadline)); !slices.Equal(rules, []string{"platform-factor"}) {
+				t.Fatalf("the record failed on %v, want platform-factor alone", rules)
+			}
+		})
 	}
 }
 

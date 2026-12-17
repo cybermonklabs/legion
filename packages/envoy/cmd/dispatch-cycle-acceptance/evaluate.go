@@ -887,15 +887,18 @@ func (e *evaluation) platform(c cycle, rebuilt []rebuild) {
 		e.fail("platform-factor", "the record's platform factor is %g; production's rebuild window over the copy's is %s / %s = %g",
 			p.Factor, time.Duration(p.RebuildWindow), time.Duration(p.Copy.RebuildWindow), factor)
 	}
-	estimate := cycleEstimate(factor, p.Copy)
-	if !within(estimate, time.Duration(p.Estimate), time.Second) {
-		e.fail("platform-factor", "the record's estimate at the factor is %s; %g × %s + %g^1.8 × %s + %g × %s is %s",
-			time.Duration(p.Estimate), factor, time.Duration(p.Copy.RebuildWindow), factor, time.Duration(p.Copy.GraphRepair), factor, time.Duration(p.Copy.CleanupRest), estimate)
+	// The estimate is held to the record's own factor, so a wrong factor fails on the check above
+	// and a wrong sum on its own; the report gives the estimate at the measured factor.
+	recorded := cycleEstimate(p.Factor, p.Copy)
+	if !within(recorded, time.Duration(p.Estimate), time.Second) {
+		e.fail("platform-factor", "the record's estimate at its factor is %s; %g × %s + %g^1.8 × %s + %g × %s is %s",
+			time.Duration(p.Estimate), p.Factor, time.Duration(p.Copy.RebuildWindow), p.Factor, time.Duration(p.Copy.GraphRepair), p.Factor, time.Duration(p.Copy.CleanupRest), recorded)
 	}
-	if time.Duration(p.Deadline) != e.deadline || p.EstimatePassesDeadline != (estimate > e.deadline) {
+	if time.Duration(p.Deadline) != e.deadline || p.EstimatePassesDeadline != (recorded > e.deadline) {
 		e.fail("platform-factor", "the record says the estimate %s passes the deadline %s: %t; against the deadline %s it does: %t",
-			estimate, time.Duration(p.Deadline), p.EstimatePassesDeadline, e.deadline, estimate > e.deadline)
+			recorded, time.Duration(p.Deadline), p.EstimatePassesDeadline, e.deadline, recorded > e.deadline)
 	}
+	estimate := cycleEstimate(factor, p.Copy)
 	e.reported.Platform = &ReportedFactor{Factor: factor, Estimate: Duration(estimate), EstimatePassesDeadline: estimate > e.deadline, Note: p.Note}
 }
 
