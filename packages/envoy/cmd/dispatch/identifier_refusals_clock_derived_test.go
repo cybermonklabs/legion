@@ -1100,7 +1100,7 @@ func identifierStepSamples(f identifierWindowFragment, step identifierReconcileS
 		}
 	}
 	for _, window := range windows {
-		if identifierBackfillPrints(window, f, walked) {
+		if identifierBackfillPrints(window, f, false) {
 			return samples, nil
 		}
 	}
