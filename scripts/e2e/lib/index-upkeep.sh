@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared build route of the index upkeep's proofs. Run only in a builds Job.
 #   rebuild      cf-rebuild's cases (--case a..p or all) against servers built from the head, after the
-#                mutation controls of the cases' judgements.
+#                mutation controls of the cases' judgements, then the wrong builds of those cases.
 #   cycle-copy   cf-cycle-copy: the server's own cycle on the production-shaped copy under its writer.
 #   copy-inputs  the copy's inputs alone: the copy built in a migrated database and its writer's rates.
 set -euo pipefail
@@ -167,18 +167,101 @@ if [ "$mode" != copy-inputs ]; then
   build dispatch-head "$root" ./cmd/dispatch
 fi
 
+# control <wrong build> <case> <predicate> runs one case against a wrong build's server on a database
+# of its own; it must fail on its named behavioral predicate. A build, migration, boot or
+# prerequisite failure is never a kill. An expected exit 1 must not hide a failed checkpoint, so the
+# driver gets no RT_STORE here and this helper checkpoints its closed JSON evidence itself.
+control() {
+  local mutant=$1 scenario=$2 predicate=$3 stored=0 evidence store_rc
+  local dir="$output/controls/$mutant-$scenario"
+  [ -f "$output/mutants/$mutant/overlay.json" ] || { echo "no wrong build $mutant" >&2; return 1; }
+  if [ ! -x "$output/bin/$mutant" ]; then
+    build "$mutant" "$root" ./cmd/dispatch -overlay "$output/mutants/$mutant/overlay.json" || return $?
+  fi
+  run_stage "control-$mutant-$scenario" "$output/controls-$mutant-$scenario.log" \
+    env -u RT_STORE "$output/bin/upkeep-test" --mode rebuild --case "$scenario" --binary "$output/bin/$mutant" \
+    --root "$root" --output "$dir" --timeout 2h || :
+  for evidence in "$dir/server.json" "$dir/$scenario/"*.json; do
+    if [ -f "$evidence" ]; then
+      store_rc=0
+      checkpoint "$evidence" "${evidence#"$output/"}" || store_rc=$?
+      if [ "$stored" -eq 0 ]; then stored=$store_rc; fi
+    fi
+  done
+  [ "$stage_exit" -eq 1 ] || { echo "$mutant did not fail case $scenario behaviorally (exit $stage_exit)" >&2; return 1; }
+  jq -e --arg predicate "$predicate" '.pass == false and .predicate == $predicate' "$dir/$scenario/verdict.json" > /dev/null ||
+    { echo "$mutant failed case $scenario on $(jq -r .predicate "$dir/$scenario/verdict.json"), not $predicate" >&2; return 1; }
+  controlled+=("$mutant")
+  [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
+  return "$stored"
+}
+
 case "$mode" in
   rebuild)
     # Each judgement of the cases must be able to fail: its predicate's row fails with it removed.
     run_stage judge-controls "$output/judge-controls.log" \
       bash "$root/scripts/e2e/lib/index-upkeep-judge-controls.sh" "$output/judge-controls"
     checkpoint "$output/judge-controls/controls.txt" judge-controls/controls.txt
+    # The head's cases and every control run whatever the others end in, so one run reports each
+    # failure; the run fails after the last of them.
+    head_rc=0
     run_stage "rebuild-$which" "$output/rebuild.log" \
       "$output/bin/upkeep-test" --mode rebuild --case "$which" --binary "$output/bin/dispatch-head" \
-      --root "$root" --output "$output/run" --timeout 6h
-    jq -n --arg case "$which" --slurpfile verdicts <(cat "$output"/run/*/verdict.json) \
+      --root "$root" --output "$output/run" --timeout 6h || head_rc=$?
+    run_stage mutant-overlays "$output/mutants.log" \
+      "$output/bin/upkeep-test" --mode mutants --root "$root" --output "$output/mutants"
+    checkpoint "$output/mutants/identities.json" mutants/identities.json
+    # Each wrong build, its case and the predicate that case must fail on (scripts/e2e/docs/
+    # index-upkeep-rebuild.md, "The wrong builds"). --case runs the controls of that case alone.
+    controls=(
+      "option-before-rebuilds a option_after_rebuilds"
+      "touches-unnamed a unnamed_untouched"
+      "line-omits-produced-oid a rebuild_oids"
+      "table-rows-scale b size_by_predicate"
+      "counts-inserts c inserts_start_nothing"
+      "rebuild-new-graph c first_sight_kept"
+      "counts-growable d disk_present_only"
+      "busy-from-current-cores d busy_per_sample"
+      "cleanup-takes-rebuild-guards d cleanup_pause_only"
+      "cleanup-parallel e cleanup_one_worker"
+      "line-omits-produced-oid f found_names_oids"
+      "drops-during-build f foreign_build_kept"
+      "no-maintenance-key f orphan_holds_key"
+      "no-leftover-check f leftover_dropped"
+      "watch-no-giveway g release_first"
+      "no-leftover-check g leftover_dropped"
+      "no-leftover-check h leftover_dropped"
+      "no-leftover-check i leftover_dropped"
+      "no-leftover-check j leftover_dropped"
+      "no-maintenance-key k one_at_a_time"
+      "cleanup-after-due-only l all_rebuilt_first"
+      "never-restart-stale l stale_restarts"
+      "rebuilds-btree l btree_untouched"
+      "warning-age-from-process-start n ages_survive_restart"
+      "forgets-hold-reason n hold_survives_restart"
+      "no-leftover-check o leftover_dropped"
+      "cancels-past-deadline p runs_past_deadline"
+    )
+    controlled=()
+    failed_controls=()
+    for row in "${controls[@]}"; do
+      read -r mutant scenario predicate <<< "$row"
+      if [ "$which" = all ] || [ "$which" = "$scenario" ]; then
+        control "$mutant" "$scenario" "$predicate" || failed_controls+=("$row")
+      fi
+    done
+    if [ "${#failed_controls[@]}" -gt 0 ]; then
+      printf 'control did not fail as named: %s\n' "${failed_controls[@]}" >&2
+      exit 1
+    fi
+    [ "$head_rc" -eq 0 ] || { echo "the head's cases did not pass (exit $head_rc)" >&2; exit "$head_rc"; }
+    # Every wrong build the driver writes is one a control runs, so none is written and left unjudged.
+    if [ "$which" = all ]; then
+      diff <(jq -r 'keys[]' "$output/mutants/identities.json" | sort) <(printf '%s\n' "${controlled[@]}" | sort -u)
+    fi
+    jq -n --arg case "$which" --argjson rejected "${#controlled[@]}" --slurpfile verdicts <(cat "$output"/run/*/verdict.json) \
       'if ($verdicts | length) > 0 and ($verdicts | all(.pass == true)) then {check: "cf-rebuild", case: $case, pass: true,
-       cases: [$verdicts[] | .case]} else error("a case did not pass") end' > "$output/verdict.json"
+       cases: [$verdicts[] | .case], wrong_build_controls_failed_as_named: $rejected} else error("a case did not pass") end' > "$output/verdict.json"
     ;;
   cycle-copy)
     run_stage cycle-copy "$output/cycle-copy.log" \

@@ -70,6 +70,20 @@ func (h Harness) waitGone(ctx context.Context, pid int32) error {
 	})
 }
 
+// holdKey takes the maintenance key on a connection of its own, as another session holding it
+// would, so no server's pass gets past its key check, and returns the function that gives it back
+// and closes the connection.
+func (h Harness) holdKey(ctx context.Context) (func() error, error) {
+	conn, err := pgx.ConnectConfig(ctx, h.DB.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		return nil, err
+	}
+	if _, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_lock($1, 0)`, indexupkeep.KeyNamespace); err != nil {
+		return nil, errors.Join(err, conn.Close(context.Background()))
+	}
+	return func() error { return conn.Close(context.WithoutCancel(ctx)) }, nil
+}
+
 // slowVacuums makes every vacuum a new session of this database starts slow, or fast again, through
 // the database's own defaults: a cycle's cleanup takes tens of seconds on a scratch table, long
 // enough to kill its server, cancel it or restart PostgreSQL under it. A running vacuum keeps the

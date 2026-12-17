@@ -1,0 +1,228 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// substitution replaces old, which must occur exactly once in file, with replacement. file is
+// relative to packages/envoy/internal.
+type substitution struct{ file, old, replacement string }
+
+// wrongBuild is one compiled wrong build of cf-rebuild: the server built with every substitution
+// applied, as a go build -overlay of the files they change.
+type wrongBuild struct {
+	name    string
+	changes []substitution
+}
+
+// The files the wrong builds change, relative to packages/envoy/internal.
+const (
+	upkeepWorker    = "dispatch/indexupkeep/worker.go"
+	upkeepStatement = "dispatch/indexupkeep/statement.go"
+	upkeepCatalog   = "dispatch/indexupkeep/catalog.go"
+	upkeepCycle     = "dispatch/indexupkeep/cycle.go"
+	upkeepGuards    = "dispatch/indexupkeep/guards.go"
+	upkeepLeftover  = "dispatch/indexupkeep/leftover.go"
+	upkeepKey       = "dispatch/indexupkeep/upkeep.go"
+	fixedGauge      = "dispatch/dbgauge/fixed.go"
+	lockWatch       = "pgmigrate/lock.go"
+)
+
+// wrongBuilds are cf-rebuild's twenty wrong builds, each named as Verification's negative control
+// names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to fail on its named
+// predicate.
+var wrongBuilds = []wrongBuild{
+	// The option goes off once the cycle is due, before its rebuilds.
+	{"option-before-rebuilds", []substitution{{upkeepWorker,
+		"\t\tif !row.optionOwned && !rebuiltEach {\n",
+		"\t\tif !row.optionOwned && !rebuiltEach && row.cycleDueAt == nil {\n"}}},
+	// Every table is named.
+	{"touches-unnamed", []substitution{{upkeepCatalog,
+		"\treturn slices.ContainsFunc(u.config.Tables, func(m namedtables.Match) bool { return m.Matches(schema, table) })\n",
+		"\treturn true || slices.ContainsFunc(u.config.Tables, func(m namedtables.Match) bool { return m.Matches(schema, table) })\n"}}},
+	// A population is the table's rows, whatever the index's predicate.
+	{"table-rows-scale", []substitution{{upkeepCatalog,
+		"\tif index.predicate != \"\" {\n",
+		"\tif false && index.predicate != \"\" {\n"}}},
+	// A partition's inserts count as its updates.
+	{"counts-inserts", []substitution{{upkeepCatalog,
+		"coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),",
+		"coalesce(s.n_tup_upd + s.n_tup_ins, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),"}}},
+	// Every graph is due at first sight.
+	{"rebuild-new-graph", []substitution{{upkeepWorker,
+		"upd: t.upd, del: t.del, dueNow: row.firstSeenOff && !row.optionOwned}",
+		"upd: t.upd, del: t.del, dueNow: true}"}}},
+	// The disk guard counts the room automatic storage increase could add.
+	{"counts-growable", []substitution{{upkeepGuards,
+		"\tif r.FreeBytes-r.ReserveBytes < need {\n",
+		"\tif r.FreeBytes+r.GrowableBytes-r.ReserveBytes < need {\n"}}},
+	// Busy cores are each sample's utilization times the instance's current cores. The server reads
+	// its samples from the fixed gauge's file under the test hooks, so the substitution is there.
+	{"busy-from-current-cores", []substitution{{fixedGauge,
+		"Utilization: s.Utilization, ReservedCores: s.ReservedCores})",
+		"Utilization: s.Utilization, ReservedCores: file.CurrentCores})"}}},
+	// The cycle's cleanup is judged as a rebuild: the freezing, gauge and load guards refuse it too.
+	{"cleanup-takes-rebuild-guards", []substitution{{upkeepWorker,
+		"\tinput := GuardInput{Statement: step.Statement, Paused: r.state.paused}\n",
+		"\tinput := GuardInput{Statement: StatementRebuild, Paused: r.state.paused, OldestAge: r.oldest.Age, OldestName: r.oldest.Name,\n" +
+			"\t\tFreezeThreshold: r.threshold, Reading: r.reading, GaugeErr: r.gaugeErr, Now: u.now(), CPUBar: u.config.CPUBar, StatementCores: 1}\n"}}},
+	// The cycle's cleanup vacuum may take parallel workers.
+	{"cleanup-parallel", []substitution{{upkeepStatement,
+		"`VACUUM (INDEX_CLEANUP ON, PARALLEL 0) `",
+		"`VACUUM (INDEX_CLEANUP ON) `"}}},
+	// A rebuild line names no OID it produced.
+	{"line-omits-produced-oid", []substitution{{upkeepStatement,
+		"\t\tproduced = oidAfter\n",
+		"\t\tproduced = \"\"\n"}}},
+	// The leftover check drops a leftover while another build runs on its table.
+	{"drops-during-build", []substitution{{upkeepLeftover,
+		"\t\tbuilding := slices.Contains(built, l.tableOID)\n",
+		"\t\tbuilding := false && slices.Contains(built, l.tableOID)\n"}}},
+	// A maintenance statement takes no key: the try answers held without taking it.
+	{"no-maintenance-key", []substitution{{upkeepKey,
+		"`select pg_try_advisory_lock($1, 0)`",
+		"`select $1::int4 is not null`"}}},
+	// The lock watch cancels no maintenance backend.
+	{"watch-no-giveway", []substitution{{lockWatch,
+		"\t\tif giveWay != nil {\n\t\t\tgiveCtx := queryCtx\n",
+		"\t\tif false && giveWay != nil {\n\t\t\tgiveCtx := queryCtx\n"}}},
+	// No pass checks for leftovers.
+	{"no-leftover-check", []substitution{{upkeepWorker,
+		"\tproceed, remaining, err := u.dropLeftovers(ctx, indexes, recorded)\n",
+		"\tproceed, remaining, err := true, map[string]bool(nil), error(nil)\n"}}},
+	// Once one graph is rebuilt, the cycle counts every graph rebuilt and goes to its cleanup.
+	{"cleanup-after-due-only", []substitution{{upkeepWorker,
+		"Rebuilt: slices.Contains(row.rebuilt, graph.qualified())}",
+		"Rebuilt: len(row.rebuilt) > 0}"}}},
+	// No cycle starts again, however long its cleanup waits.
+	{"never-restart-stale", []substitution{{upkeepCycle,
+		"\treturn !cleanupStarted && !lastRebuild.IsZero() && now.Sub(lastRebuild) > window\n",
+		"\treturn false\n"}}},
+	// The cycle takes every valid index of the table, its btree indexes too.
+	{"rebuilds-btree", []substitution{{upkeepCatalog,
+		" and am.amname = '` + MethodHNSW + `' and i.indisvalid",
+		" and i.indisvalid"}}},
+	// Both warnings measure from this process's start, not from the record.
+	{"warning-age-from-process-start", []substitution{
+		{upkeepWorker,
+			"const LinePass = \"dispatch: index upkeep pass\"\n",
+			"const LinePass = \"dispatch: index upkeep pass\"\n\nvar processStart = time.Now()\n"},
+		{upkeepWorker,
+			"!Overdue(*row.cycleDueAt, now, deadline) {",
+			"!Overdue(processStart, now, deadline) {"},
+		{upkeepWorker,
+			"\"due_at\", row.cycleDueAt.UTC().Format(time.RFC3339Nano), \"deadline\", deadline,",
+			"\"due_at\", processStart.UTC().Format(time.RFC3339Nano), \"deadline\", deadline,"},
+		{upkeepWorker,
+			"\tif state.firstPassAt != nil {\n\t\tfirst = *state.firstPassAt\n\t}\n",
+			"\tfirst = processStart\n"},
+	}},
+	// A process forgets what held each cycle when it starts.
+	{"forgets-hold-reason", []substitution{{upkeepWorker,
+		"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, every, duty.TickAtStart, u.Pass)\n",
+		"\t_ = u.exec(ctx, \"forget what held each cycle\", `update public.index_upkeep_tables set held = null`)\n" +
+			"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, every, duty.TickAtStart, u.Pass)\n"}}},
+	// The overdue warning cancels the cycle's running statement.
+	{"cancels-past-deadline", []substitution{{upkeepWorker,
+		"\t\theld, heldAt, heldReading := heldFields(row.held)\n",
+		"\t\t_, _ = u.store.Pool.Exec(ctx, `select pg_catalog.pg_cancel_backend(pid) from pg_catalog.pg_locks\n" +
+			"\t\t\twhere locktype = 'advisory' and granted and classid = $1 and objid = 0 and objsubid = 2`, uint32(KeyNamespace))\n" +
+			"\t\theld, heldAt, heldReading := heldFields(row.held)\n"}}},
+}
+
+type mutantFile struct {
+	SourceSHA256 string `json:"source_sha256"`
+	MutantSHA256 string `json:"mutant_sha256"`
+	Path         string `json:"path"`
+}
+
+type mutantIdentity struct {
+	Files   map[string]mutantFile `json:"files"`
+	Overlay string                `json:"overlay"`
+}
+
+// writeMutants writes each wrong build's changed files and its overlay under output/<name>/, and
+// identities.json with each file's SHA-256 before and after. Every substitution is checked before
+// the first directory is created, and an existing directory of a wrong build is refused rather than
+// overwritten.
+func writeMutants(root, output string) error {
+	root, err := resolved(root)
+	if err != nil {
+		return err
+	}
+	sources := map[string]string{}
+	type built struct {
+		name  string
+		files map[string]string // file -> its text with every substitution of the build applied
+	}
+	builds := make([]built, 0, len(wrongBuilds))
+	for _, w := range wrongBuilds {
+		b := built{name: w.name, files: map[string]string{}}
+		for _, s := range w.changes {
+			text, ok := b.files[s.file]
+			if !ok {
+				if text, ok = sources[s.file]; !ok {
+					data, err := os.ReadFile(filepath.Join(root, "packages/envoy/internal", s.file))
+					if err != nil {
+						return err
+					}
+					text = string(data)
+					sources[s.file] = text
+				}
+			}
+			if n := strings.Count(text, s.old); n != 1 {
+				return fmt.Errorf("%s: %d substitution sites for %q in %s, not one", w.name, n, s.old, s.file)
+			}
+			b.files[s.file] = strings.Replace(text, s.old, s.replacement, 1)
+		}
+		builds = append(builds, b)
+	}
+	if err := os.MkdirAll(output, 0700); err != nil {
+		return err
+	}
+	if output, err = resolved(output); err != nil {
+		return err
+	}
+	identities := make(map[string]mutantIdentity, len(builds))
+	for _, b := range builds {
+		directory := filepath.Join(output, b.name)
+		if err := os.Mkdir(directory, 0700); err != nil {
+			return fmt.Errorf("create wrong build %s: %w", b.name, err)
+		}
+		replace := map[string]string{}
+		identity := mutantIdentity{Files: map[string]mutantFile{}}
+		for file, text := range b.files {
+			changed := filepath.Join(directory, filepath.Base(file))
+			if err := os.WriteFile(changed, []byte(text), 0600); err != nil {
+				return err
+			}
+			replace[filepath.Join(root, "packages/envoy/internal", file)] = changed
+			identity.Files[file] = mutantFile{SourceSHA256: digest(sources[file]), MutantSHA256: digest(text), Path: changed}
+		}
+		identity.Overlay = filepath.Join(directory, "overlay.json")
+		if _, err := writeJSON(identity.Overlay, map[string]map[string]string{"Replace": replace}); err != nil {
+			return err
+		}
+		identities[b.name] = identity
+	}
+	_, err = writeJSON(filepath.Join(output, "identities.json"), identities)
+	return err
+}
+
+// resolved is path made absolute with its symbolic links followed, as go build -overlay matches
+// the files it replaces.
+func resolved(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
+func digest(text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+}
