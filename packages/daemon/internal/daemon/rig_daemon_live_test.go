@@ -178,6 +178,9 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 		t.Fatal(err)
 	}
 	local := newLocalRuntime(t, proof.cfg.StateDir, buildProofLegion(t, proofCheckoutRoot(t), t.TempDir()), req.Omp, req.Home, req.Profile)
+	// The pane's legion tool takes a completion only from the issue's working copy, which
+	// Provision makes at the canonical path of the case's repository.
+	local.canonicalWorkspaces(world.Repository)
 	local.paneLogs = req.PaneLogs
 	local.envoyURL, local.natsURLs = req.EnvoyURL, proof.cfg.NatsURLs
 	local.dispatchURL, local.dispatchTokenFile = req.DispatchURL, req.DispatchTokenFile
