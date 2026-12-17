@@ -50,6 +50,11 @@ A pool writes its refusals, and `Transact`'s lines about a commit over that `*Po
 each test's daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
 So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
 
+Each clone `testdb.Template` hands out also runs `testdb.GenericPlans(name)` (`alter database … set plan_cache_mode = force_generic_plan`), so each session on it plans a statement it prepares once, generically.
+PostgreSQL's default plans each of a session's first five runs of a prepared statement for its values; a daemon's pool keeps its connections for hours, but a test reaches each clone through new connections, and the record's read of an issue takes 2 to 6 ms to plan and under 2 ms to run.
+In `internal/admit`, with all of its tests on a 4-CPU Postgres, the setting took the package from 255 and 301 s to 204 and 223 s.
+`internal/testpg`'s `TestEveryCloneRunsGenericPlans` reads the setting from the source `database` on a clone.
+
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
 A boot on an empty database runs every one of Dispatch's migrations before it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.

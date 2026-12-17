@@ -37,8 +37,9 @@ type Template struct {
 	dropFails []string
 }
 
-// Clone returns an isolated database carrying the initial schema, with JIT disabled and the
-// test DSN's pool bounds. Main must enclose the package's test run so all cleanup is awaited.
+// Clone returns an isolated database carrying the initial schema, with JIT disabled, generic plans
+// (GenericPlans) and the test DSN's pool bounds. Main must enclose the package's test run so all
+// cleanup is awaited.
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	if s.migrate == nil {
@@ -69,6 +70,9 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Cleanup(func() { s.dropInBackground(name) })
 	if _, err := s.admin.Exec(context.Background(), WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
+	}
+	if _, err := s.admin.Exec(context.Background(), GenericPlans(name)); err != nil {
+		t.Fatalf("plan generically on the clone %s: %v", name, err)
 	}
 	return clone
 }
