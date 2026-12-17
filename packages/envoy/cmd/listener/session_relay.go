@@ -576,10 +576,11 @@ const (
 	// relayCancelNotOurs: the session is no longer this listener's to relay, because it
 	// registered again through another listener or its entry left consumer delivery; the end of
 	// this machine's receive term is relayCancelTermEnded. Its consumer is no longer this
-	// listener's to act on either, so the run gives back nothing it held: the relay that takes the
-	// session next, another machine's or this one's at the session's next registration on consumer
-	// delivery, restarts the consumer at its ack floor and sends each message once more
-	// (sessionRelays.handOver).
+	// listener's to act on either, so the run gives back nothing it held, and passes on no nak or
+	// progress of the session's from the moment this listener found the session gone elsewhere
+	// (relayRun.disowned): the relay that takes the session next, another machine's or this one's at
+	// the session's next registration on consumer delivery, restarts the consumer at its ack floor
+	// and sends each message once more (sessionRelays.handOver, sessionRelays.onReply).
 	relayCancelNotOurs
 	// relayCancelSessionGone: the session has no record in the cache, so no listener relays it
 	// (sessionRelays.wanted). A clean stop (sessionDelivery.deleteAfterAnswer,
@@ -727,10 +728,14 @@ type relayRun struct {
 	listed   *jetstream.ConsumerInfo
 	listedAt uint64
 	// outstanding holds the run's frames awaiting done or nak, by token; unanswered holds, in the
-	// order they were sent, its frames the session may not have answered yet. Both under
-	// sessionRelays.framesMu.
+	// order they were sent, its frames the session may not have answered yet. disowned is set once
+	// this listener found the run's session no longer its own because it moved to another listener
+	// or left consumer delivery (relayCancelNotOurs), at the loop's stop of the run (stopRun) or at
+	// the run's hand-over for that reason (handOver): from then a reply to one of its frames is
+	// passed on to the consumer only as a done (onReply). All three under sessionRelays.framesMu.
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
+	disowned    bool
 	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
 	// its connection (relayReconnected) or failed (relayRetry), or a frame publish on its
 	// connection failed (bus.ErrReconnecting or nats.ErrConnectionClosed), or it or a frame's
@@ -1300,11 +1305,25 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 }
 
 // stopRun cancels sessionID's run for reason and takes it out of relays with no run in its place,
-// keeping its done for the session's next run to wait for (stopped).
+// keeping its done for the session's next run to wait for (stopped). A run stopped because its
+// session is no longer this listener's (relayCancelNotOurs) is disowned before it is cancelled, so
+// no nak or progress of the session's reaches the consumer from this stop on, though the run's own
+// hand-over comes only once it has seen the cancellation (disown).
 func (m *sessionRelays) stopRun(sessionID string, run *relayRun, reason relayCancelReason) {
+	if reason == relayCancelNotOurs {
+		m.disown(run)
+	}
 	run.cancel(reason)
 	delete(m.relays, sessionID)
 	m.stopped[sessionID] = run.done
+}
+
+// disown marks run as one whose session this listener no longer holds (relayRun.disowned): from
+// here a reply to any of its frames passes on a done alone (onReply).
+func (m *sessionRelays) disown(run *relayRun) {
+	m.framesMu.Lock()
+	run.disowned = true
+	m.framesMu.Unlock()
 }
 
 // pruneStopped forgets each stopped run that has returned (stopped): a session's next run has
@@ -2503,6 +2522,12 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // settleStoppedFrames); any other loss returns them at once.
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
 	sessionID := run.sessionID
+	// A run whose own lookup found its session gone to another listener reaches here with no stop
+	// of the loop's before it (relay), so it is disowned here too, before it reads the replies its
+	// connection holds (readReplies): no nak or progress of the session's passes from here.
+	if reason == relayCancelNotOurs {
+		m.disown(run)
+	}
 	if m.handOverBegins != nil {
 		m.handOverBegins(sessionID, reason)
 	}
@@ -2564,7 +2589,8 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// that takes the session next sends each once more at its restart at the ack floor. That relay
 	// may be another machine's, whose restart can have created the consumer again under the same
 	// name before a nak of this run's would land, and the nak would then name its own delivery of
-	// the message, as above.
+	// the message, as above. The run is disowned (relayRun.disowned), so the replies read above
+	// passed on the session's done alone, not its nak or progress.
 	dropped := m.endFrames(run)
 	var returned int
 	var err error
@@ -3133,16 +3159,19 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // relayRefusedReplyLogEvery, each line counting the replies held back before it.
 //
 // A progress or a nak is passed on only while no other pod may act on the session's consumer
-// (handOverLeft): past that bound the reply sends the server nothing and the frame stays awaited,
-// so the run's settle leaves it in doubt and its hand-over gives it back no more, and the pod that
-// relays the session next sends it once more. A nak past the bound could reach a consumer that pod
-// created again under the same name and redeliver the message behind later ones (processNak, see
-// handOverLeft), and a progress would hold back that pod's own redelivery of it. A done is acked
-// whatever the bound: the session holds that message, and the server acks by stream sequence only
-// and ignores an ack above the consumer's delivery pointer (nats-server v2.15.1
-// server/consumer.go:3759-3803, processAckMsgLocked), so on a consumer created again the ack can
-// only drop a redelivery of a message the session already took; it cannot lose, repeat or reorder
-// one. A received sends the server nothing, so it too marks the frame answered whatever the bound.
+// (handOverLeft), and only while the session is still this listener's: a frame of a run whose
+// session moved to another listener (relayRun.disowned) passes on neither, since that listener's
+// relay may already have restarted the consumer. Past either the reply sends the server nothing and
+// the frame stays awaited, so the run's settle leaves it in doubt and its hand-over gives it back no
+// more, and the pod that relays the session next sends it once more. A nak past the bound could
+// reach a consumer that pod created again under the same name and redeliver the message behind
+// later ones (processNak, see handOverLeft), and a progress would hold back that pod's own
+// redelivery of it. A done is acked whatever the bound and whoever holds the session: the session
+// holds that message, and the server acks by stream sequence only and ignores an ack above the
+// consumer's delivery pointer (nats-server v2.15.1 server/consumer.go:3759-3803,
+// processAckMsgLocked), so on a consumer created again the ack can only drop a redelivery of a
+// message the session already took; it cannot lose, repeat or reorder one. A received sends the
+// server nothing, so it too marks the frame answered whatever the bound.
 func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if m.beforeReply != nil {
 		m.beforeReply()
@@ -3163,7 +3192,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	default:
 		return
 	}
-	acts := reply == relayReplyReceived || reply == relayReplyDone || m.handOverLeft() > 0
+	inBound := m.handOverLeft() > 0
 	m.framesMu.Lock()
 	frame := m.frames[token]
 	if frame == nil {
@@ -3187,6 +3216,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
+	acts := reply == relayReplyReceived || reply == relayReplyDone || (inBound && !frame.run.disowned)
 	frame.answered = true
 	if acts && (reply == relayReplyDone || reply == relayReplyNak) {
 		delete(m.frames, token)
