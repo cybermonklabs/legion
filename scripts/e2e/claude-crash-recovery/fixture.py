@@ -3607,7 +3607,7 @@ FOLD_LEAD = 'The user sent a new message while you were working:\n'
 def held_blocks(body, words):
     """How many user text blocks of a model request are words: an input Claude Code ran as a prompt
     of its own."""
-    return user_texts(body).count(words)
+    return sum(1 for text in user_texts(body) if text.strip() == words.strip())
 
 
 def user_strings(body):
@@ -3825,8 +3825,10 @@ def response_seen(c, before, words):
     return dict(at=seen, seen=seen, request=response['number'])
 
 
-CHECK_ANCHORS = {'dequeue': 'Claude Code took it from its queue', 'hook': "the person's hook ran on it",
-                 'response': 'its model answer began'}
+# How long CHECK_HOOK runs on the input of a case timed from it.
+CHECK_HOOK_SECONDS = 1.5
+CHECK_ANCHORS = {'dequeue': 'Claude Code took it from its queue', 'hook': "the person's hook began on it",
+                 'hook-end': "the person's hook ended on it", 'response': 'its model answer began'}
 
 
 def check_case(c, turns, hooks, kind, at, ms, marked=True):
@@ -3834,8 +3836,9 @@ def check_case(c, turns, hooks, kind, at, ms, marked=True):
     message, stopped ms after the moment at names (CHECK_ANCHORS), its decision compared with the
     next model request (judged). Its model answer takes 1 s, as a model's does, so a Stop after the
     prompt check lands while Claude Code waits for it; where at is response, the answer is a 3 s
-    tool call, so the turn still runs after the answer began; where at is hook, the person's hook
-    runs 1.5 s on it, so the Stop lands in the check."""
+    tool call, so the turn still runs after the answer began; where at is hook or hook-end, the
+    person's hook runs CHECK_HOOK_SECONDS on it, so a Stop timed from its start lands in the check,
+    and one at its end where the check ends."""
     c.new_attempt(marked=marked, rehand=marked, body=None if kind == 'plain' else TAG_BODIES[kind])
     token = c.token
     if at == 'response':
@@ -3843,15 +3846,22 @@ def check_case(c, turns, hooks, kind, at, ms, marked=True):
     else:
         c.slow = (token, 1.0)
     slow = hooks / ('slow-' + token) if hooks else None
-    if at == 'hook':
-        slow.write_text('1.5')
+    if at in ('hook', 'hook-end'):
+        slow.write_text(str(CHECK_HOOK_SECONDS))
     offset = c.transcript_path().stat().st_size
     before = len(c.requests)
     sent = time.time()
     wire = c.send()
     handover = wait_for(lambda: journal_handover(c), "the input's handover", 30)
     turn = wait_for(lambda: turns.turn, "the bridge's turn of the input", 10)
-    anchor = dequeue_seen(c, offset) if at == 'dequeue' else hook_seen(c, token) if at == 'hook' else response_seen(c, before, token)
+    if at == 'dequeue':
+        anchor = dequeue_seen(c, offset)
+    elif at == 'response':
+        anchor = response_seen(c, before, token)
+    else:
+        anchor = hook_seen(c, token)
+        if at == 'hook-end':
+            anchor['at'] += CHECK_HOOK_SECONDS
     delay = anchor['at'] + ms / 1000 - time.time()
     if delay > 0:
         time.sleep(delay)
@@ -3871,19 +3881,23 @@ def check_case(c, turns, hooks, kind, at, ms, marked=True):
                 anchor_after_handover_s=round(anchor['at'] - instant(handover['at']), 4), anchor=anchor,
                 request_after_anchor_s=timing.get('request_at') and round(timing['request_at'] - anchor['at'], 4),
                 response_after_anchor_s=timing.get('response_at') and round(timing['response_at'] - anchor['at'], 4))
+    c.event('check_case', **{k: case[k] for k in ('label', 'attempt', 'decision', 'stop_after_s', 'stop', 'anchor', 'anchor_after_handover_s',
+                                                  'request_after_anchor_s', 'response_after_anchor_s')})
     return case
 
 
 def stop_check_window(c):
     """stop-check-window: Stops timed from the observed prompt check, each decision compared with
     the next model request (check_case). First with Legion's hooks alone: a person's Send of plain
-    text and of each tag-shaped body, stopped 0, 50 and 200 ms after Claude Code takes it from its
-    queue to check its prompt, and 300 ms after its model answer began; one case with the
-    transcript's reads working, the rest with every read failing, so only Claude Code's stdout
-    decides. Then, after a restart with a UserPromptSubmit hook of the person's own that records
-    its run and lasts 1.5 s, the same Sends and agent's messages stopped 0, 50 and 200 ms after
-    that hook began, inside the check, and agent's messages 300 ms after their answer began. Then
-    the comparison under prompt-check-takes, where a prompt_check result takes the input it names."""
+    text and of each tag-shaped body, stopped 0, 50 and 200 ms after the fixture sees the
+    transcript's row of Claude Code taking it from its queue to check its prompt, a row Claude Code
+    writes some 100 ms after the time it names, and 300 ms after its model answer began; one case
+    with the transcript's reads working, the rest with every read failing, so only Claude Code's
+    stdout decides. Then, after a restart with a UserPromptSubmit hook of the person's own that
+    records its run and lasts CHECK_HOOK_SECONDS on the case's input, the same Sends and agent's
+    messages stopped 0, 50 and 200 ms after that hook began, inside the check, and as it ends, and
+    agent's messages 300 ms after their answer began. Then the comparison under
+    prompt-check-takes, where a prompt_check result takes the input it names."""
     c.prepare()
     receipts, turns = Receipts(c, 'fixture-check-window'), Turns(c)
     cases = [dict(check_case(c, turns, None, 'plain', 'dequeue', 0), reads='working')]
@@ -3896,11 +3910,14 @@ def stop_check_window(c):
     hooks = install_check_hook(c)
     c.start()
     receipts, turns = Receipts(c, 'fixture-check-window-hook'), Turns(c)
+    # A read fault placed before the restart's first read succeeds holds every Send unwritten.
+    probe(c, 'the restart')
     place_read_fault(c)
     hooked = []
     for kind in STOP_KINDS:
         for at, ms, marked in (('hook', 0, True), ('hook', 0, False), ('hook', 50, True), ('hook', 50, False),
-                               ('hook', 200, True), ('hook', 200, False), ('response', 300, False)):
+                               ('hook', 200, True), ('hook', 200, False), ('hook-end', 0, True), ('hook-end', 0, False),
+                               ('response', 300, False)):
             hooked.append(dict(check_case(c, turns, hooks, kind, at, ms, marked), reads='failing'))
     again += delivered_once(c, hooked)
     cases += hooked
@@ -3993,7 +4010,7 @@ def fold_case(c, label, body=None, hooks=None, held_of=None):
 def fold_running_tool(c):
     """fold-running-tool: a person's Send of plain text and of each tag-shaped body, each folded into
     a running tool call of Claude Code's own turn, with every read of the transcript failing, each
-    decision compared with the next model request. Then the same under echo-takes-nothing."""
+    decision compared with the next model request. Then the same under result-never-takes."""
     c.prepare()
     receipts = Receipts(c, 'fixture-fold-running-tool')
     place_read_fault(c)
@@ -4006,9 +4023,11 @@ def fold_running_tool(c):
 
 
 def fold_control(c, case):
-    """The claim of a fold row under echo-takes-nothing, where an echo of a frame takes nothing."""
+    """The claim of a fold row under result-never-takes. Claude Code echoes a fold with no started
+    state, which takes nothing, and the result of the turn it was folded into names it alone with a
+    turn, which takes it."""
     c.crash()
-    c.start(control='echo-takes-nothing')
+    c.start(control='result-never-takes')
     Receipts(c, 'fixture-fold-control')
     probe(c, 'the restart')
     place_read_fault(c)
@@ -4017,7 +4036,7 @@ def fold_control(c, case):
     def compared():
         control_cases.append(case())
         cases_hold(control_cases)
-    refuted(c, 'echo-takes-nothing', "Claude Code's echo of a frame takes nothing", "each fold's decision agrees with the next model request",
+    refuted(c, 'result-never-takes', 'a result that names an input alone with a turn takes nothing', "each fold's decision agrees with the next model request",
             compared, lambda: dict(cases=control_cases))
 
 
@@ -4025,7 +4044,7 @@ def fold_identical(c):
     """fold-identical: two person's Sends of the same words, each folded into a running tool call of
     one of Claude Code's own turns in turn, with every read of the transcript failing: each is decided
     on its own evidence, and the request after both holds the words twice, one fold of each. Then
-    the same under echo-takes-nothing."""
+    the same under result-never-takes."""
     c.prepare()
     receipts = Receipts(c, 'fixture-fold-identical')
     place_read_fault(c)
@@ -4048,7 +4067,7 @@ def fold_plugin_prompt(c):
     as a prompt of its own; then a person's Send of the same words is folded into a running tool
     call of Claude Code's own turn, with every read of the transcript failing: the Send is decided
     on its own evidence, and the request after it holds the words once as that prompt and once as
-    the fold. Then the same under echo-takes-nothing."""
+    the fold. Then the same under result-never-takes."""
     c.prepare()
     receipts = Receipts(c, 'fixture-fold-plugin-prompt')
     place_read_fault(c)
@@ -4088,7 +4107,7 @@ def fold_task_notice(c):
     background task that finished earlier, folded into a running tool call of Claude Code's own turn
     for another finished task, with every read of the transcript failing: the Send is decided on its
     own evidence, and the request after it holds those words once as the native notice and once as
-    the fold. Then the same under echo-takes-nothing."""
+    the fold. Then the same under result-never-takes."""
     c.prepare()
     receipts = Receipts(c, 'fixture-fold-task-notice')
     place_read_fault(c)
@@ -4178,29 +4197,49 @@ def settle_result_before_final(c):
             'the Send is taken on its result at once, and the next request holds it once', lambda: cases_hold([case('local-command-stdout')]))
 
 
+CONTINUE_HOOK = '''import json, os, sys
+event = json.load(sys.stdin)
+prompt = event.get('prompt') or ''
+with open({runs!r}, 'a') as runs:
+    runs.write(json.dumps(dict(prompt=prompt[:300], pid=os.getpid())) + '\\n')
+for name in os.listdir({dir!r}):
+    if name.startswith('stop-') and name[len('stop-'):] in prompt:
+        print(json.dumps({{'continue': False, 'stopReason': 'CF_STOPPED_BY_HOOK'}}))
+'''
+
+
 def settle_final_no_result(c):
-    """settle-final-no-result: a person's Send of the slash command /context, with every read of the
-    transcript failing: Claude Code runs it itself, with no model request and no echo; its result
-    names it alone with no turn, which decides nothing, and its completed state follows
-    (testdata/command-block.jsonl, rows 6 and 7). Nothing more is sent, so no result follows that
-    final state: 30 s after it the bridge answers the Send undecided, with that reason, and keeps it
-    owned, and the next model request lacks it. Then the same under final-waits-for-result."""
+    """settle-final-no-result: a UserPromptSubmit hook of the person's own settings answers
+    continue:false on a person's Send, with every read of the transcript failing: Claude Code
+    makes no model call for it (prompt_submit_outcome stopped_by_hook, which the bridge does not
+    read as a block), its result names it alone with no turn, which decides nothing, and its final
+    state follows. Nothing more is sent, so no result follows that final state: 30 s after it the
+    bridge answers the Send undecided, with that reason, and keeps it owned, and the next model
+    request lacks it. Then the same under final-waits-for-result."""
+    hooks = c.d / 'continue-hooks'
+    hooks.mkdir()
+    (c.d / 'continue-hook.py').write_text(CONTINUE_HOOK.format(runs=str(c.d / 'continue-hook-runs.jsonl'), dir=str(hooks)))
+    dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [
+        {'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'continue-hook.py'))}]}]}})
     c.prepare()
     receipts = Receipts(c, 'fixture-settle-final')
 
     def claim():
         place_read_fault(c)
-        c.new_attempt(marked=True, rehand=True, body='/context')
+        c.new_attempt(marked=True, rehand=True)
+        (hooks / ('stop-' + c.token)).touch()
         wire = c.send()
-        wait_for(lambda: journal_handover(c), "the command's handover", 30)
-        wait_for(lambda: [l for l in c.stderr().splitlines() if c.uuid in l and 'alone with no turn' in l], "the command's result", 60)
-        wait_for(c.idle, "the command's turn ends", 60)
+        wait_for(lambda: journal_handover(c), "the Send's handover", 30)
+        wait_for(lambda: any(c.token in (r.get('prompt') or '') for r in records(c.d / 'continue-hook-runs.jsonl')), 'the hook runs on the Send', 30)
+        wait_for(c.idle, "the Send's turn ends", 60)
         ended = time.time()
+        log = [l[-220:] for l in c.stderr().splitlines() if c.uuid in l or c.frame['id'] in l]
+        setup(any('alone with no turn' in l for l in log), "the Send's result did not name it alone with no turn: " + json.dumps(log))
         answer = answer_or_pending(c, wire, 75)
         waited = round(time.time() - ended, 3)
         why = [l[-200:] for l in c.stderr().splitlines() if c.frame['id'] in l and 'is undecided' in l]
-        x = judged(c, '/context with no result after its final state', answer, '/context',
-                   held_of=lambda body: held_anywhere(body, '/context'))
+        x = judged(c, 'a Send the hook stopped, with no result after its final state', answer, c.frame['content'],
+                   held_of=lambda body: held_anywhere(body, c.frame['content']))
         x.update(waited_after_turn_s=waited, undecided_log=why)
         if x['decision'] != 'undecided' or answer is None:
             x['problems'].append(f'answered {answer} {waited} s after its turn ended, not undecided')
@@ -4214,7 +4253,7 @@ def settle_final_no_result(c):
     Receipts(c, 'fixture-settle-final-control')
     probe(c, 'the restart')
     refuted(c, 'final-waits-for-result', 'a frame with a final state waits for a result with no bound',
-            'the command is answered undecided 30 s after its final state', claim)
+            'the Send is answered undecided 30 s after its final state', claim)
 
 
 ROWS = {
@@ -4305,10 +4344,10 @@ CONTROLS = {
     'steady-traffic': ('foreign-result-ends-step',),
     'stop-check-window': ('prompt-check-takes',),
     'hooks-disabled-input': ('result-never-takes',),
-    'fold-running-tool': ('echo-takes-nothing',),
-    'fold-identical': ('echo-takes-nothing',),
-    'fold-plugin-prompt': ('echo-takes-nothing',),
-    'fold-task-notice': ('echo-takes-nothing',),
+    'fold-running-tool': ('result-never-takes',),
+    'fold-identical': ('result-never-takes',),
+    'fold-plugin-prompt': ('result-never-takes',),
+    'fold-task-notice': ('result-never-takes',),
     'fold-refused-undecided': ('absence-not-taken',),
     'settle-result-before-final': ('result-never-takes',),
     'settle-final-no-result': ('final-waits-for-result',),
