@@ -361,10 +361,12 @@ func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 
 // A Claude Code whose version the probe could not tell and that reports no lifecycle state gets a
 // stop's cancel of the frame its turn runs, since that frame may still be queued (unstarted). Such
-// a Claude Code answers the cancel false, as for an input it started, or never answers it. Either
-// way the stop answers stopped within 2 s of its press on the clock, withdrawing nothing, since
-// Claude Code dropped nothing at the cancel: one never answered waits only cancelAnswerBound, not
-// the stop's whole bound, and the frame is answered as its own evidence decides, never withdrawn.
+// a Claude Code answers the cancel false, as for an input it started, or never answers it, and the
+// interrupt aborts a turn whose result names no input, so the frame's step stays open with only the
+// cancel's answer left to wait for. Either way the stop answers stopped within 2 s of its press on
+// the clock, withdrawing nothing, since Claude Code dropped nothing at the cancel: one never
+// answered waits only cancelAnswerBound, not the stop's whole bound, and the frame is answered as
+// its own evidence decides, never withdrawn.
 func TestAStopsCancelOfAClaudeCodeOfUnknownVersionWithdrawsNothingAndEndsTheTurnWithin2s(t *testing.T) {
 	for _, row := range []struct {
 		name, cancel string
@@ -379,14 +381,14 @@ func TestAStopsCancelOfAClaudeCodeOfUnknownVersionWithdrawsNothingAndEndsTheTurn
 			r.logged("the Claude Code version is unknown")
 			w := r.idleWatch()
 			f := r.dialInbox()
-			f.writeLine(marked("f", cancelF, "cancelscript init,line:F-read,"+row.cancel+",waitinterrupt,aborted:self"))
+			f.writeLine(marked("f", cancelF, "cancelscript init,line:F-read,"+row.cancel+",waitinterrupt,aborted"))
 			turn := w.turnState("watch", true)
 			r.logged(notJSONLogged("F-read"))
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			cancelledBeforeInterrupt(t, r, cancelF)
 			if row.waits {
-				r.logged("stop stop waits for what Claude Code does with the frames it cancelled")
+				r.logged("another turn's result")
 				stop.noAnswer()
 				// What is left of the 2 s once the press may have waited pressBound for its records.
 				clock.raise(2*time.Second - pressBound)
