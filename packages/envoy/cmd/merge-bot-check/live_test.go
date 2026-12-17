@@ -235,6 +235,16 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
 	}
 	weekBeforeRun := workflowRun{ID: 4000, Event: "merge_group", HeadSHA: "earlier-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-3 * 24 * time.Hour)}
+	// #4, ranked lowest, was created two days before the window and is ready all through it, left
+	// out beyond_size, and does not merge: the collection reads its facts, and reads the groups back
+	// to the day before its creation, where the earliest group, older, is at or before it.
+	three := 3
+	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 4, Head: goalHead(4), CreatedAt: time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)})
+	waiting := goalLeftOut{Number: 4, Head: goalHead(4), Reason: "beyond_size", Rank: &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-4", Project: "ACME", ResolvedPriority: &three, BoardRank: "a3"}}
+	for i := range fixture.Groups {
+		fixture.Groups[i].LeftOut = append(fixture.Groups[i].LeftOut, waiting)
+	}
+	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
 	var saturated, lowBudget atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -348,9 +358,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if len(collected.Runs) != 1400 {
 		t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
 	}
-	if len(collected.PullRequests) != 3 || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 2 || len(collected.Stagings) != 1 {
-		t.Fatalf("collected pull requests %+v, merged the week before %v, %d groups and %d stagings; want the 3 merged, %v, 2 and 1",
-			collected.PullRequests, collected.MergedBefore, len(collected.Groups), len(collected.Stagings), fixture.MergedBefore)
+	if len(collected.PullRequests) != 4 || collected.PullRequests[3].Number != 4 || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
+		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 3 merged and #4, %v, older, prior and ready, and 1",
+			collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
+	}
+	if !strings.Contains(stdout.String(), "4 ready pull requests") || !strings.Contains(stdout.String(), "ready and not merged: 1 at the start, 1 at the end") {
+		t.Fatalf("stdout %s; want #4 among the 4 ready pull requests, waiting at the start and at the end", &stdout)
 	}
 	if len(collected.JobWeeks) != 2 || len(collected.JobWeeks[0].Runs) != 1 || len(collected.JobWeeks[1].Runs) != 1400 || !strings.Contains(stdout.String(), "group-run job-minutes, the window: 42000 over 1400 runs") {
 		t.Fatalf("job weeks %d, stdout %s; want the week before's run and the window's 1400, 30 minutes each", len(collected.JobWeeks), &stdout)

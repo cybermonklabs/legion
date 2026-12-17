@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,15 +14,13 @@ import (
 // TestGoalFromFile runs each recorded week through goal. A failing week fails for its own fault
 // only: its one FAIL line names the fault and nothing is UNKNOWN; an UNKNOWN week names its fault
 // on every UNKNOWN line and fails nothing; a passing week prints neither. week.json passes, and each
-// fixture of R10's rules changes it in the one way that breaks its rule (top-starved.json is
-// generated: its highest-ranked pull request stays ready and unmerged all week while 700 lower
-// ones each merge within an hour). The kept evidence rules keep their fixtures on the same week.
+// fixture of R10's rules changes it in the one way that breaks its rule. The kept evidence rules
+// keep their fixtures on the same week.
 func TestGoalFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []fixtureCase{
 		{"week", 0, ""},
 		{"median-2h06m", 1, "top-ranked 10% median wait 2h6m0s exceeds 2h"},
-		{"top-starved", 1, "#1 has waited"},
 		{"below-floor", 1, "merges a day"},
 		{"backlog-grew", 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
 		{"cancelled-20pct", 1, "1 of 5 group runs cancelled"},
@@ -38,38 +38,67 @@ func TestGoalFromFile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkFixture(t, "goal", tc)
-			var stdout, stderr bytes.Buffer
-			run(t.Context(), []string{"goal", "--from-file", filepath.Join("testdata", "goal", tc.name+".json")}, &stdout, &stderr)
-			var failures, unknowns []string
-			for _, line := range strings.Split(stderr.String(), "\n") {
-				if strings.HasPrefix(line, "FAIL: ") {
-					failures = append(failures, line)
-				}
-				if strings.HasPrefix(line, "UNKNOWN: ") {
-					unknowns = append(unknowns, line)
-				}
-			}
-			switch tc.code {
-			case 0:
-				if len(failures)+len(unknowns) != 0 {
-					t.Errorf("a passing week reports %q and %q", failures, unknowns)
-				}
-			case 1:
-				if len(failures) != 1 || !strings.Contains(failures[0], tc.fault) || len(unknowns) != 0 {
-					t.Errorf("want one FAIL naming %q and no UNKNOWN; got %q and %q", tc.fault, failures, unknowns)
-				}
-			case 3:
-				if len(failures) != 0 || len(unknowns) == 0 {
-					t.Errorf("want UNKNOWN naming %q and no FAIL; got %q and %q", tc.fault, failures, unknowns)
-				}
-				for _, line := range unknowns {
-					if !strings.Contains(line, tc.fault) {
-						t.Errorf("an UNKNOWN of another fault: %q", line)
-					}
-				}
-			}
+			checkGoalFile(t, filepath.Join("testdata", "goal", tc.name+".json"), tc)
 		})
+	}
+}
+
+// The plan's top-starved.json is built in memory (goalTopStarvedRecord) and replayed from a file:
+// the highest-ranked ready pull request is unmerged all week while 700 lower-ranked ones each merge
+// within an hour, and the one failure is the hourly reading at which #1 has waited over 4 hours.
+func TestGoalFromFileFailsTheStarvedTop(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(goalTopStarvedRecord())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "top-starved.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkGoalFile(t, path, fixtureCase{"top-starved", 1, "at the hourly reading of 2026-12-09T09:00:00Z #1 has waited 4h1m0s, over 4h"})
+}
+
+// checkGoalFile runs goal --from-file on path. Exit tc.code; a FAIL (exit 1) is one FAIL line
+// naming tc.fault and no UNKNOWN; an UNKNOWN (exit 3) names tc.fault on every UNKNOWN line and
+// fails nothing; a PASS (exit 0) prints PASS and neither.
+func checkGoalFile(t *testing.T, path string, tc fixtureCase) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"goal", "--from-file", path}, &stdout, &stderr)
+	if code != tc.code {
+		t.Fatalf("exit = %d, want %d: %s%s", code, tc.code, &stdout, &stderr)
+	}
+	if pass := strings.Contains(stdout.String(), "PASS"); pass != (tc.code == 0) {
+		t.Errorf("exit %d and PASS printed %t: %s", code, pass, &stdout)
+	}
+	var failures, unknowns []string
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		if strings.HasPrefix(line, "FAIL: ") {
+			failures = append(failures, line)
+		}
+		if strings.HasPrefix(line, "UNKNOWN: ") {
+			unknowns = append(unknowns, line)
+		}
+	}
+	switch tc.code {
+	case 0:
+		if len(failures)+len(unknowns) != 0 {
+			t.Errorf("a passing week reports %q and %q", failures, unknowns)
+		}
+	case 1:
+		if len(failures) != 1 || !strings.Contains(failures[0], tc.fault) || len(unknowns) != 0 {
+			t.Errorf("want one FAIL naming %q and no UNKNOWN; got %q and %q", tc.fault, failures, unknowns)
+		}
+	case 3:
+		if len(failures) != 0 || len(unknowns) == 0 {
+			t.Errorf("want UNKNOWN naming %q and no FAIL; got %q and %q", tc.fault, failures, unknowns)
+		}
+		for _, line := range unknowns {
+			if !strings.Contains(line, tc.fault) {
+				t.Errorf("an UNKNOWN of another fault: %q", line)
+			}
+		}
 	}
 }
 

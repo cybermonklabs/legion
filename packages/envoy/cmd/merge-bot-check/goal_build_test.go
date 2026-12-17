@@ -1,0 +1,202 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+// goalWeekStart is the window's start, the cutover's time, of the records the tests build.
+var goalWeekStart = time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+
+// goalAt is the time d after the window's start.
+func goalAt(d time.Duration) time.Time { return goalWeekStart.Add(d) }
+
+// goalNotMerged is the merge time of a pull request that did not merge.
+var goalNotMerged time.Time
+
+// goalBuild builds a goal record in memory: the window of 7 days from goalWeekStart, an empty
+// group the day before it so readiness is read from there, one group run that succeeded, and the
+// pull requests, groups and stagings a test adds. It holds no landed evidence, so a pull request
+// merged in the window reads "maps to 0 final tree checks"; the population rules are judged
+// before that, and the tests that use it read only the lines of the rule they test.
+type goalBuild struct {
+	r     goalRecord
+	ranks map[int]*goalRank
+}
+
+func newGoalBuild() *goalBuild {
+	return &goalBuild{
+		r: goalRecord{
+			Repo: "acme/widgets", From: goalWeekStart, Days: 7, MergedBefore: []int{},
+			Groups: []groupRecord{{ID: "prior", PassAt: goalAt(-29 * time.Hour), Members: []goalMember{}, LeftOut: []goalLeftOut{}}},
+			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
+		},
+		ranks: map[int]*goalRank{},
+	}
+}
+
+// goalPriorityRank is a rank of project ACME at priority, its board rank in number order.
+func goalPriorityRank(number, priority int) *goalRank {
+	return &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", number), Project: "ACME", ResolvedPriority: &priority, BoardRank: fmt.Sprintf("b%04d", number)}
+}
+
+// pr adds pull request number's GitHub facts, ranked at priority (goalPriorityRank): created at
+// created and merged at merged, or not merged where merged is goalNotMerged.
+func (b *goalBuild) pr(number, priority int, created, merged time.Time) *goalBuild {
+	pr := pullRequest{Number: number, Head: goalHead(number), CreatedAt: created}
+	if !merged.IsZero() {
+		pr.MergedAt = &merged
+	}
+	b.r.PullRequests = append(b.r.PullRequests, pr)
+	b.ranks[number] = goalPriorityRank(number, priority)
+	return b
+}
+
+// ranked gives pull request number rank in every record added after it.
+func (b *goalBuild) ranked(number int, rank goalRank) *goalBuild {
+	b.ranks[number] = &rank
+	return b
+}
+
+func goalHead(number int) string { return fmt.Sprintf("%040x", number) }
+
+// rank is pull request number's rank: the one pr or ranked gave it, else priority 2.
+func (b *goalBuild) rank(number int) *goalRank {
+	if rank, ok := b.ranks[number]; ok {
+		return rank
+	}
+	return goalPriorityRank(number, 2)
+}
+
+// goalRow is a pull request a group holds: a member where reason is empty, else left out for it.
+type goalRow struct {
+	number int
+	reason string
+}
+
+func goalIn(number int) goalRow                 { return goalRow{number: number} }
+func goalOut(number int, reason string) goalRow { return goalRow{number: number, reason: reason} }
+
+// group adds group id, recorded at pass, holding rows, each at its pull request's rank.
+func (b *goalBuild) group(id string, pass time.Time, rows ...goalRow) *goalBuild {
+	g := groupRecord{ID: id, PassAt: pass, Members: []goalMember{}, LeftOut: []goalLeftOut{}}
+	for _, row := range rows {
+		if row.reason == "" {
+			g.Members = append(g.Members, goalMember{Number: row.number, Head: goalHead(row.number), Rank: b.rank(row.number)})
+		} else {
+			g.LeftOut = append(g.LeftOut, goalLeftOut{Number: row.number, Head: goalHead(row.number), Reason: row.reason, Rank: b.rank(row.number)})
+		}
+	}
+	b.r.Groups = append(b.r.Groups, g)
+	return b
+}
+
+// staging adds staging id, in flight from start until end (zero while still in flight), holding
+// members.
+func (b *goalBuild) staging(id string, start, end time.Time, members ...int) *goalBuild {
+	s := stagingRead{ID: id, StartedAt: start}
+	if !end.IsZero() {
+		s.EndedAt = &end
+	}
+	for _, number := range members {
+		s.Members = append(s.Members, goalMember{Number: number, Head: goalHead(number), Rank: b.rank(number)})
+	}
+	b.r.Stagings = append(b.r.Stagings, s)
+	return b
+}
+
+// record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time.
+func (b *goalBuild) record() *goalRecord {
+	r := b.r
+	r.FirstGroupAt = time.Time{}
+	for _, g := range r.Groups {
+		if !g.PassAt.IsZero() && (r.FirstGroupAt.IsZero() || g.PassAt.Before(r.FirstGroupAt)) {
+			r.FirstGroupAt = g.PassAt
+		}
+	}
+	return &r
+}
+
+// goalReport is checkGoal's report of r as goal prints it: each summary line, then each failure
+// after "FAIL: " and each unknown after "UNKNOWN: ".
+func goalReport(r *goalRecord) string {
+	out := checkGoal(r, options{})
+	lines := slices.Clone(out.summary)
+	for _, failure := range out.failures {
+		lines = append(lines, "FAIL: "+failure)
+	}
+	for _, unknown := range out.unknown {
+		lines = append(lines, "UNKNOWN: "+unknown)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// goalTopStarvedRecord is the plan's top-starved.json, built in memory: the highest-ranked ready
+// pull request stays unmerged all week while 700 lower-ranked ones each merge within an hour, and
+// every other condition passes. #1, the only P1 pull request, is created an hour before the window
+// and left out beyond_size by a group a minute before it and by each of 70 groups two hours apart
+// from 05:30, each of which holds 10 P2 pull requests; those are created 20 minutes before their
+// group and merge 50 minutes after it. The week before merged 350 (a floor of 50 a day against
+// 100), #1 waits at the start and at the end, and each group's landed commit has a passing CI run
+// of its own exact tree and a main record that names no failing test.
+func goalTopStarvedRecord() *goalRecord {
+	const batches, size = 70, 10
+	one, two := 1, 2
+	top := &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-1", Project: "ACME", ResolvedPriority: &one, BoardRank: "a0"}
+	starved := goalLeftOut{Number: 1, Head: goalHead(1), Reason: "beyond_size", Rank: top}
+	r := &goalRecord{
+		Repo: "acme/widgets", From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
+		PullRequests: []pullRequest{{Number: 1, Head: goalHead(1), CreatedAt: goalAt(-time.Hour)}},
+		Groups: []groupRecord{
+			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Members: []goalMember{}, LeftOut: []goalLeftOut{}},
+			{ID: "start", PassAt: goalAt(-time.Minute), Members: []goalMember{}, LeftOut: []goalLeftOut{starved}},
+		},
+		JobWeeks: []goalJobWeek{
+			{From: goalAt(-goalWeek), Runs: []goalRunJobs{{Run: 900, Jobs: []goalJob{{ID: 9000, Status: "completed", StartedAt: goalAt(-6 * 24 * time.Hour), CompletedAt: goalAt(-6*24*time.Hour + 30*time.Minute)}}}}},
+			{From: goalWeekStart, Runs: []goalRunJobs{}},
+		},
+		Stagings: []stagingRead{},
+	}
+	for n := 2000; n < 2350; n++ {
+		r.MergedBefore = append(r.MergedBefore, n)
+	}
+	var publications []recordPublication
+	if err := json.Unmarshal([]byte(`[{"publication":{"ID":701,"CreatedAt":"2026-12-09T00:00:00Z","Workflow":".github/workflows/ci-main-record.yaml","Branch":"main","HeadRepository":"acme/widgets","Conclusion":"success","Expired":false},
+		"data":{"version":1,"repository":"acme/widgets","read_from":"2026-12-01T00:00:00Z","read_through":"2026-12-08T23:59:00Z","complete":true,"confirmed_flaky":[],"failing_on_main":[]}}]`), &publications); err != nil {
+		panic(err)
+	}
+	for k := range batches {
+		pass := goalAt(30*time.Minute + time.Duration(k)*2*time.Hour)
+		merged := pass.Add(50 * time.Minute)
+		commit, tree, ci := fmt.Sprintf("landed-%02d", k), fmt.Sprintf("tree-%02d", k), int64(1000+k)
+		group := groupRecord{ID: fmt.Sprintf("batch-%02d", k), PassAt: pass, LeftOut: []goalLeftOut{starved}}
+		check := treeCheck{Kind: "merge_group", HeadSHA: commit, Verdict: "runs_ci", CIRun: ci}
+		for j := range size {
+			n := 100 + k*size + j
+			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: commit})
+			group.Members = append(group.Members, goalMember{Number: n, Head: goalHead(n), Rank: &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", ResolvedPriority: &two, BoardRank: fmt.Sprintf("b%04d", n-100)}})
+			check.Members = append(check.Members, struct {
+				Number int    `json:"number"`
+				Head   string `json:"head"`
+			}{n, goalHead(n)})
+		}
+		r.Groups = append(r.Groups, group)
+		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", HeadSHA: commit, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
+		r.Runs = append(r.Runs, run)
+		r.JobWeeks[1].Runs = append(r.JobWeeks[1].Runs, goalRunJobs{Run: run.ID, Jobs: []goalJob{{ID: int64(30000 + k), Status: "completed", StartedAt: pass.Add(6 * time.Minute), CompletedAt: pass.Add(36 * time.Minute)}}})
+		r.Landed = append(r.Landed, landedRecord{
+			Commit: commit, Tree: tree, MergedAt: merged, Check: check, EvidenceTree: tree, Publications: publications,
+			Evidence: runEvidence{
+				Run:           workflowRun{ID: ci, Event: "workflow_dispatch", HeadSHA: commit, Attempt: 1, Status: "completed", Conclusion: "success"},
+				Jobs:          []job{{ID: int64(5000 + k), Name: "test-x86_64 (2)", Status: "completed", Conclusion: "success"}},
+				FailedTargets: map[string]*mergebot.FailedTargetsFile{},
+			},
+		})
+	}
+	return r
+}

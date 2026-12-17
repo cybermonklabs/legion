@@ -47,6 +47,8 @@ go_test(
         "github_groups_live_test.go",
         "github_groups_standin_test.go",
         "github_groups_test.go",
+        "goal_build_test.go",
+        "goal_rules_test.go",
         "goal_runs_test.go",
         "goal_test.go",
         "handover_standin_test.go",
