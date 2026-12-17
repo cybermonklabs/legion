@@ -761,8 +761,8 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 	}
 }
 
-// A retirement whose suspension fails charges nothing; the rotated delivery goes out again at the
-// next sweep, and the next failure retries the retirement.
+// A retirement whose suspension fails charges nothing; the delivery goes out again under its id at
+// the next sweep, and the next failure retries the retirement.
 func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

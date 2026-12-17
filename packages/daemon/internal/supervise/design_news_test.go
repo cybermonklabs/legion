@@ -398,12 +398,13 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 
 // A task that carries news whose first prompt's turn starts late is confirmed by that turn, as
 // every task is (Machine.outstanding): Oh My Pi acknowledges the prompt, the wait for its turn
-// runs out (noTurn), the next sweep sends the task again and renders its news again, and Oh My Pi
-// answers that send busy, since it is preparing the first prompt's turn. The busy answer records
-// the claim working and nothing more is sent. The first prompt's turn, when it starts, confirms the
-// task under the id it holds now, and the store's write of that confirmation carries the news the
-// task holds, which is what raises it as taken; the first prompt's result retires the task. The
-// worker is prompted twice in all and the news is told by the one confirmation.
+// runs out (noTurn), the next sweep sends the task again and renders its news again, and the shim
+// answers that send from its record of the first prompt while the agent, preparing that prompt's
+// turn, says it is streaming. That answer records the claim working (acked) and nothing more is
+// sent. The first prompt's turn, when it starts, confirms the task, and the store's write of that
+// confirmation carries the news the task holds, which is what raises it as taken; the first
+// prompt's result retires the task. The worker is prompted twice in all and the news is told by
+// the one confirmation.
 func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T) {
 	for _, tc := range newsCarryingStarts() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -414,12 +415,12 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 			h.must(tc.start)
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(testRPC)
+			h.conn.SetStreaming(true)
 			h.observe(runtime.Alive) // the next sweep sends the task again, as a silent prompt's bound has it
-			resend := h.wantPrompts(2)[1].DeliveryID
+			h.wantPrompts(2)
 			if len(answer.asked) != 2 {
 				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
 			}
-			h.must(StreamPromptResult{Claim: testToken, DeliveryID: resend, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 			h.wantState(StateWorking)
 			task := h.pending().ID
 
@@ -439,6 +440,63 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 				t.Fatalf("DesignNews was asked %d times, want only at the two sends", len(answer.asked))
 			}
 		})
+	}
+}
+
+// A restart keeps what the daemon knew of the news the shim's record of a task's id carries. The
+// task's first prompt was acknowledged, so the shim holds its record, and its turn did not start
+// within the wait; the record of the approved design moved, so the sweep's send rendered the news
+// again under the same id, which the shim answers from that record: the agent read the first
+// rendering. The delivery's row keeps that (Delivery.ShimRecord), so after a restart the turn that
+// starts confirms the task with the first rendering's news, neither the later rendering nor none.
+func TestARestartCreditsTheNewsOfTheShimsRecordOfTheTasksID(t *testing.T) {
+	tc := newsCarryingStarts()[0]
+	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	h := newsHarness(t, answer)
+	h.reach(StateReady)
+	h.must(tc.start)
+	h.wantPrompts(1)
+	h.advance(testRPC)
+	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
+	h.observe(runtime.Alive)
+	h.wantPrompts(2)
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ShimRecord.Generation != h.generation() ||
+		!stored.ShimRecord.Stands || !bytes.Equal(stored.ShimRecord.News, tc.start.News) {
+		t.Fatalf("stored delivery after the send of the moved news = %+v (held %t), want it to record the shim's record of generation %d carrying %s", stored, ok, h.generation(), tc.start.News)
+	}
+
+	h.restart()
+	h.must(StreamHello{Claim: testToken, Generation: h.generation()})
+	h.wantPrompts(3)
+	h.must(StreamTurnStart{Claim: testToken})
+	stored, ok := h.store.delivery(testToken)
+	if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, tc.start.News) {
+		t.Fatalf("stored delivery after the restart's turn started = %+v (held %t), want it confirmed crediting %s", stored, ok, tc.start.News)
+	}
+}
+
+// A task carrying news that no prompt carried yet — queued behind a turn of the agent's own — has
+// no shim record stored with it, and after a restart its first prompt starts one: the turn that
+// prompt starts confirms the task with the news it carried.
+func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
+	tc := newsCarryingStarts()[0]
+	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	h := newsHarness(t, answer)
+	h.reach(StateReady)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(tc.start)
+	h.wantPrompts(0)
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ShimRecord.Generation != 0 {
+		t.Fatalf("stored delivery queued behind the agent's own turn = %+v (held %t), want it recording no shim record", stored, ok)
+	}
+
+	h.restart()
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: testToken})
+	stored, ok := h.store.delivery(testToken)
+	if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, tc.start.News) {
+		t.Fatalf("stored delivery after its first prompt's turn started = %+v (held %t), want it confirmed crediting %s", stored, ok, tc.start.News)
 	}
 }
 

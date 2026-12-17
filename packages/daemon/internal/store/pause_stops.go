@@ -212,8 +212,8 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 // ended at or after held began — and which still stands suspended by the daemon, as the pause's
 // stop left it, with no step preparation's suspension over it. Of those it takes a claim whose
 // issue the daemon records and whose issue and tree root both stand in the workflow — a status
-// outOfWorkflow does not name, a phase short of done and no linger — so a resume never starts an
-// issue that left the workflow or lingers while the pause stood. It takes as
+// outOfWorkflow does not name, a phase short of done and no linger — so a resume never starts a
+// backlogged issue, nor one that left the workflow or lingers while the pause stood. It takes as
 // well a claim of an issue the daemon keeps no record of, an operator's own spawn, whose stop was
 // owed a launch. A record another project's daemon keeps of the same key on a shared database is
 // not this daemon's (internal/daemon's projectRecords.Issue). held's project is its Dispatch key,
@@ -234,8 +234,8 @@ func PauseStoppedClaimsTx(ctx context.Context, tx pgx.Tx, held Pause, outOfWorkf
 		where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4
 			and c.state = $5 and c.suspended_by = $6 and not c.step_suspended
 			and ((i.key is null and s.launch_owed) or
-				(i.status <> all($7) and i.phase <> 'done' and i.linger_until is null
-				and root.status <> all($7) and root.phase <> 'done' and root.linger_until is null))
+				(i.status <> all($7) and i.phase <> 'done' and i.linger_until is null and i.backlog_paused_at is null
+				and root.status <> all($7) and root.phase <> 'done' and root.linger_until is null and root.backlog_paused_at is null))
 		order by s.claim`, held.Project, held.ID, held.Since, string(PauseStopStopped),
 		string(supervise.StateSuspended), string(supervise.SuspendedByDaemon), outOfWorkflow)
 	if err != nil {

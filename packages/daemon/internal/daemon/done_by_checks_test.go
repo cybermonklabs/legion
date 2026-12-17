@@ -1755,10 +1755,7 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 // its after_merge check, which the look runs, still answers no result, so the production repair
 // stays open. Before that read a result of the after_merge check at a commit before the merge asked
 // for the failure's bound assessment, and the tester's look passed it, so the failure's own
-// assessment answers it and only the look's check without a pass keeps the repair open. The
-// admitted case awaits gate registration; the held case stops its planner's task through the
-// owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration or the owner's replan starts the repair on its own new PR.
+// assessment answers it and only the look's check without a pass keeps the repair open. The repair
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1810,7 +1807,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				}
 				return *got
 			}
-			tester := r.worker(claim.RoleTester)
 			if scenario.held {
 				registerGate()
 				planner := r.worker(claim.RolePlanner)
@@ -1825,47 +1821,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			} else {
 				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
 			}
-			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
-				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
-			}
-			// Each read here passes the before_merge check, which the production look does not run,
-			// and answers no result for the after_merge check, which it runs.
-			outsidePassOnly := func(read doneByChecksRead) error {
-				if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
-					return err
-				}
-				if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
-					return err
-				}
-				if block, held := read.check(doneByChecksCheck); !held ||
-					block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
-					return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
-				}
-				return nil
-			}
-			// A result asks for the bound assessment only where the newest read holds a check the
-			// look runs and the stored wait carries the failure, which a first read of generation 2
-			// writes.
-			passedAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-			holdReads.Store(false)
-			r.awaitCloseRead(r.key, "the independent Verification result", passedAt, outsidePassOnly)
-			holdReads.Store(true)
-			// A pass at main's head before the merge holds no merge, so the after_merge check still
-			// answers no result, and the result asks for the assessment all the same.
-			r.awaitResultFact(r.record("pass", doneByChecksBaseCommit))
-			lookOpened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
-			assessed := r.reportLook(tester, lookOpened, 1, lookID, "pass", nil)
-			tester.endTurn()
-			checkBefore := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-			if checkBefore.Generation != 2 || checkBefore.MergeSHA != doneByChecksMergeCommit || checkBefore.Open() ||
-				checkBefore.Outcome != record.CheckRecorded || !checkBefore.OpenedAt.After(failure.ReportedAt) {
-				t.Fatalf("the failure's assessment = %+v, want generation 2's at the retained merge %s, opened after the failure and passed",
-					checkBefore, doneByChecksMergeCommit)
-			}
 			before := r.issueRow(r.key)
-			taskBefore, ok := owner.storedPlan(r.key, 2).TaskOf("default")
-			if !ok {
-				t.Fatal("the repair's plan holds no default task")
 			}
 			wantState := record.TaskWaiting
 			if scenario.held {
@@ -1884,20 +1840,11 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			shown := r.d.state().Issues[r.key]
 			if pr := shown.PullRequest; pr != nil {
 				t.Fatalf("the repair already has a pull request row: %+v, want none beyond the retained predecessor merge", pr)
-			}
-
-			// The read the result and the report asked for is the first to begin after the passed
-			// assessment; releasing the outbox lets the daemon make it and run judgeOpenChange on it
-			// before the assertions below.
 			holdReads.Store(false)
-			read := r.awaitCloseRead(r.key, "the read after the passed assessment", assessed, outsidePassOnly)
 			if read.generation != 2 {
 				t.Fatalf("the applied read was for generation %d, want the repair's generation 2", read.generation)
 			}
 			after := r.issueRow(r.key)
-			taskAfter, ok := owner.storedPlan(r.key, 2).TaskOf("default")
-			if !ok {
-				t.Fatal("the repair's plan holds no default task")
 			}
 			if after.Generation != before.Generation || after.NextChange != before.NextChange || after.NextChanges != before.NextChanges ||
 				after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(taskAfter, taskBefore) {
@@ -1912,7 +1859,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 					before.Hold, after.Hold, failure, readFailure())
 			}
 			if got := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(got, checkBefore) {
-				t.Fatalf("the check read changed the passed assessment: before %+v, after %+v", checkBefore, got)
 			}
 			var checks, looks int
 			if err := r.st.Pool().QueryRow(context.Background(), `select
@@ -1921,10 +1867,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				r.key).Scan(&checks, &looks); err != nil {
 				t.Fatal(err)
 			}
-			if checks != 2 || looks != 0 {
-				t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
 			}
-
 			if scenario.held {
 				// Replacing the stopped task is the supported release; no store edit or
 				// forced execution stands in for the owner's decision.
@@ -1958,5 +1901,52 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair after implementation = %+v, failure %+v; want the same change and carried failure until its own merge", row, readFailure())
 			}
 		})
+	tester := r.worker(claim.RoleTester)
+	if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
+		t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
+	}
+	// Each read here passes the before_merge check, which the production look does not run,
+	// and answers no result for the after_merge check, which it runs.
+	outsidePassOnly := func(read doneByChecksRead) error {
+		if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
+			return err
+		}
+		if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
+			return err
+		}
+		if block, held := read.check(doneByChecksCheck); !held ||
+			block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
+			return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
+		}
+		return nil
+	}
+	// A result asks for the bound assessment only where the newest read holds a check the
+	// look runs and the stored wait carries the failure, which a first read of generation 2
+	// writes.
+	passedAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
+	holdReads.Store(false)
+	r.awaitCloseRead(r.key, "the independent Verification result", passedAt, outsidePassOnly)
+	holdReads.Store(true)
+	// A pass at main's head before the merge holds no merge, so the after_merge check still
+	// answers no result, and the result asks for the assessment all the same.
+	r.awaitResultFact(r.record("pass", doneByChecksBaseCommit))
+	lookOpened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
+	assessed := r.reportLook(tester, lookOpened, 1, lookID, "pass", nil)
+	tester.endTurn()
+	checkBefore := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+	if checkBefore.Generation != 2 || checkBefore.MergeSHA != doneByChecksMergeCommit || checkBefore.Open() ||
+		checkBefore.Outcome != record.CheckRecorded || !checkBefore.OpenedAt.After(failure.ReportedAt) {
+		t.Fatalf("the failure's assessment = %+v, want generation 2's at the retained merge %s, opened after the failure and passed",
+			checkBefore, doneByChecksMergeCommit)
+	}
+
+	// The read the result and the report asked for is the first to begin after the passed
+	// assessment; releasing the outbox lets the daemon make it and run judgeOpenChange on it
+	// before the assertions below.
+	read := r.awaitCloseRead(r.key, "the read after the passed assessment", assessed, outsidePassOnly)
+		t.Fatalf("the check read changed the passed assessment: before %+v, after %+v", checkBefore, got)
+	if checks != 2 || looks != 0 {
+		t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
+
 	}
 }

@@ -1050,6 +1050,9 @@ type WorkspaceWorkResult struct {
 	Count   int      `json:"count"`
 }
 
+
+}
+
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
 // released pod's saved work into the pod that replaced it, and again on each later connection
 // until one carries it. Earlier daemons saved a released pod's unpushed work and sent it to the
@@ -1399,6 +1402,14 @@ func (f WorkspaceWorkResult) Validate() error {
 		if !commitIDShape.MatchString(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
+	}
+	return nil
+}
+
+// commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
+// digits.
+var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
 	}
 	return nil
 }

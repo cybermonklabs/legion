@@ -102,6 +102,10 @@ type ToolStep struct {
 //
 // TurnSequence is the frame's (shimwire.PromptResult.TurnSequence): the sequence of the turn
 // report that names the prompt's turn, 0 where none does.
+//
+// Generation is the launch the connection that read the result was registered for, as its Hello
+// names it, as Answered's is: a task keeps its delivery id across a death of its process, so the
+// supervisor drops a result of an earlier launch that waited in the queues behind the relaunch.
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -115,6 +119,7 @@ type PromptResult struct {
 	Code         string
 	Outcome      runtime.Outcome
 	TurnSequence uint64
+	Generation   uint64
 }
 
 // LateRefusal is OMP answering `{success:false}` for a prompt it had already answered

@@ -435,8 +435,10 @@ func TestTurnStartCarriesTheDeliveryIDOnlyWhenTheFrameDid(t *testing.T) {
 
 // Oh My Pi's prompt_result names the `prompt` command's own request id, which Prompt builds from
 // the delivery id (promptDelivery): that is how the event names the delivery an agent_end never
-// could. A result for a request no prompt of this daemon's sent names no delivery and is dropped,
-// as every other line the daemon does not supervise on is.
+// could, and the launch its connection's hello named, which tells a result of a dead process's
+// prompt from one of the relaunched process's under the same id. A result for a request no prompt
+// of this daemon's sent names no delivery and is dropped, as every other line the daemon does not
+// supervise on is.
 func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -453,10 +455,10 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed"},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "aborted"},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed", Generation: testGeneration},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "aborted", Generation: testGeneration},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Generation: testGeneration},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
 	}
 	for _, want := range want {
 		if got := h.next(); got != want {
@@ -488,7 +490,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
-			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5"},
+			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5", Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
@@ -521,7 +523,7 @@ func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed", TurnSequence: 7, Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
@@ -547,7 +549,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
-			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
+			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy", Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
@@ -918,15 +920,16 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 			wrote := mark + strings.Repeat("Q", 1<<20)
 
 			result := async(func() error {
-				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
+				return err
 			})
-			request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
-			p.sendChunked("adopt-refused-1", mustJSON(t, shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: wrote}))
+			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+			p.sendChunked("read-refused-1", mustJSON(t, shimwire.WorkspaceWorkResult{ID: request.ID, OK: false, Error: wrote}))
 			err := awaitResult(t, result)
 
 			var refused *RefusedError
 			if !errors.As(err, &refused) {
-				t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's words", err)
+				t.Fatalf("WorkspaceWork = %v, want a RefusedError carrying the shim's words", err)
 			}
 			paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
 			paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))

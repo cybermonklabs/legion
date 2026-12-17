@@ -115,16 +115,16 @@ func wakeReason(c *Claim) WakeReason {
 // place the pacer let out an interval or more before now is not run at once: the launch joins its
 // queue afresh, and the gate says so.
 func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Place {
-	// where a stop or a fresh session's suspension kept an unspent position for the claim's launch
-	// (Machine.keptPlace), that position taken back (wakepace.KeptPlace.Rejoin), in the first queue
-	// where it was kept there or where the claim's current reason names the first, and in the second
-	// otherwise. A position spent before Rejoin joins afresh, as does a launch with no position, each
-	// at the rank of the claim's issue
-	// (issueRank). A carried place that waits in the second queue while the claim's current reason
-	// names the first moves there (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage,
-	// markSignOff). A carried place the pacer let out an interval or more before now is not run at
-	// once: the launch joins its queue afresh, and the gate says so. Whichever place it is, it is
-	// bounded by the start the claim is owed (boundPlace).
+// where a stop or a fresh session's suspension kept an unspent position for the claim's launch
+// (Machine.keptPlace), that position taken back (wakepace.KeptPlace.Rejoin), in the first queue
+// where it was kept there or where the claim's current reason names the first, and in the second
+// otherwise. A position spent before Rejoin joins afresh, as does a launch with no position, each
+// at the rank of the claim's issue
+// (issueRank). A carried place that waits in the second queue while the claim's current reason
+// names the first moves there (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage,
+// markSignOff). A carried place the pacer let out an interval or more before now is not run at
+// once: the launch joins its queue afresh, and the gate says so. Whichever place it is, it is
+// bounded by the start the claim is owed (boundPlace).
 	queue := WakeQueue(&m.claim)
 	if carried == nil {
 		if kept := m.keptPlace; !kept.IsZero() {

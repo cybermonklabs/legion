@@ -1,6 +1,7 @@
 package shimwire
 
 import (
+	"encoding/json"
 	"slices"
 	"sync"
 )
@@ -30,11 +31,18 @@ type delivery struct {
 	// the next agent_start be attributed to this delivery: a turn already running belongs to
 	// something else, and OMP does not carry the prompt id in agent_start (LEGION-144).
 	turnWasIdle bool
+	// result is OMP's prompt_result for this delivery's prompt where its turn ran with no error,
+	// nil until then: the one result that keeps the record (observeResult). A retry gets it after
+	// the replayed turn, so a daemon that missed the turn, or its result, learns how it ended.
+	result *PromptResult
 }
 
 // Dedupe is the shim's delivery dedupe: it answers a retried prompt itself instead of prompting
 // OMP twice, and it makes OMP's one answer reach every request that asked for the same delivery
-// (worker-shim.ts:184-195).
+// (worker-shim.ts:184-195). The daemon sends one task under one delivery id for as long as the
+// task waits, so the record ends where OMP's answer leaves the task still to do: a refusal, an
+// answer or a result that ran no turn, and a result whose turn ended in an error
+// (observeResponse, observeResult).
 //
 // Its zero value is ready. Unlike the single-threaded shim it is ported from, it is safe for the
 // shim's two pumps — the daemon's stream and the wrapped process's stdout are read on separate
@@ -93,6 +101,14 @@ func (d *Dedupe) DaemonFrame(frame Frame) (forward bool, replies []Frame) {
 			replies = append(replies, AgentEnd{})
 		}
 	}
+	if result := d.delivery.result; result != nil {
+		// OMP writes a prompt's result after the agent_end of the turn that ran it, and under the
+		// request id it was given; the replay names the request asking now, whose id names the
+		// delivery as the first one's does.
+		replay := *result
+		replay.ID = prompt.ID
+		replies = append(replies, replay)
+	}
 	return false, replies
 }
 
@@ -109,6 +125,8 @@ func (d *Dedupe) AgentFrame(frame Frame) []Frame {
 	switch f := frame.(type) {
 	case Response:
 		return d.observeResponse(f)
+	case PromptResult:
+		d.observeResult(f)
 	case AgentStart:
 		if !d.turnInProgress && d.delivery != nil && d.delivery.turnWasIdle &&
 			(d.delivery.phase == phaseSent || d.delivery.phase == phaseAcked) {
@@ -131,8 +149,9 @@ func (d *Dedupe) observeResponse(response Response) []Frame {
 	// Read before the refusal clears the record: the requests still waiting are owed the answer
 	// either way.
 	requestIDs := d.delivery.requestIDs
-	if !response.Success {
-		// A refused prompt is not a delivery; nothing will ever start for it.
+	if !response.Success || finishedLocally(response) {
+		// A refused prompt is not a delivery, and nor is one OMP finished without a turn: nothing
+		// will ever start for either, so the daemon's next send of the id must reach OMP.
 		d.delivery = nil
 	} else if d.delivery.phase == phaseSent {
 		d.delivery.phase = phaseAcked
@@ -147,4 +166,34 @@ func (d *Dedupe) observeResponse(response Response) []Frame {
 		fanout = append(fanout, duplicate)
 	}
 	return fanout
+}
+
+// observeResult ends the delivery whose prompt OMP's result says ran no turn, or ran a turn that
+// ended in an error. The daemon sends that task again under the same delivery id — at once, or
+// after a provider error's wait — and that send must reach OMP as a real prompt, not an answer
+// from this record. A turn that ran with no error keeps the record, and the result with it: a
+// later send of its id is a retry of work already done, which the record answers, that result
+// included.
+func (d *Dedupe) observeResult(result PromptResult) {
+	if d.delivery == nil || !slices.Contains(d.delivery.requestIDs, result.ID) {
+		return
+	}
+	if !result.AgentInvoked || result.Reason() != "" {
+		d.delivery = nil
+		return
+	}
+	d.delivery.result = &result
+}
+
+// finishedLocally is whether OMP's success answer to a prompt completes it with no turn: its data
+// says agentInvoked false, and no prompt_result follows (omp://rpc.md, the prompt payload). An
+// answer that does not say so is a prompt whose result is still to come.
+func finishedLocally(response Response) bool {
+	if !response.Success || len(response.Data) == 0 {
+		return false
+	}
+	var data struct {
+		AgentInvoked *bool `json:"agentInvoked"`
+	}
+	return json.Unmarshal(response.Data, &data) == nil && data.AgentInvoked != nil && !*data.AgentInvoked
 }
