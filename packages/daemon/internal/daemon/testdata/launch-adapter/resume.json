@@ -51,7 +51,6 @@
     "LEGION_PROJECT=legion",
     "LEGION_DAEMON_URL=http://192.0.2.250:13370",
     "LEGION_STATE_DIR=/var/run/legion/state",
-    "LEGION_GH_SESSION_REST_BUDGET=1500",
     "ENVOY_NATS_URL=nats://192.0.2.250:4222",
     "ENVOY_URL=http://192.0.2.250:9020",
     "PATH=/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin",
