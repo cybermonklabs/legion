@@ -1,29 +1,55 @@
 #!/usr/bin/env bash
-# Shared build route of the index upkeep's proofs. Run only in a builds Job. Mode copy-inputs builds
-# the production-shaped copy with the ported copy harness and runs its writer (the copy's inputs,
-# checked alone).
+# Shared build route of the index upkeep's proofs. Run only in a builds Job.
+#   rebuild      cf-rebuild's cases (--case a..p or all) against servers built from the head, after the
+#                mutation controls of the cases' judgements.
+#   cycle-copy   cf-cycle-copy: the server's own cycle on the production-shaped copy under its writer.
+#   copy-inputs  the copy's inputs alone: the copy built in a migrated database and its writer's rates.
 set -euo pipefail
 
-mode=$1
+mode=${1:?usage: index-upkeep.sh rebuild|cycle-copy|copy-inputs --output <absolute directory> ...}
 shift
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 output=''
+which=all
 live_rows=''
 pgvector_version=''
+cycle_limit=''
+mix=today
+scale=1.0
+build_workers=''
+build_memory=''
+usage='usage: --output <absolute directory> [--case a..p|all] [--live-rows <count> --pgvector-version <x.y.z> [--cycle-limit <duration>] [--mix today|post6816] [--scale <n>] [--build-workers <n>] [--build-memory <size>]]'
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) output=${2:?--output needs an absolute directory}; shift 2 ;;
+    --case) which=${2:?--case needs a..p or all}; shift 2 ;;
     --live-rows) live_rows=${2:?--live-rows needs a count}; shift 2 ;;
     --pgvector-version) pgvector_version=${2:?--pgvector-version needs a version}; shift 2 ;;
-    *) echo "usage: --output <absolute directory> --live-rows <count> --pgvector-version <version>" >&2; exit 2 ;;
+    --cycle-limit) cycle_limit=${2:?--cycle-limit needs a duration}; shift 2 ;;
+    --mix) mix=${2:?--mix needs today or post6816}; shift 2 ;;
+    --scale) scale=${2:?--scale needs a number}; shift 2 ;;
+    --build-workers) build_workers=${2:?--build-workers needs a count}; shift 2 ;;
+    --build-memory) build_memory=${2:?--build-memory needs a PostgreSQL size}; shift 2 ;;
+    *) echo "$usage" >&2; exit 2 ;;
   esac
 done
 [[ "$output" = /* ]] || { echo '--output must be absolute' >&2; exit 2; }
-[[ "$live_rows" =~ ^[1-9][0-9]*$ ]] || { echo '--live-rows must be a positive count' >&2; exit 2; }
-[[ "$pgvector_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '--pgvector-version is required, as x.y.z' >&2; exit 2; }
+case "$mode" in
+  rebuild)
+    [[ "$which" =~ ^([a-p]|all)$ ]] || { echo '--case must be a..p or all' >&2; exit 2; } ;;
+  cycle-copy | copy-inputs)
+    [[ "$live_rows" =~ ^[1-9][0-9]*$ ]] || { echo '--live-rows must be a positive count' >&2; exit 2; }
+    [[ "$pgvector_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '--pgvector-version is required, as x.y.z' >&2; exit 2; }
+    [[ "$mix" =~ ^(today|post6816)$ ]] || { echo '--mix must be today or post6816' >&2; exit 2; }
+    if [ "$mode" = cycle-copy ] && [ -z "$cycle_limit" ]; then
+      echo '--cycle-limit is required for cycle-copy, with no default' >&2
+      exit 2
+    fi
+    python3 -c 'import numpy, psycopg2' 2>/dev/null ||
+      { echo 'the copy harness needs a python3 that imports numpy and psycopg2 (lib/index-upkeep.md shows the uv route)' >&2; exit 2; } ;;
+  *) echo 'mode must be rebuild, cycle-copy or copy-inputs' >&2; exit 2 ;;
+esac
 : "${TMPDIR:?set TMPDIR to disk-backed builds scratch}"
-python3 -c 'import numpy, psycopg2' 2>/dev/null ||
-  { echo 'the copy harness needs python3 with numpy and psycopg2 (python3-numpy, python3-psycopg2)' >&2; exit 2; }
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
@@ -123,7 +149,7 @@ export GOCACHE="$work/go-cache" GOMODCACHE="$work/go-mod" GOTMPDIR="$work"
 # Never inherit a production Dispatch, NATS or cloud identity into the proof processes. The Go
 # driver constructs each child's entire environment and checks the parsed PostgreSQL hosts.
 head=$(git -C "$root" rev-parse HEAD)
-printf 'head=%s\nmode=%s\npgvector_version=%s\n' "$head" "$mode" "$pgvector_version" > "$output/source-identities.txt"
+printf 'head=%s\nmode=%s\ncase=%s\npgvector_version=%s\n' "$head" "$mode" "$which" "$pgvector_version" > "$output/source-identities.txt"
 checkpoint "$output/source-identities.txt" source-identities.txt
 
 # A binary is hashed only after its build and the copy of the build's output succeed.
@@ -137,19 +163,42 @@ build() {
 }
 
 build upkeep-test "$root" ./cmd/dispatch-upkeep-test
+if [ "$mode" != copy-inputs ]; then
+  build dispatch-head "$root" ./cmd/dispatch
+fi
 
 case "$mode" in
+  rebuild)
+    # Each judgement of the cases must be able to fail: its predicate's row fails with it removed.
+    run_stage judge-controls "$output/judge-controls.log" \
+      bash "$root/scripts/e2e/lib/index-upkeep-judge-controls.sh" "$output/judge-controls"
+    checkpoint "$output/judge-controls/controls.txt" judge-controls/controls.txt
+    run_stage "rebuild-$which" "$output/rebuild.log" \
+      "$output/bin/upkeep-test" --mode rebuild --case "$which" --binary "$output/bin/dispatch-head" \
+      --root "$root" --output "$output/run" --timeout 6h
+    jq -n --arg case "$which" --slurpfile verdicts <(cat "$output"/run/*/verdict.json) \
+      'if ($verdicts | length) > 0 and ($verdicts | all(.pass == true)) then {check: "cf-rebuild", case: $case, pass: true,
+       cases: [$verdicts[] | .case]} else error("a case did not pass") end' > "$output/verdict.json"
+    ;;
+  cycle-copy)
+    run_stage cycle-copy "$output/cycle-copy.log" \
+      "$output/bin/upkeep-test" --mode cycle-copy --binary "$output/bin/dispatch-head" --root "$root" --output "$output/run" \
+      --live-rows "$live_rows" --mix "$mix" --scale "$scale" --cycle-limit "$cycle_limit" \
+      --pgvector-version "$pgvector_version" --build-workers "$build_workers" --build-memory "$build_memory" --timeout 30h
+    jq -e --arg version "$pgvector_version" '.pass == true and .pgvector_version == $version' \
+      "$output/run/cycle-copy/verdict.json" > /dev/null
+    jq -n --arg version "$pgvector_version" --argjson rows "$live_rows" --arg mix "$mix" --arg scale "$scale" --arg limit "$cycle_limit" \
+      '{check: "cf-cycle-copy", pass: true, pgvector_version: $version, live_rows: $rows, mix: $mix, scale: $scale, cycle_limit: $limit}' \
+      > "$output/verdict.json"
+    ;;
   copy-inputs)
     run_stage copy-inputs "$output/copy-inputs.log" \
       "$output/bin/upkeep-test" --mode copy-inputs --root "$root" --output "$output/run" \
-      --live-rows "$live_rows" --mix today --scale 1.0 --window 10m --pgvector-version "$pgvector_version"
+      --live-rows "$live_rows" --mix "$mix" --scale "$scale" --window 10m --pgvector-version "$pgvector_version"
     jq -e --arg version "$pgvector_version" '.pass == true and .pgvector_version == $version' \
       "$output/run/copy-inputs/verdict.json" > /dev/null
-    jq -n --arg version "$pgvector_version" --argjson rows "$live_rows" \
-      '{check: "cf-copy-inputs", pass: true, pgvector_version: $version, live_rows: $rows, mix: "today", scale: 1.0, window_minutes: 10}' \
+    jq -n --arg version "$pgvector_version" --argjson rows "$live_rows" --arg mix "$mix" --arg scale "$scale" \
+      '{check: "cf-copy-inputs", pass: true, pgvector_version: $version, live_rows: $rows, mix: $mix, scale: $scale, window_minutes: 10}' \
       > "$output/verdict.json"
     ;;
-  *) echo 'mode must be copy-inputs' >&2; exit 2 ;;
 esac
-checkpoint "$output/verdict.json" verdict.json
-run_end

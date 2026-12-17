@@ -1,10 +1,19 @@
 // Command dispatch-upkeep-test drives the index upkeep's proofs against DATABASE_URL's scratch
-// loopback PostgreSQL 18 server with pgvector. Mode copy-inputs builds the production-shaped copy
-// with the ported copy harness (scripts/e2e/index-upkeep-copy) at --live-rows, checks its summary
-// statistics against the generator's, and runs the copy's writer at --mix and --scale for --window
-// after a warm-up, judging its rates. The login must create databases and the vector, pageinspect
-// and pgstattuple extensions. The proof changes no production flag and restarts no production
-// server. Each run gets its own database; evidence is never removed.
+// loopback PostgreSQL 18 server with pgvector, each in a migrated database of its own.
+//
+//   - rebuild runs cf-rebuild's cases (--case a to p, or all) against real servers built from the
+//     head (--binary), with the fixed gauge.
+//   - cycle-copy runs cf-cycle-copy: the production-shaped copy built in the migrated embeddings table
+//     with the ported copy harness (scripts/e2e/index-upkeep-copy) at --live-rows, its writer at --mix
+//     and --scale, and a server whose own cycle must complete within --cycle-limit.
+//   - copy-inputs builds the same copy and runs the writer for --window after its warm-up, with no
+//     server: the copy's inputs checked alone.
+//
+// cycle-copy and copy-inputs require --pgvector-version, the version the scratch server's extension
+// files must ship; every verdict and the run's first progress line print it. The login must create
+// databases and extensions, run CHECKPOINT, and, for case i's restart and case o's read of the server's
+// /dev/shm, run programs (superuser or pg_execute_server_program). The proof changes no production
+// flag and restarts no production server. Evidence is never removed.
 package main
 
 import (
@@ -14,32 +23,35 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/upkeeptest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// warmUp is how long the writer runs before the judged window, so every pending row's life, at
-// most 65 s from its arrival to its settle, runs inside the window as at production's steady rate.
-const warmUp = 2 * time.Minute
-
 type options struct {
-	mode, root, output, mix, pgvectorVersion, setupMemory string
-	timeout, window                                       time.Duration
-	liveRows, parts                                       int
-	scale                                                 float64
+	mode, which, binary, root, output, mix, pgvectorVersion, setupMemory, buildWorkers, buildMemory string
+	timeout, window, cycleLimit                                                                     time.Duration
+	liveRows, parts                                                                                 int
+	scale                                                                                           float64
 }
 
 func main() {
@@ -52,43 +64,37 @@ func run(ctx context.Context, args []string) (code int) {
 	stdoutErr = nil
 	var o options
 	flags := flag.NewFlagSet("dispatch-upkeep-test", flag.ContinueOnError)
-	flags.StringVar(&o.mode, "mode", "", "copy-inputs")
+	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy or copy-inputs")
+	flags.StringVar(&o.which, "case", "all", "rebuild: a through p, or all")
+	flags.StringVar(&o.binary, "binary", "", "rebuild and cycle-copy: the head's envoy-dispatch binary")
 	flags.StringVar(&o.root, "root", "", "checkout root")
 	flags.StringVar(&o.output, "output", "", "durable evidence directory")
-	flags.DurationVar(&o.timeout, "timeout", 2*time.Hour, "whole proof deadline")
-	flags.IntVar(&o.liveRows, "live-rows", 0, "live rows of the copy")
+	flags.DurationVar(&o.timeout, "timeout", 4*time.Hour, "whole proof deadline")
+	flags.IntVar(&o.liveRows, "live-rows", 0, "cycle-copy and copy-inputs: live rows of the copy")
 	flags.StringVar(&o.mix, "mix", "today", "the writer's mix: today or post6816")
 	flags.Float64Var(&o.scale, "scale", 1.0, "the writer's rate as a multiple of production's")
-	flags.StringVar(&o.pgvectorVersion, "pgvector-version", "", "pgvector version the scratch server must ship; required")
-	flags.DurationVar(&o.window, "window", 10*time.Minute, "the writer's judged window, after its warm-up")
+	flags.StringVar(&o.pgvectorVersion, "pgvector-version", "", "cycle-copy and copy-inputs: the pgvector version the scratch server must ship; required")
+	flags.DurationVar(&o.cycleLimit, "cycle-limit", 0, "cycle-copy: the bound on the cycle from its due time to its cleanup's end; required")
+	flags.DurationVar(&o.window, "window", 10*time.Minute, "copy-inputs: the writer's judged window, after its warm-up")
 	flags.IntVar(&o.parts, "parts", 8, "setup.py's load and update sessions")
 	// A parallel build's segment is its build memory less 3 MB, so 512MB fits the scratch sidecar's
 	// 1 GiB /dev/shm beside PostgreSQL's own segments.
 	flags.StringVar(&o.setupMemory, "setup-memory", "512MB", "setup.py's maintenance_work_mem for its own builds")
+	flags.StringVar(&o.buildWorkers, "build-workers", "", "cycle-copy: the server's build workers; empty keeps its default")
+	flags.StringVar(&o.buildMemory, "build-memory", "", "cycle-copy: the server's build memory; empty keeps its default")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || o.mode != "copy-inputs" {
-		fmt.Fprintln(os.Stderr, "--mode copy-inputs is required, with no positional arguments")
+	if refusal := o.refusal(flags.NArg()); refusal != "" {
+		fmt.Fprintln(os.Stderr, refusal)
 		return 2
 	}
-	if o.root == "" || o.output == "" || o.timeout <= 0 || o.liveRows <= 0 || o.parts <= 0 || o.window <= 0 || o.scale <= 0 {
-		fmt.Fprintln(os.Stderr, "--root, --output and a positive --live-rows are required; --timeout, --window, --parts and --scale must be positive")
-		return 2
-	}
-	if o.mix != "today" && o.mix != "post6816" {
-		fmt.Fprintln(os.Stderr, "--mix must be today or post6816")
-		return 2
-	}
-	if o.pgvectorVersion == "" {
-		fmt.Fprintln(os.Stderr, "--pgvector-version is required: the version of pgvector the copy is judged at")
-		return 2
-	}
-	// The first progress line names the version every verdict of the run is judged at.
-	say("run mode=%s pgvector_version=%s live_rows=%d mix=%s scale=%g window=%s", o.mode, o.pgvectorVersion, o.liveRows, o.mix, o.scale, o.window)
+	// The first progress line names the version a copy's verdicts are judged at.
+	say("run mode=%s case=%s pgvector_version=%s live_rows=%d mix=%s scale=%g cycle_limit=%s", o.mode, o.which,
+		o.pgvectorVersion, o.liveRows, o.mix, o.scale, o.cycleLimit)
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
 	if err := os.MkdirAll(o.output, 0700); err != nil {
@@ -119,7 +125,7 @@ func run(ctx context.Context, args []string) (code int) {
 		fmt.Fprintln(os.Stderr, "cannot connect to the scratch PostgreSQL admin database")
 		return 1
 	}
-	defer admin.Close(context.Background())
+	defer func() { admin.Close(context.Background()) }()
 	server, err := readServer(ctx, admin)
 	if err == nil {
 		_, err = writeJSON(filepath.Join(o.output, "server.json"), server)
@@ -136,38 +142,48 @@ func run(ctx context.Context, args []string) (code int) {
 		fmt.Fprintln(os.Stderr, "proof requires PostgreSQL 18")
 		return 2
 	}
-	if server.Vector != o.pgvectorVersion {
+	if o.pgvectorVersion != "" && server.Vector != o.pgvectorVersion {
 		fmt.Fprintf(os.Stderr, "the scratch server ships pgvector %q, not --pgvector-version %q\n", server.Vector, o.pgvectorVersion)
 		return 2
 	}
-	dir := filepath.Join(o.output, o.mode)
-	endCase := stage(o.mode)
-	result, caseErr := copyInputs(ctx, admin, *serverURL, o, dir)
-	endCase(caseErr)
-	result["mode"] = o.mode
-	result["pgvector_version"] = o.pgvectorVersion
-	result["live_rows"] = o.liveRows
-	result["pass"] = caseErr == nil
-	if caseErr != nil {
-		result["error"] = caseErr.Error()
-		var behavioral *upkeeptest.Failure
-		if errors.As(caseErr, &behavioral) {
-			result["predicate"] = behavioral.Predicate
-		} else {
-			result["predicate"] = "prerequisite"
+	cases := []string{o.mode}
+	if o.mode == "rebuild" {
+		cases = []string{o.which}
+		if o.which == "all" {
+			cases = upkeeptest.Cases
 		}
 	}
-	verdict := filepath.Join(dir, "verdict.json")
-	compact, err := writeJSON(verdict, result)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	say("%s", compact)
-	failedRun := caseErr != nil
-	if err = checkpoint(ctx, o, verdict); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		failedRun = true
+	failedRun := false
+	for _, which := range cases {
+		dir := filepath.Join(o.output, which)
+		endCase := stage(which)
+		result, caseErr := drive(ctx, *config, *serverURL, o, which, dir)
+		endCase(caseErr)
+		result["mode"], result["case"], result["pass"] = o.mode, which, caseErr == nil
+		if o.pgvectorVersion != "" {
+			result["pgvector_version"] = o.pgvectorVersion
+		}
+		if caseErr != nil {
+			failedRun = true
+			result["error"] = caseErr.Error()
+			var behavioral *upkeeptest.Failure
+			if errors.As(caseErr, &behavioral) {
+				result["predicate"] = behavioral.Predicate
+			} else {
+				result["predicate"] = "prerequisite"
+			}
+		}
+		verdict := filepath.Join(dir, "verdict.json")
+		compact, err := writeJSON(verdict, result)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		say("%s", compact)
+		if err = checkpoint(ctx, o, verdict); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			failedRun = true
+		}
 	}
 	if stdoutErr != nil {
 		fmt.Fprintln(os.Stderr, "progress lines were lost:", stdoutErr)
@@ -179,8 +195,37 @@ func run(ctx context.Context, args []string) (code int) {
 	return 0
 }
 
+// refusal is the reason the flags cannot run, or "".
+func (o options) refusal(positional int) string {
+	switch {
+	case positional != 0:
+		return "no positional arguments"
+	case o.mode != "rebuild" && o.mode != "cycle-copy" && o.mode != "copy-inputs":
+		return "--mode must be rebuild, cycle-copy or copy-inputs"
+	case o.root == "" || o.output == "" || o.timeout <= 0:
+		return "--root and --output are required and --timeout must be positive"
+	case o.mode != "copy-inputs" && o.binary == "":
+		return "--binary is required for " + o.mode
+	case o.mode == "rebuild" && o.which != "all" && !slices.Contains(upkeeptest.Cases, o.which):
+		return "--case must be a through p or all"
+	case o.mode == "rebuild":
+		return ""
+	case o.pgvectorVersion == "":
+		return "--pgvector-version is required: the version of pgvector the copy is judged at"
+	case o.liveRows <= 0 || o.parts <= 0 || o.scale <= 0:
+		return "a positive --live-rows is required, and --parts and --scale must be positive"
+	case o.mix != "today" && o.mix != "post6816":
+		return "--mix must be today or post6816"
+	case o.mode == "cycle-copy" && o.cycleLimit <= 0:
+		return "--cycle-limit is required for cycle-copy, with no default"
+	case o.mode == "copy-inputs" && o.window <= 0:
+		return "--window must be positive"
+	}
+	return ""
+}
+
 // serverRecord is what the run records of the scratch server: its version, the pgvector its
-// extension files ship, and the settings a copy's build and writer depend on.
+// extension files ship, and the settings the proofs depend on.
 type serverRecord struct {
 	Version  int               `json:"version"`
 	Vector   string            `json:"pgvector_available"`
@@ -196,7 +241,8 @@ func readServer(ctx context.Context, admin *pgx.Conn) (serverRecord, error) {
 	}
 	err = admin.QueryRow(ctx, `select jsonb_object_agg(name, current_setting(name)) from pg_settings where name = any($1::text[])`,
 		[]string{"fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "maintenance_work_mem", "max_worker_processes",
-			"max_parallel_maintenance_workers", "dynamic_shared_memory_type", "max_connections", "autovacuum"}).Scan(&s.Settings)
+			"max_parallel_maintenance_workers", "dynamic_shared_memory_type", "max_connections", "autovacuum",
+			"autovacuum_freeze_max_age", "autovacuum_naptime", "shared_preload_libraries"}).Scan(&s.Settings)
 	return s, err
 }
 
@@ -208,51 +254,128 @@ func fallbackHosts(config *pgx.ConnConfig) []string {
 	return hosts
 }
 
-// copyInputs builds the copy in a database of its own, checks its statistics, and runs the writer
-// for its warm-up and window, judging the window's rates. It drops the database only after a pass.
-func copyInputs(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, dir string) (result map[string]any, err error) {
+// giveWays records each give-way of the harness's own store.
+type giveWays struct {
+	mu   sync.Mutex
+	gave []pgmigrate.GaveWay
+}
+
+func (g *giveWays) add(w pgmigrate.GaveWay) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.gave = append(g.gave, w)
+}
+
+func (g *giveWays) all() []pgmigrate.GaveWay {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.gave)
+}
+
+// drive runs one case, or the copy, on a migrated database of its own, which it drops only after a
+// pass.
+func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o options, which, dir string) (result map[string]any, err error) {
 	result = map[string]any{}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return result, err
 	}
-	name, err := testdb.NewDatabaseName("upkeep_copy")
+	endDatabase := stage(which + "/database")
+	conn, err := pgx.ConnectConfig(ctx, &admin)
 	if err != nil {
+		endDatabase(err)
 		return result, err
 	}
-	if _, err = admin.Exec(ctx, `create database `+pgx.Identifier{name}.Sanitize()); err != nil {
-		return result, err
+	defer func() { conn.Close(context.Background()) }()
+	name, err := testdb.NewDatabaseName("upkeep_" + strings.ReplaceAll(which, "-", "_"))
+	if err == nil {
+		_, err = conn.Exec(ctx, `create database `+pgx.Identifier{name}.Sanitize()+` strategy file_copy`)
 	}
-	defer func() {
-		if err == nil {
-			_, err = admin.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize())
-		}
-	}()
-	if _, err = admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+	if err == nil {
+		_, err = conn.Exec(ctx, testdb.WithoutJIT(name))
+	}
+	if err != nil {
+		endDatabase(err)
 		return result, err
 	}
 	result["database"] = name
-	libpq, err := libpqEnv(testdb.DatabaseURL(serverURL, name))
+	dsn := testdb.DatabaseURL(serverURL, name)
+	recorder := &giveWays{}
+	db, err := store.Open(ctx, dsn, store.WithGiveWay(pgmigrate.GiveWay{Namespace: indexupkeep.KeyNamespace, Key: 0,
+		ApplicationPrefix: store.MaintenanceApplicationPrefix, Gave: recorder.add}))
+	if err != nil {
+		endDatabase(err)
+		return result, err
+	}
+	defer func() {
+		db.Pool.Close()
+		if err == nil {
+			_, err = conn.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize()+` with (force)`)
+		}
+	}()
+	if err = db.Migrate(ctx); err == nil {
+		_, err = db.BuildSearchIndexes(ctx)
+	}
+	endDatabase(err)
+	if err != nil {
+		return result, err
+	}
+	h := upkeeptest.Harness{DB: db, GaugeFile: filepath.Join(dir, "gauge.json"), GaveWays: recorder.all,
+		RestartPostgres: restartPostgres(admin),
+		Record: func(label string, value any) error {
+			compact, err := writeJSON(filepath.Join(dir, label+".json"), value)
+			if err != nil {
+				return err
+			}
+			say("record=%s/%s %s", which, label, compact)
+			return checkpoint(ctx, o, filepath.Join(dir, label+".json"))
+		},
+		Start: func(label string, env map[string]string) (upkeeptest.Process, error) {
+			return start(ctx, o.binary, o.root, dsn, dir, which, label, env)
+		},
+		Wait: func(waitCtx context.Context, what string, ready func() (bool, error)) error {
+			say("wait=%s description=%q", which, what)
+			return upkeeptest.Await(waitCtx, what, ready)
+		}}
+	libpq, err := libpqEnv(dsn)
 	if err != nil {
 		return result, err
 	}
 	copyOptions := upkeeptest.CopyOptions{Root: o.root, Dir: dir, LibPQ: libpq, LiveRows: o.liveRows, Parts: o.parts,
-		SetupMemory: o.setupMemory, Output: os.Stdout}
+		SetupMemory: o.setupMemory, Migrated: true, Output: os.Stdout}
+	switch o.mode {
+	case "rebuild":
+		err = h.Rebuild(ctx, which)
+	case "cycle-copy":
+		err = h.CycleCopy(ctx, upkeeptest.CycleCopyOptions{Copy: copyOptions, Mix: o.mix, Scale: o.scale, CycleLimit: o.cycleLimit,
+			BuildWorkers: o.buildWorkers, BuildMemory: o.buildMemory})
+		err = primary(err, checkpointAll(ctx, o, dir, "setup.json", "copy-summary.json", "writer/writer.jsonl", "writer/stmts.tsv",
+			"writer-rates.json", "sampler/samples.jsonl", "cycle-copy.log"))
+	case "copy-inputs":
+		err = copyInputs(ctx, o, copyOptions, result)
+		err = primary(err, checkpointAll(ctx, o, dir, "setup.json", "copy-expected.json", "copy-read.json", "copy-summary.json",
+			"setup.log", "writer.log", "writer/writer.jsonl", "writer/stmts.tsv", "writer-rates.json"))
+	}
+	return result, err
+}
+
+// copyInputs builds the copy, checks its statistics, and runs the writer for its warm-up and window,
+// judging the window's rates.
+func copyInputs(ctx context.Context, o options, copyOptions upkeeptest.CopyOptions, result map[string]any) error {
 	endBuild := stage(o.mode + "/build")
 	summary, err := upkeeptest.BuildCopy(ctx, copyOptions)
 	endBuild(err)
-	result["copy_summary"] = summary
-	err = primary(err, checkpointAll(ctx, o, dir, "setup.json", "copy-expected.json", "copy-read.json", "copy-summary.json", "setup.log"))
+	result["copy_summary"] = json.RawMessage(summary)
 	if err != nil {
-		return result, err
+		return err
 	}
 	endWriter := stage(o.mode + "/writer")
 	writer, err := upkeeptest.StartWriter(ctx, copyOptions, "writer", o.mix, o.scale)
 	if err != nil {
 		endWriter(err)
-		return result, err
+		return err
 	}
 	say("wait=%s description=%q", o.mode, "the writer's warm-up and judged window")
-	deadline := time.Now().Add(warmUp + o.window)
+	deadline := time.Now().Add(upkeeptest.WarmUp + o.window)
 	err = upkeeptest.Await(ctx, "the writer's warm-up and judged window", func() (bool, error) {
 		if exited, exit := writer.Exited(); exited {
 			return false, fmt.Errorf("writer.py exited before its stop file: %v", exit)
@@ -262,11 +385,50 @@ func copyInputs(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o optio
 	err = primary(err, writer.Stop())
 	endWriter(err)
 	if err != nil {
-		return result, primary(err, checkpointAll(ctx, o, dir, "writer.log", "writer/writer.jsonl", "writer/stmts.tsv"))
+		return err
 	}
 	rates, err := upkeeptest.WriterRates(ctx, copyOptions, writer, o.mix, o.scale, o.window)
-	result["writer_rates"] = rates
-	return result, primary(err, checkpointAll(ctx, o, dir, "writer.log", "writer/writer.jsonl", "writer/stmts.tsv", "writer-rates.json"))
+	result["writer_rates"] = json.RawMessage(rates)
+	return err
+}
+
+// restartPostgres restarts the scratch server: a program the server runs (COPY TO PROGRAM) sends its
+// postmaster the fast-shutdown signal, and the server's container, which the builds Job restarts
+// whenever it exits, starts it again on the same data. It returns once a new connection reads a later
+// postmaster start time.
+func restartPostgres(admin pgx.ConnConfig) func(context.Context) error {
+	return func(ctx context.Context) error {
+		conn, err := pgx.ConnectConfig(ctx, &admin)
+		if err != nil {
+			return err
+		}
+		var before time.Time
+		var stop string
+		err = conn.QueryRow(ctx, `select pg_catalog.pg_postmaster_start_time(), format('copy (select 1) to program %L',
+			'kill -INT $(head -1 ' || current_setting('data_directory') || '/postmaster.pid)')`).Scan(&before, &stop)
+		if err != nil {
+			conn.Close(context.Background())
+			return err
+		}
+		// The statement's own session ends with the server, so its answer is no evidence either way.
+		_, _ = conn.Exec(ctx, stop)
+		conn.Close(context.Background())
+		say("restart=postgres sent started_before=%s", before.UTC().Format(time.RFC3339Nano))
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		return upkeeptest.Await(waitCtx, "the scratch PostgreSQL to start again", func() (bool, error) {
+			c, err := pgx.ConnectConfig(waitCtx, &admin)
+			if err != nil {
+				return false, nil
+			}
+			defer c.Close(context.Background())
+			var now time.Time
+			if err = c.QueryRow(waitCtx, `select pg_catalog.pg_postmaster_start_time()`).Scan(&now); err != nil {
+				return false, nil
+			}
+			return now.After(before), nil
+		})
+	}
 }
 
 // libpqEnv names a database by libpq's variables, read from the same pgx parse every other client of
@@ -282,6 +444,118 @@ func libpqEnv(dsn string) (map[string]string, error) {
 	}
 	return map[string]string{"PGHOST": config.Host, "PGPORT": strconv.Itoa(int(config.Port)), "PGUSER": config.User,
 		"PGPASSWORD": config.Password, "PGDATABASE": config.Database, "PGSSLMODE": mode}, nil
+}
+
+// start starts one envoy-dispatch with an environment of its own, adopting its socket through
+// held-port.py, and waits for its listening line and /healthz.
+func start(ctx context.Context, binary, root, dsn, dir, which, label string, extra map[string]string) (_ upkeeptest.Process, err error) {
+	endReadiness := stage(which + "/" + label + "/readiness")
+	defer func() { endReadiness(err) }()
+	home := filepath.Join(dir, label+"-home")
+	if err = os.MkdirAll(home, 0700); err != nil {
+		return upkeeptest.Process{}, err
+	}
+	logPath := filepath.Join(dir, label+".log")
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return upkeeptest.Process{}, err
+	}
+	portFile := filepath.Join(dir, label+".port")
+	cmd := exec.CommandContext(ctx, "python3", filepath.Join(root, "scripts/e2e/lib/held-port.py"), "exec", "--port-file", portFile,
+		"--fd-env", "DISPATCH_LISTEN_FD", "--env", "DISPATCH_PORT={port}", "--", binary)
+	env := map[string]string{"PATH": os.Getenv("PATH"), "TMPDIR": os.Getenv("TMPDIR"), "HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
+		"DATABASE_URL": dsn, "DISPATCH_AGENT_TOKEN": "upkeep-proof-local-agent", "DISPATCH_IDENTITY": "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1", "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_WEB_DIST": home,
+		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_NATS_DISABLED": "1"}
+	for key, value := range extra {
+		env[key] = value
+	}
+	for key, value := range env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	cmd.Dir = home
+	cmd.Stdout, cmd.Stderr = log, log
+	if err = cmd.Start(); err != nil {
+		log.Close()
+		return upkeeptest.Process{}, err
+	}
+	done := make(chan struct{})
+	var exit error
+	go func() { exit = cmd.Wait(); _ = log.Close(); close(done) }()
+	var once sync.Once
+	var stopped error
+	end := func(signal syscall.Signal) error {
+		once.Do(func() {
+			endStop := stage(which + "/" + label + "/stop")
+			defer func() { endStop(stopped) }()
+			select {
+			case <-done:
+				stopped = exit
+				return
+			default:
+			}
+			if err := cmd.Process.Signal(signal); err != nil {
+				stopped = err
+				return
+			}
+			select {
+			case <-done:
+				if signal == syscall.SIGTERM {
+					stopped = exit
+				}
+			case <-time.After(time.Minute):
+				_ = cmd.Process.Kill()
+				<-done
+				stopped = fmt.Errorf("own server did not stop within a minute")
+			}
+		})
+		return stopped
+	}
+	logs := func() string { raw, _ := os.ReadFile(logPath); return string(raw) }
+	baseURL := ""
+	listening := false
+	err = upkeeptest.Await(ctx, "actual server readiness ("+label+")", func() (bool, error) {
+		select {
+		case <-done:
+			return false, fmt.Errorf("server exited: %v (see %s)", exit, logPath)
+		default:
+		}
+		if baseURL == "" {
+			raw, read := os.ReadFile(portFile)
+			if read != nil {
+				return false, nil
+			}
+			port, parse := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if parse != nil {
+				return false, parse
+			}
+			baseURL = "http://127.0.0.1:" + strconv.Itoa(port)
+		}
+		if !listening {
+			if !strings.Contains(logs(), `msg="dispatch: listening"`) {
+				return false, nil
+			}
+			listening = true
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
+		if err != nil {
+			return false, err
+		}
+		response, err := (&http.Client{Timeout: 2 * time.Second}).Do(request)
+		if err != nil {
+			return false, nil
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		return response.StatusCode == http.StatusOK, nil
+	})
+	if err != nil {
+		_ = end(syscall.SIGTERM)
+		return upkeeptest.Process{}, err
+	}
+	return upkeeptest.Process{Logs: logs, URL: baseURL,
+		Stop: func() error { return end(syscall.SIGTERM) },
+		Kill: func() error { return end(syscall.SIGKILL) }}, nil
 }
 
 // writeJSON writes value as indented JSON with a final newline to path, mode 0600 in a 0700

@@ -1,7 +1,7 @@
 """Summary statistics of the copy: what the generator draws for a starting state, what a built copy
 holds, and the comparison of the two.
 
-  summary.py expect LIVE                      the generator's statistics for setup.py at LIVE rows
+  summary.py expect LIVE [SETUP_JSON]         the generator's statistics for setup.py at LIVE rows
   summary.py read DSN SETUP_JSON              the same statistics read from a built copy
   summary.py compare EXPECTED_JSON READ_JSON  one JSON verdict; exit 1 when they differ
 
@@ -28,7 +28,16 @@ BTREE = ["embeddings_pkey", "embeddings_pending", "embeddings_window_owner", "em
 PCT = [10, 50, 90]
 
 
-def expect(live):
+def expect(live, setup_json=None):
+    """The statistics of a copy at live rows. A copy built in a migrated table (setup.py's
+    SETUP_TABLE=migrated) is expected to hold the indexes its migrations made, which setup.json
+    records before the load; a copy setup.py made from schema.sql, the schema's own."""
+    hnsw, btree = sorted(HNSW), sorted(BTREE)
+    if setup_json is not None:
+        recorded = json.load(open(setup_json)).get("migrated_indexes")
+        if recorded is not None:
+            hnsw = sorted(n for n, am, _, _ in recorded if am == "hnsw")
+            btree = sorted(n for n, am, _, _ in recorded if am == "btree")
     model = corpus.Model(corpus.Params(**corpus.FITTED), seed=corpus.SEED)
     dele = int(live * setup.DELETE_SHARE)
     owners = corpus.Owners(live, dele, seed=corpus.SEED)
@@ -49,7 +58,7 @@ def expect(live):
             "live_rows": live_rows, "deleted_rows": deleted, "reembedded_rows": reembedded,
             "loaded_rows": live_rows + deleted, "zzdel_remaining": 0,
             "text_bytes": {k: [float(x) for x in np.percentile(v, PCT)] for k, v in texts.items() if v},
-            "vacuum_index_cleanup": "off", "hnsw_indexes": sorted(HNSW), "btree_indexes": sorted(BTREE)}
+            "vacuum_index_cleanup": "off", "hnsw_indexes": hnsw, "btree_indexes": btree}
 
 
 def setup_steps(setup_json):
@@ -134,7 +143,7 @@ def compare(want, got):
 if __name__ == "__main__":
     mode = sys.argv[1]
     if mode == "expect":
-        print(json.dumps(expect(int(sys.argv[2])), indent=1, sort_keys=True))
+        print(json.dumps(expect(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None), indent=1, sort_keys=True))
     elif mode == "read":
         print(json.dumps(read(sys.argv[2], sys.argv[3]), indent=1, sort_keys=True, default=str))
     elif mode == "compare":
@@ -142,4 +151,4 @@ if __name__ == "__main__":
         print(json.dumps(verdict, indent=1, sort_keys=True, default=str))
         sys.exit(0 if verdict["pass"] else 1)
     else:
-        sys.exit("usage: summary.py expect LIVE | read DSN SETUP_JSON | compare EXPECTED_JSON READ_JSON")
+        sys.exit("usage: summary.py expect LIVE [SETUP_JSON] | read DSN SETUP_JSON | compare EXPECTED_JSON READ_JSON")

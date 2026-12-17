@@ -67,20 +67,66 @@ def sliced(dsn, template, parts, settings=()):
     return time.time() - t0, sum(r for _, r in out)
 
 
+def migrated_indexes(dsn):
+    """Each index of the migrated embeddings, in OID order: (name, method, its definition, and the
+    constraint that owns it, or None)."""
+    import psycopg2
+    conn = psycopg2.connect(dsn, application_name="setup")
+    cur = conn.cursor()
+    cur.execute("""select i.relname, am.amname, pg_get_indexdef(i.oid), c.conname
+        from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am am on am.oid = i.relam
+        left join pg_constraint c on c.conindid = i.oid and c.conrelid = x.indrelid
+        where x.indrelid = 'embeddings'::regclass order by i.oid""")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+
+def index_names(dsn):
+    """The HNSW and btree index names of embeddings, as the catalog holds them now."""
+    import psycopg2
+    conn = psycopg2.connect(dsn, application_name="setup")
+    cur = conn.cursor()
+    cur.execute("""select i.relname, am.amname from pg_index x join pg_class i on i.oid = x.indexrelid
+        join pg_am am on am.oid = i.relam where x.indrelid = 'embeddings'::regclass""")
+    rows = cur.fetchall()
+    conn.close()
+    return {"hnsw": sorted(n for n, am in rows if am == "hnsw"), "btree": sorted(n for n, am in rows if am == "btree")}
+
+
 def main():
     dsn, live, parts, out_json = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
     dele = int(live * DELETE_SHARE)
-    res = {"live_rows_target": live, "delete_rows": dele, "steps": []}
+    # SETUP_TABLE=migrated builds the copy in the embeddings table a server's migrations made: every
+    # index of those migrations, each dropped before the load and made again from its own definition,
+    # and the table's triggers off for the load alone. Otherwise schema.sql makes the table.
+    migrated = os.environ.get("SETUP_TABLE") == "migrated"
+    res = {"live_rows_target": live, "delete_rows": dele, "table": "migrated" if migrated else "schema.sql", "steps": []}
     step = lambda name, dt, **kw: res["steps"].append(log({"step": name, "seconds": round(dt, 1), **kw}))
     fast = (f"set maintenance_work_mem = '{os.environ.get('SETUP_MWM', '64GB')}'",
             f"set max_parallel_maintenance_workers = {min(parts, 30)}", "set synchronous_commit = off")
     t0 = time.time()
-    sql(dsn, open(os.path.join(HERE, "schema.sql")).read())
+    if migrated:
+        indexes = migrated_indexes(dsn)
+        res["migrated_indexes"] = [[n, am, d, c] for n, am, d, c in indexes]
+        # A constraint's index stays: dropping it could take what depends on it.
+        for name, _, _, constraint in indexes:
+            if constraint is None:
+                sql(dsn, f'drop index "{name}"')
+        sql(dsn, "create extension if not exists pageinspect")
+        sql(dsn, "alter table embeddings disable trigger user")
+        btree = [d for _, am, d, c in indexes if am != "hnsw" and c is None]
+        hnsw = [d for _, am, d, c in indexes if am == "hnsw" and c is None]
+    else:
+        sql(dsn, open(os.path.join(HERE, "schema.sql")).read())
+        btree = [open(os.path.join(HERE, "indexes_btree.sql")).read()]
+        hnsw = [s for s in open(os.path.join(HERE, "indexes_hnsw.sql")).read().split(";") if "create index" in s]
     r = subprocess.run([sys.executable, os.path.join(HERE, "load.py"), "rows", str(live), str(dele), str(parts), dsn, PARAMS],
                        check=True, capture_output=True, text=True)
     step("load", time.time() - t0, out=r.stdout.strip().splitlines()[-1])
     t0 = time.time()
-    sql(dsn, open(os.path.join(HERE, "indexes_btree.sql")).read(), fast)
+    for stmt in btree:
+        sql(dsn, stmt, fast)
     step("btree_indexes", time.time() - t0)
     dt, n = sliced(dsn, "update embeddings set next_attempt_at = now() where abs(hashtext(id)) % {parts} = {slice}", parts,
                    ("set synchronous_commit = off",))
@@ -88,10 +134,9 @@ def main():
     dt, _ = sql(dsn, "vacuum (index_cleanup off) embeddings")
     step("vacuum_index_cleanup_off_1", dt)
     t0 = time.time()
-    for stmt in open(os.path.join(HERE, "indexes_hnsw.sql")).read().split(";"):
-        if "create index" in stmt:
-            dt, _ = sql(dsn, stmt, fast)
-            step("hnsw_build_old_graph", dt, stmt=" ".join(stmt.split())[:90])
+    for stmt in hnsw:
+        dt, _ = sql(dsn, stmt, fast)
+        step("hnsw_build_old_graph", dt, stmt=" ".join(stmt.split())[:90])
     light = os.environ.get("SETUP_LIGHT") == "1"  # trigger runs: no re-embeds and no second pass
     if not light:
         sql(dsn, "create unlogged table reembed_stage (kind text, id text, embedding vector(1536))")
@@ -116,6 +161,9 @@ def main():
     sql(dsn, "alter table embeddings set (vacuum_index_cleanup = off)")
     dt, _ = sql(dsn, "analyze embeddings")
     step("analyze", dt)
+    if migrated:
+        sql(dsn, "alter table embeddings enable trigger user")
+    res["indexes"] = index_names(dsn)
     sql(dsn, "checkpoint")
     json.dump(res, open(out_json, "w"), indent=1)
 

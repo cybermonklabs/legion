@@ -5,6 +5,26 @@ Its inputs are the copy measurement's harness, ported into `scripts/e2e/index-up
 The production inputs the port holds are summary statistics only: nine numbers of vector geometry, the kinds' shares, text percentiles by kind, write rates by class and server settings.
 It holds no production row, vector or text, and it names no bucket: evidence leaves through the builds runner's `RT_STORE` checkpoint, as [`lib/hnsw-freeze.sh`](lib/hnsw-freeze.md) stores it.
 
+## Running cf-cycle-copy
+
+```bash
+DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/index-upkeep-cycle-copy.sh --output /work/cycle-copy \
+  --live-rows 6422181 --pgvector-version 0.8.7 --cycle-limit 146m
+```
+
+`--live-rows` is production's `n_live_tup` of `public.embeddings` on the day of the run, read through the read login (6,422,181 on 2026-12-16).
+`--cycle-limit` is the copy's cycle limit, which the spec's Design ("The deadline and the windows") gives, 1.5 times the measured cycle; `--pgvector-version` is production's, 0.8.7.
+None of the three has a default, so no run passes on a guessed value.
+The helper ([`lib/index-upkeep.sh`](lib/index-upkeep.md#cycle-copy)) needs a `python3` that imports `numpy` and `psycopg2`, and that guide shows the uv route for the builds runner.
+
+The driver migrates a database with the head's store and builds its search indexes, so `embeddings` holds every index of main's migrations and its four HNSW graphs.
+`setup.py` builds the copy in that table (`SETUP_TABLE=migrated`): it records each index, drops each that no constraint owns, loads the rows with the table's triggers off, makes each index again from its own definition, leaves production's dead-element and dead-line-pointer backlog, and sets `vacuum_index_cleanup` off.
+`summary.py` checks the copy against the generator's own draws, as in `copy-inputs`.
+Then the writer runs `--mix` at `--scale` for the whole run, `sampler.py` reads the database's counters and progress views every 5 s, and after the writer's two-minute warm-up the driver starts the head's server with `public.embeddings` named and the fixed gauge passing every guard.
+The server's own cycle must rebuild each HNSW index and complete its cleanup within `--cycle-limit` of the cycle's due time, which the record holds once the first rebuild starts (`cycle_within_limit`), and the writer must commit every row it offered over the run (`writer_rates`).
+The run records each rebuild's and the cleanup's line, the indexes' sizes, the table's counters, the database's size and the write-ahead log's position before and after the cycle, the writer's rates and the sampler's readings.
+Size the PostgreSQL sidecar's data disk for the copy, its graphs rebuilt beside the old ones and the write-ahead log, and its memory for the server's build setting; a run at a lower `--live-rows` on a smaller sidecar passes `--build-workers 0` and a `--build-memory` that fits.
+
 ## The port
 
 - `schema.sql`, `indexes_btree.sql` and `indexes_hnsw.sql`: `embeddings` as main's migrations left it on 2026-12-16, with production's eight btree indexes and its four HNSW graphs at pgvector's default options.
