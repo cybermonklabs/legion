@@ -1034,6 +1034,39 @@ func famMiscRefusalChecks(label string, wantStatus int, wantCode string, words [
 	return append(checks, famMiscNewCheck("no-effects", effects))
 }
 
+// TestShadowedAskRewordJudgesItsQueueRowAsAWrite holds a shadowed reword's windows, which take no
+// settle after the request (famMiscSendSettled), to the row the asks_search_items_queue trigger
+// queues for the reworded ask (store/migrations/20261201082432_search_items_queue.up.sql:136-138):
+// an accepted reword's queue row on W or B is a write of the route's compared set, so the table
+// guard finds nothing outside that set, and the same row on H still fails the refusal's no-effect
+// check, naming the table.
+func TestShadowedAskRewordJudgesItsQueueRowAsAWrite(t *testing.T) {
+	for _, pattern := range []string{"/api/v1/asks/{id}", "/api/v2/asks/{id}"} {
+		t.Run(pattern, func(t *testing.T) {
+			before := identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: map[string]identifierTableFingerprint{}}
+			after := identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: map[string]identifierTableFingerprint{}}
+			for _, table := range identifierWithTables(defaultSnapshotTables, identifierRouteWrites(http.MethodPatch, pattern)) {
+				before.Tables[table], after.Tables[table] = "unchanged", "unchanged"
+			}
+			if _, compared := before.Tables["search_items_queue"]; compared {
+				after.Tables["search_items_queue"], after.Counts = "queued", map[string]int{"search_items_queue": 1}
+			} else {
+				before.Unlisted["search_items_queue"] = identifierTableFingerprint{Rows: 0, Versions: "none"}
+				after.Unlisted["search_items_queue"] = identifierTableFingerprint{Rows: 1, Versions: "queued"}
+			}
+			if guard := identifierTableGuard(before, after); len(guard) != 0 {
+				t.Errorf("an accepted reword's own queue row must be no table outside its compared set: %v", guard)
+			}
+			refused := httpAnswer{status: http.StatusBadRequest, body: []byte(`{"error":"refused","code":"INVALID_IDENTIFIER"}`), header: http.Header{}}
+			checks := famMiscRefusalChecks("PATCH "+pattern+"/H", http.StatusBadRequest, "INVALID_IDENTIFIER", nil, false, identifierBuiltRequest{}, refused, nil, before, after)
+			failed := famMiscFailed(checks)
+			if len(failed) != 1 || !strings.HasPrefix(failed[0], "no-effects: ") || !strings.Contains(failed[0], "table search_items_queue changed") {
+				t.Errorf("a queue row on H must fail the no-effect check alone, naming search_items_queue: %v", failed)
+			}
+		})
+	}
+}
+
 func famMiscFailed(checks []famMiscCheck) []string {
 	var out []string
 	for _, c := range checks {
