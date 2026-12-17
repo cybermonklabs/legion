@@ -1762,20 +1762,21 @@ describe("a neighbour of Bob's deleted character that another writer deletes, ty
   }
 });
 
-describe("a letter Bob deleted stays deleted where another writer types at its place in a frame of its own", () => {
-  /** Bob's edits, at offsets in turn: a number deletes, `break` inserts a hard break there. */
-  const bobEdits =
-    (...edits: readonly (number | readonly ["break", number])[]) =>
-    (view: EditorView, unitId: string): void => {
-      for (const edit of edits) {
-        if (typeof edit === "number") {
-          deletesAt(view, unitId, edit);
-          continue;
-        }
-        const at = positionIn(view.state.doc, unitId, edit[1]);
-        view.dispatch(view.state.tr.insert(at, view.state.schema.nodes.hardbreak.create()));
+/** Bob's edits, at offsets in turn: a number deletes, `break` inserts a hard break there. */
+function bobEdits(...edits: readonly (number | readonly ["break", number])[]) {
+  return (view: EditorView, unitId: string): void => {
+    for (const edit of edits) {
+      if (typeof edit === "number") {
+        deletesAt(view, unitId, edit);
+        continue;
       }
-    };
+      const at = positionIn(view.state.doc, unitId, edit[1]);
+      view.dispatch(view.state.tr.insert(at, view.state.schema.nodes.hardbreak.create()));
+    }
+  };
+}
+
+describe("a letter Bob deleted stays deleted where another writer types at its place in a frame of its own", () => {
   const ROWS: readonly (readonly [
     string,
     string,
@@ -1849,6 +1850,62 @@ describe("a letter Bob deleted stays deleted where another writer types at its p
         expectHeld(room, unitId, { text: "bcdfghZ" });
       });
     });
+  }
+});
+
+describe("a hard break Bob deletes and another he inserts are told apart by nothing", () => {
+  const ROWS: readonly (readonly [
+    string,
+    string,
+    string,
+    (view: EditorView, unitId: string) => void,
+    readonly Replace[],
+    string,
+  ])[] = [
+    // The alignment matches Bob's new break, at the start, to Alice's copy of the one he deleted
+    // after b, so it reads Bob's deleted b as standing after the break, and b comes back.
+    [
+      "in b<hard break>cdf Bob deletes the break, then b, then puts a break at the start; Alice, stale, Tabs",
+      "- first\n- b\\\n  cdf\n",
+      "b\ncdf",
+      bobEdits(1, 0, ["break", 0]),
+      [alicePresses("Tab")],
+      "b<hardbreak>cdf",
+    ],
+    // Bob's break after b writes c and d again with his ids, and Alice's copy holds the c after b
+    // and before her copy of the deleted break: the alignment cannot match Bob's c to it, so his
+    // c is carried and c reads twice.
+    [
+      "in bc<hard break>d Bob deletes the break, puts one after b, then deletes d, then b; Alice, stale, types Z at the start and Tabs",
+      "- first\n- bc\\\n  d\n",
+      "bc\nd",
+      bobEdits(2, ["break", 1], 3, 0),
+      [aliceTypes(0, "Z"), alicePresses("Tab")],
+      "Zc<hardbreak>c",
+    ],
+  ];
+  for (const [steps, markdown, unitText, remove, writes, text] of ROWS) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const via of VIAS) {
+        for (const order of ORDERS) {
+          const which = order === "the typing first" ? "Bob's edits" : "Alice's writes";
+          test(`${steps}; ${which} first, through the ${relay} relay, ${via}: ${text}`, async () => {
+            await withRoom(markdown, { relay }, async (room) => {
+              const unitId = await deleteBesideATab(
+                room,
+                remove,
+                unitText,
+                deliveryOf(relay, via),
+                order,
+                writes,
+                via === "one merged frame"
+              );
+              expectHeld(room, unitId, { text });
+            });
+          });
+        }
+      }
+    }
   }
 });
 
