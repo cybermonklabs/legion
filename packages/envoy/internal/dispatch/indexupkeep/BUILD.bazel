@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "indexupkeep",
     srcs = [
+        "catalog.go",
         "cleanup_vacuum.go",
         "config.go",
         "cycle.go",
@@ -10,9 +11,13 @@ go_library(
         "giveway.go",
         "guards.go",
         "key.go",
+        "leftover.go",
         "lines.go",
+        "option.go",
         "outcome.go",
         "progress.go",
+        "record.go",
+        "statement.go",
         "upkeep.go",
         "warnings.go",
         "worker.go",
