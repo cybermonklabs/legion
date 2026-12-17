@@ -50,7 +50,7 @@ import (
 
 // askedOfPersonExpressionName is the identifier every read must name instead of spelling the
 // rule again.
-const askedOfPersonExpressionName = "askedOfPersonExpression"
+const askedOfPersonExpressionName = "AskedOfPersonExpression"
 
 // namesTheExpression reports whether a declaration or a function body mentions that identifier.
 func namesTheExpression(node ast.Node) bool {
@@ -250,7 +250,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	sources := moduleSources(t)
 	declarations := map[string]ast.Node{}
 	for _, source := range sources {
-		if filepath.Base(filepath.Dir(source.path)) != "api" {
+		if dir := filepath.Base(filepath.Dir(source.path)); dir != "api" && dir != "inboxsql" {
 			continue
 		}
 		for _, declared := range source.file.Decls {
@@ -271,12 +271,12 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 		}
 	}
 	for _, read := range []string{
-		"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
+		"AskReadColumns", "listInbox's query", "listOpenAsks's query", "MyRepliesOwner",
 		"handAskOn's query", "askWaitingOnPerson's query",
 	} {
 		node, declared := declarations[read]
 		if !declared {
-			t.Fatalf("%s is no longer declared in the api package; the reads this check holds have moved", read)
+			t.Fatalf("%s is no longer declared in the api or inboxsql package; the reads this check holds have moved", read)
 		}
 		if !namesTheExpression(node) {
 			t.Fatalf("%s does not name %s: a read with its own copy of the rule answers a different person",
@@ -312,10 +312,10 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	}
 	slices.Sort(copies)
 	slices.Sort(joins)
-	if want := []string{"../../../internal/dispatch/api/ask_rows.go (1)"}; !slices.Equal(copies, want) {
+	if want := []string{"../../../internal/dispatch/inbox/inboxsql/asks.go (1)"}; !slices.Equal(copies, want) {
 		t.Fatalf("the rule is spelled in %v, want it written once, in %v", copies, want)
 	}
-	if want := []string{"../../../internal/dispatch/api/ask_rows.go (1)"}; !slices.Equal(joins, want) {
+	if want := []string{"../../../internal/dispatch/inbox/inboxsql/asks.go (1)"}; !slices.Equal(joins, want) {
 		t.Fatalf("the joins the rule reads are spelled in %v, want them written once, in %v", joins, want)
 	}
 

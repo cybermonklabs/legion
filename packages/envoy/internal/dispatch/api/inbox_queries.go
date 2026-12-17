@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,7 +27,7 @@ func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []stri
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
-	from, filter := askEventsSource(ctx)
+	from, filter := inboxsql.AskEventsSource(ctx)
 	rows, err := q.Query(ctx, `
 		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
 		from `+from+`
@@ -230,7 +231,7 @@ func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who mod
 	for _, askID := range askIDs {
 		replies[askID] = []model.Comment{}
 	}
-	rows, err := q.Query(ctx, inboxAskReplyChainsQuery, askIDs)
+	rows, err := q.Query(ctx, inboxsql.AskReplyChains, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask replies: %w", err)
 	}

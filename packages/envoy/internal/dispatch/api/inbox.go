@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -98,18 +99,6 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
-// inboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
-// its own document ar (the joins of askReadFrom): an open ask, as its row and its node both say
-// (askOpenOf), on an open issue where it has one, of the project $1 names, or of any where $1 is
-// empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
-// its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
-// a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
-// resolved priority of null for want of a climb. The count reads take it as the filter of their one
-// statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
-var inboxListedAsks = askOpenOf("a") + `
-		  and (i.key is null or i.closed_at is null)
-		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
-
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -169,17 +158,17 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
+			where `+inboxsql.InboxListedAsks+`
 		), `+refs.IssuePriorityTerms+`
-		select `+askReadColumns+`,
+		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
-		`+askReadFrom+`
+		`+inboxsql.AskReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
+		where `+inboxsql.InboxListedAsks+`
 		  and ($2 = ''
-		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
-		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
+		       or ($2 = 'unassigned' and `+inboxsql.AskedOfPersonExpression+` is null)
+		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
 	`, args...)

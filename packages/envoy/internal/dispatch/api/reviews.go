@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -125,48 +126,14 @@ const latestReviewsOrder = `)
 // (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
 const latestReviewsStatement = latestReviewsSelect + `$1::uuid[]` + latestReviewsOrder
 
-// openApprovalAsksHead is the select list, the from and the head of the lateral join that both
-// statements of the open approval requests share, so the two scan alike
-// (scanOpenApprovalRequests). Each statement goes on with the documents it joins.
-const openApprovalAsksHead = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression + `
-		from asks a` + lastReplyJoin + `
-		cross join lateral jsonb_array_elements(`
-
-// openApprovalAsksStatement reads the open approval requests naming any document in $1, with the
-// turn waitingOnExpression gives each; scanOpenApprovalRequests reads its rows. One row per
-// document of each open request naming one of these documents, so a request that covers a spec
-// and its Verification document is found by either and reported on both. A request is open as the
-// Inbox picks an ask (askOpenOf): the row's state keeps the read on the indexes of open asks, and
-// the node's decides. It is a var, not a const, because askOpenOf builds its read of the ask's
-// node from graphstore.CurrentTupleRead.
-var openApprovalAsksStatement = openApprovalAsksFor(`$1::text[]`)
-
-func openApprovalAsksFor(ids string) string {
-	return openApprovalAsksHead + `a.approval -> 'documents') document
-		where a.kind = 'approval' and ` + askOpenOf("a") + `
-		  and ` + docs.ApprovalDocumentsJSONPath + ` ?| ` + ids + `
-		  and document ->> 'artifact_id' = any(` + ids + `)
-	`
-}
-
-// openApprovalAsksAtCutStatement is openApprovalAsksStatement for a read at a cut, where the asks
-// shadow gives the approval of each request as its newest event at the cut wrote it. A request
-// whose newest event at the cut is older than the documents of approval requests (event 186,599)
-// holds no documents there: migration 20261102110100 filled them in the row with no event. Such a
-// request named one document, its approval.artifact_id, and the statement finds the request by
-// that document, with null documents (scanOpenApprovalRequests). The shadow is a relation of its
-// own, which the index asks_open_approval_documents does not serve, so the statement does not test
-// the path of the documents.
-var openApprovalAsksAtCutStatement = openApprovalAsksAtCutFor(`$1::text[]`)
-
-func openApprovalAsksAtCutFor(ids string) string {
-	return openApprovalAsksHead + `coalesce(a.approval -> 'documents',
-			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
-		where a.kind = 'approval' and a.state = 'open'
-		  and document ->> 'artifact_id' = any(` + ids + `)
-	`
-}
+// openApprovalAsksStatement and openApprovalAsksAtCutStatement read the open approval requests
+// naming any document in $1, at the present and at a cut (inboxsql.OpenApprovalAsksFor,
+// inboxsql.OpenApprovalAsksAtCutFor). They are vars, not consts, because AskOpenOf builds its
+// read of the ask's node from graphstore.CurrentTupleRead.
+var (
+	openApprovalAsksStatement      = inboxsql.OpenApprovalAsksFor(`$1::text[]`)
+	openApprovalAsksAtCutStatement = inboxsql.OpenApprovalAsksAtCutFor(`$1::text[]`)
+)
 
 // openApprovalRequest is one document's open approval request: who asked, whose turn it is, and
 // the documents the request names when it names more than this one. documentsUnknown is set for a
@@ -1270,7 +1237,7 @@ func (s *server) handBackApprovalAsk(ledger *docs.Ledger, ask *model.Ask, actor 
 	}
 	if err := queueExec(ledger, `
 		update asks a
-		set approval = $2, handed_back_reply_id = (select lr.id from (`+newestReply+`) lr)
+		set approval = $2, handed_back_reply_id = (select lr.id from (`+inboxsql.NewestReply+`) lr)
 		where a.id = $1
 	`, ask.ID, approval); err != nil {
 		return nil, err

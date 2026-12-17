@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -99,16 +100,16 @@ func sessionAskCounts(rows []inboxCountRow, viewer string, now time.Time) []sess
 // $2 is the caller's canonical login for the snooze join.
 var inboxCountRowsStatement = `
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
-		       ` + waitingOnExpression + `, ` + askedOfPersonExpression + `, sn.snoozed_until
-		` + askReadFrom + `
+		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until
+		` + inboxsql.AskReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where ` + inboxListedAsks
+		where ` + inboxsql.InboxListedAsks
 
 var (
 	// inboxCountRowsOfCaller keeps the asks whose person is the caller, the ?assignee=me clause of
 	// listInbox: no other ask can wait on them.
 	inboxCountRowsOfCaller = inboxCountRowsStatement + `
-		  and ` + askedOfPersonExpression + ` = $2`
+		  and ` + inboxsql.AskedOfPersonExpression + ` = $2`
 	inboxCountRowsOfSessions = inboxCountRowsStatement + `
 		  and a.author->>'kind' = 'session'`
 )

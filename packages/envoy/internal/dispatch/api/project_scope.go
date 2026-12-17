@@ -114,6 +114,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -339,7 +340,7 @@ func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http
 func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+askedOfPersonJoins+`
+		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
 	`, r.PathValue("id")))
 }
@@ -351,7 +352,7 @@ func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Reques
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+ownerProjectJoin+`
+		left join artifacts ar on ar.id = c.artifact_id`+inboxsql.OwnerProjectJoin+`
 		where c.id = $1
 	`, r.PathValue("id")))
 }
