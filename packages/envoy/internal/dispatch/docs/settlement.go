@@ -392,11 +392,7 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	// held ends with ErrFormGateBusy, and claimRoom waits for it before the next (waitForCarry).
 	ctx := WithCarryTry(withCopyTries(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)))
 	settle.attempt = ctx
-	hold, err := s.settlementHold(ctx, room, settle.copies)
-	if err != nil {
-		return settle.stoppedShort(err)
-	}
-	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold...)
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{})
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
