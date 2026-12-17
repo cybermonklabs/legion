@@ -423,12 +423,13 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
 // statement run on its own and one for each batch, whatever that batch holds. It also keeps each
-// batched statement's SQL and counts executed SET command tags as pgx reads the results.
+// batched statement's SQL and counts the settings a batch executed as pgx reads the results: a SET
+// command tag, or a statement that calls set_config, as queueLocalSetting queues one.
 type roundTrips struct {
-	mu          sync.Mutex
-	statements  []string
-	batched     []string
-	setCommands int
+	mu         sync.Mutex
+	statements []string
+	batched    []string
+	settings   int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -447,12 +448,12 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	return trips, batched
 }
 
-// takeSetCommands returns the number of SET command tags executed since its last call.
-func (r *roundTrips) takeSetCommands() int {
+// takeSettings returns the number of settings batches executed since its last call.
+func (r *roundTrips) takeSettings() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	count := r.setCommands
-	r.setCommands = 0
+	count := r.settings
+	r.settings = 0
 	return count
 }
 
@@ -486,8 +487,8 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
-	if data.Err == nil && data.CommandTag.String() == "SET" {
-		r.setCommands++
+	if data.Err == nil && (data.CommandTag.String() == "SET" || strings.HasPrefix(data.SQL, "select set_config(")) {
+		r.settings++
 	}
 }
 
