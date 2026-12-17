@@ -8,12 +8,11 @@
 //
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
 // skips, except on GitHub Actions, where a skip would hide the only run of the check
-// (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). ci.yaml's test-arm64 leg
-// installs the release .codex-pin names through .github/actions/install-codex, and
-// //packages/claude-envoy:bun_test_alone runs this file there. Measured on Codex CLI 0.154.0 and
-// 0.171.0. The reference rows (`real references: …`) also need a NATS server: the one at
-// `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox, side-question
-// and Stop rows need neither.
+// (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). In CI the release .codex-pin
+// names is the declared codex tool of bun_test_alone (bazel/tools/defs.bzl). Measured on Codex
+// CLI 0.154.0 and 0.171.0. The reference rows (`real references: …`) also need a NATS server:
+// the one at `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox,
+// side-question and Stop rows need neither.
 
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"

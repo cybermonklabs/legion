@@ -65,15 +65,6 @@ func requestSessionID(r *http.Request) (string, error) {
 	return session, nil
 }
 
-// ownerLookup is the query a lookup of the target's artifacts runs, and its $1: the owners'
-// ownerQuery with the owner key, or for an agent's conversation agentQuery with the session id.
-func (target artifactTarget) ownerLookup(ownerQuery, agentQuery string) (query, owner string) {
-	if target.Session != "" {
-		return agentQuery, target.Session
-	}
-	return ownerQuery, target.refPrefix()
-}
-
 // lockAgentArtifacts serialises one conversation's uploads for the rest of tx. A conversation is
 // no owner with a lock of its own (store.LockOwner), so its uploads take their slugs and version
 // numbers one after another under this transaction-scoped advisory lock instead, as an issue's do

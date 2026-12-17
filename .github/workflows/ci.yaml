@@ -118,7 +118,9 @@ jobs:
       - name: Fetch HEAD's and main's history, without their files
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
-      # The main bypass check reads these dispatch inputs to identify a tested train landing.
+      # The main bypass check reads these dispatch inputs to identify a tested train landing. They
+      # keep 90 days, as the selection and each leg's evidence do, so a train group run's evidence
+      # stays readable after the week ends.
       - name: Record dispatch inputs
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/')
         run: |
@@ -131,7 +133,7 @@ jobs:
           name: event-fields
           path: ${{ runner.temp }}/event-fields
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
           overwrite: true
       # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
       - &held
@@ -200,7 +202,7 @@ jobs:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
           overwrite: true
       # These routes admit no arm64 leg: keep the same graph command here without widening their
       # test populations. No job condition reads this step output.
@@ -468,7 +470,7 @@ jobs:
           token: ''
           cache: false
       # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
-      # api_census_test, supervise_table_pins_test and textcheck_go_list_test, legion-carry_test,
+      # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
       # and the envoy module's command builds: e2e_local's and callout_check_stack_test's stacks,
       # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
       # Dispatch server. Restored before setup-bazel and any module download, and passed at one
@@ -547,7 +549,12 @@ jobs:
       - &setup-bun
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bun
-      # The host tools the arm64 class's tests run, each from its pinned install action.
+      # The host tools the arm64 class's tests run, each from its pinned install action. Those on
+      # PATH install in every leg that runs a test, since the runner's identity hashes each program
+      # on PATH into every test's key. Claude Code and Codex are declared tools of the tests that
+      # run them (bazel/tools/defs.bzl), which Bazel fetches, so no leg of either class installs
+      # them; uv and the docker plugin, which a test reads from a variable, install only where a
+      # test of the part declares that variable (ci-leg.sh restores' uv and docker-plugin).
       - &install-jj
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-jj
@@ -558,11 +565,6 @@ jobs:
         uses: ./.github/actions/install-changie
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-crane
-      - &install-claude-code
-        if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-claude-code
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-codex
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-elan
       - if: steps.restores.outputs.empty != 'true'
@@ -634,7 +636,8 @@ jobs:
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
-      # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact.
+      # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact. It keeps 90
+      # days, as the selection does, so a group run's evidence stays readable after the week ends.
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
@@ -648,7 +651,7 @@ jobs:
           path: ${{ runner.temp }}/leg
           include-hidden-files: true
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 90
           overwrite: true
       - &upload-warning
         name: Warn that this leg's evidence was not kept
@@ -658,6 +661,16 @@ jobs:
         name: Judge this leg
         if: always()
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
+      - &failed-targets
+        name: Keep the failed targets
+        if: failure() && (github.event_name == 'merge_group' || inputs.merge-bot-staging)
+        timeout-minutes: 15
+        uses: ./.github/actions/failed-targets
+        with:
+          job: ${{ github.job }}
+          leg: ${{ matrix.leg }}
+          check-run-id: ${{ job.check_run_id }}
       # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
       # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
       # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
@@ -814,25 +827,24 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-      # The host tools the x86_64 class's tests run: Oh My Pi ships linux-x64 alone.
+      # The host tools the x86_64 class's tests run, gated as on the arm64 legs. Oh My Pi is no
+      # install here: the prepare step lays it out from Bazel's declared repository, in the legs
+      # whose tests inherit LEGION_TEST_OMP (.github/scripts/ci-leg.sh prepare).
       - *install-jj
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-tmux
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-omp
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.uv == 'true'
         uses: ./.github/actions/install-uv
-      - *install-claude-code
       - *install-changie
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-helm
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-pulumi
       - id: docker-plugin
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.docker-plugin == 'true'
         uses: ./.github/actions/install-docker-plugin
       - name: Hand the live tests the docker provider plugin
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.docker-plugin == 'true'
         run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
       # The deploy tests' URL cases run under en_US.UTF-8.
       - name: Generate en_US.UTF-8 where the runner lacks it
@@ -878,6 +890,7 @@ jobs:
       - *upload
       - *upload-warning
       - *verdict
+      - *failed-targets
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
@@ -926,6 +939,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: *upload-with
       - *verdict
+      - *failed-targets
 
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
@@ -963,6 +977,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
+      # why: .github/ci-notes/ci-job-targets.md#a-failure-the-group-did-not-cause
+      - name: Judge the failed test legs against the group's change
+        id: untouched
+        if: always() && (github.event_name == 'merge_group' || inputs.merge-bot-staging) && github.run_attempt == '1' && contains(format('{0}{1}{2}', needs.test-arm64.result, needs.test-x86_64.result, needs.test-browser.result), 'failure')
+        timeout-minutes: 10
+        uses: ./.github/actions/untouched-failures
+        env:
+          STEP_TIMEOUT_MINUTES: 10
+        with:
+          check-run-id: ${{ job.check_run_id }}
+          staging: ${{ inputs.merge-bot-staging }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # why: .github/ci-notes/group-held.md#the-withheld-verdict
       - name: Withhold the verdict of a group the queue no longer holds
         if: always()
@@ -974,20 +1003,5 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
-        run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          # Exact values only, as ci-route.sh compares them, where GitHub's expressions ignore case.
-          staging=false
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${MERGE_BOT_STAGING:-}" = true ]; then staging=true; fi
-          failed=$(jq -r '.targets.result as $targets | to_entries[] | select(.key != "private-names")
-            | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
-            | .key' <<< "$NEEDS")
-          if [ -n "$failed" ]; then
-            echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
-            exit 1
-          fi
-          scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
-          [ "$staging" = false ] || [ "$scan" = success ] || {
-            echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging dispatch requires its public scan"
-            exit 1
-          }
+          UNTOUCHED: ${{ steps.untouched.outputs.verdict }}
+        run: .github/scripts/ci-ok-judge.sh

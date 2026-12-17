@@ -152,7 +152,8 @@ graph_rule() {
 json_list() { jq -R . | jq -sc .; }
 # The lock inputs of the scratch checkout, as labels.
 LOCK_INPUTS=(//:bun.lock //:package.json //:web/package.json //:vendor/sdk.tgz //:patches/one.patch)
-BUN_SRCS=$(set_attr srcs '"stringListValue":["//bazel/bun:runner.sh"]')
+# What bazel/bun/defs.bzl's macros give every Bun test target, whatever runs first: the tag.
+BUN_TAGS=$(set_attr tags '"stringListValue":["bun-runner"]')
 
 declare -A INNER WRAPPER
 INNER[tags]=$(set_attr tags '"stringListValue":["ci-inner","manual","no-sandbox","x86_64"]')
@@ -219,7 +220,7 @@ run() {
     while read -r target; do
       graph_rule "$target" sh_test \
         "$(printf '%s\n' "${LOCK_INPUTS[@]}" | while read -r label; do grep -qxF "$label $target" "$dir/missing" || echo "$label"; done | json_list)" \
-        '[]' "$BUN_SRCS"
+        '[]' "$BUN_TAGS"
     done < "$dir/bun"
   } > "$dir/answer.jsonl"
   STUB_DIR=$dir BAZEL=$work/bazel "$checkout/bazel/test-inventory.sh" ${INVENTORY_ARGS[@]+"${INVENTORY_ARGS[@]}"} \
@@ -615,7 +616,7 @@ for input in "${LOCK_INPUTS[@]}"; do
   check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/$name.out")" 1)"
 done
 echo "lock inputs missing on a target tagged bun-no-install"
-{ pair; graph_rule //pkg:plain_bun_test sh_test '[]' '[]' "$BUN_SRCS" "$(set_attr tags '"stringListValue":["bun-no-install"]')"; } > "$(case_dir no_install)/rules.jsonl"
+{ pair; graph_rule //pkg:plain_bun_test sh_test '[]' '[]' "$(set_attr tags '"stringListValue":["bun-runner","bun-no-install"]')"; } > "$(case_dir no_install)/rules.jsonl"
 run no_install
 check "it passes" "$(is "$(cat "$work/no_install.status")" 0)"
 
@@ -625,7 +626,7 @@ through() {
   pair
   graph_rule //:bun_install_inputs filegroup '["//:package.json","//:web/package.json","//:vendor/sdk.tgz","//:patches/one.patch"]' '[]'
   graph_rule //:lock_copy genrule '["//:bun.lock"]' "$1"
-  graph_rule //pkg:a_bun_test sh_test '["//:bun_install_inputs","//:lock_copy.txt"]' '[]' "$BUN_SRCS"
+  graph_rule //pkg:a_bun_test sh_test '["//:bun_install_inputs","//:lock_copy.txt"]' '[]' "$BUN_TAGS"
 }
 through '["//:lock_copy.txt"]' > "$(case_dir through)/rules.jsonl"
 : > "$work/through/bun"
@@ -643,8 +644,8 @@ pair > "$(case_dir nobun)/rules.jsonl"
 : > "$work/nobun/bun"
 run nobun
 check "it fails" "$(is "$(cat "$work/nobun.status")" 1)"
-check "it says no target runs the Bun runner" \
-  "$(contains "$(cat "$work/nobun.out")" "::error::no test target runs //bazel/bun:runner.sh, so no Bun test target exists")"
+check "it says no target carries the Bun macros' tag" \
+  "$(contains "$(cat "$work/nobun.out")" "::error::no test target carries the tag bun-runner, which bazel/bun/defs.bzl gives each that runs //bazel/bun:runner.sh, so no Bun test target exists")"
 
 echo "answer lost a test"
 make_tree "$work/tree-f1"
