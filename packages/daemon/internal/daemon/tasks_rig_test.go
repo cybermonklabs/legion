@@ -1482,9 +1482,8 @@ func (r *tasksRig) mergeOf(step taskStep) {
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
 // walk saw each task first run in, what each task's first step was told, the working copies the
-// pod's adoptions made, the commits each implementer pushed, every launch with its pod and every
-// pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
 // roles' `legion working-copy` made, the commits each implementer pushed, every launch with its pod and every
+// pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
 // for, every prompt, each step the walk took with the claim and the session that took it, and the
 // last of the daemon's log. A rig that failed before it had its owner's rig (newTasksPodRig's
 // callers) prints what it has.

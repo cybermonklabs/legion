@@ -568,11 +568,7 @@ const architectGateWake = 90 * time.Minute
 // resume lets every launch a pause held out through the pacing, 8 a minute by default. So a root
 // the resume's own pass admits, or one whose architect the pause stopped, would otherwise count
 // the architect's wait in that queue, about eleven minutes at ninety launches and longer in a
-// larger project, against its 90 minutes. Two moments say when that wait ended. An architect
-// that confirmed its entry before a pause, and that the pause stopped owing a launch, was let out
-// at the stuck clock of its resume of that pause (readPauseLetOuts), which the reservation of
-// that launch sets. And the claim's handshake of the entry (record.RoleClaim.Handshake) keeps
-// when a turn first confirmed a task of it, which is after the let-out of the launch that turn
+// larger project, against its 90 minutes. Two moments say
 // when that wait ended. The claim's last ready, which the ready of every launch writes, is when
 // its agent was up again after the pause, after the pacing let its launch out; it counts only
 // where it is after the pause's end, as a production check's look bound reads it after a pause

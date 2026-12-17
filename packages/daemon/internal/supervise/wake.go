@@ -1105,9 +1105,11 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // letOutHeldLaunch), and the live claim is the pause's to stop as every other live claim is
 // (the daemon's pause_stop row). The process the claim keeps is watched again as at a refused
 // turn (watchAgain), since the park took its boot interval, its registration deadline and its
-// turn bound (waitOnMachine). The start that relaunch owed the claim goes
-// with it (spendStart), where nothing else of a launch is owed: the false death's own relaunch was
-// that start. It writes nothing itself: the report's write carries the clear.
+// turn bound (waitOnMachine). What a wake spent with no launch leaves goes as it goes at that
+// turn: the end of the decision gives back a credit of the refresh gate (endRefreshLane). The
+// start that relaunch owed the claim goes with it (spendStart), where nothing else of a launch is
+// owed: the false death's own relaunch was that start. It writes nothing itself: the report's
+// write carries the clear.
 func (m *Machine) dropOutlivedRelaunch() {
 	waiting := m.wake
 	// The estimate is read before the disarm gives the place up (placeTimer): a place that left
@@ -1351,7 +1353,7 @@ func operatorDelivery(ev Event) bool {
 // claim.IsController). The same two events from the agent door are paced: the controller's
 // retry and fresh session (api's retryAgent, claimFreshSession) are launches an agent raises, as
 // many at once as it asks for, and let through, they would start them all at once, past
-// `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a minute.
+// `worker_wakes_per_minute`, the bound that keeps a wave under the provider's per-minute cap.
 // Every other path into a launch is paced, so every other event is too: an operator's delivery
 // carries no launch of its own, and revive reads the exemption from the delivery itself
 // (deliverResuming).

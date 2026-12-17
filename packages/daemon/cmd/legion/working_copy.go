@@ -95,6 +95,7 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 // of its CodeGraph index, which a role queries in place of reading the tree. The issue's own
 // branch is the issue's own working copy, which the role's launch made, so it is printed and
 // nothing runs. The lock waits and the commands before the checkout share one slow-command budget;
+// the checkout gets workspace.CheckoutTimeout, since a whole checkout outlives that budget.
 //
 // The build runs detached (`legion worker-shim host warm-codegraph-run`), with its log in the
 // role's TMPDIR, so the role waits on no index: a build that cannot start is said on stderr and

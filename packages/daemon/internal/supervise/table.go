@@ -661,6 +661,7 @@ type RequestSuspend struct {
 	// position of a launch of the claim that waits in the wake pacing for that next launch
 	// (keepWakePlace, suspendedFor), as the controller's or the operator's stop does
 	// (keepsWakePlace), since the fresh session's start is the launch the asker wanted at that
+	// place. Every other suspension, the daemon's own, leaves it false and keeps none.
 	KeepsWakePlace bool
 }
 

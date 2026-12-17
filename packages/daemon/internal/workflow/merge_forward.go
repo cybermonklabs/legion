@@ -1239,6 +1239,7 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // other state the message would tell its role of work nobody wants any more. The roles of a tree
 // that lingers are suspended. A role the deployment no longer defines is one a restart dropped
 // after the row was queued: mergeForwardWorker writes no row to it, the boot stopped its task
+// (stopLostRoles), and a delivery would wake its stopped claim, whose launch then fails for want
 // of the role. The workflow drops the ask on a move into the task's implementation step or
 // awaiting_children and when the issue leaves the workflow (clearMergeForward), and a merge forward
 // of another head is a newer ask, which has its own messages. A pull request that is not open ends

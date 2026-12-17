@@ -250,6 +250,11 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 // the pacing before the pause's gate held it (wake.paid) runs now with no place of its own: a wake
 // the pacing let out, whose turn met the pause, writes its one wake line now (runWake). Its
 // callers are the gate's own stop finding no pause open (pauseStopDue) and resumePause.
+//
+// A launch of the stale-plugin lane goes out with the refresh credit it kept through the hold, so
+// the wake this puts in the pacing is one the refresh gate admitted, and a launch this runs now
+// gives the credit back as its decision ends unless it leaves itself still owed (laneLaunchOwed,
+// endRefreshLane).
 func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	waiting := m.wake
 	waiting.pause = 0

@@ -62,8 +62,6 @@ const (
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
 // takes the shipped rate but one, which needs its turn to fall inside another bound of the
 // claim's (refreshWakeRate).
-// the burst is spent (pacedDeps), inside the stop deadline the tests' held suspension names
-// (testStop, RequestSuspend.Deadline).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateReady)

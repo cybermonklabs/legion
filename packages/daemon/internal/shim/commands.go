@@ -116,6 +116,7 @@ func (s *shim) drainCommands() {
 // command in the directory it is given with the shim's own environment and within the request's
 // budget, with stdin fed to it, and answers its trimmed standard output (workspace.RunCommand).
 // ctx is the request's command context, bounded by its budget, for work beside the commands runIn
+// runs (workspace.ProvisionTask of a task's working copy).
 type openedWorkspace struct {
 	dir   string
 	jj    string

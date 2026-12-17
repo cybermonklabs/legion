@@ -150,9 +150,10 @@ func droppedAt(t *testing.T, contract int) string {
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
 // (tookOff), the one place their conditions are written, in the order of their table. The
-// the kind `waiting_on_issue` and an issue held for `task-stopped` with its held row under
 // fixture carries no wait answered by a value younger than the floor, and the
 // repository-cache-room row of the source `caches`, and narrowingState adds a member of
+// the kind `waiting_on_issue` and an issue held for `task-stopped` with its held row under
+// `task_stopped`. So a caller from whyAndLineFieldsContract up to below waitingOnIssueContract is
 // expected the line of the waiting line's `kind`; below whyAndLineFieldsContract the band of that
 // contract takes `kind` first, and the strip finds nothing left to take. Every caller a pod places is below
 // cachesSourceContract, so each is expected the caches source's line as well. Every caller below

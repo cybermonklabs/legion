@@ -213,16 +213,16 @@ func StepRoleSQL(key, generation string) string {
 }
 
 // RunningRow is one step of an issue's plan rows as the read of its steps gives it (RunningColumn,
-// ActsColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld), the place it
-// stands at (record.TaskPlace's Kind and Position), and a plan step of the task: the step at the
-// place for a step, each step the plan joins to it (record.PlanStep.Together) whose report the
-// join has not taken (plan_tasks.join_reported), each in a row of its own, and for a retro and a
-// merge the task's last step of the type implementation, which runs its retro. That step's agent
-// works a step and a retro. A merge is the merger's own, which no plan step names, and its row
-// carries the step for the one read of a merge as the retro: a parent held for its children
+// StoppedColumn, ActsColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld),
+// the place it stands at (record.TaskPlace's Kind and Position), and a plan step of the task: the
+// step at the place for a step, each step the plan joins to it (record.PlanStep.Together) whose
+// report the join has not taken (plan_tasks.join_reported), each in a row of its own, and for a
+// retro and a merge the task's last step of the type implementation, which runs its retro. That
+// step's agent works a step and a retro. A merge is the merger's own, which no plan step names, and
+// its row carries the step for the one read of a merge as the retro: a parent held for its children
 // before both, which stands at its retro on every line (record.RunningOf). Role, Key, Agent and At
-// are that step's role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent
-// and Position), and OfAnotherRole whether that step is of another role than its agent's own
+// are that step's role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and
+// Position), and OfAnotherRole whether that step is of another role than its agent's own
 // (OfAnotherRoleSQL, record.PlanStep.OfAnotherRole), each empty, zero or false where the task has
 // no such step: a retro or a merge of a task with no step of the type implementation. Lead is the
 // role of the step at the task's place, the first step of a join, whose phase each step of the join
@@ -314,11 +314,11 @@ func AgentWaitersColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
 }
 
-// stepsColumn is the read RunningColumn, ActsColumn and AgentWaitersColumn make, of the tasks the
-// SQL condition which names, over their alias t, in the SQL order order names and then by the
-// place of each step. A step joins the step at the task's place where every step after that place
-// up to it runs together with the step before it (plan_steps.together), and the step of a retro
-// and of a merge is the task's last of the type implementation.
+// stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
+// the tasks the SQL condition which names, over their alias t, in the SQL order order names and then
+// by the place of each step. A step joins the step at the task's place where every step after that
+// place up to it runs together with the step before it (plan_steps.together), and the step of a
+// retro and of a merge is the task's last of the type implementation.
 // Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
 // reads its claim once. Join those materialized roles as a set, not a per-step subquery.
 // The parenthesized groups keep each concatenation chain short, so the claims walk reads every

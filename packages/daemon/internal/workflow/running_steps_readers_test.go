@@ -59,6 +59,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 }
 
 // Each path that gives a claim work reaches each running step of an issue: with task a at the
+// implementer's step 1, task b at the reviewer's step 2 and task c stopped at the tester's step 3,
 // while the issue stands in implementing, each path reaches the claim of the implementer's step and
 // of the reviewer's, each once, and not the tester's, whose task runs no step. The paths are the
 // readers of the worker of an issue's open step:
