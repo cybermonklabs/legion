@@ -4375,12 +4375,15 @@ def owned_lost_write(c, turn):
     return failed, wanted, durable
 
 
-def owned(c, fixture, variant=None, control=None, claim=None):
+def owned(c, fixture, variant=None, control=None, claim=None, act=None):
     """R, the named test `a Legion-owned recovery record preserves a lost write through every
     consumer`, for one fixture: the lost write while Claude Code lives, the session going on, a
     restart, the repair at that start, then each consumer: native resume and its next model request,
     the launcher's save and restore, and another recovery after a later restart. With control, the
-    start that repairs runs that control's bridge, and claim names the claim it must break."""
+    start that repairs runs that control's bridge, and claim names the claim it must break. act, where
+    set, is a keeper the later restart's restore stands for: 'old-transcript', one that restores the
+    transcript from before the repair and drops the journal's row; 'no-tool-result', one whose
+    transcript lacks the repaired tool result."""
     c.answer_words = True
     c.result['unreached_consumers'] = OWNED_UNREACHED
     c.prepare(trace=True)
@@ -4392,6 +4395,7 @@ def owned(c, fixture, variant=None, control=None, claim=None):
     setup(any(r.get('kind') == 'observed_row' for r in durable), 'the session table holds no observed row of the lost turn')
     later, live = owned_live(c, frames, turn['answers'])
     c.crash()
+    before_repair = c.row(c.transcript) or b''
     owned_restart(c, variant, control)
     claims = {}
     repair = owned_repaired(c, frames, wanted, later, failed)
@@ -4406,6 +4410,11 @@ def owned(c, fixture, variant=None, control=None, claim=None):
     held = all(len(found_rows(saved, w, targets)) == 1 for w in wanted)
     c.fact(launcher_save=dict(rows=len(saved), holds_each_lost_row_once=held))
     claims['save'] = [] if held else ["the launcher's save of the transcript does not hold each repaired row once"]
+    if act == 'old-transcript':
+        c.transcript_row, c.journal_row = before_repair, b''
+    elif act == 'no-tool-result':
+        c.transcript_row = b''.join(line for line in (c.row(c.transcript) or b'').splitlines(keepends=True)
+                                    if not (line.strip() and results_of(json.loads(line)) and json.loads(line).get('legion')))
     c.start()
     log = c.stderr()
     later_problems = []
@@ -4498,6 +4507,25 @@ for _fixture in OWNED_FIXTURES:
         ROWS['owned-' + _fixture + ('-' + _variant if _variant else '')] = lambda c, f=_fixture, v=_variant: owned(c, f, v)
 for _fixture in UNRECORDED_FIXTURES:
     ROWS['owned-' + _fixture] = lambda c, f=_fixture: owned_unrecorded(c, f)
+# R's controls: (fixture, variant, control bridge, keeper act, the claim the control must break, the
+# rule it removes). A control's row passes once its control breaks that claim.
+OWNED_CONTROLS = {
+    'owned-turn-start-ctl-parents-from-order': ('turn-start', None, 'parents-from-order', None, 'branch',
+                                                "a record that takes a lost row's parent from the row Claude Code showed before it"),
+    'owned-turn-start-ctl-new-active-leaf': ('turn-start', None, 'repair-as-new-leaf', None, 'resume',
+                                             "a repair appended as a new active leaf, after the transcript's last row"),
+    'owned-unnamed-answer-ctl-false-native-id': ('unnamed-answer', None, 'false-native-id', None, 'repair',
+                                                 'a repair that gives an answer with no message id a made-up one'),
+    'owned-turn-start-interrupted-ctl-duplicate-retry': ('turn-start', 'interrupted', 'duplicate-on-retry', None, 'repair',
+                                                         'a repair that writes every recorded row again without reading the transcript for it'),
+    'owned-turn-start-ctl-keeper-old-transcript': ('turn-start', None, None, 'old-transcript', 'later',
+                                                   'a keeper that restores the transcript from before the repair and drops the Legion record'),
+    'owned-turn-start-ctl-no-tool-result': ('turn-start', None, None, 'no-tool-result', 'later',
+                                            'a transcript that lacks the repaired tool result while the Send keeps its row'),
+}
+for _name, (_fixture, _variant, _control, _act, _claim, _rule) in OWNED_CONTROLS.items():
+    ROWS[_name] = lambda c, f=_fixture, v=_variant, b=_control, a=_act, k=_claim, r=_rule: refuted(
+        c, b or a, r, f'the R claim {k}', lambda: owned(c, f, v, control=b, claim=k, act=a))
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
 # lose_writes fails.
 TRACED_ROWS = {'lost-write-probe'} | {name for name in ROWS if name.startswith('owned-')}
@@ -4538,6 +4566,7 @@ CONTROLS = {
     'running-turn': ('release-during-turn',),
     'steady-traffic': ('foreign-result-ends-step',),
 }
+CONTROLS.update({name: (spec[2],) for name, spec in OWNED_CONTROLS.items() if spec[2]})
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
 # crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.

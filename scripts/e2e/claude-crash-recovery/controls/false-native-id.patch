@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/claudebridge/lostrows.go
++++ b/packages/daemon/internal/claudebridge/lostrows.go
+@@ -775,7 +775,10 @@
+ 			ID string `json:"id"`
+ 		}
+ 		if _ = json.Unmarshal(row.Message, &m); m.ID == "" {
+-			out.Legion.DisplayID = uuid.NewSHA1(displaySpace, []byte(row.UUID)).String()
++			var message map[string]any
++			_ = json.Unmarshal(row.Message, &message)
++			message["id"] = "msg_" + uuid.NewSHA1(displaySpace, []byte(row.UUID)).String()
++			out.Message, _ = json.Marshal(message)
+ 		}
+ 	case observedToolResult:
+ 		out.Type, out.ToolUseResult = "user", row.ToolUseResult
