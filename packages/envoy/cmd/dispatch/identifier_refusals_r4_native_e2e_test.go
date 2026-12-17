@@ -3247,6 +3247,10 @@ const (
 	r4NativeMissClaimReadLost  = "claim-read-lost"
 	r4NativeMissTargetOvertook = "target-read-overtaken"
 	r4NativeMissTargetLost     = "target-read-lost"
+	r4NativeMissTargetRefused  = "target-read-refused"
+	// r4NativeTargetRefusedBadKey names, as no miss, the target-read-refused text on a holder
+	// nats.go's key alphabet refuses, which the read refuses before any request.
+	r4NativeTargetRefusedBadKey = "target-read-refused-on-a-refused-key"
 )
 
 // r4NativeMovedRoleCutLanded reports whether landing, the NATS proxy's record of a moved-role try's
@@ -3292,8 +3296,15 @@ func r4NativeMovedRoleCutLanded(landing r4NativeNATSCutLanding, isClaim func(sub
 //   - r4NativeMissTargetLost: the drop took a target read already sent: the same read of the lost
 //     request, as BoundedOn answers it where the connection's loss ended the call it bounds, or of
 //     kv_leader_read.go:413's "read key %s of KV bucket %s from its stream's leader: %w" of it.
+//   - r4NativeMissTargetRefused: the target read started on the reconnecting connection, and the
+//     leader read's JetStream context refused it at once (kv_leader_read.go:413 of bus's
+//     ErrReconnecting, reconnecting.go:26 at W, B and H), so BoundedOn answered and RefreshFromLeader
+//     handed the error on as applyRead returns it, with no "read session" of its own
+//     (registry.go:1521 at W, :1619 at B, :1620 at H). Only a holder nats.go's key alphabet accepts
+//     reaches that read (RefusesRead, r4NativeNATSKeyValid); the same text with any other holder is
+//     r4NativeTargetRefusedBadKey, a path the case does not expect, and names no miss.
 //
-// The last three are 503s of writeBusUnavailable, the bus-unanswered prefix
+// The last four are 503s of writeBusUnavailable, the bus-unanswered prefix
 // (contracts.BusUnansweredPrefix, generated.go:903 at W, :958 at B and H) and the error
 // (cmd/listener/api.go:413 at W, :425 at B, :426 at H). The lost request is a JetStream call's
 // (internal/bus/kv.go:759 at W, :1027 at B and H) ErrRequestLostWithConnection (request_lost.go:36
@@ -3316,8 +3327,32 @@ func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText strin
 	case errText == target+lost,
 		errText == target+fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", holder, "envoy_sessions", lost):
 		return r4NativeMissTargetLost, true
+	case errText == unanswered+"read role holder session: "+fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", holder, "envoy_sessions", "bus: NATS is reconnecting"):
+		if r4NativeNATSKeyValid(holder) {
+			return r4NativeMissTargetRefused, true
+		}
+		return r4NativeTargetRefusedBadKey, false
 	}
 	return "", false
+}
+
+// r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1190 at B
+// b8d58194 and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
+// a key that is not empty, neither starts nor ends in a dot, and holds only "-", "/", "_", "=",
+// ".", letters and digits.
+func r4NativeNATSKeyValid(key string) bool {
+	if key == "" || key[0] == '.' || key[len(key)-1] == '.' {
+		return false
+	}
+	for i := range len(key) {
+		switch c := key[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '-', c == '/', c == '_', c == '=', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // r4NativeNATSSeenLabel names a request the NATS proxy relayed without its key: a KV read's bucket,
@@ -3412,10 +3447,12 @@ func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 }
 
 // TestR4NativeMovedRoleMissNamesEachMissByItsText holds the miss classes to each build's whole
-// text: each of the four misses is named, the lost claim and target reads by their leader read's
+// text: each of the five misses is named, the lost claim and target reads by their leader read's
 // text and by BoundedOn's alike, with the holder whole as W and B show it or by its words as H
 // shows a lone-CR one, and the target read's reconnect wait, another role, another bucket, another
-// status, a lapsed holder with a last-seen time, another holder and a cut text name none.
+// status, a lapsed holder with a last-seen time, another holder and a cut text name none. A target
+// read refused on the reconnecting connection is a miss only on a holder nats.go's key alphabet
+// takes, and is named as no miss on any other.
 func TestR4NativeMovedRoleMissNamesEachMissByItsText(t *testing.T) {
 	t.Parallel()
 	const role, holder = "r4-d06-moved-role", "TRMVDCRAA\rTRMVDCRBB"
@@ -3452,6 +3489,19 @@ func TestR4NativeMovedRoleMissNamesEachMissByItsText(t *testing.T) {
 		if missed != (c.class != "") || class != c.class {
 			t.Errorf("%s: class=%q missed=%t, want %q", c.name, class, missed, c.class)
 		}
+	}
+	const ordinary = "TRMVDORDAA-TRMVDORDBB"
+	refused := func(key string) string {
+		return unanswered + "read role holder session: read key " + key + " of KV bucket envoy_sessions from its stream's leader: bus: NATS is reconnecting"
+	}
+	if class, missed := r4NativeMovedRoleMiss(role, ordinary, ordinary, http.StatusServiceUnavailable, refused(ordinary)); !missed || class != r4NativeMissTargetRefused {
+		t.Errorf("a refused target read of a key nats.go takes: class=%q missed=%t, want %q", class, missed, r4NativeMissTargetRefused)
+	}
+	if class, missed := r4NativeMovedRoleMiss(role, holder, r4NativeLoneCRWords, http.StatusServiceUnavailable, refused(holder)); missed || class != r4NativeTargetRefusedBadKey {
+		t.Errorf("a refused target read of a lone-CR holder: class=%q missed=%t, want %q and no miss", class, missed, r4NativeTargetRefusedBadKey)
+	}
+	if class, missed := r4NativeMovedRoleMiss(role, ordinary, ordinary, http.StatusServiceUnavailable, refused("TRMVDORDAA-other")); missed || class != "" {
+		t.Errorf("a refused target read of another key: class=%q missed=%t, want none", class, missed)
 	}
 }
 
@@ -3567,8 +3617,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			}
 			class, missed := r4NativeMovedRoleMiss(roleName, holderID, shownBy(role), lastAns.status, lastErr)
 			if !missed {
-				t.Fatalf("%s target-read/moved-role-send try %d: the answer is neither the target read's reconnect wait nor a named miss (status=%d error_sha=%s text=%s)",
-					role, try, lastAns.status, sha256HexString(lastErr)[:12], unnamed(lastErr))
+				t.Fatalf("%s target-read/moved-role-send try %d: the answer is neither the target read's reconnect wait nor a named miss (status=%d class=%q error_sha=%s text=%s)",
+					role, try, lastAns.status, class, sha256HexString(lastErr)[:12], unnamed(lastErr))
 			}
 			r4NativeLogCutMiss(t, role, "native", eph.Stack, try, class, lastErr, landing)
 		}
@@ -3733,8 +3783,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				status, answer, sent := r4NativeSendAnswer(t, eph.ListenerProxy)
 				class, missed := r4NativeMovedRoleMiss(roleName, holderID, shownBy(role), status, answer)
 				if !sent || !missed {
-					t.Fatalf("%s D06 dispatch message try %d: the listener's answer to the send is neither the target read's reconnect wait nor a named miss (sent=%t status=%d error_sha=%s text=%s)",
-						role, try, sent, status, sha256HexString(answer)[:12], unnamed(answer))
+					t.Fatalf("%s D06 dispatch message try %d: the listener's answer to the send is neither the target read's reconnect wait nor a named miss (sent=%t status=%d class=%q error_sha=%s text=%s)",
+						role, try, sent, status, class, sha256HexString(answer)[:12], unnamed(answer))
 				}
 				r4NativeLogCutMiss(t, role, "dispatch", eph.Stack, try, class, answer, landing)
 				eph.stop(t)
