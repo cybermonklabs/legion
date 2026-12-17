@@ -337,39 +337,72 @@ func TestHoldsSeed(t *testing.T) {
 		})
 	}
 	// Seeds of every type nkeys knows, as nkeys.DecodeSeed takes them, 100 of each, and
-	// post-quantum seeds of every type and algorithm nkeys v0.5.1 makes, 10 of each, so the window
-	// checks' own letter and checksum tests are shown to keep every seed nkeys reads.
-	pq := func(prefix nkeys.PrefixByte, alg nkeys.Alg) func() (nkeys.KeyPair, error) {
-		return func() (nkeys.KeyPair, error) { return nkeys.CreatePairWithAlg(prefix, alg) }
-	}
-	for name, generator := range map[string]struct {
+	// post-quantum seeds of every type and algorithm nkeys v0.5.1 makes, 10 of each: ML-DSA-44, -65
+	// and -87 for each of the five signing types, and X-Wing ML-DSA-44 for a curve key, 16 in all.
+	// So the window checks' own letter and checksum tests are shown to keep every seed nkeys reads.
+	type generator struct {
+		name   string
 		create func() (nkeys.KeyPair, error)
 		count  int
+	}
+	generators := []generator{
+		{"operator", nkeys.CreateOperator, 100}, {"server", nkeys.CreateServer, 100},
+		{"cluster", nkeys.CreateCluster, 100}, {"account", nkeys.CreateAccount, 100},
+		{"user", nkeys.CreateUser, 100}, {"curve", nkeys.CreateCurveKeys, 100},
+	}
+	for _, signer := range []struct {
+		name   string
+		prefix nkeys.PrefixByte
 	}{
-		"operator": {nkeys.CreateOperator, 100}, "server": {nkeys.CreateServer, 100}, "cluster": {nkeys.CreateCluster, 100},
-		"account": {nkeys.CreateAccount, 100}, "user": {nkeys.CreateUser, 100}, "curve": {nkeys.CreateCurveKeys, 100},
-		"ML-DSA-44 user":         {pq(nkeys.PrefixByteUser, nkeys.AlgMLDSA44), 10},
-		"ML-DSA-65 account":      {pq(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65), 10},
-		"ML-DSA-87 operator":     {pq(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87), 10},
-		"ML-DSA-44 server":       {pq(nkeys.PrefixByteServer, nkeys.AlgMLDSA44), 10},
-		"ML-DSA-65 cluster":      {pq(nkeys.PrefixByteCluster, nkeys.AlgMLDSA65), 10},
-		"X-Wing ML-DSA-44 curve": {pq(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44), 10},
+		{"operator", nkeys.PrefixByteOperator}, {"server", nkeys.PrefixByteServer},
+		{"cluster", nkeys.PrefixByteCluster}, {"account", nkeys.PrefixByteAccount},
+		{"user", nkeys.PrefixByteUser},
 	} {
-		t.Run("generated "+name+" seeds", func(t *testing.T) {
-			for range generator.count {
-				kp, err := generator.create()
+		for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
+			prefix := signer.prefix
+			generators = append(generators, generator{alg.String() + " " + signer.name,
+				func() (nkeys.KeyPair, error) { return nkeys.CreatePairWithAlg(prefix, alg) }, 10})
+		}
+	}
+	generators = append(generators, generator{"X-Wing ML-DSA-44 curve",
+		func() (nkeys.KeyPair, error) {
+			return nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+		}, 10})
+	if len(generators) != 6+16 {
+		t.Fatalf("%d generators, want the 6 classical types and the 16 post-quantum combinations", len(generators))
+	}
+	for _, g := range generators {
+		t.Run("generated "+g.name+" seeds", func(t *testing.T) {
+			for range g.count {
+				kp, err := g.create()
 				if err != nil {
-					t.Fatalf("create %s: %v", name, err)
+					t.Fatalf("create %s: %v", g.name, err)
 				}
 				generated, err := kp.Seed()
 				if err != nil {
-					t.Fatalf("%s seed: %v", name, err)
+					t.Fatalf("%s seed: %v", g.name, err)
 				}
 				if !bus.HoldsSeed("value " + string(generated) + " end") {
-					t.Fatalf("a generated %s seed is not found", name)
+					t.Fatalf("a generated %s seed is not found", g.name)
 				}
 			}
 		})
+	}
+
+	// A seed whose last letter falls just before, at or just after the point where HoldsSeed's run
+	// buffer, twice a post-quantum seed's length, moves its last letters to its start, after a run
+	// of base32 letters that holds no seed; and the same run with the seed's last letter replaced by
+	// a byte that ends the run, which holds none.
+	for _, value := range []string{seed, pqUserSeed} {
+		for end := 2*61 - 2; end <= 2*61+3; end++ {
+			text := strings.Repeat("A", end-len(value)) + value
+			if !bus.HoldsSeed(text) {
+				t.Errorf("a %d-letter seed ending at letter %d of its run is not found", len(value), end)
+			}
+			if bus.HoldsSeed(text[:len(text)-1] + "#") {
+				t.Errorf("the run with the %d-letter seed's last letter replaced is found (ending at %d)", len(value), end)
+			}
+		}
 	}
 }
 
