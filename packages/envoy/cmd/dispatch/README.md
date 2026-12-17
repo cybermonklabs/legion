@@ -2260,7 +2260,7 @@ A process whose heartbeat lapsed (frozen, or cut from the database, for longer t
 the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
 **Every release keeps the build before it working** (Two builds at once, below):
-a rolling update runs the old build and the new build against one database and one NATS at once, and the `dispatch` command of either build reaches either process.
+a rolling update runs the old build and the new build against one database and one NATS at once, and every client of either build but a browser page (the `dispatch` command, the Legion daemon, the session plugins) reaches either process.
 The rule does not cover a browser tab: no release has to keep a page of the earlier build working against this one, or this build's page working against the earlier server.
 A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
 Each crossing before this rule is named where it happened rather than counted here:
@@ -2273,7 +2273,7 @@ Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setti
 **A build keeps the earlier build's requests answerable while both serve** (Two builds at once, below, states this surface by surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that Two builds at once, Request bodies, names.
 A route is added freely and removed only in the release after the one that stops calling it, and a `dispatch` command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
-So the two surfaces a `dispatch` command crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
+So the two surfaces such a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
 **The release that moves live updates to `/ws/live` and adds keyed writes (INFRA-258) deploys with no server of the earlier release running**, because of its API rather than its schema.
 An earlier server ignores the `Idempotency-Key` header and keeps no key, so while both serve one database a write can run twice:
@@ -2702,7 +2702,7 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 
 ### Two builds at once
 
-A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a `dispatch` command of either build can reach a process of either build.
+A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a client of either build other than a browser page can reach a process of either build.
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
 
 - **Request bodies.**
@@ -2716,7 +2716,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The blocker commands use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
   An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
   The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/kubernetes.md`, "Rolling back the release that records each task's needs").
-  A member a route stops taking stays declared and is refused by name, so a command that still sends it is told rather than silently served without it:
+  A member a route stops taking stays declared and is refused by name, so a client that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
@@ -2726,7 +2726,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) sends that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt it says that the action is not offered yet because a release is in progress.
-  A route is removed only in the release after the one that stops calling it, so no command still running calls a route that is gone.
+  A route is removed only in the release after the one that stops calling it, so no client still running calls a route that is gone.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.
@@ -2734,8 +2734,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
 - **Response members.**
-  A new member is optional to the `dispatch` command: a command of build N+1 works when build N answers without it.
-  A member is removed only once no command still running reads it.
+  A new member is optional to every reader but a browser page: a `dispatch` command or Legion daemon of build N+1 works when build N answers without it.
+  A member is removed only once no such reader still running reads it.
   Keyed array and bodiless answers retain their unnegotiated status, headers and exact body bytes in `request_keys`, so an older server that replays those columns verbatim still answers a bare array or an empty `204`.
   Recipient negotiation belongs to the server answering the request, not to the key's identity (Keyed writes, below).
 
