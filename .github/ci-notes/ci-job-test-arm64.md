@@ -110,6 +110,14 @@ The largest actions now reserve what they were measured to use:
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
 Beside it, `.github/scripts/proc_sampler.py` writes `ordinary/proc-samples.jsonl` every 2 s, which the leg's artifact keeps: the machine's busy cores, CPU pressure, available memory and free swap, and each running test's cores, resident and proportional memory, its processes counted the same way. The test-times table takes each test's `cores` from it ([the targets job's packing](ci-job-targets.md)).
 
+## When the Bazel server fails mid-run
+
+An ordinary run that exits 33 or 37, Bazel's out-of-memory and internal-error codes, stops the server where it still runs and keeps its logs in `ordinary/server/` (`ci-leg.sh`'s `server_failure`).
+Bazel's client exits 37 when the server ends the command's stream without an exit code (`blaze.cc`, Bazel 8.9.0), and gRPC ends it so when the server throws a `java.lang.Error` while sending the client output: the client prints `Server terminated abruptly (error code: 1, error message: 'Server sendMessage() failed with Error', ...)` (grpc-java 1.66.0's `ServerCallImpl`, the version Bazel 8.9.0 pins).
+That happened in test-arm64 leg 4 of merge group 50075428433 at 14:33:07Z, with 8.5 GB of the runner's memory still available; which Error it was is only in the server's own logs, which the runner did not keep.
+The server itself went on: Bazel ends a command only on its client's cancel call (`GrpcServerImpl`), which a client that lost its stream never sends, so the command kept running its five tests and held the output base's lock, and the verdict step's `bazel run` waited for it (`Another command (pid=16321) is running`) until the runner received a shutdown signal at 14:36:31Z; the job's log does not say what sent it.
+So the leg now stops that server (SIGTERM, SIGKILL after 10 s, by the pid in `server/server.pid.txt` once its command line names this output base), then keeps the server's `jvm.out`, the last 2,000 lines of its `java.log` and the kernel log's out-of-memory lines (`sudo dmesg`; a log it could not read is written UNKNOWN), prints the lines of each that name a failure, and the verdict step judges the partial BEP with a fresh server.
+
 ## The daily pair: the cacheable tests again from nothing
 
 On a run that owes the daily pair (the scheduled run of main, or a dispatch with `daily-comparison`), each leg runs `daily` after its ordinary run: its daily set (its tests not tagged `external` and not withheld) again from nothing, in an output base of their own with no cache, as [The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache) says.

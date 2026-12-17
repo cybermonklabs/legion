@@ -175,7 +175,9 @@
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
 #             truncates the BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
-#             the run. Beside the run it keeps each test's cores and memory every 2 s in
+#             the run. Where Bazel exits 33 or 37, it stops a server that still runs and keeps the
+#             server's logs and the kernel's out-of-memory lines in leg/ordinary/server/
+#             (server_failure). Beside the run it keeps each test's cores and memory every 2 s in
 #             leg/ordinary/proc-samples.jsonl (proc_sampler.py). Before Bazel starts,
 #             `leg-evidence.sh ledger` writes the run's pre-execution Go ledger, which
 #             tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
@@ -829,6 +831,61 @@ cmd_evidence() {
   exit "$status"
 }
 
+# server_failure <output base>: after the ordinary run exits 33 or 37, Bazel's out-of-memory and
+# internal-error codes. Its client exits 37 where the server ends the command's stream without an
+# exit code, printing "Server terminated abruptly" (blaze.cc in Bazel 8.9.0); grpc-java ends the
+# stream so when the server throws a java.lang.Error while sending the client output ("Server
+# sendMessage() failed with Error", ServerCallImpl in grpc-java 1.66.0, Bazel's). Only the server's
+# own logs name that Error. So this stops the server where it still runs, then keeps in
+# leg/ordinary/server/ its jvm.out, the last 2,000 lines of its java.log and the kernel log's
+# out-of-memory lines, and prints what of them names a failure. Bazel ends a command only on its
+# client's cancel call, which a client that lost its stream never sends, so the command kept running
+# its tests and held the output base's lock, and the verdict step's Bazel command waited for it
+# until the job ended (test-arm64 leg 4 of run 50075428433). Its BEP is the evidence that remains.
+server_failure() {
+  local base=$1 dir="$legdir/ordinary/server" pid='' cmdline='' waited
+  mkdir -p "$dir"
+  if [ -z "$base" ] || [ ! -d "$base/server" ]; then
+    echo "ci-leg: $job leg $leg: UNKNOWN: no output base was read, so the server is not stopped and its logs are not kept" >&2
+  else
+    [ -r "$base/server/server.pid.txt" ] && pid=$(< "$base/server/server.pid.txt") || true
+    # The pid file may outlive its server and its pid be reused: only a process whose command line
+    # names this output base is this server.
+    [[ "$pid" =~ ^[0-9]+$ ]] && cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null) || true
+    if [ -n "$cmdline" ] && [[ "$cmdline" == *"$base"* ]]; then
+      echo "ci-leg: $job leg $leg: the server (pid $pid) still runs the command its client left; stopping it"
+      kill -TERM "$pid" 2> /dev/null || true
+      for waited in $(seq 1 20); do
+        [ -e "/proc/$pid" ] || break
+        if [ "$waited" -eq 10 ]; then kill -KILL "$pid" 2> /dev/null || true; fi
+        sleep 1
+      done
+      if [ -e "/proc/$pid" ]; then echo "ci-leg: $job leg $leg: the server (pid $pid) still runs after SIGKILL" >&2; fi
+    else
+      echo "ci-leg: $job leg $leg: the server no longer runs"
+    fi
+    cp "$base/server/jvm.out" "$dir/jvm.out" 2> /dev/null ||
+      echo "ci-leg: $job leg $leg: UNKNOWN: $base/server/jvm.out was not readable" >&2
+    tail -n 2000 "$base/java.log" > "$dir/java.log.tail" 2> /dev/null ||
+      echo "ci-leg: $job leg $leg: UNKNOWN: $base/java.log was not readable" >&2
+  fi
+  # The kernel log needs root on the hosted runners; a read that fails is no reading, never a clean one.
+  local kernel
+  if kernel=$(sudo -n dmesg 2> /dev/null) || kernel=$(dmesg 2> /dev/null); then
+    grep -i -E 'oom|killed process' <<< "$kernel" > "$dir/kernel-oom.txt" || true
+    echo "ci-leg: $job leg $leg: the kernel log holds $(grep -c . "$dir/kernel-oom.txt" || true) out-of-memory line(s)"
+  else
+    echo "UNKNOWN: the kernel log was not readable" > "$dir/kernel-oom.txt"
+    echo "ci-leg: $job leg $leg: UNKNOWN: the kernel log was not readable" >&2
+  fi
+  local file
+  for file in jvm.out java.log.tail kernel-oom.txt; do
+    [ -s "$dir/$file" ] || continue
+    echo "ci-leg: $job leg $leg: the last lines of $file that name a failure:"
+    grep -i -E 'error|exception|outofmemory|killed|terminat|crash' "$dir/$file" | tail -n 40 || true
+  done
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -839,6 +896,10 @@ cmd_ordinary() {
   esac
   mkdir -p "$legdir/ordinary"
   go_ledger ordinary "$part"
+  # Read now, while no command holds the output base: after a server error its server may still hold
+  # it (server_failure).
+  local base
+  base=$(bazel --bazelrc="$rc" info --config=ci output_base) || base=
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
@@ -857,12 +918,16 @@ cmd_ordinary() {
   bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
+  local wall=$((SECONDS - started))
   kill "$watch" "$sampler" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
   wait "$sampler" 2> /dev/null || true
+  case "$status" in
+    33 | 37) server_failure "$base" ;;
+  esac
   printf '%s\n' "$status" > "$legdir/ordinary/status"
   # The verdict step compares uncached attempt work with this wall time.
-  printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
+  printf '%s\n' "$wall" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
 

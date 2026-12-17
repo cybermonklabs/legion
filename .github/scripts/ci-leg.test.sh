@@ -386,7 +386,26 @@ cat > "$work/bin/go" <<'STUB'
 set -euo pipefail
 printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
 STUB
-chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
+# The stand-in sudo runs dmesg unprivileged and refuses anything else; the stand-in dmesg prints
+# $STUB_DMESG, or fails with $STUB_DMESG_EXIT where set, as an unprivileged read of a restricted
+# kernel log does.
+cat > "$work/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" != -n ] || shift
+case "${1:-}" in
+  dmesg) exec "$@" ;;
+  *) echo "stand-in sudo: no answer for $*" >&2; exit 1 ;;
+esac
+STUB
+cat > "$work/bin/dmesg" <<'STUB'
+#!/usr/bin/env bash
+if [ -n "${STUB_DMESG_EXIT:-}" ]; then
+  echo "dmesg: read kernel buffer failed: Operation not permitted" >&2
+  exit "$STUB_DMESG_EXIT"
+fi
+printf '%s' "${STUB_DMESG:-}"
+STUB
+chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go" "$work/bin/sudo" "$work/bin/dmesg"
 # The stand-in gh-read.test.sh (--runner-worker) and dispatch-e2e-prepare.sh log their name and
 # arguments to $STUB_SCRIPT_LOG, one line, and exit 1 when its name is $STUB_FAILING_SCRIPT, else 0.
 for name in gh-read.test.sh dispatch-e2e-prepare.sh; do
@@ -411,7 +430,7 @@ new_case() {
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_DMESG STUB_DMESG_EXIT
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -1060,6 +1079,64 @@ check "exits 0" "$(is "$status" 0)"
 check "records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
 check "runs Bazel once: a failed ordinary run is never started again" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+check "keeps no server logs: 3 is no server error" "$(is "$([ -e "$temp/leg/ordinary/server" ] && echo kept || echo none)" none)"
+
+# fake_server <output base>: a process whose command line names the output base, as a Bazel
+# server's does, detached so that init reaps it once stopped; its pid in <output base>/server/server.pid.txt.
+fake_server() {
+  mkdir -p "$1/server"
+  rm -f "$1/server/server.pid.txt"
+  (bash -c 'echo "$$" > "$1/server/server.pid.txt.new" && mv "$1/server/server.pid.txt.new" "$1/server/server.pid.txt"
+    while :; do sleep 1; done' fake-server "$1" "--output_base=$1" < /dev/null > /dev/null 2>&1 &)
+  local _
+  for _ in $(seq 1 50); do
+    [ -s "$1/server/server.pid.txt" ] && break
+    sleep 0.1
+  done
+}
+
+new_case "a server error stops a server that still runs and keeps its logs and the kernel's out-of-memory lines"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+fake_server "$work/output_base"
+server=$(< "$work/output_base/server/server.pid.txt")
+printf 'Exception in thread "grpc-default-executor-3" java.lang.OutOfMemoryError: Java heap space\n' > "$work/output_base/server/jvm.out"
+{ seq 1 2500 | sed 's/^/INFO: line /'; echo 'SEVERE: uncaught java.lang.Error'; } > "$work/output_base/java.log"
+export STUB_ORDINARY_EXIT=37 STUB_DMESG=$'[  101.2] eth0: link up\n[  202.4] Out of memory: Killed process 4984 (java)\n'
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records 37" "$(is "$(cat "$temp/leg/ordinary/status")" 37)"
+check "reads the output base, with the frozen file, before the run" \
+  "$(is "$(grep -E '^--bazelrc=[^ ]* (info|test) ' <<<"$calls" | cut -d' ' -f2)" "info
+test")"
+check "stops the server, whose command its client left" "$(is "$([ -e "/proc/$server" ] && echo runs || echo stopped)" stopped)"
+check "says so" "$(contains "$out" "the server (pid $server) still runs the command its client left; stopping it")"
+check "keeps its jvm.out" "$(is "$(cat "$temp/leg/ordinary/server/jvm.out")" "$(cat "$work/output_base/server/jvm.out")")"
+check "keeps the last 2,000 lines of its java.log" \
+  "$(is "$(wc -l < "$temp/leg/ordinary/server/java.log.tail" | tr -d ' ') $(tail -n 1 "$temp/leg/ordinary/server/java.log.tail")" "2000 SEVERE: uncaught java.lang.Error")"
+check "keeps the kernel log's out-of-memory line and no other" \
+  "$(is "$(cat "$temp/leg/ordinary/server/kernel-oom.txt")" "[  202.4] Out of memory: Killed process 4984 (java)")"
+check "names the failure in the step's log" "$(contains "$out" 'java.lang.OutOfMemoryError: Java heap space')"
+check "names the kernel's kill in the step's log" "$(contains "$out" 'Killed process 4984')"
+# A leg script that left it running fails the checks above; no case after this one finds it.
+kill "$server" 2> /dev/null || true
+
+new_case "a server error with an unreadable kernel log says so, and stops no process that is not the server"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+sleep 300 > /dev/null 2>&1 &
+other=$!
+printf '%s\n' "$other" > "$work/output_base/server/server.pid.txt"
+export STUB_ORDINARY_EXIT=37 STUB_DMESG_EXIT=1
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "stops no process whose command line names another output base" "$(is "$([ -e "/proc/$other" ] && echo runs || echo stopped)" runs)"
+check "says the server no longer runs" "$(contains "$out" 'the server no longer runs')"
+check "an unreadable kernel log is unknown, never clean" "$(is "$(cat "$temp/leg/ordinary/server/kernel-oom.txt")" "UNKNOWN: the kernel log was not readable")"
+check "and says so" "$(contains "$err" 'UNKNOWN: the kernel log was not readable')"
+kill "$other"
+wait "$other" 2> /dev/null || true
+rm -r "$work/output_base/server" "$work/output_base/java.log"
 
 new_case "a fresh named-job dispatch adds --nocache_test_results, and a value it does not know is refused"
 select_leg test-arm64 1 '["//:pass_test"]'
