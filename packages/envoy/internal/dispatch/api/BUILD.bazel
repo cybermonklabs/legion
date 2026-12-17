@@ -2319,8 +2319,9 @@ go_test_part(
 # runs packages/envoy-client/bin/dispatch.ts and the contracts' schema from the tree of the files
 # declared here (source_tree), with the node_modules bun_checkout publishes into that tree. Its
 # data is theirs, so an edit to envoy-client or to the contracts' sources reaches this part and no
-# other part of api_test. It gives its own tags, api_test's without slow (_API_PART_TAGS): no
-# test-times row measures it above 600 s.
+# other part of api_test, except src/dispatch-api*.ts, which api_test's data also holds. It gives
+# its own tags, api_test's without slow (_API_PART_TAGS): no test-times row measures it above
+# 600 s.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
@@ -2600,8 +2601,7 @@ filegroup(
 )
 
 # The command the source guards list and type-check with the host go (cmd/dispatch via `go list`),
-# as its sources (bazel/go:srcs.bzl): they run no binary Bazel built, so a run of them compiles
-# none.
+# as its sources (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",
