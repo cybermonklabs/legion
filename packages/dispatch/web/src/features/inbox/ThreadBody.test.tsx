@@ -4,6 +4,7 @@ import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import {
   focusManager,
+  hashKey,
   QueryClient,
   QueryClientProvider,
   QueryObserver,
@@ -13,9 +14,20 @@ import userEvent from "@testing-library/user-event";
 import { Profiler, type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
-import { jump, onFakeClock, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import {
+  jump,
+  onFakeClock,
+  onRealTurns,
+  realClock,
+  settle,
+  tick,
+} from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
-import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import {
+  dwellOn,
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { stateRow, statesOf } from "../../__tests__/registry-states";
@@ -1033,6 +1045,16 @@ const listedOnce = (body: string): MessageRead[] => [
   { message: message("message-1", body), replies: [] },
 ];
 
+/** The newest reply's read-mark watch (`useDwell`): the first element an observer watches other
+ *  than the thread body, which watches itself for the order of a refresh's reads. */
+function newestReplyWatch(intersections: IntersectionControl): Element {
+  const watched = intersections
+    .observed()
+    .find((element) => !element.hasAttribute("data-inbox-thread-body"));
+  if (watched === undefined) throw new Error("The newest reply is not watched");
+  return watched;
+}
+
 const agentWithdrawalTargets = () =>
   eventRefreshTargets(
     {
@@ -1992,8 +2014,7 @@ test("a selected Agent root starts its refresh by root without waiting for the p
     const user = userEvent.setup();
     await user.click(box);
     await user.paste("Keep this draft");
-    const watched = intersections.observed()[0];
-    if (watched === undefined) throw new Error("The newest reply is not watched");
+    const watched = newestReplyWatch(intersections);
     await onFakeClock(async () => {
       await dwellOn(intersections, watched);
       await onRealTurns(() => mark.mock.calls.length === 1, "the reply read mark to start", {
@@ -2095,8 +2116,7 @@ test("a selected Agent root starts no read by root before or after a refused rea
     await screen.findByText("Unread reply");
     expect(mark).not.toHaveBeenCalled();
     expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined]);
-    const watched = intersections.observed()[0];
-    if (watched === undefined) throw new Error("The newest reply is not watched");
+    const watched = newestReplyWatch(intersections);
     await onFakeClock(async () => {
       await dwellOn(intersections, watched);
       await onRealTurns(() => mark.mock.calls.length === 1, "the reply read mark to start", {
@@ -2150,8 +2170,7 @@ test("a selected Agent root whose mark landed still reads by root if a list-only
   renderCard(plannerAgentRow(), client);
   try {
     await screen.findByText("Before list-only drop");
-    const watched = intersections.observed()[0];
-    if (watched === undefined) throw new Error("The newest reply is not watched");
+    const watched = newestReplyWatch(intersections);
     await onFakeClock(async () => {
       await dwellOn(intersections, watched);
       await onRealTurns(
@@ -2214,8 +2233,7 @@ test("a selected Agent root's landed read mark is forgotten when another convers
   const view = render(tree(first));
   try {
     await screen.findByText("First reply");
-    const watched = intersections.observed()[0];
-    if (watched === undefined) throw new Error("The newest reply is not watched");
+    const watched = newestReplyWatch(intersections);
     await onFakeClock(async () => {
       await dwellOn(intersections, watched);
       await onRealTurns(
@@ -3968,6 +3986,147 @@ test("an issue message thread reads only its focused message", async () => {
   expect(focused).toHaveBeenCalledWith("CORE-1", "message-1", undefined);
   expect(list).not.toHaveBeenCalled();
 });
+
+/** The hashes of the queries whose fetches begin on `client` from now, in the order they begin. */
+function fetchesBegun(client: QueryClient): {
+  readonly hashes: string[];
+  readonly stop: () => void;
+} {
+  const hashes: string[] = [];
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "fetch") {
+      hashes.push(event.query.queryHash);
+    }
+  });
+  return { hashes, stop };
+}
+
+/** Each kind of thread whose body reports its own read: that read's key, the row and answers it
+ *  opens on, and an event that refreshes it and the reader's Inbox list. */
+const OWN_READS = [
+  {
+    event: {
+      issue_key: "CORE-1",
+      payload: { id: "message-1", thread_logins: ["alice"] },
+      type: "message.edited",
+    },
+    key: ["issue-message", "CORE-1", "message-1"],
+    kind: "issue message",
+    open: (): MyReplyRow => {
+      spy("getMessage", {
+        message: message("message-1", "Words before the event", {
+          issue_key: "CORE-1",
+          target: null,
+        }),
+        replies: [],
+      });
+      spy("getIssue", { closed_at: null });
+      return commentRow({ kind: "message", thread_id: "message-1" });
+    },
+  },
+  {
+    event: {
+      issue_key: "CORE-1",
+      payload: { id: "comment-1", thread_logins: ["alice"] },
+      type: "comment.edited",
+    },
+    key: ["comment", "comment-1"],
+    kind: "comment",
+    open: (): MyReplyRow => {
+      spy("getComment", { comment: comment("comment-1", "Words before the event"), replies: [] });
+      spy("getIssue", { closed_at: null });
+      return commentRow();
+    },
+  },
+  {
+    event: {
+      issue_key: null,
+      payload: {
+        id: "reply-2",
+        in_reply_to: "message-1",
+        target: "session:planner",
+        thread_logins: ["alice"],
+      },
+      type: "message.created",
+    },
+    key: agentMessagesQuery("planner").queryKey,
+    kind: "Agent",
+    open: (): MyReplyRow => {
+      listed([session]);
+      spy("listAgentMessages", [
+        { message: message("message-1", "Words before the event"), replies: [] },
+      ]);
+      return plannerAgentRow({ unread_reply_ids: [] });
+    },
+  },
+] as const;
+
+// A refresh sends first the reads a component reports on screen (`refreshQueries`), and the rest in
+// the order it reached them: the event's targets, or for the whole cache the order the queries were
+// made, the Inbox list's before the thread's. An Inbox list answer that lands before the open
+// thread's renders every row in one pass, and the thread's new words wait behind it, so the open
+// thread reports its own read and the refresh asks it first. The report orders the reads and holds
+// none back: off the screen the same reads go, its own among them.
+for (const own of OWN_READS) {
+  for (const refreshed of ["an event's", "the whole-cache"] as const) {
+    test(`${refreshed} refresh reads an open ${own.kind} thread first, and the same reads off the screen`, async () => {
+      const intersections = installIntersectionObserver();
+      spy("listMyReplies", {
+        as_of: "2026-10-12T00:00:00Z",
+        limit: 200,
+        offset: 0,
+        rows: [],
+        total: 0,
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const inbox = new QueryObserver(client, inboxThreadsQuery()).subscribe(() => {});
+      const row = own.open();
+      renderCard(row, client);
+      const begun = fetchesBegun(client);
+      const event = {
+        actor: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:06Z",
+        id: 1,
+        notify: false,
+        seq: 1,
+        ...own.event,
+      } as unknown as DispatchEvent;
+      const refresh = async (): Promise<string[]> => {
+        begun.hashes.splice(0);
+        let started: string[] = [];
+        await act(async () => {
+          refreshQueries(
+            client,
+            refreshed === "an event's" ? eventRefreshTargets(event, "alice") : undefined
+          );
+          started = [...begun.hashes];
+          await settle();
+        });
+        return started;
+      };
+      try {
+        await screen.findByText("Words before the event");
+        await onFakeClock(async () => {
+          await jump(MIN_REFETCH_INTERVAL_MS);
+          const shown = await refresh();
+          await jump(MIN_REFETCH_INTERVAL_MS);
+          act(() => intersections.hide(screen.getByTestId(`inbox-thread-${row.kind}`)));
+          const hidden = await refresh();
+
+          const thread = hashKey(own.key);
+          expect(shown[0]).toBe(thread);
+          expect(shown).toContain(hashKey(inboxThreadsQuery().queryKey));
+          expect(hidden.filter((hash) => hash === thread)).toHaveLength(1);
+          expect([...hidden].sort()).toEqual([...shown].sort());
+        });
+      } finally {
+        inbox();
+        begun.stop();
+        intersections.restore();
+      }
+    });
+  }
+}
 
 test("a focused thread draws before its issue read answers", async () => {
   const issue = Promise.withResolvers<IssueDetails>();
