@@ -211,7 +211,7 @@ func againstDir(dir, url string) string {
 // nothing. It cannot tell the two hashes apart, and cat-file reads a full-length id of the other
 // hash as something else: 64 digits in a SHA-1 repository as a ref name, and 40 digits in a
 // SHA-256 repository as a ref name or an abbreviated id. commitTips's echo comparison keeps
-// both out of the exclusions.
+// both out of the exclusions. record.IsCommitID is the same check, kept twice (it says why).
 func isObjectID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }

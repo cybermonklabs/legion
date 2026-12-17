@@ -19,13 +19,13 @@ func sameClaimLeft(a, b *ClaimLeft) bool {
 
 // issues.claim_left is the outcome of the newest claim release that judged the issue's holder and
 // left its claim (ClaimLeft), and RecordClaimLeft, the release's own statement, is its one writer:
-// PutIssue names the column in neither its insert nor its update, as it does members_owed. Every
+// PutStanding names the column in neither its insert nor its update, as it does members_owed. Every
 // site that records the issue writes a copy it read before its own fact, and the release runs on a
 // lane of its own, so a copy read before the release wrote its entry would write that entry away,
 // and a copy carrying an older entry would write the older one back. A nil entry clears it, and a
 // key with no record writes nothing and is no error: the release runs for an issue the daemon may
 // not record, which has no record to write into.
-func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
+func TestPutStandingKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -36,11 +36,11 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	first := issueFixture(key)
 	first.ClaimLeft = &ClaimLeft{Reason: ClaimLeftUnread, At: left.At.Add(-time.Hour)}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, first))
+		must(t, writeIssue(ctx, tx, records, first))
 	})
 	stale := read()
 	if stale.ClaimLeft != nil {
-		t.Fatalf("the record PutIssue first wrote carries claimLeft %+v, want none: its insert names no claim_left", *stale.ClaimLeft)
+		t.Fatalf("the record PutStanding first wrote carries claimLeft %+v, want none: its insert names no claim_left", *stale.ClaimLeft)
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -52,23 +52,23 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 
 	stale.Title = "Persist every workflow fact, renamed"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, *stale))
+		must(t, writeIssue(ctx, tx, records, *stale))
 	})
 	got := read()
 	if got.Title != stale.Title {
-		t.Fatalf("PutIssue of the copy read before the entry wrote title %q, want %q", got.Title, stale.Title)
+		t.Fatalf("PutStanding of the copy read before the entry wrote title %q, want %q", got.Title, stale.Title)
 	}
 	if !sameClaimLeft(got.ClaimLeft, &left) {
-		t.Fatalf("PutIssue of a copy read before RecordClaimLeft left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got.ClaimLeft, left)
+		t.Fatalf("PutStanding of a copy read before RecordClaimLeft left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got.ClaimLeft, left)
 	}
 
 	carrying := *got
 	carrying.ClaimLeft = &ClaimLeft{Reason: ClaimLeftRefused, At: left.At.Add(time.Hour)}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, carrying))
+		must(t, writeIssue(ctx, tx, records, carrying))
 	})
 	if got := read().ClaimLeft; !sameClaimLeft(got, &left) {
-		t.Fatalf("PutIssue of a copy carrying another entry left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got, left)
+		t.Fatalf("PutStanding of a copy carrying another entry left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got, left)
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {

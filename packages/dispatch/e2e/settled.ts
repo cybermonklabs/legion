@@ -362,3 +362,29 @@ export async function settledValue<Value>(
   if (!agreed || last === undefined) throw new Error(failure);
   return last.value;
 }
+
+/** What `read` answers once one read finds the node it reads still on the page, read until one
+ *  does or the project's expect timeout ends. `read` answers `null` when that node has left the
+ *  page: the page drew a new one in its place, so the node is found again and read once more.
+ *  Every other answer, `false` included, is handed back to the caller's own assertion, and a
+ *  failed assertion is never retried here, because `read` asserts nothing. `what` names what is
+ *  read, for the failure: `the card's decision text never stood on the page for one read`. */
+export async function standingValue<Value>(
+  what: string,
+  read: () => Promise<Value | null>
+): Promise<Value> {
+  const failure = `${what} never stood on the page for one read`;
+  let last: Value | null | undefined;
+  await expect
+    .poll(
+      async () => {
+        last = await read();
+        return last;
+      },
+      { message: failure }
+    )
+    .not.toBeNull();
+  // A poll whose row has already ended passes without reading, and leaves no answer behind.
+  if (last === undefined || last === null) throw new Error(failure);
+  return last;
+}
