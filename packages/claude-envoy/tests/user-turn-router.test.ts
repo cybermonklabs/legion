@@ -1632,38 +1632,52 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
 })
 
 // A recognised row's record and the take it reports are writes the router starts on its own, the
-// take only once the record has landed; a stop waits on `idle`, so it resolves only after both.
-test("the router's idle waits for the take a recognised row records, not only for the row", async () => {
-  const held = Promise.withResolvers<void>()
-  let landed = false
-  const session = await harness({
-    link: fakeMod({}).link,
-    taken: async () => {
-      await held.promise
-      landed = true
-    },
-  })
-  try {
-    session.observe({
-      kind: "append",
-      uuid: "row-tagged",
-      door: "prompt",
-      origin: { kind: "user" },
-      dispatchMessageId: MESSAGE,
-      message: { type: "user", content: [{ type: "text", text: "tagged words" }] },
+// take only once the record has landed; a stop waits on `idle`, so it resolves only after both,
+// also for a row recognised while it is already waiting.
+for (const when of ["before", "while"] as const) {
+  test(`the router's idle waits for the take of a row recognised ${when} it waits`, async () => {
+    const held = Promise.withResolvers<void>()
+    let landed = false
+    const session = await harness({
+      link: fakeMod({}).link,
+      taken: async () => {
+        await held.promise
+        landed = true
+      },
     })
-    const idled = session.router.idle().then(() => landed)
-    // The row's record lands here: an idle that waited for the state's writes alone would
-    // resolve with it, before the take.
-    await session.state.idle()
-    held.resolve()
-    expect(await idled).toBe(true)
-    expect(session.state.messageOf("row-tagged")).toBe(MESSAGE)
-  } finally {
-    held.resolve()
-    await session.close()
-  }
-})
+    const recognise = (): void =>
+      session.observe({
+        kind: "append",
+        uuid: "row-tagged",
+        door: "prompt",
+        origin: { kind: "user" },
+        dispatchMessageId: MESSAGE,
+        message: { type: "user", content: [{ type: "text", text: "tagged words" }] },
+      })
+    try {
+      if (when === "before") recognise()
+      let idled = false
+      const idle = session.router.idle().then(() => {
+        idled = true
+      })
+      if (when === "while") recognise()
+      // The row's record lands here, and its take starts and is held: an `idle` that did not wait
+      // for the take has resolved by the next turn of the event loop.
+      await session.state.idle()
+      const turn = Promise.withResolvers<void>()
+      setImmediate(turn.resolve)
+      await turn.promise
+      expect(idled).toBe(false)
+      held.resolve()
+      await idle
+      expect(landed).toBe(true)
+      expect(session.state.messageOf("row-tagged")).toBe(MESSAGE)
+    } finally {
+      held.resolve()
+      await session.close()
+    }
+  })
+}
 
 // A recovered Send records its row on disk and then its take (`recordRecovered`); the router's
 // `idle`, which a stop awaits, must wait for that take as for any other the router started.

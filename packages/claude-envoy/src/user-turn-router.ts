@@ -381,6 +381,8 @@ export interface UserTurnRouter {
 export function pendingWrites(): {
   readonly track: (write: Promise<void>) => Promise<void>
   readonly idle: () => Promise<void>
+  /** How many tracked writes have not settled yet. */
+  readonly pending: () => number
 } {
   const pending = new Set<Promise<void>>()
   return {
@@ -395,6 +397,7 @@ export function pendingWrites(): {
     async idle() {
       while (pending.size > 0) await Promise.allSettled(pending)
     },
+    pending: () => pending.size,
   }
 }
 
@@ -422,10 +425,15 @@ export function routerWrites(
         }),
       ),
     async idle() {
-      // A tracked write can be a state write and the take after it (`record`), so the router's
-      // own writes are waited for first, and then whatever else the state still has queued.
-      await writes.idle()
-      await state.idle()
+      // A row recognised meanwhile queues a state write, and its take starts once that lands
+      // (`record`), so neither wait alone covers the other: both are waited for until one look,
+      // with nothing in between, finds no tracked write and no state write queued since.
+      for (;;) {
+        const queued = state.idle()
+        await writes.idle()
+        await queued
+        if (writes.pending() === 0 && state.idle() === queued) return
+      }
     },
   }
 }

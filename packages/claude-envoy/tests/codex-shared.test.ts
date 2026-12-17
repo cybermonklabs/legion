@@ -121,15 +121,19 @@ function isSeparateStandby(pid: number): boolean {
   }
 }
 
-/** The separate standbys of app server `pid` (`--codex-standby <pid>`), from /proc. One a plugin
- *  server starts itself (`spawnCodexEnvoyStandby`) is detached, so it is no child of the app. */
-function standbysOf(pid: number): number[] {
+/** The separate standbys of the app server that is process `pid`, started at `started`
+ *  (`--codex-standby <pid> <started>`), from /proc: the start tells it from a later process that
+ *  took the pid. One a plugin server starts itself (`spawnCodexEnvoyStandby`) is detached, so it is
+ *  no child of the app. */
+function standbysOf(pid: number, started: string): number[] {
   return readdirSync("/proc").flatMap((name) => {
     if (!/^\d+$/.test(name)) return []
     try {
       const args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
       const at = args.indexOf("--codex-standby")
-      return at >= 0 && args[at + 1] === String(pid) ? [Number(name)] : []
+      return at >= 0 && args[at + 1] === String(pid) && args[at + 2] === started
+        ? [Number(name)]
+        : []
     } catch {
       return []
     }
@@ -263,28 +267,49 @@ async function startSharedAppServer(
   const threads = join(state, "codex-sessions", String(app.pid))
   const serversDirectory = join(state, "codex-servers", String(app.pid))
   stops.push(async () => {
-    app.stdin.end()
-    const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
-    if (exited !== true) {
-      for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
-      app.kill("SIGKILL")
-      await app.exited
-    }
-    // A standby a plugin server started ends only after the app server has, and writes its last
-    // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
-    // goes after it. One still running when the wait ends is killed, and the row fails.
     try {
-      await waitFor(
-        async () => standbysOf(app.pid).length === 0,
-        "the standbys of the stand-in app server to end",
-        undefined,
-        20_000,
-      )
+      app.stdin.end()
+      const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
+      if (exited !== true) {
+        for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
+        app.kill("SIGKILL")
+        await app.exited
+      }
+      // A standby a plugin server started ends only after the app server has, and writes its last
+      // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
+      // goes after it. With the app server gone nothing starts another, so /proc is read once and
+      // only those standbys are watched. One still running when the wait ends is killed, and the
+      // row fails: they took at most 6.9 s over 54 stops on a dev box running 22,835 processes.
+      const standbys = standbysOf(app.pid, started)
+      const running = (): number[] =>
+        standbys.filter((pid) => {
+          try {
+            const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+            return args.includes("--codex-standby") && args.includes(started)
+          } catch {
+            return false
+          }
+        })
+      try {
+        await waitFor(
+          async () => running().length === 0,
+          "the standbys of the stand-in app server to end",
+          undefined,
+          20_000,
+        )
+      } finally {
+        for (const standby of running()) {
+          try {
+            process.kill(standby, "SIGKILL")
+          } catch {
+            // It ended between the look and the kill.
+          }
+        }
+      }
     } finally {
-      for (const standby of standbysOf(app.pid)) process.kill(standby, "SIGKILL")
+      listener.stop(true)
+      await hub.stop()
     }
-    listener.stop(true)
-    await hub.stop()
   })
 
   /** Records thread `thread`, working in a directory named `directory`, as `SessionStart` does. */
