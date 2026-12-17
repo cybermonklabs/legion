@@ -1123,16 +1123,16 @@ test("a #id in an Inbox thread subject projects as its question where the row na
   answerTheAsk();
   const thread = { ...threadRow, subject: "Decide #q2 now" } as MyReplyRow;
   const view = draw(
-    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Set(), show: "inbox" }}>
+    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Map(), show: "inbox" }}>
       <DismissControl shown thread={thread} />
       <Line markdown={thread.subject} />
     </RowDismissContext.Provider>
   );
   try {
     await waitFor(() =>
-      expect(view.getByRole("button").getAttribute("aria-label")).toBe(
-        "Dismiss: Decide Ship it? now"
-      )
+      expect(
+        view.getAllByRole("button").map((button) => button.getAttribute("aria-label"))
+      ).toEqual(["Mute: Decide Ship it? now", "Dismiss: Decide Ship it? now"])
     );
     expect(view.getByTestId("line").textContent).toBe("Decide #q2 now");
   } finally {

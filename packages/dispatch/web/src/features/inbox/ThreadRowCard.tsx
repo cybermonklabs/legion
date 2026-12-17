@@ -26,10 +26,11 @@ import { ThreadTitle } from "./ThreadTitle";
  *
  * It draws the title and the time of the last write, then the approval mark, priority and owner.
  * The thread itself is drawn as in the reading pane (`ThreadBody`), followed by the row's controls:
- * **Open**, **Mark read**, and the **Dismiss** that takes the row out of the Inbox - **Move to
- * Inbox** in the Dismissed view - which the list it is drawn in provides (`DismissControl`). A
- * thread anchored in a document shows the text it is anchored to rather than the document: a card
- * is no place to open one. Mark read is held while its write is out (`heldPress`).
+ * **Open**, **Mark read**, and the **Mute** and **Dismiss** that take the row out of the Inbox -
+ * in the Dismissed view **Move to Inbox**, beside **Mute** or, on a muted row, the **Muted**
+ * label - which the list it is drawn in provides (`DismissControl`). A thread anchored in a
+ * document shows the text it is anchored to rather than the document: a card is no place to open
+ * one. Mark read is held while its write is out (`heldPress`).
  */
 export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();

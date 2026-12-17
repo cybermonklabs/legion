@@ -19,6 +19,7 @@ import type {
   CreateCommentInput,
   InboxDismissRequest,
   InboxDismissResponse,
+  InboxMuteRequest,
   InboxReadRequest,
   InboxReadResponse,
   InboxTypedDismissRequest,
@@ -215,6 +216,14 @@ export const answerInboxDismisses = () =>
   answerRoute<(body: InboxDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>>(
     "POST",
     "/api/v1/me/inbox/dismiss"
+  );
+
+/** `POST /api/v1/me/inbox/mute` (`inboxMuteRequest`): the Inbox's Mute, called with the body and
+ *  the bounds. */
+export const answerInboxMutes = () =>
+  answerRoute<(body: InboxMuteRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>>(
+    "POST",
+    "/api/v1/me/inbox/mute"
   );
 
 /** `POST /api/v1/me/inbox/read-by-type` (`markInboxReadByTypeRequest`): Mark all read under a

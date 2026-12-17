@@ -85,7 +85,7 @@ shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
 of its rows holds its own card, a question with its controls, a thread with its messages,
-**Open**, **Mark read** and **Dismiss**.
+**Open**, **Mark read**, **Mute** and **Dismiss**.
 
 ## How the list is ordered and grouped
 
@@ -315,11 +315,17 @@ Press `e` to dismiss the current row.
 If you select several rows, the selection bar dismisses them together.
 An open question has no **Dismiss** control: answer or snooze it instead.
 
+A dismissed thread comes back when somebody else writes in it.
+To keep a thread out until you bring it back, choose **Mute** beside **Dismiss**, or press `m`.
+A new write by somebody else in a muted thread leaves it out of your Inbox, read.
+
 **View → Show → Dismissed** lists dismissed threads, newest dismissal first.
 The view loads the next page when you scroll near the end of the rows it has loaded.
 You can also choose **Show 200 more** to load the next page.
-Choose **Move to Inbox** to put a thread back.
-A new reply from somebody else brings the thread back unread.
+A muted thread is marked **Muted**.
+Choose **Mute** on a thread that is not muted, or press `m`, to mute it; it stays in the view.
+Choose **Move to Inbox** to put a thread back; that also ends its mute.
+A new reply from somebody else brings a thread that is not muted back unread.
 Your reply from the **Dismissed** view leaves the thread there.
 
 When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
@@ -331,7 +337,7 @@ The **Type** filter has a value for each type, so **Comment** and **Message** na
 the comment threads and the issue message threads, which is also what the address `/replies` opens.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
-**Mark read** and **Dismiss**.
+**Mark read**, **Mute** and **Dismiss**.
 
 ## Writing to agents
 
@@ -651,7 +657,7 @@ first line and shows the first two lines of the question under its issue or docu
 thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
-One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
+One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Mute** and **Dismiss**, and **Approve** and **Request changes** for an approval.
 An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
 The item's words start right under the strip, also while the keyboard is up.

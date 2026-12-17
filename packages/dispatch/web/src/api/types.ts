@@ -179,6 +179,7 @@ export type {
   InboxDismissSeen,
   InboxDocument,
   InboxListState,
+  InboxMuteRequest,
   InboxReadRequest,
   InboxReadResponse,
   InboxRow,

@@ -17,8 +17,10 @@ import { type InboxListRow, rowId } from "./list-row";
 import { rangeOf } from "./selection-range";
 import { type AskSnoozeFailure, useAskSnoozeMany } from "./useAskSnooze";
 import {
+  type DismissPress,
   dismissRow,
   type InboxDismiss,
+  type InboxDismissInput,
   type InboxDismissRow,
   useInboxDismiss,
 } from "./useInboxDismiss";
@@ -133,16 +135,18 @@ export interface InboxSelection {
    *  so the two cannot drift. */
   readonly barShown: boolean;
   readonly clearSelection: () => void;
-  /** Whether a **Dismiss** the reader pressed here is taking this row off the page: from the
-   *  press until the page no longer draws the row after Dispatch took it, or until Dispatch
-   *  refused it. The list's hand hold skips such a row, so a row they dismissed leaves the list
-   *  even with their hand, or the bar's parked focus, still on it. */
+  /** Whether a **Dismiss** or a **Mute** the reader pressed here is taking this row off the
+   *  page: from the press until the page no longer draws the row after Dispatch took it, or until
+   *  Dispatch refused it. The list's hand hold skips such a row, so a row they dismissed leaves
+   *  the list even with their hand, or the bar's parked focus, still on it. */
   readonly dismissedHere: (id: string) => boolean;
   /** One press over the threads the bar is counting. */
   readonly dismissPick: () => void;
-  /** One press over the rows given, from a row's own control or from `e`: each row with what
-   *  the page drew in it (`InboxDismissRow`). */
-  readonly dismissRows: (rows: readonly InboxDismissRow[]) => void;
+  /** One press over the rows given, from a row's own control or from `e`, or with `mute` from
+   *  its Mute or from `m`: each row with what the page drew in it (`InboxDismissRow`). In the
+   *  Dismissed view it moves them back to the Inbox, which ends any mute, or with `mute` mutes
+   *  them where they stand. */
+  readonly dismissRows: (rows: readonly InboxDismissRow[], press?: DismissPress) => void;
   /** The one dismiss write this list shares, for what it is doing and what it was refused. */
   readonly dismissWrite: InboxDismiss;
   /** Ends the name of each row Dispatch took whose row `drawn` no longer holds: the page has let
@@ -254,12 +258,17 @@ export function useInboxSelection({
   const pressedHere = useRef<Set<string>>(new Set());
   /** The ids of `pressedHere` that Dispatch took, each waiting for the page to let its row go. */
   const takenHere = useRef<Set<string>>(new Set());
+  /** The presses whose ids went into `pressedHere`, as `submit` was handed each: only their
+   *  settling moves those ids on. A Mute in the Dismissed view names none, so its settling leaves
+   *  alone the name a press of the same row made before it or after it, such as a Move to Inbox. */
+  const registered = useRef<WeakSet<InboxDismissInput>>(new WeakSet());
   // The one dismiss write every control on this list shares, the row's own and the bar's: the
   // write takes the row - and every control drawn on it - off the page, so its refusal is the
   // page's to show rather than the row's (`useInboxDismiss`), and so is a press of this view a
   // reload ended without Dispatch's verdict.
   const dismissWrite = useInboxDismiss({
-    onSettled: (ids, refused) => {
+    onSettled: (ids, refused, input) => {
+      if (!registered.current.has(input)) return;
       for (const id of ids) {
         if (refused) pressedHere.current.delete(id);
         else takenHere.current.add(id);
@@ -378,11 +387,28 @@ export function useInboxSelection({
       });
     });
   };
-  /** One press of the reader's, from a row's own control, from `e`, or from the bar: the ids go
-   *  into the hold's exception list first, so the rows leave the list under their hand. */
-  const dismissRows = (named: readonly InboxDismissRow[]) => {
-    for (const { id } of named) pressedHere.current.add(id);
-    dismissWrite.submit({ restore: showDismissed, rows: [...named] });
+  /** A press whose ids go into `pressedHere`, so that its own settling moves them on. */
+  const submitRegistered = (ids: Iterable<string>, input: InboxDismissInput) => {
+    for (const id of ids) pressedHere.current.add(id);
+    registered.current.add(input);
+    dismissWrite.submit(input);
+  };
+  /** One press of the reader's, from a row's own control, from `e` or `m`, or from the bar: the
+   *  ids go into the hold's exception list first, so the rows leave the list under their hand. */
+  const dismissRows = (named: readonly InboxDismissRow[], { mute = false }: DismissPress = {}) => {
+    const rows = [...named];
+    // A Mute in the Dismissed view keeps its rows there, drawn Muted, so the hold has no row to
+    // let go: the hand stays where it is.
+    if (showDismissed && mute) {
+      dismissWrite.submit({ mute: true, rows });
+      return;
+    }
+    // The Dismissed view's own press moves its rows back, which ends a mute rather than writing
+    // one.
+    submitRegistered(
+      named.map(({ id }) => id),
+      showDismissed ? { restore: true, rows } : mute ? { mute: true, rows } : { rows }
+    );
   };
   // One press over the threads the bar is counting, through the one dismiss write. The ids are
   // in hand wherever the list that holds them is unpaged, which the Inbox's own read is, so the
@@ -392,8 +418,10 @@ export function useInboxSelection({
   // all read** does, which is offered only where nothing is typed in the search box (`asOf`).
   const dismissPick = () => {
     if (allRows && showDismissed && asOf !== undefined) {
-      for (const { id } of selectedThreads) pressedHere.current.add(id);
-      dismissWrite.submit({ filters, restore: true, through: asOf });
+      submitRegistered(
+        selectedThreads.map(({ id }) => id),
+        { filters, restore: true, through: asOf }
+      );
     } else {
       dismissRows(selectedThreads);
     }

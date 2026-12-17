@@ -925,6 +925,16 @@ export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post
   return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
 }
 
+/** `POST /api/v1/me/inbox/mute`: the Inbox's **Mute**, the dismissal of the rows it names, by id
+ *  with what the page drew in each, written as a mute that a later write by somebody else leaves
+ *  standing. It is a route of its own so that a server of a build that has no Mute answers 404
+ *  rather than a plain dismissal: the client sends it again for about 7 s (`retryNoRoute`), and
+ *  where no attempt reached a build that has it, the press is refused with the message that a
+ *  release is in progress, never written as a dismissal. */
+export function inboxMuteRequest(body: Body<"/api/v1/me/inbox/mute", "post">) {
+  return writeRequest("post", "/api/v1/me/inbox/mute", {}, body);
+}
+
 /** `POST /api/v1/me/inbox/read-by-type`: **Mark all read** under a Type filter that narrows the
  *  threads, which names the types it shows in `type` in place of `kind`. A server that serves no
  *  such route answers 404, and the press is refused rather than marking every thread. */

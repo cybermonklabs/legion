@@ -22,6 +22,7 @@ import {
   answerAskSnoozes,
   answerInboxDismisses,
   answerInboxDismissesByType,
+  answerInboxMutes,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -292,8 +293,10 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
 
   const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
-  expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  expect(alert.textContent).toBe(dismissRefusalText(1, "dismiss", "not found"));
+  expect(dismissRefusalText(1, "dismiss", "not found")).toBe(
+    "Could not dismiss 1 thread: not found."
+  );
   // Back in the list, in the place it held.
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
@@ -479,7 +482,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
 
 /** The selection one list keeps, over one listed Reply row, `c1`, with the client that serves it:
  *  `dismissedHere` and `forgetDismissed` are read off it. */
-function renderSelection() {
+function renderSelection(showDismissed = false) {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const row: InboxListRow = { kind: "thread", thread: replyRow("c1") };
@@ -493,7 +496,7 @@ function renderSelection() {
         filters: {},
         order: () => [id],
         rows: new Map([[id, row]]),
-        showDismissed: false,
+        showDismissed,
       }),
     {
       wrapper: ({ children }: { children: ReactNode }) => (
@@ -540,6 +543,51 @@ test("a Dismiss Dispatch refused no longer names its row", async () => {
   act(() => result.current.dismissRows([dismissThreadRow(replyRow("c1"))]));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(result.current.dismissedHere(id)).toBe(false));
+});
+
+// A Mute in the Dismissed view keeps its row there, so it names no row for the hold; its settling
+// must leave alone the name a Move to Inbox of the same row made. `m` then `e`: the Mute lands
+// first, and the row the restore is still moving out keeps its name.
+test("a Dismissed-view Mute Dispatch took leaves a later Move to Inbox of its row named", async () => {
+  const muted = answerInboxMutes();
+  const muteAnswer = Promise.withResolvers<{ dismissed: number }>();
+  muted.mockReturnValue(muteAnswer.promise);
+  const restored = answerInboxDismisses();
+  restored.mockReturnValue(new Promise(() => {}));
+  const { id, result } = renderSelection(true);
+  const row = dismissThreadRow(replyRow("c1"));
+  act(() => result.current.dismissRows([row], { mute: true }));
+  await waitFor(() => expect(muted).toHaveBeenCalledTimes(1));
+  expect(result.current.dismissedHere(id)).toBe(false);
+  act(() => result.current.dismissRows([row]));
+  await act(async () => {
+    muteAnswer.resolve({ dismissed: 1 });
+    await settle();
+  });
+  // The Mute is taken, and the page has let the row go: only a taken Move to Inbox may end the
+  // name, and that one is still out.
+  act(() => result.current.forgetDismissed(() => false));
+  expect(result.current.dismissedHere(id)).toBe(true);
+});
+
+// The same, with the Mute refused after the Move to Inbox was pressed: the refusal is the Mute's,
+// so the restore's name stands.
+test("a Dismissed-view Mute Dispatch refused leaves a later Move to Inbox of its row named", async () => {
+  const muted = answerInboxMutes();
+  const muteAnswer = Promise.withResolvers<{ dismissed: number }>();
+  muted.mockReturnValue(muteAnswer.promise);
+  const restored = answerInboxDismisses();
+  restored.mockReturnValue(new Promise(() => {}));
+  const { id, result } = renderSelection(true);
+  const row = dismissThreadRow(replyRow("c1"));
+  act(() => result.current.dismissRows([row], { mute: true }));
+  await waitFor(() => expect(muted).toHaveBeenCalledTimes(1));
+  act(() => result.current.dismissRows([row]));
+  await act(async () => {
+    muteAnswer.reject(new ApiError(409, { error: "conflict" }));
+    await settle();
+  });
+  expect(result.current.dismissedHere(id)).toBe(true);
 });
 
 /** A `user_thread_state.updated` the live feed delivers: `payload.login`'s read of the Inbox's

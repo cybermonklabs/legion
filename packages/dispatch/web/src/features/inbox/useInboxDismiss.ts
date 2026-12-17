@@ -5,8 +5,15 @@
  *
  * Reading a thread, including **Mark all read**, and replying in it leave it where it is.
  * **Dismiss** takes it out explicitly; an own answer, review or decline of an ask takes the ask's
- * thread out as part of that write. In the Dismissed view the same **Dismiss** write with
- * `restore` puts it back.
+ * thread out as part of that write. **Mute** is the same press over named rows sent to `POST
+ * /api/v1/me/inbox/mute` (`inboxMuteRequest`): the thread leaves as a dismissed one does, and a
+ * later write by somebody else leaves it out and read rather than bringing it back. It is a route
+ * of its own, not a member of the Dismiss body, because a server of a build without Mute ignores
+ * a member it does not know and would dismiss the thread instead, where it answers 404 for a
+ * route it does not serve: the client sends that again for about 7 s (`retryNoRoute`), and a press
+ * no attempt of which reached a server that has it is refused with the message that a release is
+ * in progress, never written as a plain dismissal. In the Dismissed view the same **Dismiss**
+ * write with `restore` puts it back, and ends its mute.
  *
  * One press is one `POST /api/v1/me/inbox/dismiss` (`inboxDismissRequest`), naming either the row
  * ids it changes with what the page drew in each of them - which is every press made over a
@@ -30,7 +37,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
+import { inboxDismissByTypeRequest, inboxDismissRequest, inboxMuteRequest } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -94,27 +101,56 @@ export function dismissRow(row: InboxListRow): InboxDismissRow | undefined {
 }
 
 /** What one press changes: the rows it names, each with what the page drew in it - a
- *  row's own Dismiss, a picked selection, and a **Select all** of a list the reader has whole -
- *  or the whole group under the list's own narrowing, which only the paged Dismissed view needs:
- *  there the ids behind **Show more** are not loaded, so the request names the narrowing and the
- *  list's read mark instead, and the server draws the rows itself. `restore` puts the
- *  threads back in the Inbox rather than taking them out. */
+ *  row's own Dismiss or Mute, a picked selection, and a **Select all** of a list the reader has
+ *  whole - or the whole group under the list's own narrowing, which only the paged Dismissed view
+ *  needs: there the ids behind **Show more** are not loaded, so the request names the narrowing
+ *  and the list's read mark instead, and the server draws the rows itself. `restore` puts the
+ *  threads back in the Inbox rather than taking them out; `mute` takes named rows out for good,
+ *  until a restore, so no press is both: a restore ends a mute rather than writing one. */
 export type InboxDismissInput =
-  | { readonly restore?: boolean; readonly rows: readonly InboxDismissRow[] }
+  | {
+      readonly mute?: false;
+      readonly restore?: boolean;
+      readonly rows: readonly InboxDismissRow[];
+    }
+  | { readonly mute: true; readonly restore?: false; readonly rows: readonly InboxDismissRow[] }
   | { readonly filters: InboxFilters; readonly restore?: boolean; readonly through: string };
 
-/** The body one press sends: the rows it names, by id, on the dismiss route, or the list's
- *  narrowing (`InboxWriteScope`) with the mark it was read at, on the route that narrowing names. */
+/** What a row's own press says beside its rows: `mute` makes its Dismiss a Mute. */
+export interface DismissPress {
+  readonly mute?: boolean;
+}
+
+/** Which way one press moves its threads, in the words the page says it in. */
+export type DismissMove = "dismiss" | "mute" | "restore";
+
+/** Which way a press, or the body it was kept as, moves its threads. A restore is a restore
+ *  whatever else it carries, as its body is (`inboxDismissBody`). */
+export function dismissMoveOf(input: {
+  readonly mute?: boolean | undefined;
+  readonly restore?: boolean | undefined;
+}): DismissMove {
+  if (input.restore === true) return "restore";
+  return input.mute === true ? "mute" : "dismiss";
+}
+
+/** The body one press sends: the rows it names, by id, on the dismiss route or - a Mute's - the
+ *  mute route, or the list's narrowing (`InboxWriteScope`) with the mark it was read at, on the
+ *  route that narrowing names. */
 export type InboxDismissBody =
   | (Pick<InboxDismissRequest, "restore" | "seen_replies" | "threads"> & {
       readonly type?: undefined;
     })
   | (InboxWriteScope & { readonly dismiss_through: string; readonly restore?: boolean });
 
-/** The body one press sends. A dismissal that names its rows carries one entry per row with
- *  them; the two forms that carry none are the ones the route refuses it on - a restore, which
- *  draws the rows back rather than burying anything, and the narrowing, where the server draws
- *  the rows itself. */
+/** The path a Mute press is sent to, which is what tells a kept Mute from a kept Dismissal: the
+ *  two bodies are alike (`dismissKeptText`). */
+const INBOX_MUTE_PATH = "/api/v1/me/inbox/mute";
+
+/** The body one press sends. A dismissal or a Mute that names its rows carries one entry per row
+ *  with them; the two forms that carry none are the ones the route refuses them on - a restore,
+ *  which draws the rows back rather than burying anything, and the narrowing, where the server
+ *  draws the rows itself. */
 export function inboxDismissBody(input: InboxDismissInput): InboxDismissBody {
   if (!("rows" in input)) {
     const restore = input.restore === true ? { restore: true } : {};
@@ -122,9 +158,15 @@ export function inboxDismissBody(input: InboxDismissInput): InboxDismissBody {
   }
   const threads = input.rows.map(({ id }) => id);
   if (input.restore === true) return { restore: true, threads };
+  return namedRowsBody(input.rows);
+}
+
+/** The body of a dismissal or a Mute that names its rows: each row's id, with what the page drew
+ *  in it. */
+function namedRowsBody(rows: readonly InboxDismissRow[]) {
   return {
-    seen_replies: Object.fromEntries(input.rows.map(({ id, seen }) => [id, seen])),
-    threads,
+    seen_replies: Object.fromEntries(rows.map(({ id, seen }) => [id, seen])),
+    threads: rows.map(({ id }) => id),
   };
 }
 
@@ -153,10 +195,11 @@ function threadsOf(count: number): string {
 /** What the page says about a press the server refused: the rows are back, so it says what did
  *  not happen and the reason the server gave, as a refused bulk snooze does (`snoozeRefusalText`
  *  in `useInboxSelection.ts`). */
-export function dismissRefusalText(count: number, restore: boolean, reason: string): string {
-  const what = restore
-    ? `move ${threadsOf(count)} back to the Inbox`
-    : `dismiss ${threadsOf(count)}`;
+export function dismissRefusalText(count: number, move: DismissMove, reason: string): string {
+  const what =
+    move === "restore"
+      ? `move ${threadsOf(count)} back to the Inbox`
+      : `${move} ${threadsOf(count)}`;
   return `Could not ${what}: ${reason}.`;
 }
 
@@ -165,17 +208,25 @@ const DISMISS_MADE = "made";
 
 /**
  * What one press is called where the page says it ended without Dispatch's verdict
- * (`stoppedWriteNote`): the dismissal of the `count` threads it names, or their move back to the
- * Inbox (`restore`). A press that names no thread (`count` undefined) is the paged Dismissed
+ * (`stoppedWriteNote`): the dismissal or the muting of the `count` threads it names, or their move
+ * back to the Inbox. A press that names no thread (`count` undefined) is the paged Dismissed
  * view's **Select all** (`dismissPick`), which moves every thread its narrowing holds back to the
  * Inbox and so has no count the page could say: the move of every selected thread back.
  */
-function dismissalOf(count: number | undefined, restore: boolean): string {
+function dismissalOf(count: number | undefined, move: DismissMove): string {
   if (count === undefined) return "the move of every selected thread back to the Inbox";
-  return restore
-    ? `the move of ${threadsOf(count)} back to the Inbox`
-    : `the dismissal of ${threadsOf(count)}`;
+  const threads = threadsOf(count);
+  if (move === "restore") return `the move of ${threads} back to the Inbox`;
+  return move === "mute" ? `the muting of ${threads}` : `the dismissal of ${threads}`;
 }
+
+/** What a press of each way is called while it is under way: on its control while its write is
+ *  out (`DismissControl`), and in the note on a stopped one, as what the reader does again. */
+export const DISMISS_DOING: Record<DismissMove, string> = {
+  dismiss: "Dismissing",
+  mute: "Muting",
+  restore: "Moving",
+};
 
 /** What the page says about a press the reader stopped (`SendStoppedError`): the rows are back,
  *  as after a refusal, but Dispatch may have made it, and the next press is one of its own, under
@@ -183,28 +234,29 @@ function dismissalOf(count: number | undefined, restore: boolean): string {
  *  is how many threads the press names, undefined for one under the narrowing (`dismissalOf`). */
 export function dismissStoppedText(
   count: number | undefined,
-  restore: boolean,
+  move: DismissMove,
   stopped: SendStoppedError
 ): string {
   const them = count === 1 ? "it" : "them";
-  return stoppedWriteNote(dismissalOf(count, restore), DISMISS_MADE, {
-    anew: restore
-      ? `Moving ${them} back again sends a new write.`
-      : `Dismissing ${them} again sends a new write.`,
+  const back = move === "restore" ? " back" : "";
+  return stoppedWriteNote(dismissalOf(count, move), DISMISS_MADE, {
+    anew: `${DISMISS_DOING[move]} ${them}${back} again sends a new write.`,
     stopped,
   });
 }
 
 /** What the page says about a press a reload ended without Dispatch's verdict, read back from
- *  the body of the request it was kept as (`body`, `undefined` where it names none), as
- *  `keptNote` says it: that it was not sent, or that Dispatch has not confirmed it and it may
- *  have been made, and what its Retry does, by its `method` and `refusal`; or, where Dispatch
- *  refused the list's own Retry of it (`refused`), Dispatch's words of why. */
+ *  the request it was kept as - its `path`, which says whether it is a Mute, and its body
+ *  (`undefined` where it names none) - as `keptNote` says it: that it was not sent, or that
+ *  Dispatch has not confirmed it and it may have been made, and what its Retry does, by its
+ *  `method` and `refusal`; or, where Dispatch refused the list's own Retry of it (`refused`),
+ *  Dispatch's words of why. */
 export function dismissKeptText(
   body: Partial<InboxDismissRequest> | undefined,
-  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">
+  kept: Pick<KeptSurfaceWrite, "method" | "path" | "refusal" | "refused">
 ): string {
-  return keptNote(kept, dismissalOf(body?.threads?.length, body?.restore === true), DISMISS_MADE);
+  const move = kept.path === INBOX_MUTE_PATH ? "mute" : dismissMoveOf(body ?? {});
+  return keptNote(kept, dismissalOf(body?.threads?.length, move), DISMISS_MADE);
 }
 
 /** The subject a press of the view `show` is of (`WriteSpec.subject`): a dismissal the Inbox's,
@@ -258,14 +310,33 @@ function withRows(answer: MyRepliesResponse, dropped: readonly DroppedRow[]): My
 }
 
 /** What a press rolls back to: the unread count as it stood, and the rows it took out of the view
- *  it was made in, with the place each held. Only one of the two views is written: a dismiss is
- *  made in the Inbox, a restore in the Dismissed view. */
+ *  it was made in, with the place each held. Only one of the two views loses rows: a dismiss is
+ *  made in the Inbox, a restore in the Dismissed view. A Mute made in the Dismissed view takes no
+ *  row out of it: it draws its rows Muted where they stand (`muted`). */
 interface DismissRollback {
   readonly count: number | undefined;
   /** What left the Inbox's own read. */
   readonly inbox: readonly DroppedRow[];
   /** What left each page of the Dismissed read, by page. */
   readonly dismissed: readonly (readonly DroppedRow[])[];
+  /** The ids of the Dismissed read's rows a Mute drew Muted, each of them not muted before. */
+  readonly muted: ReadonlySet<string>;
+}
+
+/** `answer` with each row `ids` names drawn `muted`, and the ids of the rows that changed. */
+function withMuted(
+  answer: MyRepliesResponse,
+  ids: ReadonlySet<string>,
+  muted: boolean
+): { answer: MyRepliesResponse; changed: readonly string[] } {
+  const changed: string[] = [];
+  const rows = (answer.rows ?? []).map((row) => {
+    const id = rowId({ kind: "thread", thread: row });
+    if (!ids.has(id) || row.muted === muted) return row;
+    changed.push(id);
+    return { ...row, muted };
+  });
+  return changed.length === 0 ? { answer, changed } : { answer: { ...answer, rows }, changed };
 }
 
 /** Every row a press took out of the views it was applied to, both sides at once: a dismiss
@@ -282,10 +353,18 @@ interface DismissedPages {
   readonly pages: readonly MyRepliesResponse[];
 }
 
+/** What the page says a press of each way is, once Dispatch has it (`WriteSpec.label`). */
+const MOVE_LABELS: Record<DismissMove, string> = {
+  dismiss: "Threads dismissed",
+  mute: "Threads muted",
+  restore: "Threads moved to the Inbox",
+};
+
 export interface InboxDismiss {
-  /** The row ids whose own press is still out, so each control says what it is doing. Empty for
-   *  a press made under the narrowing, which names no row. */
-  readonly pending: ReadonlySet<string>;
+  /** The row ids whose own press is still out, each with which way it moves the row, so each
+   *  control says what it is doing. Empty for a press made under the narrowing, which names no
+   *  row. */
+  readonly pending: ReadonlyMap<string, DismissMove>;
   /** What the reader is told about the last refused press, until the next one starts. */
   readonly refusal: string | undefined;
   /** A press of this list's view a reload ended without Dispatch's verdict, which the list shows
@@ -306,36 +385,38 @@ export interface InboxDismiss {
  * with it every control drawn on it - off the page, so a refusal owned by the row would be
  * unmounted before it arrived. The drawer mounts its own Inbox, so it gets its own.
  *
- * `onSettled` is told the rows one press named once Dispatch has decided it, and whether it
- * refused them: a row the rollback put back is an ordinary row again at once, and a row Dispatch
- * took is still leaving until the page no longer draws it.
+ * `onSettled` is told the rows one press named once Dispatch has decided it, whether it refused
+ * them, and the press itself, as `submit` was handed it: a row the rollback put back is an
+ * ordinary row again at once, and a row Dispatch took is still leaving until the page no longer
+ * draws it.
  *
  * Each press is the view's it was made in (`dismiss:inbox` for a dismissal, `dismiss:dismissed`
- * for a move back): a list drawn for that view (`show`) takes up a press of it a reload ended
- * without Dispatch's verdict, says it was not sent, or that Dispatch has not confirmed it, and
- * offers Retry and Discard (`kept`). A list drawn for no view takes none.
+ * for a move back, and either for a Mute, which a reader presses in both): a list drawn for that
+ * view (`show`) takes up a press of it a reload ended without Dispatch's verdict, says it was not
+ * sent, or that Dispatch has not confirmed it, and offers Retry and Discard (`kept`). A list
+ * drawn for no view takes none.
  */
 export function useInboxDismiss({
   onSettled,
   show,
 }: {
-  readonly onSettled?: (ids: readonly string[], refused: boolean) => void;
+  readonly onSettled?: (ids: readonly string[], refused: boolean, input: InboxDismissInput) => void;
   /** The view the list this write is drawn for shows (`InboxShow`). */
   readonly show?: InboxShow;
 } = {}): InboxDismiss {
   const queryClient = useQueryClient();
-  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  const [pending, setPending] = useState<ReadonlyMap<string, DismissMove>>(() => new Map());
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
   const countKey = myRepliesCountQuery().queryKey;
 
-  const live = (rows: readonly string[], out: boolean) => {
+  const live = (rows: readonly string[], move: DismissMove | undefined) => {
     setPending((current) => {
-      const next = new Set(current);
+      const next = new Map(current);
       for (const id of rows) {
-        if (out) next.add(id);
-        else next.delete(id);
+        if (move === undefined) next.delete(id);
+        else next.set(id, move);
       }
       return next;
     });
@@ -348,7 +429,7 @@ export function useInboxDismiss({
     // rows it took out still in.
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [inboxKey, dismissedKey, countKey] }),
     inline: true,
-    label: (input) => (input.restore === true ? "Threads moved to the Inbox" : "Threads dismissed"),
+    label: (input) => MOVE_LABELS[dismissMoveOf(input)],
     made: DISMISS_MADE,
     onError: (error, input, rollback) => {
       // What the press did not do, which is what the reader is told. A press under the
@@ -357,14 +438,11 @@ export function useInboxDismiss({
       // either side. One the reader stopped may have been made, and by the server's own count,
       // which the page cannot know: it names every selected thread instead (`dismissalOf`).
       const named = "rows" in input ? input.rows.length : undefined;
+      const move = dismissMoveOf(input);
       setRefusal(
         error instanceof SendStoppedError
-          ? dismissStoppedText(named, input.restore === true, error)
-          : dismissRefusalText(
-              named ?? droppedRows(rollback).length,
-              input.restore === true,
-              error.message
-            )
+          ? dismissStoppedText(named, move, error)
+          : dismissRefusalText(named ?? droppedRows(rollback).length, move, error.message)
       );
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
@@ -381,6 +459,16 @@ export function useInboxDismiss({
             }
       );
       if (rollback.count !== undefined) queryClient.setQueryData(countKey, rollback.count);
+      if (rollback.muted.size > 0) {
+        queryClient.setQueryData<DismissedPages>(dismissedKey, (current) =>
+          current === undefined
+            ? current
+            : {
+                ...current,
+                pages: current.pages.map((page) => withMuted(page, rollback.muted, false).answer),
+              }
+        );
+      }
     },
     onMutate: async (input) => {
       setRefusal(undefined);
@@ -399,6 +487,7 @@ export function useInboxDismiss({
       // never has to guess what the row looks like on the far side of it.
       let inbox: readonly DroppedRow[] = [];
       let dismissed: readonly (readonly DroppedRow[])[] = [];
+      const muted = new Set<string>();
       if (restoring) {
         const pages = queryClient.getQueryData<DismissedPages>(dismissedKey);
         if (pages !== undefined) {
@@ -416,6 +505,20 @@ export function useInboxDismiss({
           inbox = applied.dropped;
           queryClient.setQueryData(inboxKey, applied.answer);
         }
+        // A Mute of a row the Dismissed view draws keeps it there and draws it Muted at once: the
+        // server keeps its dismissal and adds the mute.
+        const pages = queryClient.getQueryData<DismissedPages>(dismissedKey);
+        if (dismissMoveOf(input) === "mute" && pages !== undefined && "threads" in body) {
+          const ids = new Set(body.threads ?? []);
+          const applied = pages.pages.map((page) => withMuted(page, ids, true));
+          for (const { changed } of applied) for (const id of changed) muted.add(id);
+          if (muted.size > 0) {
+            queryClient.setQueryData<DismissedPages>(dismissedKey, {
+              ...pages,
+              pages: applied.map(({ answer }) => answer),
+            });
+          }
+        }
       }
       // The count every badge shares drops by the unread rows this press takes out, clamped at
       // zero. A restored thread was marked read by the dismiss that took it out, so putting it
@@ -425,7 +528,7 @@ export function useInboxDismiss({
       if (count !== undefined && unread > 0) {
         queryClient.setQueryData(countKey, Math.max(0, count - unread));
       }
-      return { count: unread > 0 ? count : undefined, dismissed, inbox };
+      return { count: unread > 0 ? count : undefined, dismissed, inbox, muted };
     },
     onSuccess: () => {
       // What the server changed is read again from the server: both views, the counts, and the
@@ -438,22 +541,32 @@ export function useInboxDismiss({
       const refused = error !== null;
       if ("rows" in input) {
         const ids = input.rows.map(({ id }) => id);
-        live(ids, false);
-        onSettled?.(ids, refused);
+        live(ids, undefined);
+        onSettled?.(ids, refused, input);
         return;
       }
       // A press under the narrowing names no row, so the rows it settles are the ones its own
       // optimistic apply took out of the view.
       onSettled?.(
         droppedRows(context).map(({ row }) => rowId({ kind: "thread", thread: row })),
-        refused
+        refused,
+        input
       );
     },
     request: (input) => {
+      if ("rows" in input && dismissMoveOf(input) === "mute") {
+        return inboxMuteRequest(namedRowsBody(input.rows));
+      }
       const body = inboxDismissBody(input);
       return body.type === undefined ? inboxDismissRequest(body) : inboxDismissByTypeRequest(body);
     },
-    subject: (input) => dismissSubject(input.restore === true ? "dismissed" : "inbox"),
+    // A Mute is the view's it was pressed in: the Dismissed view's draws its rows Muted there.
+    subject: (input) =>
+      dismissSubject(
+        input.restore === true || (dismissMoveOf(input) === "mute" && show === "dismissed")
+          ? "dismissed"
+          : "inbox"
+      ),
     target: () => "inbox:dismiss",
   });
   const { kept } = write;
@@ -477,7 +590,7 @@ export function useInboxDismiss({
         if (input.rows.length === 0) return;
         live(
           input.rows.map(({ id }) => id),
-          true
+          dismissMoveOf(input)
         );
       }
       write.mutate(input);

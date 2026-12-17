@@ -1,7 +1,7 @@
 /**
- * What `dismiss.test.tsx` and `useInboxDismiss.test.tsx` both draw the Inbox with to press its
- * Dismiss: the reads it makes, answered from the rows a test names, and the page under a router
- * and the keymap.
+ * What `dismiss.test.tsx`, `mute.test.tsx` and `useInboxDismiss.test.tsx` draw the Inbox with to
+ * press its Dismiss and its Mute: the reads it makes, answered from the rows a test names, and
+ * the page under a router and the keymap.
  */
 import { spyOn } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
