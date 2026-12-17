@@ -376,9 +376,15 @@ The package is public, so the target pulls it with no login and needs no token: 
 BuildKit keys each step by its instruction, its parent's key and the content of each file it copies or binds, so a step whose key the cache holds is served, and a changed step and every step after it run.
 So a broken stage cannot ride a cache hit: the change that breaks it changes its key.
 The go stage links the run's commit, so its binaries differ on every commit, and every runtime step from their copy on runs again, the final probe among them.
-A cache that cannot be read makes the build run its steps with no error.
+A cache that cannot be read makes BuildKit print the import's error and run the steps, without failing the build.
 
 Only main's build writes the export: `cache-to` is empty off main, as for the Actions cache, and the attested build never reads the registry cache, so no layer of it can reach a release.
+
+The export costs main's build about 7 minutes on every run, on the release's path.
+Main never reads the registry cache, so each build of main runs go-modules, go-deps, go-build and the runtime steps after the link again, and compresses and uploads every stage's layers.
+In [the scratch writer](https://github.com/cybermonklabs/legion/actions/runs/50054015344/job/154307457787), built as main's build is (the `type=gha` cache source, a release's plugin versions), `exporting cache to registry` took 413.1 s: 332.8 s to prepare the layers and 80.3 s to send them, in a job of 18.5 minutes.
+`worker_image / build` took 7.2 minutes in release run 49971799417, 23 minutes inside the job's 30-minute timeout; the writer's 18.5 minutes leave about 12. `worker_image_attest` and `worker_image_release` wait for the build, so a release's attestation and image version tag land about 7 minutes later.
+`ignore-error=true` covers a failed export, not a slow one.
 
 ## Why the image target reads only a digest main saved
 
@@ -399,12 +405,12 @@ A run on main of any trigger runs main's own copy of its workflow file, and main
 This repository's workflows have no `repository_dispatch`, `delete`, `registry_package` or `page_build` trigger, and every `cache-mode` they declare is `none`, so private-names.yaml (`pull_request_target`), image-candidate.yaml and quality-report-post.yaml (`workflow_run`) write nothing there.
 A branch's run saves into its own branch's scope, which no other ref restores.
 
-Every `test-x86_64` leg that runs a test restores the key `worker-image-cache-digest` with the restore key `worker-image-cache-digest-`, so it takes the newest entry of the family.
+Every `test-x86_64` leg that runs a test runs the action `.github/actions/worker-image-cache`, which restores the key `worker-image-cache-digest` with the restore key `worker-image-cache-digest-`, so it takes the newest entry of the family.
 The entry is one line, so a leg restores it with no gate on its part, which ci-leg.sh and its tests would have to carry.
 A restore looks in the run's own ref first and then in main's.
 A merge group's ref, the merge bot's staging ref and main hold only entries their own runs saved, from the tree the run tests, and no workflow saves this family off main, so a merge group reads main's.
-The leg's next step passes the file on as WORKER_IMAGE_CACHE_DIGEST only if it is one sha256 digest, and the target inherits it.
-The wrapper, packages/daemon/worker-image.sh, appends `--cache-from type=registry,ref=ghcr.io/cybermonklabs/legion/worker-image-cache@<digest>` to the build.
+The action's second step passes the file on as WORKER_IMAGE_CACHE_DIGEST only if it is one sha256 digest, and the target inherits it.
+The wrapper, packages/daemon/worker-image.sh, appends `--cache-from type=registry,ref=ghcr.io/<GITHUB_REPOSITORY>/worker-image-cache@<digest>` to the build: the target inherits GITHUB_REPOSITORY, and the build on main writes `ghcr.io/<github.repository>/worker-image-cache`, so both take the cache repository from the repository's own name.
 The registry serves a manifest by its digest alone, and the manifest names the cache's config and every layer by digest, so the digest fixes every byte the build can read.
 
 With no entry (none saved yet, or one GitHub evicted after 7 days unread) or a malformed one, the wrapper adds no cache source, prints one line saying why, and every step builds.
@@ -426,7 +432,7 @@ With that cache in place the three builds took 118.2, 108.8 and 47.9 s.
 With those builds' own 1,180 new entries (249,446 KiB) added as well, the stamped builds took 14.3 s, the link alone.
 All of them produced byte-identical binaries: a cache entry is named by the hash of every input of its action.
 
-So the build is four stages.
+So the build is four stages, three of them cached; the last, the go stage, runs on every commit.
 go-deps-list writes the sorted import paths of those dependency packages, from `go list -deps` of the three binaries.
 go-deps copies that list onto go-modules, which holds no source of this checkout, and compiles it into Go's default cache, so a commit reruns it only when the list or a module file changes.
 go-build runs the three builds without the stamp on a writable mount of go-deps' cache and keeps in `/gocache` only the entries they add, so it reruns only when a file go-source copies changes.
