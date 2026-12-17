@@ -634,18 +634,14 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 	if r.loops != nil {
 		loops = r.loops(loopsCtx)
 	}
-	// finish stops the loops, ends the term by end, and waits for a pass of the loops in flight.
-	finish := func(end func(context.Context)) bool {
-		stopped := time.Now()
-		stopLoops()
-		end(ctx)
-		waitLoops(r.logger, loops, stopped.Add(holderLoopsStopWait))
-		return false
-	}
 	for {
 		select {
 		case <-termCtx.Done():
-			return finish(r.end)
+			stopped := time.Now()
+			stopLoops()
+			r.end(ctx)
+			waitLoops(r.logger, loops, stopped.Add(holderLoopsStopWait))
+			return false
 		case <-r.reconnects:
 			r.repair(termCtx)
 		}

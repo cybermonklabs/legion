@@ -401,20 +401,22 @@ func (l *lease) Release(ctx context.Context) error {
 			return err
 		}
 	}
-	_, err := l.letGo()
+	_, err := l.letGo(false)
 	return err
 }
 
 // letGo ends this process's hold and, when it held the record, marks the record released at its
-// revision, keeping service_since and stale_binding as they stand and writing unsettled as the
-// term stands, or set when the term had lapsed (Release). The change is signalled once the hold has
-// ended and before the write goes out, so the receive loop ends the term while a slow write is in
-// flight. It returns the released record's revision, or zero when it wrote none: it did not hold
-// the record, another pod had already taken it (no error), or the write failed (its error).
-func (l *lease) letGo() (uint64, error) {
+// revision, as releasedRecordLocked writes it: unsettled set when the term had lapsed (Release),
+// unsettled and stale_binding set when receiveLost says this pod's receive connection is down
+// (releaseReceiveLost), and every flag as the term stands otherwise. The change is signalled once
+// the hold has ended and before the write goes out, so the receive loop ends the term while a slow
+// write is in flight. It returns the released record's revision, or zero when it wrote none: it
+// did not hold the record, another pod had already taken it (no error), or the write failed (its
+// error).
+func (l *lease) letGo(receiveLost bool) (uint64, error) {
 	l.mu.Lock()
 	held, rev := l.held, l.rev
-	record := l.releasedRecordLocked(l.held && !l.holdingLocked())
+	record := l.releasedRecordLocked(receiveLost)
 	l.held, l.validUntil = false, time.Time{}
 	l.mu.Unlock()
 	if !held {
@@ -425,14 +427,19 @@ func (l *lease) letGo() (uint64, error) {
 }
 
 // releasedRecordLocked is the record a release of this term writes: the record as this process
-// last wrote or read it, marked released, keeping service_since and stale_binding as they stand
-// and writing unsettled as the term stands, or set when forceUnsettled says the next holder must
-// settle whatever the term's own flags said. A term whose validity had run out forces it (letGo):
-// what it had in hand comes back only at the ack wait. So does a release for a receive connection
-// that is down (releaseReceiveLost), on a term that has not lapsed at all. Callers must hold l.mu.
-func (l *lease) releasedRecordLocked(forceUnsettled bool) leaseRecord {
+// last wrote or read it, marked released, keeping service_since as it stands and writing
+// stale_binding and unsettled as the term stands, but for the two releases after which the next
+// holder must settle whatever the term's own flags said. A term whose validity had run out writes
+// unsettled: what it had in hand comes back only at the ack wait. A release for a receive
+// connection that is down (receiveLost) writes unsettled and stale_binding both, on a term that has
+// not lapsed at all: what the durable pushed to the lost connection comes back only at its ack
+// wait, and that connection's subscription can still be bound at the server. Callers must hold
+// l.mu.
+func (l *lease) releasedRecordLocked(receiveLost bool) leaseRecord {
+	lapsed := l.held && !l.holdingLocked()
 	record := l.record
-	record.StaleBinding, record.Unsettled = l.staleBinding, l.unsettled || forceUnsettled
+	record.StaleBinding = l.staleBinding || receiveLost
+	record.Unsettled = l.unsettled || lapsed || receiveLost
 	record.Released = true
 	return record
 }
@@ -519,7 +526,7 @@ func (l *lease) step() time.Duration {
 // released revision back for two standby polls (GiveUp). A record the release could not mark is
 // taken, by this process too, once it expires.
 func (l *lease) giveUp() time.Duration {
-	rev, err := l.letGo()
+	rev, err := l.letGo(false)
 	if err != nil {
 		l.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
 		l.bucketLost(err)
@@ -540,35 +547,23 @@ func (l *lease) standDown(rev uint64) time.Duration {
 // releaseReceiveLost stops renewing and releases the record of a holder whose receive connection
 // has been down for cfg.receiveLost (receiveDown), down: this pod receives nothing of the
 // durable, so the machine's lease must go to a pod that can. The record goes unsettled and
-// carrying stale_binding, unsettled as a lapse's release goes, whatever this term's own flags
-// stood at: what the durable pushed to the lost connection comes back only at its ack wait, and
-// that connection's subscription can still be bound at the server. So the pod that takes it
-// settles, subscribing at once beside that binding, for a hold whose cap covers that ack wait
-// (settleCap). The loop does not take the record back for two standby polls, as a give-up does,
-// and takes none at all while the connection stays down (poll). The term is this pod's own hold,
-// read by step in this goroutine a moment ago, so there is no un-held case to answer here.
+// carrying stale_binding (releasedRecordLocked), so the pod that takes it settles, subscribing at
+// once beside that binding, for a hold whose cap covers that ack wait (settleCap). The loop does
+// not take the record back for two standby polls, as a give-up does, and takes none at all while
+// the connection stays down (poll).
 //
-// The hold ends before the release is written, as letGo ends it: under l.mu it takes the
-// revision, builds the released record and clears the hold, so Holding reads false before the
-// write goes out. A release that lands while its reply is slow or lost hands the record to a
-// standby that can subscribe at once, and this pod already counts itself no holder by then, so
-// when its receive connection comes back in place the two do not both deliver a message. A record
-// another pod has already taken writes nothing and is no error: the revision logged is then zero.
-// A release the bucket does not take is noted (noteFailure) and this pod stands down all the
-// same, with no renewal: a standby takes the record it leaves unreleased as an expired one once
-// that has lain unchanged for the ttl, and settles. In every case the change is signalled, as
-// letGo signals it, before the write goes out, and the receive loop ends the term as it ends any
-// lost lease, dropping the subscription on the dead connection with no hand-back possible on it
-// (durableReceiver.endLost).
+// The hold ends before the release is written (letGo), so Holding reads false before the write
+// goes out. A release that lands while its reply is slow or lost hands the record to a standby
+// that can subscribe at once, and this pod already counts itself no holder by then, so when its
+// receive connection comes back in place the two do not both deliver a message. A record another
+// pod has already taken writes nothing and is no error: the revision logged is then zero. A
+// release the bucket does not take is noted (noteFailure) and this pod stands down all the same,
+// with no renewal: a standby takes the record it leaves unreleased as an expired one once that
+// has lain unchanged for the ttl, and settles. In every case the change is signalled before the
+// write goes out, and the receive loop ends the term as it ends any lost lease, dropping the
+// subscription on the dead connection with no hand-back possible on it (durableReceiver.endLost).
 func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
-	l.mu.Lock()
-	rev := l.rev
-	record := l.releasedRecordLocked(true)
-	record.StaleBinding = true
-	l.held, l.validUntil = false, time.Time{}
-	l.mu.Unlock()
-	l.signal()
-	next, err := l.writeRelease(record, rev)
+	next, err := l.letGo(true)
 	if err != nil {
 		l.noteFailure("release after the receive connection went down", err)
 		return l.standDown(0)

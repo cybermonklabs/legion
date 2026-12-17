@@ -41,14 +41,8 @@ const (
 // jetstream package's *jetstream.APIError (a bucket's handle open, wrapKeyValue), and never by
 // its text. Any other error is (0, false).
 func ClusterStateAnswer(err error) (code int, ok bool) {
-	var legacy *nats.APIError
-	var api *jetstream.APIError
-	switch {
-	case errors.As(err, &legacy):
-		code = int(legacy.ErrorCode)
-	case errors.As(err, &api):
-		code = int(api.ErrorCode)
-	default:
+	code, _, ok = apiErrorCode(err)
+	if !ok {
 		return 0, false
 	}
 	switch code {
@@ -57,6 +51,21 @@ func ClusterStateAnswer(err error) (code int, ok bool) {
 		return code, true
 	}
 	return 0, false
+}
+
+// apiErrorCode reads the JetStream API error code and the HTTP status of the answer err carries,
+// through the legacy package's *nats.APIError or the jetstream package's *jetstream.APIError (a
+// bucket's handle open, wrapKeyValue). ok is false for an error that carries neither.
+func apiErrorCode(err error) (code, status int, ok bool) {
+	var legacy *nats.APIError
+	var api *jetstream.APIError
+	switch {
+	case errors.As(err, &legacy):
+		return int(legacy.ErrorCode), legacy.Code, true
+	case errors.As(err, &api):
+		return int(api.ErrorCode), api.Code, true
+	}
+	return 0, 0, false
 }
 
 // The JetStream API error codes of nats-server's answers that come of the asker's account's
@@ -117,15 +126,8 @@ func AccountStateAnswer(err error, byteLimitIsCode bool) (code int, ok bool) {
 	if _, cluster := ClusterStateAnswer(err); cluster {
 		return 0, false
 	}
-	var legacy *nats.APIError
-	var api *jetstream.APIError
-	var status int
-	switch {
-	case errors.As(err, &legacy):
-		code, status = int(legacy.ErrorCode), legacy.Code
-	case errors.As(err, &api):
-		code, status = int(api.ErrorCode), api.Code
-	default:
+	code, status, ok := apiErrorCode(err)
+	if !ok {
 		return 0, false
 	}
 	switch {

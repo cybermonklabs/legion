@@ -1723,30 +1723,17 @@ func connectListener(cfg config.Service, edge *edgeGrant, instance string, logge
 // the start (connectListener): the connect's last try refused (bus.FinalTryRefused), or an edge
 // listener's read of the stream at that try ending on a connection whose last error is the
 // refusal, which the read's error wraps beside the read's own (edgeStreamPresent,
-// edgeStreamReadFailed). Both read err as bus.FinalTryRefused reads it, following only the first
-// error of an error that wraps several, so a refusal an earlier try met, which a start that waited
-// it out names after its last try's error (bus.WithCredentialWait), is not one, and that last
-// error picks connectListener's case; a credential wait that ended on a refusal of the dial or of
-// the read is one.
+// edgeStreamReadFailed). Both read err along the connect's last try's chain (bus.FinalTryChain),
+// so a refusal an earlier try met, which a start that waited it out names after its last try's
+// error (bus.WithCredentialWait), is not one, and that last error picks connectListener's case; a
+// credential wait that ended on a refusal of the dial or of the read is one.
 func startCredentialRefused(err error) bool {
 	if bus.FinalTryRefused(err) {
 		return true
 	}
-	for err != nil {
+	for err := range bus.FinalTryChain(err) {
 		if read, ok := err.(edgeStreamReadFailed); ok {
 			return bus.AuthorizationRefused(read.err)
-		}
-		switch wrapper := err.(type) {
-		case interface{ Unwrap() error }:
-			err = wrapper.Unwrap()
-		case interface{ Unwrap() []error }:
-			wrapped := wrapper.Unwrap()
-			if len(wrapped) == 0 {
-				return false
-			}
-			err = wrapped[0]
-		default:
-			return false
 		}
 	}
 	return false
