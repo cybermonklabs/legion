@@ -375,7 +375,12 @@ export async function buildPacket(
   }
   for (const repo of [...repos].slice(0, MAX_ARCHITECTURES)) {
     const read = await deps.gh(`repos/${repo}/contents/ARCHITECTURE.md`);
-    if (read.status === 404) continue;
+    if (read.status === 404) {
+      skipped.push(
+        `ARCHITECTURE.md of ${repo}: answered 404, which GitHub answers both when the file is absent and when it refuses access, so the file is unread, not known to be absent`
+      );
+      continue;
+    }
     const content = field(read.body, "content");
     if (read.status !== 200 || typeof content !== "string") {
       skipped.push(`ARCHITECTURE.md of ${repo}: answered ${read.status}`);

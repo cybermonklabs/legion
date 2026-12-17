@@ -42,31 +42,28 @@ test("an answer the runner would refuse is never scored: a bad act, an empty or 
   for (const json of taken) expect(refusalOf(judgedAs(json), ITEM, "ACME")).toBeNull();
 });
 
-test("the judge runs with its own HOME and the judge profile", async () => {
+test("the judge runs with the case's own HOME and the judge profile", async () => {
   const root = directories("judge");
   process.env.DISPATCH_TOKEN = "dispatch-secret";
   process.env.GH_TOKEN = "gh-secret";
-  const request = () =>
-    caseJudgeRequest({
-      omp: "/opt/omp/bin/omp",
-      dir: join(root, "case"),
-      homes: join(root, "homes"),
-      model: "acme-model-1",
-      modelsFile: null,
-    });
-  const first = await request();
-  const second = await request();
-  const command = judgeCommand(first);
+  const home = join(root, "home");
+  const request = await caseJudgeRequest({
+    omp: "/opt/omp/bin/omp",
+    dir: join(home, "packets", "case"),
+    home,
+    model: "acme-model-1",
+    modelsFile: null,
+  });
+  const command = judgeCommand(request);
 
-  expect(first.home).not.toBe(second.home);
-  expect(first.home.startsWith(join(root, "homes"))).toBe(true);
-  expect(first.home).not.toBe(savedEnv.HOME);
-  expect(command.env.HOME).toBe(first.home);
-  expect(first.settings.startsWith(first.home)).toBe(true);
+  expect(request.home).toBe(home);
+  expect(request.home).not.toBe(savedEnv.HOME);
+  expect(command.env.HOME).toBe(home);
+  expect(request.settings.startsWith(home)).toBe(true);
   expect(command.cmd).toContain("--no-tools");
   const after = (flag: string) => command.cmd[command.cmd.indexOf(flag) + 1];
   expect(after("--profile")).toBe(JUDGE_PROFILE);
-  expect(after("--config")).toBe(first.settings);
+  expect(after("--config")).toBe(request.settings);
   const allowed = ["HOME", "PATH", "TMPDIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"];
   expect(Object.keys(command.env).filter((name) => !allowed.includes(name))).toEqual([]);
   expect(Object.values(command.env)).not.toContain("dispatch-secret");

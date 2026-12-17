@@ -191,17 +191,64 @@ test("check-shadow reads on past a full page that ends just after the window", a
     payload: { status: "in_progress" },
   });
   // The first page after event 20 holds events 30 to 70 and 100 to 1094; event 1094 was made a
-  // minute after the window, and event 1095 a minute before its end.
+  // minute after the window, event 1095 a minute before its end, and event 1096, an hour after
+  // it, places the log's horizon past the window.
   const page = Array.from({ length: 995 }, (_, i) =>
     update(100 + i, i === 994 ? "2026-12-11T00:01:00.000000Z" : "2026-12-10T06:00:00.000000Z")
   );
   const late = comment(1095, "2026-12-10T23:59:00.000000Z", RUNNER_SESSION);
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
-    events: [...EVENTS, ...page, late],
+    events: [...EVENTS, ...page, late, update(1096, "2026-12-11T01:00:00.000000Z")],
     records: SHADOW,
   });
   expect(r.output).toContain(
     `FAIL: event 1095 comment.created on ACME-5 at 2026-12-10T23:59:00.000000Z by the runner's Dispatch actor session ${RUNNER_SESSION}`
   );
   expect(r.code).toBe(1);
+});
+
+/** The fixture's events up to the window's end, then a person's edit made at `at` as event 80. */
+function horizonAt(at: string): EventRow[] {
+  const last: EventRow = {
+    id: 80,
+    issue_key: "ACME-4",
+    artifact_id: null,
+    project: "ACME",
+    seq: 5,
+    type: "issue.updated",
+    actor: { kind: "user", id: "ada@example.org" },
+    notify: false,
+    created_at: at,
+    payload: { status: "done" },
+  };
+  return [...EVENTS.filter((e) => e.created_at < "2026-12-11"), last];
+}
+
+test.each([
+  ["inside the window", "2026-12-10T06:00:00.000000Z"],
+  ["past --until by less than the log's skew", "2026-12-11T00:04:00.000000Z"],
+])(
+  "check-shadow is unknown, naming the horizon and --until, when the log's horizon is %s",
+  async (_, at) => {
+    const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
+      events: horizonAt(at),
+      records: SHADOW,
+    });
+    expect(r.output).toContain("check-shadow: UNKNOWN");
+    const gap = r.output.split("\n").find((line) => line.includes("safe horizon"));
+    expect(gap).toStartWith("UNKNOWN: ");
+    expect(gap).toContain(`event 80 made ${at}`);
+    expect(gap).toContain("--until 2026-12-11T00:00:00.000Z");
+    expect(r.code).toBe(2);
+  }
+);
+
+test("check-shadow reads the window as before once the log's horizon is past --until by its skew", async () => {
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
+    events: horizonAt("2026-12-11T00:06:00.000000Z"),
+    records: SHADOW,
+  });
+  expect(r.output).toContain("check-shadow: PASS");
+  expect(r.output).not.toContain("safe horizon");
+  expect(r.code).toBe(0);
 });

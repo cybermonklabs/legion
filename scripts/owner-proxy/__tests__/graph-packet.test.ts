@@ -148,6 +148,12 @@ function deps(over: Partial<PacketDeps> = {}): PacketDeps & { calls: string[] } 
           },
         };
       }
+      if (path === "repos/acme/app/contents/ARCHITECTURE.md") {
+        return {
+          status: 200,
+          body: { content: Buffer.from("# Architecture\n").toString("base64") },
+        };
+      }
       return { status: 404, body: {} };
     },
     coverage: async (pr: PullRequest): Promise<Coverage> => {
@@ -173,6 +179,7 @@ test("a packet holds the record, each thread, each named issue of a known projec
   const packet = await buildPacket(work(), d, root);
   const files = readdirSync(packet.dir).sort();
   expect(files).toEqual([
+    "architecture-acme-app.md",
     "asks-open.json",
     "dispatch-ACME-7.md",
     "dispatch-ACME-9.md",
@@ -345,6 +352,34 @@ test("a skipped read is visible in the packet, not just in the builder's return 
     "dispatch ACME-7: read unavailable",
     "dispatch ACME-9: read unavailable",
   ]);
+});
+
+test("an ARCHITECTURE.md that answers 404 is named in skipped as unread, and one that answers 200 is written", async () => {
+  const base = deps();
+  const architecture = (status: number) =>
+    deps({
+      gh: async (path) =>
+        path === "repos/acme/app/contents/ARCHITECTURE.md"
+          ? {
+              status,
+              body:
+                status === 200
+                  ? { content: Buffer.from("# Architecture\n").toString("base64") }
+                  : {},
+            }
+          : base.gh(path),
+    });
+  const absent = await buildPacket(work({ entry_id: "arch-404" }), architecture(404), root);
+  const status = JSON.parse(readFileSync(join(absent.dir, "packet-status.json"), "utf8"));
+  const named = status.skipped.filter((s: string) => s.startsWith("ARCHITECTURE.md of acme/app: "));
+  expect(named).toHaveLength(1);
+  expect(named[0]).toContain("404");
+  expect(absent.skipped).toEqual(status.skipped);
+  expect(readdirSync(absent.dir)).not.toContain("architecture-acme-app.md");
+
+  const read = await buildPacket(work({ entry_id: "arch-200" }), architecture(200), root);
+  expect(read.skipped.some((s) => s.startsWith("ARCHITECTURE.md"))).toBe(false);
+  expect(readFileSync(join(read.dir, "architecture-acme-app.md"), "utf8")).toBe("# Architecture\n");
 });
 
 test("an owner ask without a usable reference makes the packet unreadable", async () => {

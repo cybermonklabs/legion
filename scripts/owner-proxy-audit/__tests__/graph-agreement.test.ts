@@ -1,19 +1,27 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
-import type { JudgeAnswer } from "../backtest-judge.ts";
-import { type AgreementDeps, main } from "../graph-agreement.ts";
+import { type CaseJudgeCall, caseJudge, type JudgeAnswer } from "../backtest-judge.ts";
+import { type AgreementDeps, type CaseResult, main, skippedCounts } from "../graph-agreement.ts";
 import {
   answer,
   CLOSED_V2,
   ctxStub,
   dispatchGetStub,
+  EVENT,
   ghTimeline,
   judgedAs,
   LATER,
@@ -29,6 +37,38 @@ import {
 const directories = temporaryDirectories("graph-agreement");
 const SCRIPT = join(import.meta.dir, "..", "graph-agreement.ts");
 const SERVER = "http://ctx.example-tailnet.ts.net";
+const NO_TOOLS = join(import.meta.dir, "fixtures", "graph-agreement", "omp-json-no-tools.jsonl");
+
+/** A stand-in omp that writes, for each of its runs, what it ran, its directory and its HOME. */
+function recordingOmp(dir: string): string {
+  const bin = join(dir, "omp");
+  const stream = readFileSync(NO_TOOLS, "utf8").trim().replaceAll("'", "'\\''");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+kind=other
+for a in "$@"; do case "$a" in get) kind=get;; -p) kind=run;; esac; done
+printf '%s\\t%s\\t%s\\n' "$kind" "$(pwd)" "$HOME" >> "${bin}.runs"
+case "$*" in
+  *advisor.enabled*) printf '{"key":"advisor.enabled","value":false}'; exit 0;;
+  *memory.backend*) printf '{"key":"memory.backend","value":"off"}'; exit 0;;
+esac
+cat >/dev/null
+printf '%s\\n' '${stream}'
+`
+  );
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+/** The directory whose non-empty `.omp` omp's walk up from `dir` stops at, or null. */
+function nearestOmp(dir: string): string | null {
+  for (let at = dir; ; at = dirname(at)) {
+    const omp = join(at, ".omp");
+    if (existsSync(omp) && readdirSync(omp).length > 0) return at;
+    if (dirname(at) === at) return null;
+  }
+}
 
 interface FixtureCommit {
   at: string;
@@ -65,7 +105,9 @@ function fixtureClone(dir: string, home: string, commits: FixtureCommit[]): void
 interface Run {
   code: number;
   out: string[];
-  judged: { dir: string; homes: string }[];
+  judged: { dir: string; home: string }[];
+  /** The backtest's --work. */
+  work: string;
 }
 
 /** The record every backtest starts from: questions/a.md, opened at T0 and closed at T2. */
@@ -89,17 +131,20 @@ async function backtest(
     [...base, ...more].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   );
   const work = directories("work");
+  // --work's parent holds a .omp, as the operator's home does when --work is under it.
+  mkdirSync(join(work, ".omp"));
+  writeFileSync(join(work, ".omp", "SYSTEM.md"), "# The operator's own system prompt\n");
   const reference = join(work, "graph-items.md");
   writeFileSync(reference, "# Judging a graph item\n");
   const report = join(work, "report.md");
-  const run: Run = { code: 0, out: [], judged: [] };
+  const run: Run = { code: 0, out: [], judged: [], work: join(work, "run") };
   const deps: AgreementDeps = {
     ctx: () => ctxStub,
     dispatchGet: dispatchGetStub,
     dispatchRead: packetDeps().dispatchRead,
     gh: ghTimeline,
     judge: async (request) => {
-      run.judged.push({ dir: request.dir, homes: request.homes });
+      run.judged.push({ dir: request.dir, home: request.home });
       return judge(request.dir);
     },
     now: () => new Date("2026-12-01T00:00:00Z"),
@@ -134,7 +179,7 @@ async function backtest(
       "--out",
       report,
       "--work",
-      join(work, "run"),
+      run.work,
       ...extra,
     ],
     deps
@@ -203,6 +248,34 @@ test("the backtest judges each dated case once and writes the report", async () 
   const report = readFileSync(run.report, "utf8");
   expect(report).toContain("questions/a.md");
   expect(report).toContain("| Outcome | Agreed | Total | 95% lower bound |");
+}, 30_000);
+
+test("each case's judge runs, and its settings are read, in a home of its own that holds its packet, whatever is above --work", async () => {
+  const omp = recordingOmp(directories("omp"));
+  const judge = caseJudge(async () => ({ omp, modelsFile: null }));
+  const calls: CaseJudgeCall[] = [];
+  const run = await backtest([], undefined, [], {
+    judge: (call) => {
+      calls.push(call);
+      return judge(call);
+    },
+  });
+  const runs = readFileSync(`${omp}.runs`, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => line.split("\t") as [string, string, string]);
+
+  // Control: omp's walk up from --work itself stops at the .omp of --work's parent.
+  expect(nearestOmp(run.work)).toBe(dirname(run.work));
+  const homes = calls.map((call) => call.home);
+  expect(new Set(homes).size).toBe(2);
+  // Per case, the two settings reads and the judgement.
+  expect(runs.map(([kind]) => kind).sort()).toEqual(["get", "get", "get", "get", "run", "run"]);
+  for (const [, cwd, home] of runs) {
+    expect(homes).toContain(home);
+    expect(cwd.startsWith(`${home}/`)).toBe(true);
+    expect(nearestOmp(cwd)).toBe(home);
+  }
 }, 30_000);
 
 test("no scored case is unknown, never a score", async () => {
@@ -363,6 +436,46 @@ test("the --no-cut control prints each unreadable packet and calls no run of onl
   expect(said).toContain("UNKNOWN");
   expect(said).not.toContain("none of");
 }, 30_000);
+
+test("the report counts each unreadable packet apart, and its case line names it unreadable", async () => {
+  const run = await backtest([], undefined, [], {
+    dispatchRead: async () => ({ ok: false, text: "dispatch is down" }),
+  });
+  const report = readFileSync(run.report, "utf8");
+
+  expect(run.judged).toEqual([]);
+  expect(report).toContain("unreadable packets 2; packets with evidence after their cut");
+  expect(report).toContain("or with no date 0.");
+  expect(
+    report.match(/: unreadable: dispatch read --issue \S+: dispatch is down\. Packet: /g)
+  ).toHaveLength(2);
+}, 30_000);
+
+test("a skipped case is counted by its kind, whatever its reason says", () => {
+  const skipped = (as: "unreadable" | "refused", why: string): CaseResult => ({
+    event: EVENT,
+    dir: "case-0",
+    outcome: { skipped: as, why },
+  });
+  const judged: CaseResult = {
+    event: EVENT,
+    dir: "case-1",
+    outcome: { answer: answer("hand_on") },
+  };
+  const worded = [
+    skipped("unreadable", "dispatch read --issue ACME-3: dispatch is down"),
+    skipped("refused", "thread-0.md: text with no dated message header"),
+    judged,
+  ];
+  // The same cases, each reason reworded to start with the other kind's name.
+  const reworded = [
+    skipped("unreadable", "refused by Dispatch: ACME-3"),
+    skipped("refused", "unreadable thread-0.md"),
+    judged,
+  ];
+  expect(skippedCounts(worded)).toEqual({ unreadable: 1, refused: 1 });
+  expect(skippedCounts(reworded)).toEqual({ unreadable: 1, refused: 1 });
+});
 
 test("the command with no arguments prints its usage and exits 2", () => {
   const r = Bun.spawnSync([process.execPath, SCRIPT], { env: { PATH: process.env.PATH ?? "" } });

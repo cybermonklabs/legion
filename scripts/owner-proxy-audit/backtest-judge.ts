@@ -1,7 +1,5 @@
 // The backtest's judge: one tool-less run per case in a home of its own, and the reading of its
 // answer that decides whether the answer is scored.
-import { mkdir, mkdtemp } from "node:fs/promises";
-import { join } from "node:path";
 import { readJudgeAnswer } from "../owner-proxy/graph/answer.ts";
 import {
   answerOf,
@@ -67,18 +65,16 @@ export function refusalOf(
   return read.kind === "refused" ? read.reason : null;
 }
 
-/** One case's judge: a new home under `homes`, holding only the models file and the overlay. */
+/** One case's judge: `home`, the case's own, gets only the models file and the overlay. */
 export async function caseJudgeRequest(input: {
   omp: string;
   dir: string;
-  homes: string;
+  home: string;
   model: string;
   modelsFile: string | null;
 }): Promise<JudgeRequest> {
-  await mkdir(input.homes, { recursive: true });
-  const home = await mkdtemp(join(input.homes, "judge-"));
-  const settings = await prepareJudgeHome(home, input.modelsFile);
-  return { omp: input.omp, dir: input.dir, home, settings, model: input.model };
+  const settings = await prepareJudgeHome(input.home, input.modelsFile);
+  return { omp: input.omp, dir: input.dir, home: input.home, settings, model: input.model };
 }
 
 /** The answer of a judge that could not run, which is counted as failed, never scored. */
@@ -91,4 +87,37 @@ export async function askPacketJudge(request: JudgeRequest, prompt: string): Pro
   const settings = await checkJudge(request);
   if (settings !== null) return failedAnswer(`the judge is not isolated: ${settings}`);
   return judgeAnswerOf(await runJudge(request, prompt, GRAPH_JUDGE_LIMIT_MS));
+}
+
+/** One case as the backtest gives it to its judge: the packet `dir`, inside the case's own `home`. */
+export interface CaseJudgeCall {
+  dir: string;
+  home: string;
+  prompt: string;
+  model: string;
+}
+
+interface JudgeSetup {
+  omp: string;
+  modelsFile: string | null;
+}
+
+/**
+ * The backtest's judge. `setup` finds the omp and the operator's models file at the first case
+ * only; when it fails, each case's answer is failed, never scored.
+ */
+export function caseJudge(
+  setup: () => Promise<JudgeSetup>
+): (call: CaseJudgeCall) => Promise<JudgeAnswer> {
+  let judgeSetup: Promise<JudgeSetup> | null = null;
+  return async ({ dir, home, prompt, model }) => {
+    judgeSetup ??= setup();
+    let found: JudgeSetup;
+    try {
+      found = await judgeSetup;
+    } catch (error) {
+      return failedAnswer(String(error));
+    }
+    return askPacketJudge(await caseJudgeRequest({ ...found, dir, home, model }), prompt);
+  };
 }

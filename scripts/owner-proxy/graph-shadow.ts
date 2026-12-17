@@ -10,6 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { flag } from "./graph/args.ts";
 import {
   captureCommand,
   captureText,
@@ -31,7 +32,7 @@ import {
   runJudge,
 } from "./graph/judge.ts";
 import { GRAPH_JUDGE_LIMIT_MS } from "./graph/listing.ts";
-import { DEFAULT_JUDGE_MODEL, flag, main } from "./graph/shadow.ts";
+import { DEFAULT_JUDGE_MODEL, main } from "./graph/shadow.ts";
 
 const argv = process.argv.slice(2);
 const xdgState = process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state");

@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
-import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { MAX_NEEDED_ISSUES, readJudgeAnswer, type Search } from "./answer.ts";
+import { flag } from "./args.ts";
 import {
   type GraphConfig,
   GraphConfigError,
@@ -10,15 +11,13 @@ import {
   type Mode,
   parseDuration,
 } from "./config.ts";
-import { COST_LINE, costLine, dayOutcomes, type MetricsGet } from "./cost.ts";
-import { type GhGet, type PullRequest, reviewCoverage } from "./coverage.ts";
+import { type PullRequest, reviewCoverage } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
 import { type GraphEntry, latestEntries, parseGraphEntry, renderGraphEntry } from "./entry.ts";
 import { FRONTMATTER } from "./frontmatter.ts";
-import { asObject, field, isStrings, stringField } from "./json.ts";
+import { field, isStrings, stringField } from "./json.ts";
 import { isolationFault, type JudgeRun, packetsRootOf } from "./judge.ts";
 import { type GraphWorkItem, listGraphWork } from "./listing.ts";
-import { datedFacts, githubHistory, outcomeEvents } from "./outcome.ts";
 import {
   buildPacket,
   type DispatchRead,
@@ -37,14 +36,16 @@ import {
   recordDay,
   recordName,
 } from "./record-doc.ts";
+import { type ReportDeps, report } from "./report.ts";
+import { type GraphPrevious, getOk, readGraphAsks, readGraphItems, Unreadable } from "./source.ts";
 import {
-  type DispatchGet,
-  type GraphPrevious,
-  getOk,
-  readGraphAsks,
-  readGraphItems,
-  Unreadable,
-} from "./source.ts";
+  type DispatchActor,
+  FullRecords,
+  lastReadable,
+  readStateEntries,
+  readWakes,
+  type WakeRecord,
+} from "./state.ts";
 
 /**
  * The graph_items kind in shadow, as a program of its own: each wake reads the graph, lists the
@@ -53,10 +54,7 @@ import {
  * document of the records project. It makes no ask, comment, issue or graph write: its only writer
  * is that append, and an answer whose stream shows a tool, an offered tool or an advisor is not used.
  */
-export interface ShadowDeps {
-  readConfig: (path: string) => Promise<Record<string, unknown>>;
-  ctx: (server: string) => RunCtx;
-  dispatchGet: DispatchGet;
+export interface ShadowDeps extends ReportDeps {
   /** `dispatch whoami`: its text, which names the session Dispatch records the runner's writes as. */
   dispatchWhoami: () => Promise<{ ok: boolean; text: string }>;
   dispatchRead: DispatchRead;
@@ -66,49 +64,15 @@ export interface ShadowDeps {
   dispatchArtifact: RecordDeps["dispatchArtifact"];
   /** Inserts one entry into the day's record document. */
   dispatchDocEdit: RecordDeps["dispatchDocEdit"];
-  gh: GhGet;
-  /** Cloud Monitoring's time series, which the report's cost line reads. */
-  metrics: MetricsGet;
   judge: (request: { dir: string; prompt: string; model: string }) => Promise<JudgeRun>;
   /** Why the judge's effective settings, read in `dir`, are not isolated, or null when they are. */
   checkJudge: (dir: string) => Promise<string | null>;
   reference: () => Promise<string>;
-  now: () => Date;
   newId: () => string;
-  out: (line: string) => void;
 }
 
 /** The judge's model when neither the config's `model` nor `--model` names one. */
 export const DEFAULT_JUDGE_MODEL = "anthropic/claude-opus-5-5";
-
-/** Who Dispatch records the runner's writes as, in the shape of a Dispatch event's `actor`. */
-interface DispatchActor {
-  kind: string;
-  id: string;
-}
-
-/**
- * What one wake read and listed, one JSON line of `wakes.jsonl`. `dispatch_actor` is null on a
- * wake that could not read it, which wrote nothing.
- */
-type WakeRecord = {
-  at: string;
-  source: "graph_items";
-  dispatch_actor: DispatchActor | null;
-} & (
-  | { ok: false; reason: string }
-  | {
-      ok: true;
-      owner: string[];
-      waiting_on: string[];
-      items: number;
-      listed: string[];
-      running: number;
-      waiting: number;
-    }
-);
-
-type ReadableWake = Extract<WakeRecord, { ok: true }>;
 
 /** The session an entry names when the runner, not a judge, wrote it. */
 const RUNNER_SESSION = "graph-shadow-runner";
@@ -119,14 +83,6 @@ const RUNNER_SESSION = "graph-shadow-runner";
 export const RUNNER_CTX_SESSION = "owner-proxy.graph_items.shadow-runner";
 const SEARCH_BYTES = 8_000;
 const DAY_MS = 86_400_000;
-
-/** Why the judge cost is a floor: model calls with no price, or an advisor whose calls no stream prices. */
-function costFloor(unpriced: number, advisor: number): string {
-  const causes: string[] = [];
-  if (unpriced > 0) causes.push(`${unpriced} model calls carried no price`);
-  if (advisor > 0) causes.push(`an advisor ran (${advisor} events) and its calls carry no price`);
-  return causes.length === 0 ? "" : `; ${causes.join(" and ")}, so the cost is a floor`;
-}
 
 /** Adds reads that failed or were cut after the packet was built to its `packet-status.json`. */
 async function addPacketStatus(dir: string, skipped: string[], cut: string[]): Promise<void> {
@@ -147,80 +103,6 @@ const USAGE = `usage:
   graph-shadow wake --config <owner-proxy.yaml> --state <dir> [--repeat <n>] [--omp <binary>] [--model <id>]
   graph-shadow report --state <dir> [--config <owner-proxy.yaml>] [--day <YYYY-MM-DD>]
   graph-shadow check-judge [--omp <path>] [--config <owner-proxy.yaml>] [--model <id>] [--state <dir>]`;
-
-export function flag(argv: string[], name: string): string | undefined {
-  const i = argv.indexOf(name);
-  return i === -1 ? undefined : argv[i + 1];
-}
-
-/** True for a read that failed only because the file or directory does not exist yet. */
-function absent(error: unknown): boolean {
-  return field(error, "code") === "ENOENT";
-}
-
-async function readLines(path: string): Promise<unknown[]> {
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if (absent(error)) return [];
-    throw error;
-  }
-  return text
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line));
-}
-
-/** The runner's entries, one JSON line each in `entries.jsonl`; none when the file is absent. */
-export async function readStateEntries(state: string): Promise<GraphEntry[]> {
-  return (await readLines(join(state, "entries.jsonl"))).map(parseGraphEntry);
-}
-
-function badWake(n: number, what: string): never {
-  throw new Error(`wakes.jsonl record ${n}: ${what}`);
-}
-
-/** One record of `wakes.jsonl`. The empty-read check compares with it, so a guess is refused. */
-function parseWake(value: unknown, i: number): WakeRecord {
-  const raw = asObject(value);
-  if (raw === null) return badWake(i + 1, "not an object");
-  const { at, source, ok, reason, owner, waiting_on, items, listed, running, waiting } = raw;
-  if (typeof at !== "string" || source !== "graph_items") {
-    return badWake(i + 1, "not a graph_items wake");
-  }
-  const actor = raw.dispatch_actor ?? null;
-  const kind = stringField(actor, "kind");
-  const id = stringField(actor, "id");
-  if (actor !== null && (kind === "" || id === "")) {
-    return badWake(i + 1, "a dispatch_actor without its kind and id");
-  }
-  const dispatch_actor = actor === null ? null : { kind, id };
-  if (ok === false) {
-    if (typeof reason !== "string") return badWake(i + 1, "an unreadable wake with no reason");
-    return { at, source, ok, reason, dispatch_actor };
-  }
-  if (
-    ok !== true ||
-    !isStrings(owner) ||
-    !isStrings(waiting_on) ||
-    !isStrings(listed) ||
-    typeof items !== "number" ||
-    typeof running !== "number" ||
-    typeof waiting !== "number"
-  ) {
-    return badWake(i + 1, "a readable wake without its paths and counts");
-  }
-  return { at, source, ok, owner, waiting_on, items, listed, running, waiting, dispatch_actor };
-}
-
-async function readWakes(state: string): Promise<WakeRecord[]> {
-  return (await readLines(join(state, "wakes.jsonl"))).map(parseWake);
-}
-
-function lastReadable(wakes: readonly WakeRecord[]): ReadableWake | undefined {
-  return wakes.filter((w): w is ReadableWake => w.ok).at(-1);
-}
 
 function previousOf(wakes: readonly WakeRecord[]): GraphPrevious | null {
   const last = lastReadable(wakes);
@@ -251,10 +133,11 @@ function reversalFault(last: GraphEntry | undefined, record: string): string | n
 
 /**
  * A line as the terminal gets it: a judge's or a record's text can hold escape sequences that move
- * the cursor or rewrite earlier output, so control characters other than tab and line feed go.
+ * the cursor or rewrite earlier output, so control characters other than tab and line feed go; and
+ * bidirectional format characters, which reorder the text after them on screen, go too.
  */
 function printable(line: string): string {
-  return line.replace(/(?![\t\n])\p{Cc}/gu, "");
+  return line.replace(/(?![\t\n])\p{Cc}|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "");
 }
 
 /** The code-owner review kind's mode for a repository's project, as the owner's config sets it. */
@@ -289,47 +172,6 @@ function promptOf(reference: string, packet: string, round: 1 | 2, now: Date): s
     "",
     packet,
   ].join("\n");
-}
-
-/**
- * The days whose record document Dispatch refused an entry of as too large to store, one line each
- * of the state's `record-full.jsonl`. The document is at Dispatch's limit, where a smaller insert
- * may still fit but each try reads the whole document again, every wake; so the runner sends that
- * document nothing more, on this wake or a later one. The entries stay in `entries.jsonl`, and the
- * report and the audit count them as missing from the record.
- */
-class FullRecords {
-  private constructor(
-    private readonly path: string,
-    private readonly days: Set<string>
-  ) {}
-
-  static async read(state: string): Promise<FullRecords> {
-    const path = join(state, "record-full.jsonl");
-    const days = (await readLines(path)).map((value, i) => {
-      const day = field(value, "day");
-      if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
-        throw new Error(`record-full.jsonl record ${i + 1}: no day`);
-      }
-      return day;
-    });
-    return new FullRecords(path, new Set(days));
-  }
-
-  has(day: string): boolean {
-    return this.days.has(day);
-  }
-
-  /** The full days from `day` on, in order. */
-  since(day: string): string[] {
-    return [...this.days].filter((d) => d >= day).sort();
-  }
-
-  async add(day: string, at: string, reason: string): Promise<void> {
-    if (this.days.has(day)) return;
-    this.days.add(day);
-    await appendFile(this.path, `${JSON.stringify({ day, at, reason })}\n`);
-  }
 }
 
 /** Appends an entry to its day's record document; one it cannot add waits for the next wake. */
@@ -754,232 +596,6 @@ async function judgeWake(
   for (const result of judged) {
     if (result.status === "rejected") throw result.reason;
   }
-  return 0;
-}
-
-function actLine(entry: GraphEntry): string {
-  const act = entry.act;
-  switch (act?.type) {
-    case "close":
-      return `close (${act.status}) on ${act.evidence.source}`;
-    case "link":
-      return `link ${act.urls.join(", ")}`;
-    case "hand_on":
-      return `hand on to ${act.to} by ${act.via}${act.url === "" ? "" : ` on ${act.url}`}`;
-    default:
-      return entry.verdict ?? entry.state;
-  }
-}
-
-/**
- * The records the owner owned or waited on through `day`: each readable wake of the state's
- * `wakes.jsonl` before the day ended. Without a wake from before the day began, a record that
- * closed early that day was never listed, so the set is not known.
- */
-function pathsOpenOn(wakes: readonly WakeRecord[], day: string): string[] {
-  const start = Date.parse(`${day}T00:00:00Z`);
-  const readable = wakes.filter(
-    (w): w is ReadableWake => w.ok && Date.parse(w.at) < start + DAY_MS
-  );
-  if (!readable.some((w) => Date.parse(w.at) <= start)) {
-    throw new Unreadable(
-      `no readable wake at or before ${day}T00:00:00Z, so the records open that day are not known`
-    );
-  }
-  return [...new Set(readable.flatMap((w) => [...w.owner, ...w.waiting_on]))];
-}
-
-/**
- * The cost line of `day`: the day's ctx agent cost over the records whose history shows an
- * outcome that day, the records read from the state's wakes rather than a daily record. An outcome
- * with no date that day goes with them, so the line says when its count is a floor.
- */
-async function costOf(
-  configPath: string | undefined,
-  day: string,
-  wakes: readonly WakeRecord[],
-  deps: ShadowDeps
-): Promise<string> {
-  if (configPath === undefined) {
-    return `${COST_LINE} UNKNOWN (no --config, so graph.metrics_project is not known)`;
-  }
-  let config: GraphConfig;
-  try {
-    config = graphConfigOf(await deps.readConfig(configPath), parseDuration);
-  } catch (error) {
-    const refused = error instanceof GraphConfigError ? "the config is refused: " : "";
-    return `${COST_LINE} UNKNOWN (${refused}${error instanceof Error ? error.message : String(error)})`;
-  }
-  if (config.mode === "off") return `${COST_LINE} off (kinds.graph_items is off)`;
-  const until = deps.now().toISOString();
-  const who = { person: config.person, github: config.ownerGithub, email: config.ownerEmail };
-  return costLine(config.metricsProject, day, deps.metrics, async () => {
-    const facts = datedFacts(deps.ctx(config.server), deps.dispatchGet, deps.gh);
-    return dayOutcomes(
-      pathsOpenOn(wakes, day),
-      day,
-      until,
-      githubHistory(config.repository, deps.gh),
-      (path, versions) => outcomeEvents(path, versions, who, facts)
-    );
-  });
-}
-
-const RECORD_LINE = "graph_items entries not yet in the record:";
-
-/**
- * How many entries of the log made on `day` or later their day's record document lacks. The next
- * wake adds those of the last two UTC days; one older than that is the audit's failure. `full`
- * names the days from `day` on whose document Dispatch refused as too large.
- */
-async function recordLine(
-  configPath: string | undefined,
-  day: string,
-  entries: readonly GraphEntry[],
-  full: readonly string[],
-  deps: ShadowDeps
-): Promise<string> {
-  if (configPath === undefined) {
-    return `${RECORD_LINE} UNKNOWN (no --config, so the records project is not known)`;
-  }
-  let project: string;
-  try {
-    project = graphConfigOf(await deps.readConfig(configPath), parseDuration).recordsProject;
-  } catch (error) {
-    const refused = error instanceof GraphConfigError ? "the config is refused: " : "";
-    return `${RECORD_LINE} UNKNOWN (${refused}${error instanceof Error ? error.message : String(error)})`;
-  }
-  if (project === "") return `${RECORD_LINE} UNKNOWN (the config names no records project)`;
-  try {
-    const since = entries.filter((e) => recordDay(e.at) >= day);
-    const missing = (await missingFromRecord(deps.dispatchGet, project, since)).length;
-    const refused =
-      full.length === 0
-        ? ""
-        : `; Dispatch refused ${full.map(recordName).join(", ")} as too large, so the runner sends ${full.length === 1 ? "it" : "them"} nothing more`;
-    return `${RECORD_LINE} ${missing}${refused}`;
-  } catch (error) {
-    if (!(error instanceof Unreadable)) throw error;
-    return `${RECORD_LINE} UNKNOWN (${error.message})`;
-  }
-}
-
-async function report(
-  state: string,
-  deps: ShadowDeps,
-  configPath: string | undefined,
-  day: string
-): Promise<number> {
-  const entries = await readStateEntries(state);
-  const wakes = await readWakes(state);
-  const latest = latestEntries(entries);
-  const tools: string[] = [];
-  const offered: string[] = [];
-  const models = new Set<string>();
-  let advisor = 0;
-  let unpriced = 0;
-  let cost = 0;
-  let runs = 0;
-  const dir = join(state, "judgements");
-  let names: string[] = [];
-  try {
-    names = (await readdir(dir)).sort();
-  } catch (error) {
-    if (!absent(error)) throw error;
-  }
-  let failedEarly = 0;
-  for (const name of names) {
-    const judgement: unknown = JSON.parse(await readFile(join(dir, name), "utf8"));
-    const called = field(judgement, "tools");
-    const declared = field(judgement, "declared");
-    const spent = field(judgement, "cost");
-    const advised = field(judgement, "advisor");
-    const unpricedCalls = field(judgement, "unpriced");
-    const answered = field(judgement, "models");
-    const failure = field(judgement, "failure");
-    // These counts are the report's evidence that no judge could write: an uncountable run stops it.
-    if (
-      !isStrings(called) ||
-      (declared !== null && !isStrings(declared)) ||
-      typeof spent !== "number" ||
-      typeof advised !== "number" ||
-      typeof unpricedCalls !== "number" ||
-      !isStrings(answered) ||
-      (failure !== null && typeof failure !== "string")
-    ) {
-      throw new Error(`${join(dir, name)} holds no tools, offered tools, advisor, cost and models`);
-    }
-    runs += 1;
-    cost += spent;
-    // A run that failed before any model call offered nothing and answered nothing: it is a
-    // failed run, not a judge whose tools are unknown.
-    if (
-      failure !== null &&
-      declared === null &&
-      called.length === 0 &&
-      advised === 0 &&
-      answered.length === 0
-    ) {
-      failedEarly += 1;
-      continue;
-    }
-    tools.push(...called);
-    if (declared === null) offered.push("(unknown)");
-    else offered.push(...declared);
-    advisor += advised;
-    unpriced += unpricedCalls;
-    for (const model of answered) models.add(model);
-  }
-  const costText = await costOf(configPath, day, wakes, deps);
-  const full = (await FullRecords.read(state)).since(day);
-  const recordText = await recordLine(configPath, day, entries, full, deps);
-
-  const finals = [...latest.values()].filter((e) => e.state === "final");
-  const retries = [...latest.values()].filter((e) => e.state === "retry");
-  const inProgress = [...latest.values()].filter((e) => e.state === "in_progress");
-  const count = (verdict: string) => finals.filter((e) => e.verdict === verdict).length;
-  const lastOk = lastReadable(wakes);
-  const lines = [`graph_items shadow log: ${state}`];
-  if (lastOk === undefined) lines.push("No readable wake yet.");
-  else {
-    lines.push(
-      `Latest readable wake ${lastOk.at}: owner ${lastOk.owner.length}, waiting_on ${lastOk.waiting_on.length}, ${lastOk.items} items; listed ${lastOk.listed.length}, running ${lastOk.running}, waiting ${lastOk.waiting}`
-    );
-  }
-  const isolated = tools.length === 0 && offered.length === 0 && advisor === 0;
-  lines.push(
-    `Wakes: ${wakes.length}, unreadable ${wakes.filter((w) => !w.ok).length}`,
-    `${finals.length} items judged: close ${count("close")}, link ${count("link")}, hand_on ${count("hand_on")}, ask ${count("ask")}; retry ${retries.length}`,
-    `Judgements in progress ${inProgress.length}`,
-    `Judge runs ${runs}: tool calls ${tools.length}, tools offered ${offered.length}, advisor events ${advisor}; failed before a model call ${failedEarly}`,
-    `Judge cost: $${cost.toFixed(2)} over ${runs} judge runs${costFloor(unpriced, advisor)}`,
-    costText,
-    recordText,
-    `Judge models: ${[...models].sort().join(", ") || "none"}`,
-    isolated
-      ? "Writes: only the day's record document: the kind's own section, and the document's heading when it makes the document. No ask, comment, issue or graph write, and no judge had a tool."
-      : "Writes: UNKNOWN. A judge called or was offered a tool, or an advisor ran beside it.",
-    ""
-  );
-  const asks = finals.filter((e) => e.act?.type === "ask");
-  lines.push(`## Would ask the owner (${asks.length})`, "");
-  for (const entry of asks) {
-    if (entry.act?.type !== "ask") continue;
-    const options = entry.act.options.map((o) => o.label).join(" | ");
-    lines.push(
-      `- \`${entry.item}\` (${entry.roles.join(", ")}): ${entry.act.question.split("\n")[0]}`
-    );
-    lines.push(`  Options: ${options || "none"}. ${entry.reason}`);
-  }
-  const settled = finals.filter((e) => e.act?.type !== "ask");
-  lines.push("", `## Settled without the owner (${settled.length})`, "");
-  for (const entry of settled)
-    lines.push(
-      `- \`${entry.item}\` (${entry.roles.join(", ")}): ${actLine(entry)}. ${entry.reason}`
-    );
-  lines.push("", `## Judged again on a later wake (${retries.length})`, "");
-  for (const entry of retries) lines.push(`- \`${entry.item}\`: ${entry.reason}`);
-  for (const line of lines) deps.out(line);
   return 0;
 }
 

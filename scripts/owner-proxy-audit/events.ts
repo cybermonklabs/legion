@@ -74,6 +74,11 @@ async function windowStart(get: DispatchGet, from: Date): Promise<number> {
   return high;
 }
 
+/**
+ * The events of the window. The log answers only up to its safe horizon, and names no horizon but
+ * where its answer stops, so a short page ends the window only once the newest event it reached is
+ * past `until` by the skew: before that, an event of the window may lie above the horizon.
+ */
 export async function windowEvents(
   get: DispatchGet,
   since: Date,
@@ -81,18 +86,22 @@ export async function windowEvents(
 ): Promise<LogEvent[]> {
   const events: LogEvent[] = [];
   let after = await windowStart(get, new Date(since.getTime() - LOG_SKEW_MS));
+  let newest: LogEvent | undefined;
   for (;;) {
     const page = await eventsAfter(get, after, EVENT_PAGE);
     for (const event of page) if (inside(event.created_at, since, until)) events.push(event);
-    const last = page.at(-1);
-    if (
-      last === undefined ||
-      page.length < EVENT_PAGE ||
-      Date.parse(last.created_at) > until.getTime() + LOG_SKEW_MS
-    ) {
+    newest = page.at(-1) ?? newest;
+    // A log with no event from the window's start on leaves no event to read, which checkEvents
+    // reports as unknown.
+    if (newest === undefined || Date.parse(newest.created_at) > until.getTime() + LOG_SKEW_MS) {
       return events;
     }
-    after = last.id;
+    if (page.length < EVENT_PAGE) {
+      throw new Unreadable(
+        `the events log stops at its safe horizon, event ${newest.id} made ${newest.created_at}, which is not ${LOG_SKEW_MS / 60_000} minutes past --until ${until.toISOString()}: an event of the window may not be readable yet`
+      );
+    }
+    after = newest.id;
   }
 }
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   auditHarness,
@@ -187,6 +187,18 @@ test("check-shadow reads the runner's Dispatch writes as unknown when wakes.json
   const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
   expect(r.output).toContain("check-shadow: UNKNOWN");
   expect(r.output).toContain(`UNKNOWN: ${join(state, "wakes.jsonl")} cannot be read`);
+  expect(r.code).toBe(2);
+});
+
+test("check-shadow reads the judge runs as unknown, never pass, when judgements/ cannot be read", async () => {
+  // A file where the folder should be cannot be listed for a reason other than "not found".
+  const state = writeRuns(RUNS);
+  const dir = join(state, "judgements");
+  rmSync(dir, { recursive: true });
+  writeFileSync(dir, "");
+  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
+  expect(r.output).toContain("check-shadow: UNKNOWN");
+  expect(r.output).toContain(`\nUNKNOWN: ${dir} cannot be read: ENOTDIR`);
   expect(r.code).toBe(2);
 });
 

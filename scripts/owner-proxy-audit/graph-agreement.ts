@@ -5,9 +5,10 @@
 // the shadow runner's verdicts against the outcome that showed within 7 days. The runner's verdicts
 // are read from its state directory (`--state <dir>`, its `entries.jsonl`), which stands in for
 // the proxy's daily record.
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { flag } from "../owner-proxy/graph/args.ts";
 import {
   captureCommand,
   captureText,
@@ -19,7 +20,12 @@ import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph
 import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../owner-proxy/graph/frontmatter.ts";
 import { field, stringField } from "../owner-proxy/graph/json.ts";
-import { modelsFileOf, resolveJudgeOmp } from "../owner-proxy/graph/judge.ts";
+import {
+  judgeHomeOf,
+  modelsFileOf,
+  packetsRootOf,
+  resolveJudgeOmp,
+} from "../owner-proxy/graph/judge.ts";
 import {
   agreementOf,
   datedFacts,
@@ -40,15 +46,9 @@ import {
   verdictOutcomes,
 } from "../owner-proxy/graph/outcome.ts";
 import { packetText } from "../owner-proxy/graph/packet.ts";
-import { flag, readStateEntries } from "../owner-proxy/graph/shadow.ts";
 import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
-import {
-  askPacketJudge,
-  caseJudgeRequest,
-  failedAnswer,
-  type JudgeAnswer,
-  refusalOf,
-} from "./backtest-judge.ts";
+import { readStateEntries } from "../owner-proxy/graph/state.ts";
+import { type CaseJudgeCall, caseJudge, type JudgeAnswer, refusalOf } from "./backtest-judge.ts";
 import {
   buildPacket,
   type DispatchReadAt,
@@ -73,13 +73,8 @@ export interface AgreementDeps {
   dispatchGet: DispatchGet;
   dispatchRead: DispatchReadAt;
   gh: GhGet;
-  /** One case's judge, in a new home under `homes`, with `dir` its packet. */
-  judge: (request: {
-    dir: string;
-    homes: string;
-    prompt: string;
-    model: string;
-  }) => Promise<JudgeAnswer>;
+  /** One case's judge, in the case's own `home`, which holds `dir`, its packet. */
+  judge: (call: CaseJudgeCall) => Promise<JudgeAnswer>;
   now: () => Date;
   out: (line: string) => void;
 }
@@ -111,17 +106,27 @@ function lowerText(score: ClassScore): string {
   return score.lower === null ? "n/a" : score.lower.toFixed(3);
 }
 
-interface CaseResult {
+/** Why a case was not judged: an unreadable packet, or evidence it cannot hold to the cut. */
+type Skip = "unreadable" | "refused";
+
+export interface CaseResult {
   event: OutcomeEvent;
   dir: string;
   /** Why the case was not judged, or the judge's answer. */
-  outcome: { skipped: string } | { answer: JudgeAnswer };
+  outcome: { skipped: Skip; why: string } | { answer: JudgeAnswer };
+}
+
+/** How many cases were not judged, of each kind. */
+export function skippedCounts(results: readonly CaseResult[]): Record<Skip, number> {
+  const counts = { unreadable: 0, refused: 0 };
+  for (const { outcome } of results) if ("skipped" in outcome) counts[outcome.skipped] += 1;
+  return counts;
 }
 
 function caseLine(result: CaseResult): string {
   const { event } = result;
   let what: string;
-  if ("skipped" in result.outcome) what = result.outcome.skipped;
+  if ("skipped" in result.outcome) what = `${result.outcome.skipped}: ${result.outcome.why}`;
   else {
     const { answer } = result.outcome;
     what =
@@ -250,6 +255,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     return unknown(error.message);
   }
   const work = flag(argv, "--work") ?? (await mkdtemp(join(tmpdir(), "graph-backtest-")));
+  await mkdir(join(work, "judges"), { recursive: true });
   const packetDeps: PacketDeps = {
     ctx: deps.ctx(o.server),
     dispatchGet: deps.dispatchGet,
@@ -267,14 +273,18 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   let named = 0;
   for (const event of cases) {
     const versions = versionsOf.get(event.path) ?? [];
+    // Each case's judge has a home of its own, and the packet is made in it, as the runner's are:
+    // omp's walk up from the packet for a project's SYSTEM.md, RULES.md and .omp/AGENTS.md then
+    // stops at that home's .omp, never at an operator's ~/.omp above --work.
+    const judgeDir = await mkdtemp(join(work, "judges", "judge-"));
     const packet = await buildPacket(event, versions, packetDeps, {
-      root: join(work, "cases"),
+      root: packetsRootOf(judgeDir),
       cut: !noCut,
     });
     const result = (outcome: CaseResult["outcome"]) =>
       results.push({ event, dir: packet.dir, outcome });
     if (packet.excluded !== null) {
-      result({ skipped: `unreadable: ${packet.excluded}` });
+      result({ skipped: "unreadable", why: packet.excluded });
       if (noCut) {
         deps.out(
           `dating control: ${event.path} at ${event.cut} (${event.outcome}): unreadable: ${packet.excluded}`
@@ -294,7 +304,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     }
     const violations = [...dating.later, ...dating.undated];
     if (violations.length > 0) {
-      result({ skipped: `refused: ${violations.join("; ")}` });
+      result({ skipped: "refused", why: violations.join("; ") });
       continue;
     }
     const prompt = [
@@ -312,7 +322,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     ].join("\n");
     const answer = await deps.judge({
       dir: packet.dir,
-      homes: join(work, "homes"),
+      home: judgeHomeOf(judgeDir),
       prompt,
       model: o.model,
     });
@@ -350,12 +360,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       : []
   );
   const score = scoreBacktest(judged);
-  const unreadable = results.filter(
-    (r) => "skipped" in r.outcome && r.outcome.skipped.startsWith("unreadable")
-  ).length;
-  const refused = results.filter(
-    (r) => "skipped" in r.outcome && r.outcome.skipped.startsWith("refused")
-  ).length;
+  const { unreadable, refused } = skippedCounts(results);
   const answeredBy = new Map<string, number>();
   let answeredByNone = 0;
   for (const { answer } of judged) {
@@ -593,12 +598,6 @@ export async function main(argv: string[], deps: AgreementDeps): Promise<number>
 
 if (import.meta.main) {
   const argv = process.argv.slice(2);
-  let judgeSetup: Promise<{ omp: string; modelsFile: string | null }> | null = null;
-  // The models file of the operator's own profile, which the judge's home gets a copy of.
-  const setup = async () => {
-    const omp = resolveJudgeOmp(flag(argv, "--omp"), process.env.PATH ?? "");
-    return { omp, modelsFile: await modelsFileOf(omp) };
-  };
   const code = await main(argv, {
     ctx: (server) => spawnCtx(server),
     dispatchGet: async (path) => {
@@ -618,16 +617,11 @@ if (import.meta.main) {
       });
       return ghAnswer(r.stdout, r.code);
     },
-    judge: async ({ dir, homes, prompt, model }) => {
-      judgeSetup ??= setup();
-      let found: { omp: string; modelsFile: string | null };
-      try {
-        found = await judgeSetup;
-      } catch (error) {
-        return failedAnswer(String(error));
-      }
-      return askPacketJudge(await caseJudgeRequest({ ...found, dir, homes, model }), prompt);
-    },
+    // The models file of the operator's own profile, which each case's home gets a copy of.
+    judge: caseJudge(async () => {
+      const omp = resolveJudgeOmp(flag(argv, "--omp"), process.env.PATH ?? "");
+      return { omp, modelsFile: await modelsFileOf(omp) };
+    }),
     now: () => new Date(),
     out: (line) => console.log(line),
   });

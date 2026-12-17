@@ -195,6 +195,75 @@ test("a document with no section of the runner gets its heading with the first e
   expect(readRecordEntries(markdown).entries).toEqual([LISTED, CLOSED]);
 });
 
+/** The blocks of `markdown` as Dispatch lists them: each `[type, text]` in document order. */
+function listedBlocks(markdown: string, blocks: readonly (readonly [string, string])[]) {
+  const bytes = Buffer.from(markdown);
+  let from = 0;
+  return blocks.map(([type, text], n) => {
+    // A nested block starts at or after the start of the block that holds it.
+    from = bytes.indexOf(text, from);
+    if (from === -1) throw new Error(`no ${type} ${text} in the document`);
+    return { id: `b${n}`, type, from, to: from + Buffer.byteLength(text) };
+  });
+}
+
+test.each([
+  [
+    "a list item holding two paragraphs",
+    "- The operator's note on the day.\n\n  It goes on in a second paragraph.",
+    [
+      ["list_item", "- The operator's note on the day.\n\n  It goes on in a second paragraph."],
+      ["paragraph", "The operator's note on the day."],
+      ["paragraph", "It goes on in a second paragraph."],
+    ],
+  ],
+  [
+    "a block quote",
+    "> Quoted from the thread.\n>\n> And a second paragraph.",
+    [
+      ["paragraph", "Quoted from the thread."],
+      ["paragraph", "And a second paragraph."],
+    ],
+  ],
+] as const)(
+  "an entry goes after the section's last top-level block, never inside %s",
+  async (_, outer, nested) => {
+    const [line, fence] = renderGraphEntry(LISTED).trimEnd().split("\n\n") as [string, string];
+    const theirs = "**code_owner_reviews** `acme/app#4` · approve (shadow)";
+    const markdown = `# Owner proxy record ${DAY}\n\n## graph_items\n\n${line}\n\n${fence}\n\n${outer}\n\n## code_owner_reviews\n\n${theirs}\n`;
+    const blocks = listedBlocks(markdown, [
+      ["heading", `# Owner proxy record ${DAY}`],
+      ["heading", "## graph_items"],
+      ["paragraph", line],
+      ["code_block", fence],
+      [outer.startsWith(">") ? "blockquote" : "bullet_list", outer],
+      ...nested,
+      ["heading", "## code_owner_reviews"],
+      ["paragraph", theirs],
+    ]);
+    const sent: string[] = [];
+    const deps: RecordDeps = {
+      dispatchGet: async (path) => {
+        if (path === `/api/v1/projects/REC/artifacts/${SLUG}`) {
+          return { status: 200, body: { id: "doc-1", kind: "doc" } };
+        }
+        if (path === "/api/v1/artifacts/doc-1/text?blocks=true") {
+          return { status: 200, body: { markdown, token: "sha256:t", blocks } };
+        }
+        return { status: 404, body: { error: "NOT_FOUND: not found" } };
+      },
+      dispatchArtifact: async () => ({ ok: false, text: "no document is made here" }),
+      dispatchDocEdit: async (edit) => {
+        sent.push(edit.after);
+        return { ok: false, text: "PRECONDITION_FAILED: the document changed since that read" };
+      },
+    };
+    await appendRecordEntry(deps, "REC", CLOSED);
+    // b4 is the list or the quote: every send goes after it, never after a block inside it.
+    expect(sent).toEqual(["block:b4", "block:b4", "block:b4"]);
+  }
+);
+
 test("a block after the kind's line that is not an entry is named, never read as no entry", () => {
   const text = `# Owner proxy record ${DAY}\n\n## graph_items\n\n**graph_items** \`questions/a.md\` · in_progress (shadow)\n\n\`\`\`json\n{"kind": "graph_items", "id": "x"\n\`\`\`\n`;
   const read = readRecordEntries(text);
