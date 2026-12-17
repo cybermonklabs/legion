@@ -158,8 +158,8 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await writeDesign(seeded.next, DELIVERY_DATE);
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-        // Below 1280 px, the frame's width included, the Inbox's short row names its question
-        // alone; the reading view the row opens draws the question's card.
+        // From 1024 px, the frame's width, the Inbox's short row names its question alone; the
+        // reading column beside the list draws the question's card.
         await expect(row(page, DECISION)).toBeInViewport({ ratio: 1 });
       },
       act: async (page, seeded, cue) => {
@@ -168,10 +168,10 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await highlight(page, question);
         cue("question");
         await linger(page, 1.2);
-        // The row opens the design in its reading view, the decision's card in it. The decision
+        // The row opens the design in the reading column, the decision's card in it. The decision
         // offers options and none is picked, so its action reads Ask back until the pick.
         await question.click();
-        const view = page.getByTestId("inbox-reading-view");
+        const view = page.getByTestId("inbox-pane");
         const carrier = view.getByRole("radio", { name: /^Carrier/ });
         await expect(carrier).toBeInViewport({ ratio: 1 });
         await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
@@ -181,7 +181,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         const answer = view.getByRole("button", { exact: true, name: "Answer" });
         await pointTo(page, answer);
         await answer.click();
-        // The last question waiting on the viewer answered, the view gives back the list, empty.
+        // The last question waiting on the viewer answered, the list beside the column is empty.
         const clear = page.getByText("Nothing needs you");
         await expect(clear).toBeVisible();
         await ring(page, clear);
@@ -197,9 +197,9 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         cue("approval");
         await highlight(page, summary);
         await linger(page, 1.5);
-        // The request's row opens its reading view, whose Approve approves the spec. The ring
-        // moves with the pointer at each step, so none is left over a view that replaced its
-        // target.
+        // The request's row opens in the reading column, whose Approve approves the spec. The
+        // ring moves with the pointer at each step, so none is left over a column that replaced
+        // its target.
         await summary.click();
         const approve = view.getByRole("button", { exact: true, name: "Approve" });
         await highlight(page, approve);
