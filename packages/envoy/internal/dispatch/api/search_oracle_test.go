@@ -73,9 +73,9 @@ import (
 // statements read over that corpus less the document and comment windows of the items its keyword
 // statement does not keep, whose meaning this build's statements of the present read from their own
 // windows alone (searchOwnWindowLegs).
-// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's three statements at a cut
-// to main's at 88530c67, less their document and comment meaning arms, over a corpus written
-// through the routes, so a cut has events to read.
+// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's statements at a cut to
+// main's at 88530c67, less their document and comment meaning arms, over a corpus written through
+// the routes, so a cut has events to read.
 
 // mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
 // U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
@@ -3048,20 +3048,22 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 }
 
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds R3 at a cut: each of search's
-// three statements at a cut, searchAsOfQuery, searchAsOfMeaningQuery and
-// searchAsOfMeaningScopedQuery, built for a search that ranks each post kind first and for one
-// that reads them whole, answers the rows, the order, the total and the reachable of main's
-// statement of the same shape at 88530c67 (mainAt8853AsOfText, mainAt8853AsOfStatement), for each
-// set of kinds a filter row names, over the same arguments, at the same cut and under the settings
-// the route runs them under (searchScanSettings over searchKeywordScan or searchMeaningScan), the
-// 15-second bound among them, each sent in an Exec of its own as beginSearchScan sends them at a
-// cut. Each meaning statement answers as main's of the same project scope does less exactly its
-// document and comment meaning arms (mainAt8853AsOfMeaningWithoutDocumentAndCommentArms), which a
-// search at a past time leaves out, with every keyword leg kept; the scoped one runs only for the
-// filter rows that name the project, since with $2 empty its walks keep no window and no search
-// naming no project runs it (meaningStatementAtACut). A search whose kinds are documents, comments
-// or both runs no meaning statement at a cut (runSearch), so for those filter rows only
-// searchAsOfQuery runs, held to main's keyword statement.
+// statements at a cut, searchAsOfQuery, searchAsOfKeywordQuery with q inlined,
+// searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery, built for a search that ranks each post
+// kind first and for one that reads them whole, answers the rows, the order, the total and the
+// reachable of main's statement of the same shape at 88530c67 (mainAt8853AsOfText,
+// mainAt8853AsOfStatement), for each set of kinds a filter row names, over the same arguments, at
+// the same cut and under the settings the route runs them under (searchScanSettings over
+// searchKeywordScan or searchMeaningScan), the 15-second bound among them, each sent in an Exec of
+// its own as beginSearchScan sends them at a cut. Each meaning statement answers as main's of the
+// same project scope does less exactly its document and comment meaning arms
+// (mainAt8853AsOfMeaningWithoutDocumentAndCommentArms), which a search at a past time leaves out,
+// with every keyword leg kept; the scoped one runs only for the filter rows that name the project,
+// since with $2 empty its walks keep no window and no search naming no project runs it
+// (meaningStatementAtACut). A search whose kinds are documents, comments or both runs no meaning
+// statement at a cut (runSearch): for those filter rows the route sends searchAsOfKeywordQuery with
+// q inlined, and keywords_only sends searchAsOfQuery, and both are held to main's keyword
+// statement.
 //
 // The corpus is written through the routes, so each item has the events the keyword table and
 // the shadows read at a cut: an issue whose title and spec hold the word, with a second version of

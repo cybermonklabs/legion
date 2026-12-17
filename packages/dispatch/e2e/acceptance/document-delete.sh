@@ -41,8 +41,9 @@
 # write of the run to that Dispatch under that credential. The server must serve the dev sign-in
 # (the person alice removes, reads, reviews and mints a read-only token with her cookie), the
 # harness's fake broker (a session the broker proves, through broker-session.ts) and, for the
-# meaning rows, an embedder: DISPATCH_E2E_EMBEDDER=1 starts the dev embedder (e2e/run-server.sh),
-# and a server with none fails those rows rather than skipping them.
+# search rows, an embedder: DISPATCH_E2E_EMBEDDER=1 starts the dev embedder (e2e/run-server.sh),
+# and a server with none fails those rows rather than skipping them, since its searches answer
+# degraded.
 # DOCUMENT_DELETE_ROWS, optional, names the rows of the section to run, space-separated, by the
 # names the `rows` lists at the end of this file give them; unset, every row runs.
 #
@@ -997,9 +998,8 @@ listed_at() {
 }
 
 # The words a search row's document holds, which no other document of the run holds: the keyword
-# search finds it by the first, and the meaning search at a past time (below) by the passage, whose
-# words the dev embedder hashes (packages/envoy/internal/dispatch/embed/dev.go), so a query of them
-# reaches its window.
+# search finds it by the first, and the search at a past time (below) by the passage's words, since
+# a search at a past time finds a document by its words alone.
 search_text() {
   printf '# Field notes of %s\n\nThe %s survey counted marbled quoll burrows beside the saltbush %s ridge, where the fennel lanterns hum.\n' \
     "$row" "$1" "$1"
@@ -1069,8 +1069,8 @@ coverage_filled() {
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 
-# embedder: the server embeds; a server with no embedder fails the row here, since no window of
-# the document can be found by meaning there, and the row must not pass by skipping.
+# embedder: the server embeds; a server with no embedder fails the row here, since a search with no
+# embedder answers degraded, which cut_finds refuses, and the row must not pass by skipping.
 embedder() {
   wait_until "the server's search coverage is filled" 120 coverage_filled
   want_status 200 "$row" "read the search coverage"
