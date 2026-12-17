@@ -1,0 +1,1 @@
+dwell-head	HEAD	pass	DISPATCH_E2E_THREAD_PARITY_BUILD=candidate bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-thread-parity.e2e.ts --grep '(issue-comment|decision|decision-reply): only visible content completing its dwell'
