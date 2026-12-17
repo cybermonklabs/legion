@@ -472,9 +472,12 @@ it reads changes. A release must move that pin, or the test keeps pairing each c
 release. So the Tag release step, after it pushes the tag, runs `release-push.sh push-pin <tag>`:
 it writes the one commit that moves the line to this release's commit, on that commit, force-pushes
 it to the branch release-pin with the same deploy key, and reads the branch back. It first reads
-what the branch pins: where a later release already moved it, so that this release's commit is an
-ancestor of the commit it pins (a re-run of an older release's job), push-pin leaves the branch
-where it is and says so in a notice, since the pin never moves back.
+what main pins: where main already pins a commit this release's commit is an ancestor of (a re-run
+of an older release's job after the pin pull request merged and its branch was deleted), push-pin
+pushes nothing and says so in a notice. Then it reads what the branch pins: where the branch's head
+is the pin commit of a later release (the commit `release-push.sh pin-commit` gives the
+legion-envoy-v* tag that names the commit it pins), it leaves the branch there. Any other head,
+one nobody's release job wrote among them, is replaced. So the pin never moves back.
 
 One branch for every release, moved to each: a branch for each tag would leave a branch behind for
 every release nobody merged in time, and the pull requests from them would conflict with each

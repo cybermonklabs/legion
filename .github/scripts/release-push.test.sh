@@ -1819,6 +1819,36 @@ push_pin legion-envoy-v9.9.9
 check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
   "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# A head someone else wrote that pins a later commit is not a later release's pin: the earlier
+# release's job replaces it. Here the head holds the later release's tree but is not its pin-commit.
+forged=$(GIT_AUTHOR_NAME=forger GIT_AUTHOR_EMAIL=forger@example.invalid GIT_COMMITTER_NAME=forger \
+  GIT_COMMITTER_EMAIL=forger@example.invalid git -C "$pp/origin.git" commit-tree "$after_pin^{tree}" -p "$after" -m "a pin no release wrote")
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
+push_pin legion-envoy-v9.9.9
+check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0" \
+  "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|false|$pin_head")"
+# After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
+# of the earlier release's job recreates no branch.
+git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
+git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
+push_pin legion-envoy-v9.9.9
+check "main pins a later release and the branch is gone: exits 0 with a ::notice::, recreating no branch" \
+  "$(is "$rc|$(contains "$out" "^::notice::main already pins $after, ")|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "0|true|none")"
+git -C "$pp/origin.git" update-ref -d refs/heads/main
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# An agent's pane sets its own git identity and may set a commit encoding; pin-commit there still
+# prints the commit push-pin pushed.
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUTHOR_EMAIL=pane@example.invalid \
+  GIT_COMMITTER_NAME=pane GIT_COMMITTER_EMAIL=pane@example.invalid GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=i18n.commitEncoding GIT_CONFIG_VALUE_0=ISO-8859-1 "$release_push" pin-commit legion-envoy-v9.9.9 2>&1)
+rc=$?
+set -e
+check "pin-commit under another git identity and encoding: prints the commit push-pin pushed" "$(is "$rc|$out" "0|$pinned")"
+git -C "$pp/a" tag other-v1.0.0 "$release"
+push_pin other-v1.0.0
+check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
 
 echo
 echo "Case: the leak guard refuses each of the eight writes to GitHub, and lets a clean one through"

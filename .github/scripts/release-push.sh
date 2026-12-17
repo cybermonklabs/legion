@@ -217,16 +217,18 @@
 #            updates the one pull request from it (INFRA-7803's spec, "Who
 #            moves the pins"), and no workflow does, since GitHub starts no
 #            workflow for a pull request GITHUB_TOKEN opened, which could then
-#            never pass its checks. A file with no single
-#            PREVIOUS_RELEASE_COMMIT line, a tag this clone lacks, a tag on
-#            another commit, a refused push, and a branch that after the push
-#            holds another commit, are each an ::error::, with nothing pushed
-#            or the branch head named. The commit is pin_commit_for's, one value
-#            for a release, which pin-commit prints. Before the push it reads
-#            the PREVIOUS_RELEASE_COMMIT the branch's head pins, and where
-#            $GITHUB_SHA is an ancestor of that commit (a re-run of an older
-#            release's job, after a later release moved the branch) it leaves
-#            the branch where it is, with a ::notice::, and exits 0.
+#            never pass its checks. A tag outside legion-envoy-v*, a file with
+#            no single PREVIOUS_RELEASE_COMMIT line, a tag this clone lacks, a
+#            tag on another commit, a refused push, and a branch that after the
+#            push holds another commit, are each an ::error::, with nothing
+#            pushed or the branch head named. The commit is pin_commit_for's,
+#            one value for a release wherever it is written, which pin-commit
+#            prints. Before the push it exits 0 with a ::notice::, pushing
+#            nothing, where $GITHUB_SHA is an ancestor of the commit main pins
+#            (a re-run of an older release's job after the pin pull request
+#            merged), or of the commit the branch pins while the branch's head
+#            is that later release's own pin commit (a re-run after a later
+#            release moved the branch). Any other head is replaced.
 # pin-commit: print the commit push-pin pushes for the release <tag> names,
 #            written as push-pin writes it (pin_commit_for): its author is
 #            github-actions[bot], both its dates the release commit's, and its
@@ -979,6 +981,7 @@ run_commit_sha() {
 # "Who moves the pins"; .github/ci-notes/release-envoy-listener.md).
 readonly pin_branch=release-pin
 readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
+readonly pin_tag_prefix=legion-envoy-v
 
 # pin_commit_for <tag> [<run commit>]: write the commit that moves PREVIOUS_RELEASE_COMMIT of
 # $pins_file to the release commit <tag> names, on that commit, with git's plumbing alone (no
@@ -1013,9 +1016,24 @@ pin_commit_for() {
   # Gone before any push, so nothing of this command is on disk while it pushes.
   rm -rf -- "$scratch"
   date=$(git log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
-  pin_commit=$(GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
-    git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-    commit-tree --no-gpg-sign "$tree" -p "$release_commit" -m "$pin_message") || fail_error "writing the commit failed"
+  # The identity as environment variables, which git takes over any user.name or GIT_AUTHOR_* of
+  # the reader's own, so pin-commit in an agent's pane prints the commit push-pin pushed.
+  pin_commit=$(GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
+    git -c i18n.commitEncoding=UTF-8 commit-tree --no-gpg-sign "$tree" -p "$release_commit" -m "$pin_message") ||
+    fail_error "writing the commit failed"
+}
+
+# genuine_pin <head> <held>: true when <head> is the commit pin-commit gives a $pin_tag_prefix tag
+# of this clone that names <held>, as push-pin pushed it; a head anyone else wrote is not.
+genuine_pin() {
+  local head=$1 held=$2 candidate expected
+  while IFS= read -r candidate; do
+    expected=$( (pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
+    [ "$expected" = "$head" ] && return 0
+  done < <(git tag --points-at "$held" --list "$pin_tag_prefix*")
+  return 1
 }
 
 # checkout_run_commit: put the checkout back on $GITHUB_SHA, the commit the run
@@ -1704,6 +1722,8 @@ case "$command" in
   push-pin)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
     tag=$2
+    [[ $tag == "$pin_tag_prefix"* ]] ||
+      fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
     run_commit_sha
     pin_commit_for "$tag" "$GITHUB_SHA"
     # Before the deploy key is written at all: the branch's name and the commit's message are what
@@ -1711,8 +1731,21 @@ case "$command" in
     leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
     deploy_key_env
-    # A re-run of an older release's job, after a later release moved the branch, must not move the
-    # pin back: a branch that pins a commit this release's commit is an ancestor of stays.
+    # A re-run of an older release's job must not move the pin back. main is protected, so a main
+    # that already pins a commit this release's commit is an ancestor of (as after the pin pull
+    # request merged and the branch was deleted) means no move. The branch is not protected, so it
+    # is believed only when its head is the pin commit of the release it names (genuine_pin);
+    # any other head is replaced.
+    main_head=$(git ls-remote "$remote" refs/heads/main | cut -f1) || fail_error "reading main's head failed"
+    if [ -n "$main_head" ]; then
+      git fetch -q --no-tags --no-write-fetch-head "$remote" "$main_head" ||
+        fail_error "fetching main's head $main_head failed"
+      main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || main_pin=
+      if is_commit_sha "$main_pin" && git merge-base --is-ancestor "$GITHUB_SHA" "$main_pin" 2> /dev/null; then
+        echo "::notice::main already pins $main_pin, which holds this release's $GITHUB_SHA, so $pin_branch is left as it is"
+        exit 0
+      fi
+    fi
     branch_head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1) ||
       fail_error "reading the head of $pin_branch failed"
     if [ -n "$branch_head" ]; then
@@ -1720,8 +1753,8 @@ case "$command" in
         fail_error "fetching $pin_branch's head $branch_head failed"
       held=$(git cat-file blob "$branch_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || held=
       if is_commit_sha "$held" && [ "$held" != "$GITHUB_SHA" ] &&
-        git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null; then
-        echo "::notice::$pin_branch already pins $held, a later commit than this release's $GITHUB_SHA, so it stays at $branch_head"
+        git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null && genuine_pin "$branch_head" "$held"; then
+        echo "::notice::$pin_branch already pins $held, a later release than this release's $GITHUB_SHA, so it stays at $branch_head"
         exit 0
       fi
     fi
