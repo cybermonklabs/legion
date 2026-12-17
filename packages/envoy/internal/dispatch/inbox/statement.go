@@ -247,8 +247,12 @@ func build(ctx context.Context, r Request) (statement, error) {
 	page_roots(ids) as materialized (
 		select coalesce(array_agg(p.id order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'agent'
 	)`
-	askIDs := `(select ids from page_asks)`
-	threadIDs := `(select ids from page_threads)`
+	// Each page set is cast, so `= any(...)` reads it as one array: a bare parenthesized subquery
+	// there is the subquery form of ANY, which compares an id with the whole array.
+	askIDs := `(select ids from page_asks)::uuid[]`
+	threadIDs := `(select ids from page_threads)::uuid[]`
+	replyIDs := `(select ids from reply_ids)::uuid[]`
+	rootIDs := `(select ids from page_roots)::text[]`
 	visibility := b.bind(refs.VisibilityArg(r.Who))
 
 	askBlocks, err := refs.ReplyBlocksStatement(refs.ItemAsk)
@@ -267,10 +271,10 @@ func build(ctx context.Context, r Request) (statement, error) {
 		select coalesce(array_agg(r.id::uuid), '{}') from ask_replies r
 	),
 	ask_named as materialized (
-		select * from (` + bindFragment(askBlocks, `(select ids from reply_ids)`, visibility) + `) named
+		select * from (` + bindFragment(askBlocks, replyIDs, visibility) + `) named
 	),
 	comment_named as materialized (
-		select * from (` + bindFragment(commentBlocks, `(select ids from reply_ids)`, visibility) + `) named
+		select * from (` + bindFragment(commentBlocks, replyIDs, visibility) + `) named
 	),
 	ask_edits(ask_id, previous, edited_by, at) as materialized (
 		select * from (` + bindFragment(inboxsql.AskEdits(ctx), askIDs+`::text[]`) + `) edit
@@ -314,7 +318,7 @@ func build(ctx context.Context, r Request) (statement, error) {
 			order by array_position(` + askIDs + `, a.id)
 		) listed)`,
 		`array(select row(r.*) from ask_replies r)`,
-		`array(select row(side.*) from (` + bindFragment(inboxsql.CommentSideTables, `(select ids from reply_ids)`) + `) side)`,
+		`array(select row(side.*) from (` + bindFragment(inboxsql.CommentSideTables, replyIDs) + `) side)`,
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,
@@ -353,10 +357,10 @@ func build(ctx context.Context, r Request) (statement, error) {
 		titles := `null::record[]`
 		if r.Issue == "" && r.Artifact == "" {
 			agents = `array(select row(a.*) from agent_rows a
-				where a.root_id = any((select ids from page_roots))
-				order by array_position((select ids from page_roots), a.root_id))`
+				where a.root_id = any(` + rootIDs + `)
+				order by array_position(` + rootIDs + `, a.root_id))`
 			titles = `array(select row(titled.*) from (` + bindFragment(delivery.ResolveSessionTitlesQuery,
-				`array(select distinct a.session_id from agent_rows a where a.root_id = any((select ids from page_roots)))`) + `) titled)`
+				`array(select distinct a.session_id from agent_rows a where a.root_id = any(`+rootIDs+`))`) + `) titled)`
 		}
 		columns = append(columns,
 			`array(select row(listed.*) from (

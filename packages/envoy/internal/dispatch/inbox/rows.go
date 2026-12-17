@@ -150,7 +150,14 @@ type Page struct {
 	Total int
 	// AsOf is the statement's own time, or the cut.
 	AsOf time.Time
+	// Absent names, at a cut, the members of the answer the records at the cut do not give
+	// (AbsentAtACut); nil at the present.
+	Absent []string
 }
+
+// AbsentAtACut is what a read at a cut leaves out: every thread and agent entry, which
+// user_threads and the agent marks keep no history of, and the counts made of them.
+var AbsentAtACut = []string{"items[kind=thread]", "counts.threads_unread", "counts.needs_you", "counts.by_type.thread"}
 
 // Record is one composite record a column of the read's statement holds, read as a row of the
 // statement it was spliced from (pgx.Row), so that statement's own scanner reads it: the field

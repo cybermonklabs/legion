@@ -28,6 +28,28 @@ go_library(
 
 go_test(
     name = "inbox_test",
-    srcs = ["main_test.go"],
-    deps = ["//packages/envoy/internal/dispatch/store/storetest"],
+    srcs = [
+        "export_test.go",
+        "main_test.go",
+        "read_test.go",
+    ],
+    # After its tests pass, the database-skip count over this run's log, as api_test's.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    embed = [":inbox"],
+    race = "on",  # keep
+    # Its tests open their databases on a Postgres of their own (bazel/postgres:server).
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/testcleanup",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )

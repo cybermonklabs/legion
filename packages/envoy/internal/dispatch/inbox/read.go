@@ -43,6 +43,7 @@ func Read(ctx context.Context, q store.Queryer, r Request) (Page, error) {
 	}
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		page.AsOf = cut.Time()
+		page.Absent = AbsentAtACut
 	}
 	return page, nil
 }
@@ -95,7 +96,9 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	if built.counting {
 		return page, nil
 	}
-	types := rows.Conn().TypeMap()
+	// The records are decoded after the row's connection goes back to the pool, so they decode with
+	// a type map of their own: a connection's map memoizes plans and is not safe to share.
+	types := pgtype.NewMap()
 	asks, threads, agents := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, record := range records(types, c.entries) {
 		var entry Entry
