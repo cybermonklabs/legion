@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes: two settlers, A and B, as
@@ -42,7 +43,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	a, b := rig.settler, rig.newSettler(t, "check states of a second process")
 	settleOwedBy(t, rig.database, rig.stored, b)
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	var k1 []checkStatesEvent
 	// computes counts A's computes; read holds the ids of the marks each of A's rounds read. The
 	// hooks run on A's goroutine, and the test reads both once A's settle has answered.
@@ -533,7 +534,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 			rig.exec(t, `update check_states_owed set due_at = now() - interval '1 millisecond' where issue_key = $1`, second)
 		}
 	}
-	next := rig.settler.pass(store.WithTransactionTracking(t.Context()))
+	next := rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("the pass left %d marks of %s, want its settle to have deleted them", left, rig.issue)
 	}
@@ -575,7 +576,7 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")
 	}
 	counting.reads.Store(0)
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	for range 10 {
 		rig.settler.pass(ctx)
 	}

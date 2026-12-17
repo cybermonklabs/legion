@@ -706,6 +706,10 @@ func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 	}
 }
 
+// claimIndexBuildLock is main's value of the build's key, which pg.KeyClaimIndexBuild holds: a
+// foreign session takes it by value, as a build of another release does.
+const claimIndexBuildLock int64 = 0x434C41494D494458
+
 // While another session holds the build's key (claimIndexBuildLock), as a killed daemon's backend
 // that still builds does, a call builds nothing and answers ErrClaimIndexBuildHeld at once; once
 // that session lets the key go, the next call builds claims_architect.
