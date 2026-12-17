@@ -587,3 +587,44 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Logf("walked %d rows, left out %d test hooks; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
 		walked, hooks, blind, len(unheld))
 }
+
+// TestEachHandlerThatReadsItsCallerTakesTheGatesRead: the handlers that hold their answer to what
+// their caller sees - the merge bot's groups, stagings and tested-tree checks, the search records
+// and a project's controller binding - take the sight gate's one read of it (viewerAt) and resolve
+// it no second time, so each request sends the viewer's statement once (isViewerResolve). The
+// mounted walk counts the same on each read row it reaches; it sends these merge-bot rows no day,
+// so they stop before their handler reads the viewer there.
+func TestEachHandlerThatReadsItsCallerTakesTheGatesRead(t *testing.T) {
+	t.Parallel()
+	statements := &statementCounter{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: statements})
+	const project = "ONCE"
+	if made := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": project, "name": "Read once"}, "alice"); made.Code != http.StatusCreated {
+		t.Fatalf("create project %s: %d %s", project, made.Code, made.Body.String())
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
+	const day = "repo=acme/widgets&day=2026-12-07"
+	for _, target := range []string{
+		"/api/v2/merge-bot/groups?" + day,
+		"/api/v2/merge-bot/staging?" + day,
+		"/api/v2/merge-bot/tree-checks?" + day,
+		"/api/v1/search-records?" + window,
+		"/api/v2/search-records?" + window,
+		"/api/v1/projects/" + project + "/controller",
+		"/api/v2/projects/" + project + "/controller",
+	} {
+		awaitBackgroundWrites(t, served)
+		since := statements.mark()
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		awaitBackgroundWrites(t, served)
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s as alice: %d %s, want 200", target, response.Code, response.Body.String())
+			continue
+		}
+		if resolves := statements.countResolves(since); resolves != 1 {
+			t.Errorf("GET %s resolved what its caller sees %d times, want once (viewerAt)", target, resolves)
+		}
+	}
+}
