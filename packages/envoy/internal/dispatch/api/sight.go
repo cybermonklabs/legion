@@ -101,10 +101,12 @@ func (class sightClass) String() string {
 // class reads no viewer, a caller that did not authenticate, or a context made apart from a
 // request. A carried read that failed is held as the zero viewer, which sees no project, so a
 // reader fails closed on it; the gate itself refuses such a request (requestViewerOf). On a
-// project-scoped credential's write, the project its token lists is seen as well (listedProjectKey):
-// R-35 lets the token write that project's rows by its list, so its holds meet them as rows it may
-// write, and a row of any other project stays held to what its person reads. The project check
-// reads the person's own viewer (requestViewer), not this.
+// project-scoped credential's write it is the hold viewer the gate made once on the request's own
+// read (holdListedProject), which sees the project the token lists as well: R-35 lets the token
+// write that project's rows by its list, so its holds meet them as rows it may write, and a row of
+// any other project stays held to what its person reads. A reader installed apart from that read
+// (withHeldViewer) is a read of its own and carries no such project. The project check reads the
+// person's own viewer (requestViewer), not this.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || !lazy.read.Load() {
@@ -113,18 +115,28 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	if lazy.err != nil {
 		return model.Viewer{}, true
 	}
-	viewer := lazy.viewer
-	if listed, writes := ctx.Value(listedProjectKey{}).(string); writes && !viewerSeesEveryRow(viewer) {
-		if at, seen := slices.BinarySearch(viewer.Sees, listed); !seen {
-			viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
-		}
+	if hold := lazy.hold.Load(); hold != nil {
+		return *hold, true
 	}
-	return viewer, true
+	return lazy.viewer, true
 }
 
-// listedProjectKey is the request-context key of the project a project-scoped credential's write
-// names by its list (holdToSight), which that write's holds see (viewerFrom).
-type listedProjectKey struct{}
+// holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
+// (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
+// viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
+// row, or sees listed already, needs none, and the holds read viewer itself.
+func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || viewerSeesEveryRow(viewer) {
+		return
+	}
+	at, seen := slices.BinarySearch(viewer.Sees, listed)
+	if seen {
+		return
+	}
+	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
+	lazy.hold.Store(&viewer)
+}
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
 // server's own viewer, and an open viewer of a deployment that holds no private project (R9).
@@ -498,10 +510,10 @@ func viewerReadRefusal(err error) error {
 // project check, and refuses a caller whose viewer it could not read (a store error or a timeout
 // among the causes) with that failure, as it does on a sightFiltered row, never falling back to the
 // list: the project check and every hold of the handler read that one read (viewerFrom), the holds
-// seeing the project the token lists beside what its person reads (listedProjectKey), so no hold
-// reads a scoped write as seeing every row, and none reads it inside the handler's transaction
-// (store.ErrNestedAcquire). Every read by such a credential, and every write by any other caller,
-// stays under the gate.
+// seeing the project the token lists beside what its person reads, made once on that read
+// (holdListedProject), so no hold reads a scoped write as seeing every row, and none reads it
+// inside the handler's transaction (store.ErrNestedAcquire). Every read by such a credential, and
+// every write by any other caller, stays under the gate.
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
@@ -522,12 +534,15 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			r = s.withResolvedCaller(r)
 		}
 		if listed, scoped := s.callerProject(r); scoped {
-			r, _, _, err := s.requestViewerOf(r)
+			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			next(w, r.WithContext(context.WithValue(r.Context(), listedProjectKey{}, listed)))
+			if resolved {
+				holdListedProject(r.Context(), viewer, listed)
+			}
+			next(w, r)
 			return
 		}
 		held(w, r)

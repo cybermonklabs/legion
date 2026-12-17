@@ -480,6 +480,54 @@ func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	}
 }
 
+// TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject: a SEEN spec under HIDDEN's root
+// defines gale, and its approval request opens while HIDDEN's terms.md, which defines gale too,
+// waits for approval. Once that terms.md is approved and the SEEN issue closed, sightOutsider's
+// token naming HIDDEN reopens the SEEN issue by its list (R-35), which leaves the request resolved
+// by the form. The token's own holds see HIDDEN, the project it names (holdListedProject), but the
+// stored reason, which every reader of the SEEN issue reads, is judged for the request's readers
+// (heldToAskReaders), a reader of its own who sees SEEN alone: it names nothing of HIDDEN.
+func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T) {
+	t.Parallel()
+	root := sightHidden + "-1"
+	var terms model.Artifact
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
+		// Before HIDDEN turns private, while every agent may write it; approved only below.
+		terms = uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+	})
+	if f.hidden.issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
+	}
+	handler := f.rig.handler
+	under := createdIssue(t, "file SEEN's issue that defines gale", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Defines gale", "parent": root, "force": true,
+			"spec": specWithTerms(termLine("gale", "A light wind."))}, "alice"))
+	awaitSettled(t, f.rig.database, under.PrimaryArtifactID)
+	ask := requireFormRequestOpened(t, requestFormApproval(t, handler, under.PrimaryArtifactID, nil)).Ask.ID
+	approveFormDocument(t, handler, terms.ID)
+	closeIssue(t, handler, under.Key)
+	caller := newBrokerCaller(t)
+	const token = "sightOutsider's token naming HIDDEN"
+	answer := liveNamedToken(caller.jkt)
+	answer.Person, answer.Projects = sightOutsider, []string{sightHidden}
+	f.rig.broker.Says(token, answer)
+	request := caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+under.Key, token, map[string]string{"status": "todo"})
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	reopened := httptest.NewRecorder()
+	handler.ServeHTTP(reopened, request)
+	if reopened.Code != http.StatusOK {
+		t.Fatalf("%s reopens %s: status=%d body=%s", token, under.Key, reopened.Code, reopened.Body.String())
+	}
+	got := readBlockAsk(t, handler, ask)
+	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
+		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
+	}
+	if reason := got.Resolution.Reason; strings.Contains(reason, sightHidden) || strings.Contains(reason, "you may not read") ||
+		!strings.Contains(reason, "that "+askReaders+" may not read already defines this term") {
+		t.Errorf("request %s's stored reason, after %s's reopen, names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, token, reason)
+	}
+}
+
 // TestAHiddenUnreadVersionIsNamedNowhere: HIDDEN's issue is a spec root whose approved terms
 // document, named hidden-hearth-ledger.md, Dispatch cannot read (storeUnreadableVersion), and two
 // SEEN specs under it each define a term, so the judgment of each refuses its definition with a
@@ -763,13 +811,13 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 // which the sight gate leaves to the project check (holdToSight, R-35), is held to what its person
 // reads as the gate held it. sightRestricted's token naming SEEN, the one project its person is
 // listed on, renames SEEN's issue and is refused OPEN's, a public project it does not list, as one
-// outside its scope (403 PROJECT_SCOPE, heldToItsList), while sightOutsider's token naming SEEN, a
-// full member's, renames OPEN's issue by its list. And sightOutsider's token, whose person does not
-// see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows nobody holds
-// (the gate's read of its viewer, holdToSight): a rank neighbour naming HIDDEN's issue answers as a
-// key nobody holds; HIDDEN's check as a pointer's far end answers as an address nobody holds; and
-// the 409 of an approval request for a SEEN spec under HIDDEN's root names neither the root nor
-// HIDDEN.
+// outside its scope (403 PROJECT_SCOPE, withinProjectScope), while sightOutsider's token naming
+// SEEN, a full member's, renames OPEN's issue by its list. And sightOutsider's token, whose person
+// does not see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows
+// nobody holds (the gate's read of its viewer, holdToSight): a rank neighbour naming HIDDEN's issue
+// answers as a key nobody holds; HIDDEN's check as a pointer's far end answers as an address
+// nobody holds; and the 409 of an approval request for a SEEN spec under HIDDEN's root names
+// neither the root nor HIDDEN.
 // sightControl's token naming HIDDEN, which its person is listed on, writes SEEN's rows by its list
 // and sees HIDDEN: it is told the other project, reaches the store's rule of projects and is named
 // the root, so each answer above could show a leak. (A token naming SEEN does not see HIDDEN,

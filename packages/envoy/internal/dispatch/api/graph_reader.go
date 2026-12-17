@@ -184,13 +184,16 @@ type requestViewerKey struct{}
 
 // lazyViewer is the projects caller reads now, read the first time a read asks for them
 // (requestViewer) and kept for every later one; read reports, once it has been, that viewer and
-// err hold that read (viewerFrom).
+// err hold that read (viewerFrom). hold, where the sight gate set it on a project-scoped
+// credential's write (holdListedProject), is that viewer seeing the project the token names as
+// well, which the handler's holds read in its place (viewerFrom); requestViewer answers viewer.
 type lazyViewer struct {
 	caller model.Actor
 	once   sync.Once
 	read   atomic.Bool
 	viewer model.Viewer
 	err    error
+	hold   atomic.Pointer[model.Viewer]
 }
 
 // errNoRequestViewer is the failure of a read of the caller's projects on a context no layer put
