@@ -52,54 +52,6 @@
       "status": "completed"
     },
     {
-      "conclusion": "success",
-      "id": 5,
-      "name": "envoy-go-legs / envoy-go (leg 1)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
-      "id": 6,
-      "name": "envoy-go-legs / envoy-go (leg 2)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
-      "id": 7,
-      "name": "envoy-go-legs / envoy-go (leg 3)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
-      "id": 8,
-      "name": "envoy-go-legs / envoy-go (leg 4)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
-      "id": 9,
-      "name": "envoy-go-legs / envoy-go (leg 5)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
-      "id": 10,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
-      "id": 11,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
-      "id": 12,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
-      "status": "completed"
-    },
-    {
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/113",
       "conclusion": "success",
       "id": 13,

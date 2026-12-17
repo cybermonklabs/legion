@@ -35,7 +35,8 @@ func TestABucketWriteWithNoDeadlineWaitsTheClientsRequestWait(t *testing.T) {
 	relay.HoldNext(release)
 	answered := make(chan error, 1)
 	go func() {
-		answered <- sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
+		_, err := sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
+		answered <- err
 	}()
 	testwait.Until(t, "the relay to see the write's send and hold it", func() (int, bool) {
 		sent := relay.Sent()
@@ -70,7 +71,7 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 	}
 	relay.Arm(1)
 	began := time.Now()
-	err = sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
+	_, err = sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
 	took := time.Since(began)
 	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
 		t.Fatalf("a registration write the hub never answered returned %v after %s, want it ended by its deadline", err, took.Round(100*time.Millisecond))

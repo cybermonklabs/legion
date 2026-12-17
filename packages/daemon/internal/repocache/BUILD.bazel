@@ -40,7 +40,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":repocache"],
-    # Its tests start NATS containers through the runner's Docker (testnats).
+    # Its tests run the runner's git, stat and /bin/sh (server_test.go, reap_linux_test.go); they
+    # start no NATS server.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -55,7 +56,7 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",

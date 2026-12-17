@@ -127,7 +127,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   a non-interactive shell can set no trap for a signal it was started ignoring (`startsIgnoring` in `packages/daemon/internal/daemon/foreground_test.go`), and a shell started ignoring SIGHUP survives the hangup it sends itself (`ghHangupProbe` in `packages/daemon/cmd/legion/gh_test.go`).
   A row that cannot run because the test process itself was started with its signal ignored is a machine the row cannot run on too:
   it prints one `signal probe:` line either way, skips outside CI and fails under `GITHUB_ACTIONS`, whose runner starts `go test` with every signal at its default (`requireStartedAtDefault` in the same file).
-  A skip there would leave `go test` green with nothing proved, since CI runs it without `-v`.
+  A skip there would leave `go test` green with nothing proved.
 
 - A Go test of `packages/daemon` that reads the kernel's list of locks, `/proc/locks`, to see a process wait on a flock calls `testkernel.RequireFlockList(t)` right after its `t.Parallel()`, before it provisions anything or starts a child (`TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses` in `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`.
   gVisor, the pod's kernel and the build cluster's `build` class, has no such file, so the probe skips the test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a class with no gVisor.

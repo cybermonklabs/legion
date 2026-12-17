@@ -28,7 +28,7 @@ _BUILDS = ["previous", "first-rollout", "base", "retry-rollback", "same"]
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
-_CHECK = "//packages/envoy/scripts:require-one-go-test-pass.sh"
+_CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
 
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
