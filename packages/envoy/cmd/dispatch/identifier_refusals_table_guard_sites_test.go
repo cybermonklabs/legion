@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testexec"
@@ -1827,12 +1828,14 @@ func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefus
 // each identity its credential carries; sent, each value of its own path, query and body alone;
 // logins, each identity its credential carries; answered, each value of the answer's status, body
 // and headers; and slots, each value the request sent in one of its route's identifier slots
-// (identifierSlotValues). credential and bearer are the request's credential and the bearer token
-// its own headers carry, and actors and projects each act B records for the request where its
-// credential is a personal token and the project of each issue or ask it named, which a window's
-// images give (identifierActedAs).
+// (identifierSlotValues). pathID is what the request sent in its route's {id} parameter, which a
+// node route reads as the node's `dispatch://` address (identifierNodeOfPath). credential and
+// bearer are the request's credential and the bearer token its own headers carry, and actors and
+// projects each act B records for the request where its credential is a personal token and the
+// project of each issue or ask it named, which a window's images give (identifierActedAs).
 type identifierRequestFacts struct {
 	identifiers, input, sent, logins, answered, slots map[string]bool
+	pathID                                            string
 	sessions                                          []string
 	credential                                        identifierCredentialKind
 	bearer                                            string
@@ -1857,6 +1860,7 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 			}
 		}
 	}
+	facts.pathID = identifierRouteParams(req, actorRowLoadInventory())["id"]
 	for value := range identifierRouteIdentifiers(req, actorRowLoadInventory()) {
 		facts.identifiers[value] = true
 	}
@@ -1943,24 +1947,33 @@ func identifierRouteOf(req identifierBuiltRequest, entries map[string]identifier
 // a node route's {id} (api/node_address.go:96-100 at B).
 func identifierRouteIdentifiers(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
 	values := map[string]bool{}
-	route, segments, _, ok := identifierRouteOf(req, entries)
-	if !ok || len(route) == 0 {
-		return values
-	}
-	params := map[string]string{}
-	for i, part := range strings.Split(route[0].Pattern, "/") {
-		if name, isParam := strings.CutPrefix(part, "{"); isParam && strings.HasSuffix(name, "}") {
-			params[strings.TrimSuffix(name, "}")] = segments[i]
-			values[segments[i]] = true
-			if _, id, named := strings.Cut(segments[i], "/"); named && id != "" {
-				values[id] = true
-			}
+	params := identifierRouteParams(req, entries)
+	for _, value := range params {
+		values[value] = true
+		if _, id, named := strings.Cut(value, "/"); named && id != "" {
+			values[id] = true
 		}
 	}
 	if key, slug := params["key"], params["slug"]; key != "" && slug != "" {
 		values[key+"/"+slug] = true
 	}
 	return values
+}
+
+// identifierRouteParams is, by parameter name, the unescaped value req's path holds in each
+// parameter of its route's pattern (identifierRouteOf); nil where req has no route among entries.
+func identifierRouteParams(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]string {
+	route, segments, _, ok := identifierRouteOf(req, entries)
+	if !ok || len(route) == 0 {
+		return nil
+	}
+	params := map[string]string{}
+	for i, part := range strings.Split(route[0].Pattern, "/") {
+		if name, isParam := strings.CutPrefix(part, "{"); isParam && strings.HasSuffix(name, "}") {
+			params[strings.TrimSuffix(name, "}")] = segments[i]
+		}
+	}
+	return params
 }
 
 // identifierSlotValues is each value req sends in one of its route's identifier slots: the fields
@@ -2174,15 +2187,16 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 		}
 	}
 	identifierActedAs(&facts, delta)
-	for i, own := range identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore) {
+	own := identifierRequestOwnRows(facts, rows, delta)
+	for i := range rows {
 		switch {
-		case own:
+		case own[i]:
 		case rows[i].table == identifierDeliveryChangesTable:
 			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group or settings rows past the window's first seq")
 		case rows[i].table == identifierCoverageCountsTable:
 			problems = append(problems, rows[i].name+": is no class counter whose items alone moved by exactly the request's own inserts less its deletes of the class's table")
 		case rows[i].table == identifierGraphTuplesTable:
-			problems = append(problems, rows[i].name+": is a graph tuple whose from node, or a to node the window created, is no own node and has no identifier of the request or its answer for its id")
+			problems = append(problems, rows[i].name+": is a graph tuple whose from node, or a to node the window created, is no own node and has no identifier of the request or its answer for its id, and whose from node is no own decision keep's block that an own event reached")
 		case len(identifierOwnerColumns[rows[i].table]) > 0:
 			problems = append(problems, rows[i].name+": its owner column holds no identifier of the request or its answer and no value an own row holds")
 		default:
@@ -2192,7 +2206,7 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 			each(rows[i].table, rows[i].name, rows[i].before, rows[i].after)
 		}
 	}
-	return problems
+	return append(problems, identifierDecisionKeepProblems(rows, own, delta)...)
 }
 
 // identifierTokenUseOnly reports whether row, a changed row of a token table, changed its
@@ -2226,14 +2240,18 @@ type identifierChangedRow struct {
 // primary key holds a value one own row holds as a resource name (identifierJoinValues), but for
 // its table's qualifier columns (identifierQualifierColumns), or the key its build forms from such
 // a value (identifierKeyHeld), a row of a table with no key or a serial one whose owner column
-// holds such a value or an identifier (identifierOwnerColumns), a text_trees row that stores the
+// holds such a value or an identifier (identifierOwnerColumns), a search_term_queue row of an own
+// comment, ask or message (identifierOwnQueueItem), a text_trees row that stores the
 // tree of a text an own row holds (identifierOwnTextTree), and a meaning vector owner repair queued
-// for an own row's post (identifierOwnOwnerRepair). A graph tuple is judged by its nodes alone
-// (identifierOwnGraphTuple). A row joins from the own row that names it and never the other way,
-// so a row that only names an own row stays apart, and only this window's rows take part. A class
-// counter and a delivery_changes row name no row, so each is judged last and on its own table
-// (identifierCoverageCountsOwn, identifierDeliveryChangesOwn).
-func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow, deliverySeqBefore int64) []bool {
+// for an own row's post (identifierOwnOwnerRepair). A graph node is also own where the request's
+// route names it by its `dispatch://` address in its {id} parameter (identifierNodeOfPath). A graph
+// tuple is judged by its nodes alone, and a from node may be an own decision keep's block that an
+// own event reached (identifierOwnGraphTuple, identifierOwnDecisionBlocks). A row joins from the
+// own row that names it and never the other way, so a row that only names an own row stays apart,
+// and only this window's rows take part. A class counter and a delivery_changes row name no row, so
+// each is judged last and on its own table (identifierCoverageCountsOwn,
+// identifierDeliveryChangesOwn).
+func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow, delta *identifierRequestEffectDelta) []bool {
 	own := make([]bool, len(rows))
 	var named []map[string]bool
 	texts := map[string]bool{}
@@ -2256,7 +2274,7 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 		for _, image := range []map[string]any{row.before, row.after} {
 			identifierLeaves("", image, func(_, leaf string) { holds = holds || facts.identifiers[leaf] })
 		}
-		if holds || identifierKeyOfRequest(row, facts) || identifierActedEvent(row, facts) {
+		if holds || identifierKeyOfRequest(row, facts) || identifierActedEvent(row, facts) || identifierNodeOfPath(row, facts.pathID) {
 			take(i)
 		}
 	}
@@ -2268,9 +2286,9 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 			}
 			var joins bool
 			if _, owned := identifierOwnerColumns[row.table]; owned {
-				joins = identifierOwnerHeld(row, named, facts.identifiers)
+				joins = identifierOwnerHeld(row, named, facts.identifiers) || identifierOwnQueueItem(row, rows, own)
 			} else if row.table == identifierGraphTuplesTable {
-				joins = identifierOwnGraphTuple(row, rows, own, facts.identifiers)
+				joins = identifierOwnGraphTuple(row, rows, own, facts.identifiers, identifierOwnDecisionBlocks(rows, own, facts, delta))
 			} else if identifierOwnTextTree(row, texts) || identifierOwnOwnerRepair(row, named) {
 				joins = true
 			} else {
@@ -2284,7 +2302,7 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 		}
 	}
 	identifierCoverageCountsOwn(rows, own)
-	identifierDeliveryChangesOwn(rows, own, deliverySeqBefore)
+	identifierDeliveryChangesOwn(rows, own, delta.DeliveryChangesSeqBefore)
 	return own
 }
 
@@ -2432,15 +2450,51 @@ func identifierOwnerHeld(row identifierChangedRow, named []map[string]bool, iden
 	return false
 }
 
+// identifierQueueItemTables names, by its kind, the table of the item a search_term_queue row of a
+// comment, an ask or a message queues, which is its own id there (item_id): the table's comment,
+// 20261101182508_search_term_queue.up.sql:30-32 at B b8d58194, and the item tables' triggers,
+// 20261101182522_search_term_queue_triggers.up.sql:69-125.
+var identifierQueueItemTables = map[string]string{"comment": "comments", "ask": "asks", "message": "messages"}
+
+// identifierOwnQueueItem reports whether row, a search_term_queue row, queues an own row's item:
+// its kind names the item's table (identifierQueueItemTables) and its item_id is the id of an own
+// row of that table. A broadcast's message has no issue, so its queue row's owner columns hold
+// nothing (identifierOwnerHeld).
+func identifierOwnQueueItem(row identifierChangedRow, rows []identifierChangedRow, own []bool) bool {
+	if row.table != "search_term_queue" {
+		return false
+	}
+	image := row.after
+	if image == nil {
+		image = row.before
+	}
+	kind, _ := identifierLeafText(image["kind"])
+	item, _ := identifierLeafText(image["item_id"])
+	table := identifierQueueItemTables[kind]
+	if table == "" || item == "" {
+		return false
+	}
+	for j, other := range rows {
+		if !own[j] || other.table != table {
+			continue
+		}
+		if key, ok := identifierPrimaryKeyValues(other); ok && len(key) == 1 && key[0].column == "id" && key[0].value == item {
+			return true
+		}
+	}
+	return false
+}
+
 const identifierGraphTuplesTable = "graph_tuples"
 
 // identifierOwnGraphTuple reports whether row, a graph_tuples row, is the request's own: its from
 // node (from_kind, from_id) is an own graph_nodes row of rows or has an identifier of the request
-// or its answer for its id, and its to node (to_kind, to_id), where a graph_nodes row of rows
-// created it in the window, is one too, so an edge to a new node of another owner fails. A tuple's
-// key is its serial seq, which no own row holds (20261109013400_graph_store.up.sql:51-60 at B
-// b8d58194).
-func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedRow, own []bool, identifiers map[string]bool) bool {
+// or its answer for its id, or is a block whose address is one of blocks
+// (identifierOwnDecisionBlocks) and the tuple's source_event is an own events row of rows; and its
+// to node (to_kind, to_id), where a graph_nodes row of rows created it in the window, is own too,
+// so an edge to a new node of another owner fails. A tuple's key is its serial seq, which no own
+// row holds (20261109013400_graph_store.up.sql:51-60 at B b8d58194).
+func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedRow, own []bool, identifiers, blocks map[string]bool) bool {
 	image := row.after
 	if image == nil {
 		image = row.before
@@ -2449,11 +2503,14 @@ func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedR
 		value, _ := identifierLeafText(image[column])
 		return value
 	}
-	isNode := func(other identifierChangedRow, kind, id string) bool {
-		node := other.after
-		if node == nil {
-			node = other.before
+	imageOf := func(other identifierChangedRow) map[string]any {
+		if other.after == nil {
+			return other.before
 		}
+		return other.after
+	}
+	isNode := func(other identifierChangedRow, kind, id string) bool {
+		node := imageOf(other)
 		return other.table == "graph_nodes" && field(node, "kind") == kind && field(node, "id") == id
 	}
 	ownNode := func(kind, id string) bool {
@@ -2467,9 +2524,103 @@ func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedR
 		}
 		return false
 	}
+	ownEvent := func(id string) bool {
+		for j, other := range rows {
+			if own[j] && other.table == "events" && id != "" && field(imageOf(other), "id") == id {
+				return true
+			}
+		}
+		return false
+	}
+	fromKind, fromID := field(image, "from_kind"), field(image, "from_id")
+	fromOwn := ownNode(fromKind, fromID) || fromKind == refs.BlockNodeKind && blocks[fromID] && ownEvent(field(image, "source_event"))
 	toKind, toID := field(image, "to_kind"), field(image, "to_id")
 	created := slices.ContainsFunc(rows, func(other identifierChangedRow) bool { return other.before == nil && isNode(other, toKind, toID) })
-	return ownNode(field(image, "from_kind"), field(image, "from_id")) && (!created || ownNode(toKind, toID))
+	return fromOwn && (!created || ownNode(toKind, toID))
+}
+
+// identifierOwnDecisionBlocks is the block address of each own decision keep of rows, as B forms a
+// keep's block node from its document's ref key and its block id (refs.BlockAddress,
+// block_nodes.go:27 at W 6cece6d2, B b8d58194 and H; its keep tuples, decisions.go:407-430 at B):
+// a keep of a document the request named, by its id or its issue's key, at a block id the request
+// sent, where the read beside the window's snapshots (identifierRequestEffectDelta.DecisionBlocks)
+// found that document holding the block. A window that changed artifacts or document_blocks gives
+// none, and its own keeps are named (identifierDecisionKeepProblems).
+func identifierOwnDecisionBlocks(rows []identifierChangedRow, own []bool, facts identifierRequestFacts, delta *identifierRequestEffectDelta) map[string]bool {
+	if identifierDocumentsMoved(delta) {
+		return nil
+	}
+	blocks := map[string]bool{}
+	for i, row := range rows {
+		artifact, block, ok := identifierDecisionKeepOf(row)
+		if !own[i] || !ok {
+			continue
+		}
+		read, found := delta.DecisionBlocks[artifact+"/"+block]
+		named := facts.sent[artifact] || read.IssueKey != "" && facts.sent[read.IssueKey]
+		if found && read.Held && named && facts.sent[block] {
+			blocks[refs.BlockAddress(read.RefKey, block)] = true
+		}
+	}
+	return blocks
+}
+
+// identifierDecisionKeepProblems names each own decision keep of rows whose block address the
+// window cannot give as the request found it: every one, where the window changed a row of
+// artifacts or document_blocks, which the table guard then does not hold unchanged; else one whose
+// document no snapshot read (identifierReadDecisionBlocks).
+func identifierDecisionKeepProblems(rows []identifierChangedRow, own []bool, delta *identifierRequestEffectDelta) []string {
+	var problems []string
+	moved := identifierDocumentsMoved(delta)
+	for i, row := range rows {
+		artifact, block, ok := identifierDecisionKeepOf(row)
+		if !own[i] || !ok {
+			continue
+		}
+		if _, read := delta.DecisionBlocks[artifact+"/"+block]; moved {
+			problems = append(problems, row.name+": is an own decision keep in a window that changed artifacts or document_blocks, so its block's address is not read as the request found it")
+		} else if !read {
+			problems = append(problems, row.name+": is an own decision keep whose document and block no snapshot read beside the window")
+		}
+	}
+	return problems
+}
+
+// identifierDecisionKeepOf is row's artifact_id and block_id, where row is a decision_keeps row.
+func identifierDecisionKeepOf(row identifierChangedRow) (artifact, block string, ok bool) {
+	if row.table != "decision_keeps" {
+		return "", "", false
+	}
+	image := row.after
+	if image == nil {
+		image = row.before
+	}
+	artifact, _ = identifierLeafText(image["artifact_id"])
+	block, _ = identifierLeafText(image["block_id"])
+	return artifact, block, true
+}
+
+// identifierDocumentsMoved reports whether delta changed a row of artifacts or document_blocks.
+func identifierDocumentsMoved(delta *identifierRequestEffectDelta) bool {
+	return len(delta.Tables["artifacts"]) > 0 || len(delta.Tables["document_blocks"]) > 0
+}
+
+// identifierNodeOfPath reports whether row is the graph node a node route names by its
+// `dispatch://` address in its {id} parameter, pathID: the node settle and state routes read that
+// address and find the node row, keyed by its kind and bare id (node_state.go:328-346 at B
+// b8d58194), so the row is the request's own where the store reference of its kind and id
+// (refs.StoreRef, reasoning_nodes.go:345 at W 6cece6d2, :368 at B and H) equals pathID.
+func identifierNodeOfPath(row identifierChangedRow, pathID string) bool {
+	if row.table != "graph_nodes" || pathID == "" {
+		return false
+	}
+	image := row.after
+	if image == nil {
+		image = row.before
+	}
+	kind, _ := identifierLeafText(image["kind"])
+	id, _ := identifierLeafText(image["id"])
+	return kind != "" && id != "" && refs.StoreRef(kind, id) == pathID
 }
 
 const identifierCoverageCountsTable = "search_coverage_counts"
@@ -3481,6 +3632,77 @@ func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
 			named("question_document_revisions", "qdr-old"), named("question_document_revisions", "qdr-new"), named("comment_watermarks", "cw-new"), named("search_term_queue", "id=39"))
 		elsewhere := edits(t, map[string][]r4TableRow{"search_term_queue": {row("id=40", nil, map[string]any{"id": json.Number("40"), "artifact_id": otherDoc, "issue_key": nil, "item_id": "IDRF-1", "kind": "document"})}})
 		failsOnly(t, "a queue row naming the request's issue outside its owner columns", elsewhere, named("search_term_queue", "id=40"))
+	})
+
+	t.Run("a-queue-row-of-an-own-item", func(t *testing.T) {
+		const message, otherMessage = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000d2"
+		req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/broadcasts",
+			Body: body(t, map[string]any{"body": "hello", "session_ids": []string{"sess-a"}}), ExtraTables: []string{"messages", "search_term_queue"}}
+		ans := answer(t, map[string]any{"messages": []map[string]any{{"id": message}}})
+		queued := func(kind, item string) []string {
+			return judge(req, ans, map[string][]r4TableRow{
+				"messages":          {row("id="+message, nil, map[string]any{"id": message, "issue_key": nil, "body": "hello"})},
+				"search_term_queue": {row("id=71", nil, map[string]any{"id": json.Number("71"), "artifact_id": nil, "issue_key": nil, "item_id": item, "kind": kind})},
+			})
+		}
+		if problems := queued("message", message); len(problems) != 0 {
+			t.Errorf("the queue row of the request's own message must pass: %v", problems)
+		}
+		failsOnly(t, "the queue row of a message the request did not write", queued("message", otherMessage), named("search_term_queue", "id=71"))
+		failsOnly(t, "a comment's queue row naming the request's message", queued("comment", message), named("search_term_queue", "id=71"))
+	})
+
+	t.Run("a-tuple-from-an-own-keeps-block", func(t *testing.T) {
+		const keptDoc = "0195d1a0-3242-7000-8000-0000000000c1"
+		req := identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v2/issues/IDRF-1/decisions/dec-1/state",
+			Body: body(t, map[string]any{"state": "kept"}), ExtraTables: []string{"decision_keeps", "graph_tuples", "document_blocks"}}
+		ans := answer(t, map[string]any{"state": "kept"})
+		read := identifierDecisionBlock{RefKey: "IDRF-1/decisions-md", IssueKey: "IDRF-1", Held: true}
+		keepKey := "artifact_id=" + keptDoc + ",block_id=dec-1"
+		keep := row(keepKey, nil, map[string]any{"artifact_id": keptDoc, "block_id": "dec-1", "kept_by": "ada@example.test", "changed_version": json.Number("3")})
+		event := row("id=6", nil, map[string]any{"id": json.Number("6"), "issue_key": "IDRF-1", "type": "decision.kept", "payload": map[string]any{"artifact_id": keptDoc, "block_id": "dec-1"}})
+		kept := func(from string, sourceEvent int, reads map[string]identifierDecisionBlock, extra map[string][]r4TableRow) []string {
+			keptBy := tuple(920, refs.BlockNodeKind, from, "kept_by", "person", "ada@example.test")
+			keptBy["source_event"] = json.Number(strconv.Itoa(sourceEvent))
+			tables := map[string][]r4TableRow{"decision_keeps": {keep}, "events": {event}, "graph_tuples": {row("seq=920", nil, keptBy)}}
+			maps.Copy(tables, extra)
+			return identifierOwnRowProblems(req, ans, &identifierRequestEffectDelta{Tables: tables, DecisionBlocks: reads}, identifierMayChange(req, ans, false))
+		}
+		reads := map[string]identifierDecisionBlock{keptDoc + "/dec-1": read}
+		if problems := kept("IDRF-1/decisions-md#dec-1", 6, reads, nil); len(problems) != 0 {
+			t.Fatalf("a tuple from the request's own keep's block, written by its own event, must pass: %v", problems)
+		}
+		otherIssue := identifierDecisionBlock{RefKey: "IDRF-2/decisions-md", IssueKey: "IDRF-2", Held: true}
+		failsOnly(t, "a keep of another issue's document", kept("IDRF-2/decisions-md#dec-1", 6, map[string]identifierDecisionBlock{keptDoc + "/dec-1": otherIssue}, nil), named("graph_tuples", "seq=920"))
+		failsOnly(t, "a tuple from another block id", kept("IDRF-1/decisions-md#dec-2", 6, reads, nil), named("graph_tuples", "seq=920"))
+		failsOnly(t, "a tuple from another slug", kept("IDRF-1/other-md#dec-1", 6, reads, nil), named("graph_tuples", "seq=920"))
+		failsOnly(t, "a tuple whose source event is no own event", kept("IDRF-1/decisions-md#dec-1", 7, reads, nil), named("graph_tuples", "seq=920"))
+		notHeld := identifierDecisionBlock{RefKey: read.RefKey, IssueKey: read.IssueKey}
+		failsOnly(t, "a keep at a block its document does not hold", kept("IDRF-1/decisions-md#dec-1", 6, map[string]identifierDecisionBlock{keptDoc + "/dec-1": notHeld}, nil), named("graph_tuples", "seq=920"))
+		failsOnly(t, "an own keep no snapshot read", kept("IDRF-1/decisions-md#dec-1", 6, map[string]identifierDecisionBlock{}, nil),
+			named("graph_tuples", "seq=920"), named("decision_keeps", keepKey)+"(added): is an own decision keep whose document and block no snapshot read")
+		block := row("artifact_id="+keptDoc+",block_id=dec-1", map[string]any{"artifact_id": keptDoc, "block_id": "dec-1", "type": "decision", "changed_version": json.Number("2")},
+			map[string]any{"artifact_id": keptDoc, "block_id": "dec-1", "type": "decision", "changed_version": json.Number("3")})
+		failsOnly(t, "an own keep in a window that changed document_blocks", kept("IDRF-1/decisions-md#dec-1", 6, reads, map[string][]r4TableRow{"document_blocks": {block}}),
+			named("graph_tuples", "seq=920"), named("decision_keeps", keepKey)+"(added): is an own decision keep in a window that changed artifacts or document_blocks")
+	})
+
+	t.Run("a-node-the-path-names-by-its-address", func(t *testing.T) {
+		req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-1/nodes/" + url.PathEscape(refs.StoreRef("lens", lens)) + "/settle",
+			Body: body(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "sess-a"}}), ExtraTables: []string{"graph_nodes", "graph_tuples"}}
+		ans := answer(t, map[string]any{"previous": "proposed"})
+		settled := func(kind, id, tupleFrom string) []string {
+			return judge(req, ans, map[string][]r4TableRow{
+				"graph_nodes":  {row("kind="+kind+",id="+id, node(kind, id, "proposed"), node(kind, id, "settled"))},
+				"graph_tuples": {row("seq=7", nil, tuple(7, "lens", tupleFrom, "state", "value", "settled"))},
+			})
+		}
+		if problems := settled("lens", lens, lens); len(problems) != 0 {
+			t.Fatalf("the node the path names and a tuple from it must pass: %v", problems)
+		}
+		failsOnly(t, "another node given the request's address", settled("lens", otherLens, otherLens), named("graph_nodes", "kind=lens,id="+otherLens), named("graph_tuples", "seq=7"))
+		failsOnly(t, "a node of another kind with the same id", settled("risk", lens, lens), named("graph_nodes", "kind=risk,id="+lens), named("graph_tuples", "seq=7"))
+		failsOnly(t, "a tuple from a node the address does not name", settled("lens", lens, otherLens), named("graph_tuples", "seq=7"))
 	})
 
 	t.Run("class-counters-and-settings-change-rows", func(t *testing.T) {
