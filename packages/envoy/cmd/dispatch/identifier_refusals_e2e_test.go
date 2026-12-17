@@ -1050,6 +1050,21 @@ type githubProxyCall struct {
 	// Answered is the token a mint's answer carried (identifierInstallationMint), which a
 	// comparison holds each call carrying a token to (identifierOrderConcurrent).
 	Answered string `json:"-"`
+	// Connection is how the call reached the front that logged it (r4ServeGitHubFront).
+	Connection identifierCallConnection `json:"-"`
+}
+
+// identifierCallConnection is the connection a front read a call on: the client's address, the
+// call's place among the requests the front read on that connection, 1 for the first, the time the
+// front received it, and a digest of its method, target and Authorization, which a request the
+// client's transport sends again repeats. Go's transport sends a request again only on a connection
+// it reused (net/http persistConn.shouldRetryRequest), so a repeat on a later request of a
+// connection is its transport's, not its caller's.
+type identifierCallConnection struct {
+	Remote   string
+	Request  int64
+	Received time.Time
+	Digest   string
 }
 
 type brokerRelayCall struct {
