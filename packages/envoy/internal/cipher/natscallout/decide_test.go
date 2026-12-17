@@ -888,10 +888,11 @@ func TestAProofCapturedFromOneConnectionIsRefusedOnAnother(t *testing.T) {
 }
 
 // Every answer passes the guard in admit, whatever decided it: a grant naming a system subject is
-// answered with a refusal and no user. The server takes from a callout client only the publish of
-// $SYS.REQ.USER.AUTH, so a grant naming one would hand a connection a subscribe to the
-// authorization requests. The control row is the same grant without the system subject, admitted,
-// so the refusal is the subject's.
+// answered with a refusal and no user. The server takes from a callout client only the
+// authorization subject and its replies (TestASessionCannotSubscribeTheAuthSubject), and nats-server
+// before 2.15.3 only the publish of the first, so a grant naming one would hand a connection the
+// other system subjects it names. The control row is the same grant without the system subject,
+// admitted, so the refusal is the subject's.
 func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()

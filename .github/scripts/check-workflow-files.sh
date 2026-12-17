@@ -161,12 +161,14 @@ set -euo pipefail
 # is bun_test_steps.py and rules 12 to 14, 18 and 19 are ci_workflow_rules.py; rule 7 also reads the command
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
-# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
+# PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
+# (bazel/tools/defs.bzl).
 scripts=$(dirname "$(readlink -f "$0")")
 
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts" WORKFLOW_CHECK_SCRIPTS="$scripts" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" WORKFLOW_CHECK_SCRIPTS="$scripts" python3 <<'PY'
 import copy
 import os
 import re
