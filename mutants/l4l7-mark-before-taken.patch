@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..565d0ec859 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3726,7 +3726,9 @@ func (r *outbox) publishControllerNotice(ctx context.Context, row record.OutboxR
+ 		if payload.Kind == record.RefreshHeldAlertNotice {
+ 			alert.Detail = payload.HeldSince.UTC().Format(time.RFC3339)
+ 		}
+-		if err := r.alerts.Deliver(ctx, alert); err != nil {
++		// Mutant l4l7-mark-before-taken: a refresh-held alert's row finishes as sent though the route
++		// refused the alert.
++		if err := r.alerts.Deliver(ctx, alert); err != nil && payload.Kind != record.RefreshHeldAlertNotice {
+ 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
+ 		}
+ 		return nil

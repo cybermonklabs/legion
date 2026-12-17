@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index e4b6f608de..5a0ad4f9d1 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -206,6 +206,11 @@ func (r *outbox) handToController(ctx context.Context, takes func(record.NoticeK
+ 	if !takes(notice.Kind) {
+ 		return nil
+ 	}
++	// Mutant l4l-no-enqueue: the controller's copy of a refresh-held telling is not queued while no
++	// controller holds its role live.
++	if tellsHeldRefresh(notice.Kind) && r.controllerHolds(ctx, record.OutboxRow{Issue: issue}, claim.ControllerToken(r.project)) != nil {
++		return nil
++	}
+ 	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
+ 	if err != nil {
+ 		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
