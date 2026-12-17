@@ -119,9 +119,9 @@ go_module_command(
 # golangci-lint at the release golangci-lint-module/go.mod pins (v2.15.0, GolangciVersion of
 # tools/quality/internal/tools/golangci.go), from the modules of that go.mod and go.sum alone: the
 # golangci_lint tool of defs.bzl, named golangci-lint so that PATH answers that name with it. Built
-# in this module, its build information names no release, so x_defs give what `go install
-# github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0` reads from it: the version
-# without its v, which `golangci-lint version --short` prints (2.15.0, as
+# in this module, its build information names the release on its mod line (v2.15.0), as a `go
+# install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0` does. The x_defs set the
+# version without its v, which `golangci-lint version --short` prints (2.15.0, as
 # packages/envoy/cmd/dispatch-modules/testdata/golangci/version-short.txt holds), and the date an
 # install has none of. dispatch-modules prove refuses one whose version is not the pin's.
 go_module_proxy(
