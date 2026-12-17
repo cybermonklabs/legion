@@ -104,7 +104,10 @@ func ghBinary(t *testing.T) string {
 func startScopeE2E(t *testing.T) *scopeE2E {
 	t.Helper()
 	s := &scopeE2E{t: t, gh: ghBinary(t), cli: buildAgentSecrets(t), cfg: t.TempDir()}
-	s.stand = proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true})
+	// Two installations, as production's GITHUB_READ names three accounts (agent-infra
+	// broker/profiles.json): a value-token profile of several accounts takes --target ACCOUNT, and
+	// the scope is that account's.
+	s.stand = proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7, "other-org": 8}, DistinctTokens: true})
 	var err error
 	if s.minting, err = proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true}); err != nil {
 		t.Fatalf("start the stand-in GitHub the broker mints at: %v", err)
@@ -141,10 +144,12 @@ func startScopeE2E(t *testing.T) *scopeE2E {
 	}
 	secretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeWhole(t, secretsFile, `{"secrets": [{"name": "`+testSecretsPrefix+`scope-app",
-		"tags": {"owner": "`+rereadService+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`", "`+policy.TagGitHubOwners+`": "acme-org", "`+policy.TagProxy+`": "github"},
+		"tags": {"owner": "`+rereadService+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`", "`+policy.TagGitHubOwners+`": "acme-org other-org", "`+policy.TagProxy+`": "github"},
 		"value": `+string(value)+`}]}`)
 	kinds := `[{"name": "github", "hosts": ["api.github.com"], "headers": ["Authorization"], "variables": ["GH_TOKEN", "GITHUB_TOKEN"], "ways": ["swap", "mint"]}]`
-	profile := `{"name": "GITHUB_READ", "source": "SCOPE_APP", "github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`
+	// Production's shape: a value-token profile of several accounts naming no repositories, not the
+	// project form ("repositories": "project"), which no profile of broker/profiles.json uses.
+	profile := `{"name": "GITHUB_READ", "source": "SCOPE_APP", "github": {"accounts": ["acme-org", "other-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`
 
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
@@ -191,8 +196,8 @@ func (s *scopeE2E) ghAPI(session requesterSession, path string) ranAtStart {
 	s.t.Helper()
 	env := append(agentSecretsEnv(s.base, session.keyDir),
 		"GH_CONFIG_DIR="+s.cfg, "GH_HOST=github.com", "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "NO_COLOR=1")
-	ran := runAtStart(s.t, "agent-secrets GITHUB_READ -- gh api "+path, s.cli, env,
-		"GITHUB_READ", "--reason", "read the repository's commits", "--", s.gh, "api", strings.TrimPrefix(path, "/"))
+	ran := runAtStart(s.t, "agent-secrets GITHUB_READ --target acme-org -- gh api "+path, s.cli, env,
+		"GITHUB_READ", "--target", "acme-org", "--reason", "read the repository's commits", "--", s.gh, "api", strings.TrimPrefix(path, "/"))
 	s.t.Logf("$ agent-secrets GITHUB_READ -- gh api %s (as %s)\n< exit %d\n< stdout: %s\n< stderr: %s", path, session.name, ran.exit, ran.stdout, ran.stderr)
 	return ran
 }
