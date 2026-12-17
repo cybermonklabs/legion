@@ -46,11 +46,9 @@ type GuardInput struct {
 	GaugeErr        error
 	Now             time.Time
 	CPUBar          float64
-	StatementCores  float64 // 1 + workers for a parallel rebuild, 1 otherwise
-	IndexBytes      int64
-	NewIndexRatio   float64
-	WALRatio        float64
-	GrowthRatio     float64
+	StatementCores  float64 // 1 + workers for a rebuild with workers, 1 otherwise
+	IndexBytes      int64   // the rebuilt index's present size
+	DiskFactor      float64 // the disk need as a multiple of IndexBytes
 }
 
 // Admission is Admit's answer: whether the start may go, the guard that refused it otherwise, and
@@ -61,14 +59,20 @@ type Admission struct {
 	Reading  map[string]any
 }
 
-// Admit judges a start by the guards, in order, the first that refuses deciding: pause; freezing,
-// a relation past the freeze threshold; other_builds, another index build of this database, for
-// every statement but a cleanup_vacuum call; gauge, a failed or missing reading; load, a newest
-// sample more than LoadFreshness old, or BusyCores + StatementCores not below CPUBar ×
-// CurrentCores; and disk, for a rebuild alone: FreeBytes − ReserveBytes below IndexBytes ×
-// NewIndexRatio + IndexBytes × WALRatio + IndexBytes × GrowthRatio, each term in the reading. Room
-// that automatic storage increase could add later counts for nothing.
+// Admit judges a start by its statement's guards. The cycle's cleanup and a cleanup_vacuum call
+// take the pause alone. A rebuild takes six, in order, the first that refuses deciding: pause;
+// freezing, a relation past the freeze threshold; other_builds, another index build of this
+// database; gauge, a failed or missing reading; load, a newest sample more than LoadFreshness old,
+// or BusyCores + StatementCores not below CPUBar × CurrentCores; and disk, FreeBytes − ReserveBytes
+// below the need, IndexBytes × DiskFactor, which the reading carries as need_bytes. Room that
+// automatic storage increase could add later counts for nothing.
 func Admit(in GuardInput) Admission {
+	if in.Paused {
+		return Admission{Guard: GuardPause, Reading: map[string]any{"paused": true}}
+	}
+	if in.Statement == StatementCleanup || in.Statement == StatementCleanupVacuum {
+		return Admission{Admitted: true, Reading: map[string]any{"paused": false}}
+	}
 	reading := map[string]any{"oldest_relation": in.OldestName, "oldest_age": in.OldestAge}
 	refuse := func(guard Guard, fields ...any) Admission {
 		for i := 0; i+1 < len(fields); i += 2 {
@@ -76,13 +80,10 @@ func Admit(in GuardInput) Admission {
 		}
 		return Admission{Guard: guard, Reading: reading}
 	}
-	if in.Paused {
-		return Admission{Guard: GuardPause, Reading: map[string]any{"paused": true}}
-	}
 	if in.OldestAge > in.FreezeThreshold {
 		return refuse(GuardFreezing, "freeze_threshold", in.FreezeThreshold)
 	}
-	if in.Statement != StatementCleanupVacuum && in.OtherBuilds > 0 {
+	if in.OtherBuilds > 0 {
 		return Admission{Guard: GuardOtherBuilds, Reading: map[string]any{"other_builds": in.OtherBuilds}}
 	}
 	if in.GaugeErr != nil {
@@ -101,13 +102,10 @@ func Admit(in GuardInput) Admission {
 	if r.BusyCores+in.StatementCores >= in.CPUBar*r.CurrentCores {
 		return refuse(GuardLoad)
 	}
-	if in.Statement == StatementRebuild {
-		term := func(ratio float64) int64 { return int64(math.Round(float64(in.IndexBytes) * ratio)) }
-		newIndex, wal, growth := term(in.NewIndexRatio), term(in.WALRatio), term(in.GrowthRatio)
-		reading["need_new_index_bytes"], reading["need_wal_bytes"], reading["need_growth_bytes"] = newIndex, wal, growth
-		if r.FreeBytes-r.ReserveBytes < newIndex+wal+growth {
-			return refuse(GuardDisk, "index_bytes", in.IndexBytes)
-		}
+	need := int64(math.Round(float64(in.IndexBytes) * in.DiskFactor))
+	reading["index_bytes"], reading["disk_factor"], reading["need_bytes"] = in.IndexBytes, in.DiskFactor, need
+	if r.FreeBytes-r.ReserveBytes < need {
+		return refuse(GuardDisk)
 	}
 	return Admission{Admitted: true, Reading: reading}
 }
@@ -115,7 +113,7 @@ func Admit(in GuardInput) Admission {
 // readingOrder is the order describe and the lines print a reading's fields in.
 var readingOrder = []string{"paused", "oldest_relation", "oldest_age", "freeze_threshold", "other_builds", "error",
 	"busy_cores", "statement_cores", "current_cores", "bar", "newest_sample", "sample_age",
-	"free_bytes", "reserve_bytes", "growable_bytes", "index_bytes", "need_new_index_bytes", "need_wal_bytes", "need_growth_bytes"}
+	"free_bytes", "reserve_bytes", "growable_bytes", "index_bytes", "disk_factor", "need_bytes"}
 
 // readingFields is a's reading as alternating keys and values in readingOrder, for a log line.
 func readingFields(reading map[string]any) []any {

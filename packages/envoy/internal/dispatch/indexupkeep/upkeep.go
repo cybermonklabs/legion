@@ -63,9 +63,9 @@ const connectionTimeout = 5 * time.Second
 const cancelDeadline = 10 * time.Second
 
 // New builds the process's one Upkeep. It refuses a nil Store, a build memory that ParseMemory or
-// ValidateBuildMemory refuses or that disagrees with BuildMemoryBytes, and a table match that
-// namedtables.Parse would refuse. The retired test is store.IndexRetired, or with
-// Config.ExtraRetired under the test hook.
+// ValidateBuildMemory, at the configuration's build workers, refuses or that disagrees with
+// BuildMemoryBytes, and a table match that namedtables.Parse would refuse. The retired test is
+// store.IndexRetired, or with Config.ExtraRetired under the test hook.
 func New(o Options) (*Upkeep, error) {
 	if o.Store == nil {
 		return nil, errors.New("indexupkeep.New needs a Store")
@@ -84,7 +84,7 @@ func New(o Options) (*Upkeep, error) {
 		}
 		config.BuildMemoryBytes = bytes
 	}
-	if err := ValidateBuildMemory(config.BuildMemoryBytes); err != nil {
+	if err := ValidateBuildMemory(config.BuildMemoryBytes, config.BuildWorkers); err != nil {
 		return nil, err
 	}
 	if config.BuildMemory == "" {
@@ -104,6 +104,9 @@ func New(o Options) (*Upkeep, error) {
 	}
 	if config.CPUBar == 0 {
 		config.CPUBar = DefaultCPUBar
+	}
+	if config.DiskFactor == 0 {
+		config.DiskFactor = DefaultDiskFactor
 	}
 	extra := slices.Clone(config.ExtraRetired)
 	return &Upkeep{

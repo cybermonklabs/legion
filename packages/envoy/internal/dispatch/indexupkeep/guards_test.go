@@ -27,23 +27,20 @@ func admittingInput(now time.Time) GuardInput {
 		CPUBar:         0.6,
 		StatementCores: 3,
 		IndexBytes:     50 * gigabyte,
-		NewIndexRatio:  1.0,
-		WALRatio:       0.83,
-		GrowthRatio:    0.17,
+		DiskFactor:     2.0,
 	}
 }
 
 // TestTheGuardsRefuseInOrderAndNameTheirReading holds Admit to the rows of cf-rebuild's case d. A
-// rebuild needs free disk, less the reserve, for the sum of three terms, the new index, the
-// write-ahead log its build writes and the table's growth, each the index's size times its ratio,
-// and room automatic storage increase could add later counts for nothing: 90 GB free against a need
-// of 100 GB (50 GB × (1.0 + 0.83 + 0.17)) with 1 TB growable is refused by disk, with each term in
-// the reading. Load refuses busy cores plus the statement's at or past the bar times the current
-// cores (9.0 + 1 against 0.6 × 16 = 9.6), and a newest sample more than 6 minutes old. A failed or
-// missing reading is refused by gauge, a relation past the freeze threshold by freezing, another
-// build in this database by other_builds, and the pause by pause; the guards refuse in that order.
-// The cycle's cleanup takes no disk guard, and a cleanup_vacuum call takes neither disk nor
-// other_builds.
+// rebuild needs free disk, less the reserve, for its need, the index's present size times the disk
+// factor, and room automatic storage increase could add later counts for nothing: 90 GB free
+// against a need of 100 GB (50 GB × 2.0) with 1 TB growable is refused by disk, with the size, the
+// factor and the need in the reading. Load refuses busy cores plus the statement's at or past the
+// bar times the current cores (9.0 + 1 against 0.6 × 16 = 9.6), and a newest sample more than 6
+// minutes old. A failed or missing reading is refused by gauge, a relation past the freeze
+// threshold by freezing, another build in this database by other_builds, and the pause by pause;
+// the guards refuse in that order. The cycle's cleanup and a cleanup_vacuum call take the pause
+// alone: with every other guard failing they are admitted, their reading the pause's.
 func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 17, 5, 0, 0, 0, time.UTC)
@@ -51,8 +48,8 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 	if !admitted.Admitted || admitted.Guard != "" {
 		t.Fatalf("the admitting input = %+v, want admitted", admitted)
 	}
-	for _, key := range []string{"free_bytes", "reserve_bytes", "growable_bytes", "need_new_index_bytes", "need_wal_bytes",
-		"need_growth_bytes", "busy_cores", "statement_cores", "current_cores", "bar", "newest_sample", "oldest_relation", "oldest_age"} {
+	for _, key := range []string{"free_bytes", "reserve_bytes", "growable_bytes", "index_bytes", "disk_factor", "need_bytes",
+		"busy_cores", "statement_cores", "current_cores", "bar", "newest_sample", "oldest_relation", "oldest_age"} {
 		if _, ok := admitted.Reading[key]; !ok {
 			t.Errorf("an admitted rebuild's reading has no %s: %v", key, admitted.Reading)
 		}
@@ -68,7 +65,7 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 		{"disk: 90 GB free against 100 GB needed, 1 TB growable", func(in *GuardInput) {
 			in.Reading.FreeBytes, in.Reading.ReserveBytes, in.Reading.GrowableBytes = 90*gigabyte, 0, 1000*gigabyte
 		}, GuardDisk, map[string]any{"free_bytes": 90 * gigabyte, "growable_bytes": 1000 * gigabyte,
-			"need_new_index_bytes": 50 * gigabyte, "need_wal_bytes": 41_500_000_000, "need_growth_bytes": 8_500_000_000}},
+			"index_bytes": 50 * gigabyte, "disk_factor": 2.0, "need_bytes": 100 * gigabyte}},
 		{"disk: the reserve is not free disk", func(in *GuardInput) {
 			in.Reading.FreeBytes, in.Reading.ReserveBytes = 120*gigabyte, 25*gigabyte
 		}, GuardDisk, map[string]any{"free_bytes": 120 * gigabyte, "reserve_bytes": 25 * gigabyte}},
@@ -114,18 +111,28 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 		{"order: then load", func(in *GuardInput) {
 			in.Reading.FreeBytes, in.Reading.BusyCores = 0, 100
 		}, GuardLoad, nil},
-		{"the cycle's cleanup with low disk", func(in *GuardInput) {
-			in.Statement, in.StatementCores, in.Reading.FreeBytes = StatementCleanup, 1, 0
-		}, "", nil},
-		{"the cycle's cleanup behind another build", func(in *GuardInput) {
-			in.Statement, in.StatementCores, in.OtherBuilds = StatementCleanup, 1, 1
-		}, GuardOtherBuilds, nil},
-		{"cleanup_vacuum with low disk and another build", func(in *GuardInput) {
-			in.Statement, in.StatementCores, in.Reading.FreeBytes, in.OtherBuilds = StatementCleanupVacuum, 1, 0, 1
-		}, "", nil},
+		{"the cycle's cleanup with every guard but the pause failing", func(in *GuardInput) {
+			in.Statement, in.StatementCores, in.OldestAge, in.OtherBuilds = StatementCleanup, 1, in.FreezeThreshold+1, 1
+			in.Reading, in.GaugeErr = nil, errors.New("timeSeries.list answered 403")
+		}, "", map[string]any{"paused": false}},
+		{"the cycle's cleanup with no disk free and the instance past its bar", func(in *GuardInput) {
+			in.Statement, in.StatementCores, in.Reading.FreeBytes, in.Reading.BusyCores = StatementCleanup, 1, 0, 100
+			in.Reading.NewestSample = now.Add(-time.Hour)
+		}, "", map[string]any{"paused": false}},
+		{"the cycle's cleanup paused", func(in *GuardInput) {
+			in.Statement, in.StatementCores, in.Paused = StatementCleanup, 1, true
+		}, GuardPause, map[string]any{"paused": true}},
+		{"cleanup_vacuum with every guard but the pause failing", func(in *GuardInput) {
+			in.Statement, in.StatementCores, in.OldestAge, in.OtherBuilds = StatementCleanupVacuum, 1, in.FreezeThreshold+1, 1
+			in.Reading, in.GaugeErr = nil, errors.New("timeSeries.list answered 403")
+		}, "", map[string]any{"paused": false}},
+		{"cleanup_vacuum with no disk free and the instance past its bar", func(in *GuardInput) {
+			in.Statement, in.StatementCores, in.Reading.FreeBytes, in.Reading.BusyCores = StatementCleanupVacuum, 1, 0, 100
+			in.Reading.NewestSample = now.Add(-time.Hour)
+		}, "", map[string]any{"paused": false}},
 		{"cleanup_vacuum paused", func(in *GuardInput) {
 			in.Statement, in.StatementCores, in.Paused = StatementCleanupVacuum, 1, true
-		}, GuardPause, nil},
+		}, GuardPause, map[string]any{"paused": true}},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			in := admittingInput(now)

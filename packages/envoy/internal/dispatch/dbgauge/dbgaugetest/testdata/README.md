@@ -87,7 +87,7 @@ The quota is 13.69 GiB below the 864 GiB the settings name, as production read a
 
 ## The bars the captures are judged at
 
-The tests judge a parallel rebuild of a 45 GiB graph on each reading with `indexupkeep.Admit`, at the default disk ratios and a parallel build's 3 cores.
+The tests judge a parallel rebuild of a 45 GiB graph on each reading with `indexupkeep.Admit`, at the default disk factor (a need of 2.0 times the graph) and a parallel build's 3 cores.
 `admit/` is admitted at the default bar, 0.6 × 32 = 19.2 cores.
 `refuse/` is refused by load at `dbgaugetest.RefuseBar`, 0.15 × 32 = 4.8 cores, which its 3.89 busy cores and the build's 3 reach.
 The bar is lowered because production ran at 0.21 and 0.12 of its 32 cores in the two captures, so no capture of it refuses at the default bar, and production is not loaded to make one.

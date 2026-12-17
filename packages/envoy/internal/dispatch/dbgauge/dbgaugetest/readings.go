@@ -66,8 +66,8 @@ func HandRead(t testing.TB, capture string) dbgauge.Reading {
 
 // PassingReading is a reading that passes every guard of R8 at the default settings, its newest
 // sample at now: 700 GiB of 1 TiB free, which less the 25 GiB reserve covers a rebuild of an index
-// of up to 300 GiB at the default ratios (2.03 times the index); 4 busy cores of 32, well under
-// the bar of 0.6 × 32 with a parallel build's 3 cores beside them; and nothing growable.
+// of up to 337.5 GiB at the default disk factor (2.0 times the index); 4 busy cores of 32, well
+// under the bar of 0.6 × 32 with a parallel build's 3 cores beside them; and nothing growable.
 func PassingReading(now time.Time) dbgauge.Reading {
 	const provisioned = 1024 * gib
 	return dbgauge.Reading{

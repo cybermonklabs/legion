@@ -15,26 +15,20 @@ type Config struct {
 	Tables []namedtables.Match
 	// CPUBar is the load guard's bar, a fraction in (0, 1]; 0 = DefaultCPUBar.
 	CPUBar float64
-	// BuildWorkers is a parallel build's max_parallel_maintenance_workers: 0 (serial only) or 2 to 4.
+	// BuildWorkers is every build's max_parallel_maintenance_workers: 0 (no workers) or 2 to 4.
 	BuildWorkers int
 	// BuildMemory is every build's maintenance_work_mem in PostgreSQL units, and BuildMemoryBytes
 	// the same in bytes; New fills whichever is missing, and both missing are DefaultBuildMemory.
 	BuildMemory      string
 	BuildMemoryBytes int64
-	// BytesPerElement is an HNSW graph's bytes per element, for the spill check.
-	BytesPerElement int64
-	// NewIndexRatio, WALRatio and GrowthRatio are the disk guard's three terms, each a multiple of
-	// the index's present size: the new index, the write-ahead log its build writes, and the
-	// table's growth over the build.
-	NewIndexRatio float64
-	WALRatio      float64
-	GrowthRatio   float64
+	// DiskFactor is the disk guard's need of a rebuild as a multiple of the index's present size;
+	// 0 = DefaultDiskFactor.
+	DiskFactor float64
 	// RestartWindow is how long after its last rebuild a cycle whose cleanup has not started starts
 	// again.
 	RestartWindow time.Duration
-	// CycleDeadline is how long after it became due a cycle may run before it has failed: the pass
-	// past it logs the overdue warning, which R11's alert matches, once with the failure and its
-	// count of overruns in a row, and at each pass after; the cycle runs on to its cleanup.
+	// CycleDeadline is how long after it became due a cycle may run before the overdue warning,
+	// which R11's alert matches, is logged at each pass; the cycle runs on to its cleanup.
 	CycleDeadline time.Duration
 	// FailingAge is R11's telemetry age, from the gauge's last good reading or its first pass.
 	FailingAge time.Duration
@@ -69,27 +63,25 @@ const (
 	OptionWait = 30 * time.Second
 	// LoadFreshness is the age past which the load guard refuses a reading's newest sample.
 	LoadFreshness = 6 * time.Minute
-	// RunRetention is how long a CleanupVacuum call's row is kept after it ended.
-	RunRetention = 90 * 24 * time.Hour
 )
 
 // The defaults of the settings whose values R9's measurements give.
 const (
-	DefaultCPUBar          = 0.6
-	DefaultBuildWorkers    = 2
-	DefaultBuildMemory     = "44GB"
-	DefaultBytesPerElement = 6940
-	DefaultNewIndexRatio   = 1.0
-	DefaultWALRatio        = 0.83
-	DefaultGrowthRatio     = 0.2
-	DefaultRestartWindow   = 12 * time.Hour
-	DefaultCycleDeadline   = 20 * time.Hour
-	DefaultFailingAge      = time.Hour
+	DefaultCPUBar       = 0.6
+	DefaultBuildWorkers = 2
+	DefaultBuildMemory  = "44GB"
+	// DefaultDiskFactor covers a rebuild's measured disk: the new index (1.0 times the old), the
+	// write-ahead log its build writes (0.87) and the table's growth over the build (0.1).
+	DefaultDiskFactor    = 2.0
+	DefaultRestartWindow = 12 * time.Hour
+	DefaultCycleDeadline = 20 * time.Hour
+	DefaultFailingAge    = time.Hour
 )
 
-// BuildMemoryCeiling is the most build memory configuration takes: 44 GiB, below the 47 GiB the
-// production tier's shared-memory segment allowed and the 47.25 GiB it refused, which keeps about
-// 3 GiB for the other shared-memory users of the instance at the same time.
+// BuildMemoryCeiling is the most build memory configuration takes while builds have workers:
+// 44 GiB, below the 47 GiB the production tier's shared-memory segment allowed and the 47.25 GiB
+// it refused, which keeps about 3 GiB for the other shared-memory users of the instance at the
+// same time. A build with no workers takes no shared-memory segment.
 const BuildMemoryCeiling int64 = 44 << 30
 
 // maxMemoryKB is PostgreSQL's largest maintenance_work_mem, in kB.
@@ -114,16 +106,19 @@ func ParseMemory(raw string) (int64, error) {
 	return number * memoryUnits[parts[2]] << 10, nil
 }
 
-// ValidateBuildMemory refuses a build memory above BuildMemoryCeiling, and one that is not
-// positive.
-func ValidateBuildMemory(bytes int64) error {
+// ValidateBuildMemory refuses a build memory that is not positive or is more than PostgreSQL's
+// largest maintenance_work_mem and, while builds have workers (workers > 0), one above
+// BuildMemoryCeiling. With no workers a build takes no shared-memory segment.
+func ValidateBuildMemory(bytes int64, workers int) error {
 	switch {
 	case bytes <= 0:
 		return fmt.Errorf("the build memory is %d bytes; it must be positive", bytes)
-	case bytes > BuildMemoryCeiling:
-		return fmt.Errorf("the build memory is %d bytes, more than 44 GiB: on the production tier a parallel HNSW build's "+
-			"shared-memory segment of 47 GiB was allocated at 2 and 4 workers and one of 47.25 GiB was refused with "+
-			"SQLSTATE 53100, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes)
+	case bytes > maxMemoryKB<<10:
+		return fmt.Errorf("the build memory is %d bytes, more than PostgreSQL's largest maintenance_work_mem, %dkB", bytes, int64(maxMemoryKB))
+	case workers > 0 && bytes > BuildMemoryCeiling:
+		return fmt.Errorf("the build memory is %d bytes, more than 44 GiB, with %d build workers: on the production tier a "+
+			"parallel HNSW build's shared-memory segment of 47 GiB was allocated at 2 and 4 workers and one of 47.25 GiB "+
+			"was refused with SQLSTATE 53100, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers)
 	}
 	return nil
 }

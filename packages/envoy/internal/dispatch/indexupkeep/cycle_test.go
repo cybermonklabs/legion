@@ -1,7 +1,6 @@
 package indexupkeep
 
 import (
-	"fmt"
 	"testing"
 	"time"
 )
@@ -39,7 +38,6 @@ func dueTable() TableState { return TableState{Name: "public.t", DueAt: cycleDue
 // all gone before its cleanup (retired or dropped) is all rebuilt, so it ends with its cleanup.
 func TestACycleRebuildsSmallestFirstThenCleansUp(t *testing.T) {
 	t.Parallel()
-	now := cycleDue.Add(time.Hour)
 	added := append(graphs("public.t_a", "public.t_b", "public.t_c"), IndexState{Name: "public.t_d", Method: MethodHNSW, Size: 500})
 	tie := []IndexState{{Name: "public.t_y", Method: MethodHNSW, Size: 100}, {Name: "public.t_x", Method: MethodHNSW, Size: 100}}
 	started := dueTable()
@@ -61,7 +59,7 @@ func TestACycleRebuildsSmallestFirstThenCleansUp(t *testing.T) {
 		{"no cycle due", TableState{Name: "public.t"}, graphs(), "", ""},
 		{"every graph gone before the cleanup", dueTable(), nil, StatementCleanup, "public.t"},
 	} {
-		step := NextStatement(row.table, row.indexes, now, DefaultCycleDeadline)
+		step := NextStatement(row.table, row.indexes)
 		if step.Statement != row.statement || step.Target != row.target {
 			t.Errorf("%s: NextStatement = %s %q, want %s %q", row.name, step.Statement, step.Target, row.statement, row.target)
 		}
@@ -74,7 +72,6 @@ func TestACycleRebuildsSmallestFirstThenCleansUp(t *testing.T) {
 // itself. A table whose cycle has only btree indexes left goes straight to its cleanup.
 func TestABtreeIndexIsNeverTheNextStatement(t *testing.T) {
 	t.Parallel()
-	now := cycleDue.Add(time.Hour)
 	others := []IndexState{
 		{Name: "public.t_pkey", Method: "btree", Size: 1},
 		{Name: "public.t_gist", Method: "gist", Size: 2},
@@ -90,7 +87,7 @@ func TestABtreeIndexIsNeverTheNextStatement(t *testing.T) {
 		{"every graph rebuilt, the btree index not", graphs("public.t_a", "public.t_b", "public.t_c"), StatementCleanup, "public.t"},
 		{"no graph, other access methods only", others, StatementCleanup, "public.t"},
 	} {
-		step := NextStatement(dueTable(), row.indexes, now, DefaultCycleDeadline)
+		step := NextStatement(dueTable(), row.indexes)
 		if step.Statement != row.statement || step.Target != row.target {
 			t.Errorf("%s: NextStatement = %s %q, want %s %q", row.name, step.Statement, step.Target, row.statement, row.target)
 		}
@@ -124,104 +121,12 @@ func TestAStaleCycleStartsAgainFromItsFirstRebuild(t *testing.T) {
 		}
 	}
 	now := last.Add(window + time.Second)
-	before := NextStatement(dueTable(), graphs("public.t_b", "public.t_c"), now, DefaultCycleDeadline)
+	before := NextStatement(dueTable(), graphs("public.t_b", "public.t_c"))
 	if !StaleCycle(last, false, now, window) || before.Target != "public.t_a" {
 		t.Fatalf("the stale cycle's state: stale %t, next %q, want stale with public.t_a next", StaleCycle(last, false, now, window), before.Target)
 	}
-	restarted := NextStatement(dueTable(), graphs(), now, DefaultCycleDeadline)
+	restarted := NextStatement(dueTable(), graphs())
 	if restarted.Statement != StatementRebuild || restarted.Target != "public.t_b" {
 		t.Errorf("the restarted cycle's next statement = %s %q, want its first rebuild, public.t_b", restarted.Statement, restarted.Target)
-	}
-}
-
-// deadlineRows are the cycle deadline's rows: one second before the deadline nothing fails; one
-// second past it the cycle fails, is counted and warns, and its next statement is the one it would
-// have had anyway; at a later pass, its failure recorded, it neither fails nor warns again; and a
-// running cleanup, which starts nothing new either side of the deadline, is not cancelled.
-func deadlineRows() []struct {
-	name    string
-	table   TableState
-	indexes []IndexState
-	now     time.Time
-	want    CycleStep
-} {
-	before, past := cycleDue.Add(DefaultCycleDeadline-time.Second), cycleDue.Add(DefaultCycleDeadline+time.Second)
-	recorded := dueTable()
-	recorded.Overran, recorded.Overruns = true, 1
-	running := dueTable()
-	running.CleanupStarted = true
-	allRebuilt := graphs("public.t_a", "public.t_b", "public.t_c")
-	return []struct {
-		name    string
-		table   TableState
-		indexes []IndexState
-		now     time.Time
-		want    CycleStep
-	}{
-		{"mid-cycle, one second before the deadline", dueTable(), graphs("public.t_b"), before,
-			CycleStep{Statement: StatementRebuild, Target: "public.t_c"}},
-		{"mid-cycle, one second past the deadline", dueTable(), graphs("public.t_b"), past,
-			CycleStep{Statement: StatementRebuild, Target: "public.t_c", Failed: true, Overruns: 1, Warning: WarningPassedDeadline}},
-		{"mid-cycle, its failure already recorded", recorded, graphs("public.t_b"), past.Add(time.Hour),
-			CycleStep{Statement: StatementRebuild, Target: "public.t_c", Overruns: 1}},
-		{"every graph rebuilt, one second past the deadline", dueTable(), allRebuilt, past,
-			CycleStep{Statement: StatementCleanup, Target: "public.t", Failed: true, Overruns: 1, Warning: WarningPassedDeadline}},
-		{"its cleanup running, one second before the deadline", running, allRebuilt, before, CycleStep{}},
-		{"its cleanup running, one second past the deadline", running, allRebuilt, past,
-			CycleStep{Failed: true, Overruns: 1, Warning: WarningPassedDeadline}},
-	}
-}
-
-// deadlineProblems is each deadline row decide answers wrongly.
-func deadlineProblems(decide func(TableState, []IndexState, time.Time, time.Duration) CycleStep) []string {
-	var problems []string
-	for _, row := range deadlineRows() {
-		if got := decide(row.table, row.indexes, row.now, DefaultCycleDeadline); got != row.want {
-			problems = append(problems, fmt.Sprintf("%s: %+v, want %+v", row.name, got, row.want))
-		}
-	}
-	return problems
-}
-
-// TestACyclePastItsDeadlineFailsOnceAndRunsOn holds NextStatement to the cycle's deadline, 20 hours
-// from the time the cycle became due by default: at the first pass past it the cycle has failed,
-// which the pass logs and warns of once and counts, and the cycle runs on: neither the running
-// statement is cancelled nor the cycle stopped or restarted, so it runs to its cleanup and the
-// next cycle starts from its first rebuild as every cycle does. Two controls, each a decision
-// that acts on the failure, fail the rows: one that stops the cycle at its deadline, and one that
-// restarts it from its first rebuild there.
-func TestACyclePastItsDeadlineFailsOnceAndRunsOn(t *testing.T) {
-	t.Parallel()
-	if DefaultCycleDeadline != 20*time.Hour {
-		t.Fatalf("DefaultCycleDeadline = %s, want 20h", DefaultCycleDeadline)
-	}
-	for _, problem := range deadlineProblems(NextStatement) {
-		t.Error(problem)
-	}
-	stops := func(table TableState, indexes []IndexState, now time.Time, deadline time.Duration) CycleStep {
-		step := NextStatement(table, indexes, now, deadline)
-		if step.Failed {
-			step.Statement, step.Target = "", ""
-		}
-		return step
-	}
-	restarts := func(table TableState, indexes []IndexState, now time.Time, deadline time.Duration) CycleStep {
-		if step := NextStatement(table, indexes, now, deadline); !step.Failed {
-			return step
-		}
-		cleared := make([]IndexState, len(indexes))
-		for i, index := range indexes {
-			cleared[i] = index
-			cleared[i].Rebuilt = false
-		}
-		return NextStatement(table, cleared, now, deadline)
-	}
-	for name, control := range map[string]func(TableState, []IndexState, time.Time, time.Duration) CycleStep{
-		"stops the cycle at its deadline":                 stops,
-		"restarts the cycle from its first rebuild there": restarts,
-	} {
-		if len(deadlineProblems(control)) == 0 {
-			t.Errorf("control: a decision that %s passes every deadline row", name)
-		}
 	}
 }

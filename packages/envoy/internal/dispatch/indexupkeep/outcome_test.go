@@ -12,15 +12,13 @@ import (
 
 // TestEachEndIsClassifiedByTheFirstMatchingRow holds Classify to the Design's table "How a rebuild
 // or a cleanup vacuum ends", one row of evidence for each of its rows and each statement, and to
-// the rows added beside it: a 53100 from a rebuild with workers is a refused shared-memory segment,
-// not a failure, and from a serial rebuild a failure; a cycle's cleanup that no process saw end, on
-// an unchanged instance with no backend holding the key, is completed where its table's
-// vacuum_count advanced by more than the freeze's own count of its vacuums, and unknown where the
-// two advanced alike (a freeze vacuumed the table after the cleanup died) or neither did; a
-// statement timeout, which CleanupVacuum alone sets, is a failure while another 57014 is a cancel;
-// and the end of the caller's context, which cancels the statement, is a cancel too. A
-// cleanup_vacuum takes the cleanup's rows but the found completion, since it does not outlive its
-// call.
+// the rows added beside it: a 53100, a build's refused shared-memory segment, is a failure as any
+// other error is, which the next pass tries again; a cycle's cleanup that no process saw end, on an
+// unchanged instance with no backend holding the key, is completed where its table's vacuum_count
+// rose past its value at the cleanup's start, and unknown where it did not; a statement timeout,
+// which CleanupVacuum alone sets, is a failure while another 57014 is a cancel; and the end of the
+// caller's context, which cancels the statement, is a cancel too. A cleanup_vacuum takes the
+// cleanup's rows but the found completion, since it does not outlive its call.
 func TestEachEndIsClassifiedByTheFirstMatchingRow(t *testing.T) {
 	t.Parallel()
 	pgErr := func(code, message string) error {
@@ -41,7 +39,7 @@ func TestEachEndIsClassifiedByTheFirstMatchingRow(t *testing.T) {
 	}
 	for name, r := range map[string]row{
 		"a backend holds the key": {Evidence{KeyHeld: true}, OutcomeRunning, OutcomeRunning, OutcomeRunning},
-		"a backend holds the key, whatever else the record says": {Evidence{KeyHeld: true, InstanceStartChanged: true, OIDChanged: true, OwnVacuumCounted: true},
+		"a backend holds the key, whatever else the record says": {Evidence{KeyHeld: true, InstanceStartChanged: true, OIDChanged: true, VacuumCountRose: true},
 			OutcomeRunning, OutcomeRunning, OutcomeRunning},
 		"response: success":                                {Evidence{Responded: true}, OutcomeCompleted, OutcomeCompleted, OutcomeCompleted},
 		"response: a statement timeout":                    {Evidence{Responded: true, Err: timedOut, StatementTimeout: true}, OutcomeFailure, OutcomeFailure, OutcomeFailure},
@@ -53,15 +51,13 @@ func TestEachEndIsClassifiedByTheFirstMatchingRow(t *testing.T) {
 		"response: a lost connection on a restarted instance": {Evidence{Responded: true, Err: lost, InstanceStartChanged: true},
 			OutcomeRestart, OutcomeRestart, OutcomeRestart},
 		"response: a lost connection": {Evidence{Responded: true, Err: lost}, OutcomeTerminated, OutcomeTerminated, OutcomeTerminated},
-		"response: 53100 with workers": {Evidence{Responded: true, Err: refusedSegment, Parallel: true},
-			OutcomeSharedMemoryRefused, OutcomeFailure, OutcomeFailure},
-		"response: 53100 with no worker": {Evidence{Responded: true, Err: refusedSegment}, OutcomeFailure, OutcomeFailure, OutcomeFailure},
-		"response: any other error":      {Evidence{Responded: true, Err: failed}, OutcomeFailure, OutcomeFailure, OutcomeFailure},
-		"no response, the instance restarted": {Evidence{InstanceStartChanged: true, OIDChanged: true, OwnVacuumCounted: true},
+		"response: 53100":             {Evidence{Responded: true, Err: refusedSegment}, OutcomeFailure, OutcomeFailure, OutcomeFailure},
+		"response: any other error":   {Evidence{Responded: true, Err: failed}, OutcomeFailure, OutcomeFailure, OutcomeFailure},
+		"no response, the instance restarted": {Evidence{InstanceStartChanged: true, OIDChanged: true, VacuumCountRose: true},
 			OutcomeRestart, OutcomeRestart, OutcomeRestart},
-		"no response, the index's OID changed":           {Evidence{OIDChanged: true}, OutcomeCompletedFound, OutcomeUnknown, OutcomeUnknown},
-		"no response, the cleanup's own vacuum counted":  {Evidence{OwnVacuumCounted: true}, OutcomeUnfinished, OutcomeCompletedFound, OutcomeUnknown},
-		"no response, the advances equal or none at all": {Evidence{}, OutcomeUnfinished, OutcomeUnknown, OutcomeUnknown},
+		"no response, the index's OID changed":             {Evidence{OIDChanged: true}, OutcomeCompletedFound, OutcomeUnknown, OutcomeUnknown},
+		"no response, the table's vacuum_count rose":       {Evidence{VacuumCountRose: true}, OutcomeUnfinished, OutcomeCompletedFound, OutcomeUnknown},
+		"no response, neither the OID nor the count moved": {Evidence{}, OutcomeUnfinished, OutcomeUnknown, OutcomeUnknown},
 	} {
 		for statement, want := range map[Statement]Outcome{StatementRebuild: r.rebuild, StatementCleanup: r.cleanup, StatementCleanupVacuum: r.call} {
 			evidence := r.evidence

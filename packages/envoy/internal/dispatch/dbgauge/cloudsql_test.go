@@ -93,8 +93,8 @@ func sameReading(t *testing.T, got, want dbgauge.Reading) {
 
 // decide is R8's verdict on reading, from indexupkeep.Admit, for a parallel rebuild at the
 // default settings and bar: its cores and the default workers' beside the busy ones, and disk for
-// a 45 GiB graph, about production's main graph, at the default ratios, judged at the reading's
-// own time.
+// a 45 GiB graph, about production's main graph, at the default disk factor (2.0 times the graph),
+// judged at the reading's own time.
 func decide(reading dbgauge.Reading, bar float64) string {
 	admission := indexupkeep.Admit(indexupkeep.GuardInput{
 		Statement:       indexupkeep.StatementRebuild,
@@ -106,9 +106,7 @@ func decide(reading dbgauge.Reading, bar float64) string {
 		CPUBar:          bar,
 		StatementCores:  1 + indexupkeep.DefaultBuildWorkers,
 		IndexBytes:      45 * gib,
-		NewIndexRatio:   indexupkeep.DefaultNewIndexRatio,
-		WALRatio:        indexupkeep.DefaultWALRatio,
-		GrowthRatio:     indexupkeep.DefaultGrowthRatio,
+		DiskFactor:      indexupkeep.DefaultDiskFactor,
 	})
 	if admission.Admitted {
 		return "admitted"
