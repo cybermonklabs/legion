@@ -7,11 +7,11 @@ import (
 
 // A Stop whose step ended a delivery unechoed waits in settling for a read of the transcript, and
 // the reads keep failing past its bound, so it answers stopped and goes on waiting. It holds the
-// queued Sends it may still withdraw, those queued by its step's end, until a read decides; a Send
-// that came after it answered is no part of it and goes by the ordinary rules: it waits behind the
-// undecided step's delivery only until that delivery's bound, and is then handed over, while the
-// reads still fail. A bridge that holds every queued Send while any Stop settles leaves that later
-// Send unanswered for as long as the reads fail.
+// queued Sends it may still withdraw, those queued by its step's end, until a read decides: such a
+// Send stays unwritten past the unechoed delivery's bound. A Send that came after it answered is no
+// part of it and goes by the ordinary rules, which here hold it behind nothing, so it is handed
+// over while the reads still fail. A bridge that holds every queued Send while any Stop settles
+// leaves that later Send unanswered for as long as the reads fail.
 func TestASettlingStopHoldsOnlyTheSendsItMayStillWithdraw(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -58,12 +58,11 @@ func TestASettlingStopHoldsOnlyTheSendsItMayStillWithdraw(t *testing.T) {
 			r.failRead(held, reading, 3)
 			if row.later {
 				send.writeLine(InboxDelivery{ID: "later", UUID: sendUUID, Message: "dispatch-later", Content: "say later"})
-				r.logged("Envoy delivery later waits")
 			}
 			// Past the bound the step's end started for its unechoed delivery, the reads still failing.
 			clock.raise(unreadBound)
 			if row.later {
-				r.waitFor("the later Send to be handed over past the undecided delivery", func() bool { return r.writes(sendUUID) == 1 })
+				r.waitFor("the later Send to be handed over while the reads fail", func() bool { return r.writes(sendUUID) == 1 })
 				return
 			}
 			r.quiet()
