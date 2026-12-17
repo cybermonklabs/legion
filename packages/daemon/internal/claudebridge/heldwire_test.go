@@ -135,6 +135,19 @@ func heldRig(t *testing.T, held *fakeHeld, files *journalFiles, clock Clock, see
 	return r
 }
 
+// quietHeldRig is heldRig on a fresh session whose Claude Code is quietRig's: of unknown version
+// and reporting no lifecycle state.
+func quietHeldRig(t *testing.T, held *fakeHeld, files *journalFiles, clock Clock) *rig {
+	t.Helper()
+	r := quietRig(t, clock, func(cfg *Config) { cfg.journalFile, cfg.Held = files.open, held })
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r
+}
+
+// quietFirstScript is quietScript with the frame's echo once the test releases "start" and the end
+// of Claude Code's own turn once it releases "end".
+const quietFirstScript = "script init:self,gate:ends,result:self:0,init,gate:start,echo,gate:end,assistant,result:none:1"
+
 // reported waits for held to have taken want, and answers every call it took.
 func (r *rig) reported(held *fakeHeld, want heldCall) []heldCall {
 	r.t.Helper()
@@ -221,21 +234,29 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 
 // The held state: a person's Send waiting behind a frame Claude Code may still hold queued is
 // reported held, behind_undecided, until its own take is durable: one that arrives behind it, and
-// one queued for the next step before that frame was left undecided. Another turn's result leaves
-// the frame's step open, and the frame stays queued with no turn running until its bound leaves it
-// undecided. Its marked line is answered undecided while it waits, and its take sends its settled
-// line.
+// one queued for the next step before that frame was left undecided. Its marked line is answered
+// undecided while it waits, and its take sends its settled line. The Send that arrives behind it
+// waits behind a frame that a Claude Code of unknown version reporting no lifecycle state ended its
+// step on without echoing or writing it, which the read after that step left undecided before its
+// bound (quietFirstScript): a frame left undecided at its bound passes it then, and holds nothing
+// that arrives later. For the Send queued before, another turn's result leaves the frame's step
+// open, and the frame stays queued with no turn running until its bound leaves it undecided.
 func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 	for _, row := range []struct {
 		name, script string
 		queuedFirst  bool
 	}{
-		{name: "arriving behind it", script: "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"},
+		{name: "arriving behind it", script: quietFirstScript},
 		{name: "queued before it was left undecided", script: "script queued,gate:arrive,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed", queuedFirst: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			held, clock := &fakeHeld{}, &stopClock{}
-			r := heldRig(t, held, &journalFiles{}, clock, nil, nil)
+			var r *rig
+			if row.queuedFirst {
+				r = heldRig(t, held, &journalFiles{}, clock, nil, nil)
+			} else {
+				r = quietHeldRig(t, held, &journalFiles{}, clock)
+			}
 			first := r.dialInbox()
 			first.writeLine(marked("first", exactUUID, row.script))
 			line, attempt := guardedSend(t, "send", "dispatch-send", 2, sendScript)
@@ -249,8 +270,7 @@ func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 				clock.raise(unreadBound)
 				r.logged("Envoy delivery first is undecided")
 			} else {
-				r.anotherTurnsResult()
-				clock.raise(unreadBound)
+				r.release("ends")
 				r.logged("Envoy delivery first is undecided")
 				send.writeLine(line)
 				r.logged("Envoy delivery send waits behind an input Claude Code has not decided")
@@ -371,19 +391,18 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 	}
 }
 
-// heldBehindFirst starts a rig whose first frame Claude Code leaves queued behind another turn's
-// result, which leaves its step open (anotherTurnsResult), with no turn running until its bound
-// leaves it undecided, so the person's Send line that follows it is held behind_undecided; Claude
-// Code runs the first frame once the test releases "start" and "end". It answers the rig, the
-// Send's client and its attempt.
+// heldBehindFirst starts a rig whose first frame Claude Code, of unknown version and reporting no
+// lifecycle state, ends its step on without echoing or writing it, so the read after that step
+// leaves it undecided before its bound, and the person's Send line that follows it is held
+// behind_undecided (quietFirstScript); Claude Code then runs a turn of its own, in which it echoes
+// the first frame once the test releases "start", and which it ends once the test releases "end".
+// It answers the rig, the Send's client and its attempt.
 func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxClient, HeldAttempt) {
 	t.Helper()
-	clock := &stopClock{}
-	r := heldRig(t, held, &journalFiles{}, clock, nil, nil)
+	r := quietHeldRig(t, held, &journalFiles{}, &stopClock{})
 	first := r.dialInbox()
-	first.writeLine(marked("first", exactUUID, "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"))
-	r.anotherTurnsResult()
-	clock.raise(unreadBound)
+	first.writeLine(marked("first", exactUUID, quietFirstScript))
+	r.release("ends")
 	r.logged("Envoy delivery first is undecided")
 	line, attempt := guardedSend(t, "send", "dispatch-send", 5, script)
 	send := r.dialInbox()
@@ -412,7 +431,7 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	}
 	t.Run("answered not taken", func(t *testing.T) {
 		held := &fakeHeld{}
-		r, send, attempt := heldBehindFirst(t, held, "script queued,started,init,result:self:0:pc,cancelled")
+		r, send, attempt := heldBehindFirst(t, held, "script init:self,result:self:0:pc")
 		send.undecidedAnswer("send")
 		receipts := r.receiptClient("receipts")
 		r.release("start")
@@ -435,7 +454,7 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	})
 	t.Run("decided by late evidence", func(t *testing.T) {
 		held := &fakeHeld{}
-		r, send, attempt := heldBehindFirst(t, held, "script queued,started,init,assistant,completed,result:other:1,gate:late,result:self:0:pc")
+		r, send, attempt := heldBehindFirst(t, held, "script init:self,result:self:0,gate:late,result:self:0:pc")
 		r.release("start")
 		r.release("end")
 		send.undecidedAnswer("send")
@@ -860,10 +879,13 @@ func TestAPersonsSendRefusedUnrecordedIsHeldOnItsOwnAttemptUntilItsTake(t *testi
 // frame holding the queue, each kept frame and the refused Send's attempt wait for their own
 // takes, awaiting_take, outside the session's count, which reads 0; with a frame Claude Code may
 // still hold keeping the queue, the kept frames wait behind it, behind_undecided, the count reads
-// them and that frame, and the refused Send's attempt waits for its take as before. Each frame is
-// handed over once, and the Send, offered again, once after them, its take clearing its attempt's
-// hold. A bridge that keeps each hold record_unsaved until its frame's take has the session's line
-// say the record cannot be saved long after the journal records.
+// them and that frame, and the refused Send's attempt waits for its take as before. That frame is
+// one a Claude Code of unknown version reporting no lifecycle state ended its step on without
+// echoing or writing it, which the read after that step left undecided before its bound
+// (quietFirstScript), and the journal records again well within that bound. Each frame is handed
+// over once, and the Send, offered again, once after them, its take clearing its attempt's hold. A
+// bridge that keeps each hold record_unsaved until its frame's take has the session's line say the
+// record cannot be saved long after the journal records.
 func TestTheJournalsRecoveryHoldsEachUnsavedFrameAsItWaits(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -877,16 +899,15 @@ func TestTheJournalsRecoveryHoldsEachUnsavedFrameAsItWaits(t *testing.T) {
 			var r *rig
 			recovery, counted := rereadDelay, 0
 			if row.holding {
-				r = heldRig(t, held, files, clock, nil, nil)
+				r = quietHeldRig(t, held, files, clock)
 				first := r.dialInbox()
-				first.writeLine(marked("first", exactUUID, "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"))
-				r.anotherTurnsResult()
-				clock.raise(unreadBound)
+				first.writeLine(marked("first", exactUUID, quietFirstScript))
+				r.release("ends")
 				r.logged("Envoy delivery first is undecided")
 				files.mu.Lock()
 				files.failSync = errors.New("the store stopped")
 				files.mu.Unlock()
-				recovery, counted = unreadBound+rereadDelay, 1
+				counted = 1
 			} else {
 				files.holdSyncs(t)
 				r = heldRig(t, held, files, clock, nil, nil)

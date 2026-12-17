@@ -384,20 +384,26 @@ func readTranscriptFileAt(path string) (transcriptFileRows, error) {
 
 // stoppedTurn is a stopped take that a start may write the stopped turn of
 // (owedStoppedTurns): its newest hand-over, the row id of the frame's own row, the parent that row
-// named, and the time of the stop's interrupt, the later of the stop's record and the take's.
+// named, the time of the stop's interrupt, the later of the stop's record and the take's, and
+// whether the journal holds a repair of it made durable (JournalRecoveryRepaired).
 type stoppedTurn struct {
 	attempt  JournalAttempt
 	handover *JournalRecord
 	row      string
 	parent   string
 	stopped  time.Time
+	repaired bool
 }
 
 // owedStoppedTurns is each attempt of records, the journal j holds, whose newest hand-over has a
 // take and the record of a stop that targeted it (JournalStopTarget) that no released record of
 // that stop undid, a recovery record of the frame's own row under that hand-over's row id, no
-// output or failed write that names it, no model answer's response of its capture after it, and no
-// repair made durable: a stopped take wherever the transcript lacks the frame's rows.
+// output or failed write that names it, and no model answer's response of its capture after it: a
+// stopped take wherever the transcript lacks the frame's rows. A repair made durable marks that its
+// rows were written once, not that the transcript still holds them: the launcher may restore a
+// transcript saved before the repair, as where the store kept the repair's record while it lost or
+// never got the save after it. So the start reads the transcript for those rows again
+// (repairStoppedTurn).
 func owedStoppedTurns(records []JournalRecord, j *Journal) []stoppedTurn {
 	type held struct {
 		handover, stop, observed *JournalRecord
@@ -449,7 +455,7 @@ func owedStoppedTurns(records []JournalRecord, j *Journal) []stoppedTurn {
 	var owed []stoppedTurn
 	for _, a := range order {
 		h := attempts[a]
-		if h.handover == nil || !h.taken || h.stop == nil || h.output || h.repaired || h.observed == nil ||
+		if h.handover == nil || !h.taken || h.stop == nil || h.output || h.observed == nil ||
 			h.observed.Seq < h.handover.Seq || h.observed.RowUUID != handoverRow(h.handover) {
 			continue
 		}
@@ -462,7 +468,7 @@ func owedStoppedTurns(records []JournalRecord, j *Journal) []stoppedTurn {
 				stopped = at
 			}
 		}
-		owed = append(owed, stoppedTurn{attempt: a, handover: h.handover, row: h.observed.RowUUID, parent: h.observed.Row, stopped: stopped})
+		owed = append(owed, stoppedTurn{attempt: a, handover: h.handover, row: h.observed.RowUUID, parent: h.observed.Row, stopped: stopped, repaired: h.repaired})
 	}
 	return owed
 }
@@ -526,9 +532,11 @@ func (b *bridge) repairStoppedTurns(j *Journal) {
 // repairStoppedTurn writes turn's stopped turn into the main transcript file that holds the parent
 // its frame's row named, where that parent is still the file's last row, or finishes a repair a
 // crash cut short: the frame's row written and the interrupt row not, or both written and the
-// repair's record not. It writes nothing where a row of the frame's turn of Claude Code's own
-// survives, in any transcript file or a sidechain file written since the hand-over and before the
-// first capture start after it: then recovery decides the frame by that row.
+// repair's record not. A turn whose repair is durable (stoppedTurn.repaired) is written again only
+// where the restored transcript lacks its rows, and left as it is where the transcript holds both.
+// It writes nothing where a row of the frame's turn of Claude Code's own survives, in any
+// transcript file or a sidechain file written since the hand-over and before the first capture
+// start after it: then recovery decides the frame by that row.
 func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRead, files []transcriptFileRows) {
 	skip := func(why string) {
 		b.log.Printf("the start writes no stopped turn of attempt %s: %s", turn.attempt.UUID, why)
@@ -561,6 +569,9 @@ func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRe
 	_, interruptWritten := target.row(interrupt, labelInterrupt)
 	var rows []repairedRow
 	switch leaf := target.leaf(); {
+	case frameWritten && interruptWritten && turn.repaired:
+		b.log.Printf("the stopped turn of attempt %s is in %s, and the journal holds its repair durable: the start writes nothing", turn.attempt.UUID, target.path)
+		return
 	case frameWritten && interruptWritten:
 	case frameWritten && leaf == turn.row && frame.parent() == turn.parent:
 		rows = []repairedRow{b.interruptRepairRow(turn, frame, interrupt)}

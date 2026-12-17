@@ -36,10 +36,11 @@ import (
 // that step was still open (readStepUndecided).
 // While one frame of an ended step is still in Claude Code's queue, or an undecided one has no
 // final state, no later frame is written: Claude Code would put it into the same model request.
-// An undecided frame holds them so for unreadBound at most (passUndecided): one Claude Code may
-// never decide would otherwise hold every later frame of the session until the next start, past
-// any Stop. Later frames then go past it; it stays owned, is never written to this Claude Code
-// again, and a person's Send of it is told that whether it arrived cannot be told (tellUntold).
+// An undecided frame holds them so until unreadBound from its hand-over, or from an offer of it
+// the bridge held (awaitRead), at most (passUndecided): one Claude Code may never decide would
+// otherwise hold every later frame of the session until the next start, past any Stop. Later
+// frames then go past it; it stays owned, is never written to this Claude Code again, and a
+// person's Send of it is told that whether it arrived cannot be told (tellUntold).
 
 const (
 	// codeUndecided answers a marked line whose frame Claude Code neither took nor refused by
@@ -71,10 +72,16 @@ type handedFrame struct {
 	// (ownTurnStarts), which that turn's result ends (ownTurnEnds), as the end of the step does.
 	behind    bool
 	undecided bool
-	// pass is the bound, unreadBound from its becoming undecided, after which it holds later
-	// frames no more (passUndecided), and passed that this bound has passed.
-	pass   <-chan time.Time
-	passed bool
+	// lapsed is a started frame whose step ended and that got no final state within unreadBound
+	// (expireFrame): it runs no turn as far as the bridge can tell, so it no longer holds later
+	// frames as a running turn does (turnRuns, nativeTurnRunning).
+	lapsed bool
+	// pass is the bound, unreadBound from the bridge handing it over (handedAt), after which it
+	// holds later frames no more (passUndecided), and passed that this bound has passed. handedAt
+	// is when the bridge last handed it over or held a new offer of it (handOver, awaitRead).
+	pass     <-chan time.Time
+	passed   bool
+	handedAt time.Time
 	// readAtStepEnd is its having been undecided while its step was still open: Claude Code may
 	// write its row by that step's end, so the step's end reads the transcript for it
 	// (readStepUndecided).
@@ -125,7 +132,7 @@ func (b *bridge) handOver(d delivery) {
 	if b.handed == nil {
 		b.handed = make(map[string]*handedFrame)
 	}
-	h := &handedFrame{row: d.row, mark: d.mark}
+	h := &handedFrame{row: d.row, mark: d.mark, handedAt: b.cfg.clock().Now()}
 	b.handed[d.uuid] = h
 	b.armFrame(d.uuid, h)
 }
@@ -312,15 +319,16 @@ func (b *bridge) ownTurnEnds() {
 }
 
 // turnRuns is whether Claude Code runs a turn ahead of a frame waiting queued-only in its open
-// step: a frame reported started with no final state, a slash command's block, which is agent work
-// however long it runs (commandLifecycle), or a turn of its own (ownTurnStarts). The bridge's own
-// turn of a step whose frame Claude Code never started is no such turn.
+// step: a frame reported started with no final state that has not lapsed, a slash command's block,
+// which is agent work however long it runs (commandLifecycle), or a turn of its own
+// (ownTurnStarts). The bridge's own turn of a step whose frame Claude Code never started is no such
+// turn.
 func (b *bridge) turnRuns() bool {
 	if b.command != "" {
 		return true
 	}
 	for _, h := range b.handed {
-		if h.state == "started" && !h.final || h.behind && !h.stepEnded {
+		if h.state == "started" && !h.final && !h.lapsed || h.behind && !h.stepEnded {
 			return true
 		}
 	}
@@ -377,9 +385,11 @@ func (b *bridge) expireAt(uuid string, bound <-chan time.Time) {
 
 // expireFrame applies a frame's bound: it is undecided where it has a final state or no state at
 // all, or is still queued with no turn running, after a result or, its step open, with no turn of
-// Claude Code's ahead of it (turnRuns); a started frame waits for its final state, and a queued one
-// behind a running turn waits another bound, or, its step open, for that turn's end (paceQueued).
-// The end of an undecided frame's pass bound lets later frames go past it (passUndecided).
+// Claude Code's ahead of it (turnRuns); a started frame waits for its final state while its step
+// is open, and once its step has ended is undecided and lapsed, holding later frames no more as a
+// running turn; a queued one behind a running turn waits another bound, or, its step open, for
+// that turn's end (paceQueued). The end of an undecided frame's pass bound lets later frames go
+// past it (passUndecided).
 func (b *bridge) expireFrame(e frameExpiry) {
 	h := b.handed[e.uuid]
 	if h == nil || b.claudeExited {
@@ -399,6 +409,13 @@ func (b *bridge) expireFrame(e frameExpiry) {
 	case h.state == "":
 		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
 		b.endUndecidedStep(e.uuid)
+	case h.state == "started" && h.stepEnded:
+		// A Claude Code that runs a frame writes its final state with the result that ends its step;
+		// one missing past the bound shows no turn the bridge can wait on, and the transcript's read
+		// undecide starts may still decide the frame (transcriptEvidence).
+		h.lapsed = true
+		b.undecide(e.uuid, "its step ended with it started and no final state within "+unreadBound.String())
+		b.paceQueued()
 	case h.state == "queued" && !h.stepEnded:
 		if !b.turnRuns() {
 			b.undecide(e.uuid, "it stayed queued with no turn running for "+unreadBound.String())
@@ -411,21 +428,26 @@ func (b *bridge) expireFrame(e frameExpiry) {
 }
 
 // markUndecided marks h, uuid's frame, undecided, its step ended, and starts its pass bound where
-// none ran since it became undecided: from now on it holds later frames for unreadBound at most
-// (passUndecided).
+// none ran since it became undecided: it holds later frames until unreadBound from its hand-over at
+// most, at once where that time has passed, so a later frame goes past it at its evidence bound
+// however long it took to become undecided (passUndecided).
 func (b *bridge) markUndecided(uuid string, h *handedFrame) {
 	if !h.undecided && !h.passed {
-		h.pass = b.cfg.clock().After(unreadBound)
+		wait := unreadBound
+		if !h.handedAt.IsZero() {
+			wait = max(0, h.handedAt.Add(unreadBound).Sub(b.cfg.clock().Now()))
+		}
+		h.pass = b.cfg.clock().After(wait)
 		b.expireAt(uuid, h.pass)
 	}
 	h.undecided, h.stepEnded, h.bound = true, true, nil
 }
 
-// passUndecided lets later frames go past uuid's frame, undecided for unreadBound: a frame Claude
-// Code may never decide would otherwise hold every later frame of the session, whatever a Stop
-// withdraws, until the next start. No bound hands the frame over again: it stays owned and
-// undecided, is never written to this Claude Code again, and its evidence still decides it; at
-// the next start, a model response its capture recorded after its hand-over bars its replay
+// passUndecided lets later frames go past uuid's frame, undecided unreadBound from its hand-over:
+// a frame Claude Code may never decide would otherwise hold every later frame of the session,
+// whatever a Stop withdraws, until the next start. No bound hands the frame over again: it stays
+// owned and undecided, is never written to this Claude Code again, and its evidence still decides
+// it; at the next start, a model response its capture recorded after its hand-over bars its replay
 // (replayBar). Each person's Send of it is told that whether it arrived cannot be told
 // (tellUntold), and each Send that waited behind it now waits in the bridge's own queue
 // (reportAwaitingTake). Where its own step is still open, as for a frame Claude Code reported no
@@ -433,7 +455,7 @@ func (b *bridge) markUndecided(uuid string, h *handedFrame) {
 // pending on that step ends it itself.
 func (b *bridge) passUndecided(uuid string, h *handedFrame) {
 	h.pass, h.passed = nil, true
-	b.log.Printf("Envoy frame %s has been undecided for %v: later frames go past it, and it stays owned, never written to this Claude Code again", uuid, unreadBound)
+	b.log.Printf("Envoy frame %s is undecided %v from its hand-over: later frames go past it, and it stays owned, never written to this Claude Code again", uuid, unreadBound)
 	for _, d := range b.undecided {
 		if d.uuid == uuid {
 			b.tellUntold(d)
@@ -470,7 +492,7 @@ func (b *bridge) tellUntold(d delivery) {
 
 // untoldReason is the error of the transcript_unread answers of a Send told that whether it
 // arrived cannot be told (tellUntold).
-var untoldReason = fmt.Sprintf("whether Claude Code took this Send was not known within %v of its becoming undecided, so later deliveries went past it; it is not written again, and this answer proves no write", unreadBound)
+var untoldReason = fmt.Sprintf("whether Claude Code took this Send was not known within %v of the bridge handing it over, so later deliveries went past it; it is not written again, and this answer proves no write", unreadBound)
 
 // answeredUntold answers d, a later line of a person's Send told that whether it arrived cannot
 // be told (untold), where no frame of it waits undecided and Claude Code took none: evidence
@@ -496,13 +518,13 @@ func (b *bridge) answeredUntold(d delivery) bool {
 }
 
 // nativeTurnRunning is whether Claude Code runs a turn: the bridge's own or one it started, or a
-// frame reported started with no final state.
+// frame reported started with no final state that has not lapsed.
 func (b *bridge) nativeTurnRunning() bool {
 	if b.turn != "" {
 		return true
 	}
 	for _, h := range b.handed {
-		if h.state == "started" && !h.final {
+		if h.state == "started" && !h.final && !h.lapsed {
 			return true
 		}
 	}

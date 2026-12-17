@@ -38,7 +38,8 @@ const (
 // playCancelScript plays a turn as playScript does, with seven steps more about msg, the frame it
 // read: cancel:<true|false|hold> reads the next input, which must be a cancel_async_message naming
 // msg's UUID, and answers it as Claude Code 2.1.310 and 2.1.311 do, true with that frame's
-// cancelled state written first, false alone, or holds it unanswered; answercancel answers the
+// cancelled state written first (none under noLifecycle, as a Claude Code that reports no lifecycle
+// state writes none), false alone, or holds it unanswered; answercancel answers the
 // cancel held so, true; aborted[:self] writes the result of a turn an interrupt aborted, which
 // lists no input, or msg's alone; burst:<n> writes one assistant line of n tool calls, for which
 // the bridge queues n frames for the shim at once;
@@ -52,7 +53,7 @@ const (
 func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	held := ""
 	answer := func(id string, cancelled bool) {
-		if cancelled {
+		if cancelled && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == "" {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "cancelled"})
 		}
 		emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": id,
@@ -2997,10 +2998,12 @@ func TestAStopWhoseReadHangsIsAnsweredAsItsResultDecides(t *testing.T) {
 }
 
 // Bound-durable: one queue holds all three kinds of line a stop takes out or leaves, behind a
-// frame Claude Code reports nothing of and that is undecided: G, the current claude-envoy's Send
-// saved behind that input (saveBehind), C, claude-envoy 7.3.0's card queued once Dispatch's record
+// frame that a Claude Code of unknown version reporting no lifecycle state ended its step without
+// echoing or writing, which the read after that step leaves undecided, while Claude Code runs a turn
+// of its own and reports nothing more (quietScript): G, the current claude-envoy's Send saved
+// behind that input (saveBehind), C, claude-envoy 7.3.0's card queued once Dispatch's record
 // showed no withdrawal, and P, a plain queued Send. The stop takes G and C out in the batch it
-// makes durable before its cancel and interrupt; the frozen Claude Code answers neither, so the
+// makes durable before its cancel and interrupt; the quiet Claude Code answers neither, so the
 // stop has no result by its bound and is answered not_taken. It gives G and C back once their
 // released records are durable, and once Claude Code goes on, G, C and P each run once, in their
 // order, with no refused line and no withdrawal reply. Its crash repeat comes after they ran: the
@@ -3012,21 +3015,17 @@ func TestABoundDurableStopGivesBackEveryKindOfLineInItsQueue(t *testing.T) {
 		t.Run(map[bool]string{false: "the released Sends run", true: "a crash after they ran"}[crash], func(t *testing.T) {
 			held, again := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, &fakeHeld{}
 			files, clock := &journalFiles{}, &advanceClock{}
-			r := lifecycleShownWith(t, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+			r := quietRig(t, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
 			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "thaw"), nil, 0o600) })
 			w := r.idleWatch()
 			frozen := r.dialInbox()
-			frozen.writeLine(marked("frozen", dispatchUUID, frozenScript))
-			turn := w.turnState("watch", true)
-			r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+			turn := quietFrame(t, r, w, frozen, "frozen", dispatchUUID, quietScript)
 			clock.advance(time.Second)
 			gLine, _ := guardedSend(t, "g", "dispatch-g", 2, sendScript)
 			gUUID := gLine["uuid"].(string)
 			g := r.dialInbox()
 			g.writeLine(gLine)
-			r.logged("Envoy delivery g waits")
-			clock.advance(unreadBound - time.Second)
-			frozen.undecidedAnswer("frozen")
+			r.logged("Envoy delivery g waits behind an input Claude Code has not decided")
 			g.undecidedAnswer("g")
 			cards := r.dialInbox()
 			cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card ran")))
@@ -3087,11 +3086,13 @@ func TestABoundDurableStopGivesBackEveryKindOfLineInItsQueue(t *testing.T) {
 	}
 }
 
-// heldQueue is a Bound-durable queue a stop took lines out of: behind a frame Claude Code reports
-// nothing of and that is undecided (frozen), G, the current claude-envoy's Send saved behind that
-// input, C, claude-envoy 7.3.0's card queued once Dispatch's record showed no withdrawal, and P, a
-// plain queued Send, wait when the stop presses; the stop took G and C out in the batch it made
-// durable before its cancel, and has no result, the frozen Claude Code answering neither.
+// heldQueue is a Bound-durable queue a stop took lines out of: behind a frame that a Claude Code of
+// unknown version reporting no lifecycle state ended its step without echoing or writing, which the
+// read after that step leaves undecided, while Claude Code runs a turn of its own and reports
+// nothing more (quietScript), G, the current claude-envoy's Send saved behind that input, C,
+// claude-envoy 7.3.0's card queued once Dispatch's record showed no withdrawal, and P, a plain
+// queued Send, wait when the stop of that turn presses; the stop took G and C out in the batch it
+// made durable before its cancel, and has no result, the quiet Claude Code answering neither.
 type heldQueue struct {
 	r                   *rig
 	clock               *advanceClock
@@ -3109,7 +3110,7 @@ type heldQueue struct {
 func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config)) *heldQueue {
 	t.Helper()
 	q := &heldQueue{held: &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, clock: &advanceClock{}}
-	q.r = lifecycleShownWith(t, q.clock, func(cfg *Config) {
+	q.r = quietRig(t, q.clock, func(cfg *Config) {
 		cfg.Held, cfg.journalFile = q.held, files.open
 		if configure != nil {
 			configure(cfg)
@@ -3119,17 +3120,13 @@ func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config
 	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "thaw"), nil, 0o600) })
 	w := r.idleWatch()
 	q.frozen = r.dialInbox()
-	q.frozen.writeLine(marked("frozen", dispatchUUID, frozenScript))
-	turn := w.turnState("watch", true)
-	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	turn := quietFrame(t, r, w, q.frozen, "frozen", dispatchUUID, quietScript)
 	q.clock.advance(time.Second)
 	q.gLine, _ = guardedSend(t, "g", "dispatch-g", 2, sendScript)
 	q.gUUID = q.gLine["uuid"].(string)
 	q.g = r.dialInbox()
 	q.g.writeLine(q.gLine)
-	r.logged("Envoy delivery g waits")
-	q.clock.advance(unreadBound - time.Second)
-	q.frozen.undecidedAnswer("frozen")
+	r.logged("Envoy delivery g waits behind an input Claude Code has not decided")
 	q.g.undecidedAnswer("g")
 	q.card = releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card ran"))
 	q.cards = r.dialInbox()

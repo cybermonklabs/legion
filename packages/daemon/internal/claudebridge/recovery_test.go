@@ -2313,6 +2313,24 @@ func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, sc
 	return r, chain
 }
 
+// quietReleasedSend is undecidedReleasedSend on quietRig's Claude Code, of unknown version and
+// reporting no lifecycle state: script, which starts as quietScript does, ends the step of
+// claude-envoy 7.3.0's line without echoing or writing it once the test releases "ends", so the read
+// after that step leaves it undecided, before its bound, and the bridge refuses the line plainly.
+// The clock still reads the line's hand-over.
+func quietReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, script string) (*rig, *inboxClient) {
+	t.Helper()
+	r := quietRig(t, clock, func(cfg *Config) { cfg.Held = held })
+	chain := r.dialInbox()
+	chain.writeLine(releasedSendLine(releasedCardMessage, script))
+	r.waitFor("Claude Code to read the line", func() bool { return r.writes(releasedCardMessage) == 1 })
+	chain.noAnswer()
+	r.release("ends")
+	r.logged("Envoy delivery " + releasedCardMessage + " is undecided")
+	chain.plainlyRefused(releasedCardMessage)
+	return r, chain
+}
+
 // releasedThirdMessage is a Send that comes after releasedLaterMessage; releasedLaterEvent is the
 // Envoy event of claude-envoy 7.3.0's card of releasedLaterMessage; and releasedStuckScript is a
 // Send the fake Claude Code leaves queued at its step's end and never runs, so the evidence rule
@@ -2327,15 +2345,16 @@ const (
 // its obligation, so 7.3.0's one chain of deliveries moves on: a later Send G reaches the bridge,
 // is reported waiting behind the undecided one, and its line is refused plainly once the journal
 // holds G's exact frame durable, so the Send H behind it reaches the bridge in turn and is held the
-// same way. 7.3.0 accepted G and H at the start of F's 30 s wait for evidence, and each is reported
-// waiting behind within 30 s of that on the clock. Once evidence decides F, F is taken, never
-// written again, and the bridge hands G and then H over from the frames it saved, each once and
-// exactly; neither refusal counts toward a give-up. Left pending, G would hold H back in 7.3.0,
-// which would show H as delivered.
+// same way. F is one the read after its step left undecided before its bound (quietReleasedSend).
+// 7.3.0 accepted G and H at the start of F's 30 s wait for evidence, and each is reported waiting
+// behind within 30 s of that on the clock. Once evidence decides F, F is taken, never written
+// again, and the bridge hands G and then H over from the frames it saved, each once and exactly;
+// neither refusal counts toward a give-up. Left pending, G would hold H back in 7.3.0, which would
+// show H as delivered.
 func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
-	r, chain := undecidedReleasedSend(t, held, clock, releasedUndecidedScript)
-	accepted := clock.time() - unreadBound
+	r, chain := quietReleasedSend(t, held, clock, quietFirstScript)
+	accepted := clock.time()
 	sends := []struct{ message, body string }{{releasedLaterMessage, "say the later Send"}, {releasedThirdMessage, "say the third Send"}}
 	for _, send := range sends {
 		chain.writeLine(releasedSendLine(send.message, send.body))
@@ -2358,17 +2377,19 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 	r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
 	r.release("start")
 	r.release("end")
-	// The undecided Send's own result ends its step, which another turn's result left open, and the
-	// two behind it run as later steps of that same turn: one turn ends.
-	r.expect("agent_end", nil)
 	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Message", message: releasedThirdMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+	// F's step, the turn Claude Code runs of its own until "end", and the turn whose two steps hand G
+	// and then H over: three turns end.
+	for range 3 {
+		r.stepEnds()
+	}
 	r.quiet()
 	read := claudeRead(r.recorded())
 	later, third := releasedFrame(t, "say the later Send", releasedLaterMessage), releasedFrame(t, "say the third Send", releasedThirdMessage)
-	if r.writes(releasedCardMessage) != 1 || !strings.Contains(r.recorded(), releasedFrame(t, releasedUndecidedScript, releasedCardMessage)) ||
+	if r.writes(releasedCardMessage) != 1 || !strings.Contains(r.recorded(), releasedFrame(t, quietFirstScript, releasedCardMessage)) ||
 		r.writes(releasedLaterMessage) != 1 || r.writes(releasedThirdMessage) != 1 ||
 		!strings.Contains(r.recorded(), later) || !strings.Contains(r.recorded(), third) ||
 		strings.Index(r.recorded(), later) > strings.Index(r.recorded(), third) {
@@ -2384,20 +2405,24 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 // A stop while the bridge holds G, a claude-envoy 7.3.0 Send saved behind an undecided one,
 // withdraws G once the journal holds that durable, naming it, and G never reaches Claude Code: not
 // in that process, and not after a restart, where the journal holds G withdrawn and G's card is
-// answered withdrawn. Another turn's result left the undecided Send's step open
-// (anotherTurnsResult), so the stop is of that turn. The stop names the undecided Send only on
-// proof that it never ran: Claude Code answers the stop's cancel of it true (cancel:true) and
-// drops it from its queue, and that cancelled row ends the step, where the stop settles, naming
-// both. A Send that started and was interrupted would be decided by its own evidence instead.
+// answered withdrawn. The read after the undecided Send's step left it undecided before its bound
+// (quietReleasedSend), and Claude Code then runs a turn of its own, so the stop is of that turn. The
+// stop names the undecided Send only on proof that it never ran: Claude Code answers the stop's
+// cancel of it true (cancel:true) and drops it from its queue, and the turn its interrupt aborts
+// ends, where the stop settles, naming both. A Send that started and was interrupted would be
+// decided by its own evidence instead.
 func TestAStopWithdrawsAReleasedSendSavedBehindAnUndecidedOne(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
-	r, chain := undecidedReleasedSend(t, held, clock, "cancelscript queued,init,assistant,result:none:1,cancel:true,waitinterrupt")
+	r, chain := quietReleasedSend(t, held, clock, "cancelscript init:self,gate:ends,result:self:0,init,cancel:true,waitinterrupt,aborted")
 	chain.writeLine(releasedSendLine(releasedLaterMessage, "say must not run"))
 	chain.plainlyRefused(releasedLaterMessage)
 	turn := r.watch("watch").turnState("watch", true)
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	stop.stopAnswer("stop", "stopped", releasedLaterMessage, releasedCardMessage)
+	r.stepEnds()
+	r.expect("agent_start", nil)
+	r.expect("message_end", map[string]any{"type": "message_end"})
 	r.expect("agent_end", nil)
 	if r.journalHolds(JournalWithdrawn, releasedLaterMessage) == nil {
 		t.Fatal("the stop answered with no withdrawn record of the Send it named")
@@ -2416,10 +2441,11 @@ func TestAStopWithdrawsAReleasedSendSavedBehindAnUndecidedOne(t *testing.T) {
 // A crash once the journal holds G, a claude-envoy 7.3.0 Send saved behind an undecided one: G's
 // line was refused, and so was its card twice, and 7.3.0's relay settled at its notice, so nothing
 // but the bridge's record still holds G. The next bridge hands G over once, its exact frame, with
-// the undecided Send held.
+// the undecided Send held. The read after the undecided Send's step left it undecided before its
+// bound, and Claude Code never names it (quietReleasedSend, quietLostScript).
 func TestAReleasedSendSavedBehindAnUndecidedOneIsHandedOverOnceAfterACrash(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
-	r, chain := undecidedReleasedSend(t, held, clock, releasedStuckScript)
+	r, chain := quietReleasedSend(t, held, clock, quietLostScript)
 	chain.writeLine(releasedSendLine(releasedLaterMessage, "say the later Send"))
 	reason := chain.plainlyRefused(releasedLaterMessage)
 	card := releasedCardLine(releasedLaterEvent, releasedCard(releasedLaterEvent, releasedLaterMessage, "say the later Send"))

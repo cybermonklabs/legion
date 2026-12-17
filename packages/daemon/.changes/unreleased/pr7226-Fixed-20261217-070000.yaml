@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A later Send to a Claude Code session goes past an earlier input that Claude Code has neither taken nor refused 30 s after the bridge handed that input over, or 30 s after the bridge held a new offer of it, on every Claude Code version. Before, the later Send waited a further 30 s from the moment the earlier input became undecided: 60 s in all when that came at the 30 s bound, and the turn of the earlier input stayed open as long.

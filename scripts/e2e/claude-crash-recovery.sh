@@ -153,6 +153,14 @@ curl -fsS -o /dev/null -H "@$work/envoy-auth-header" "$envoy_url/v1/sessions" ||
 
 printf '== fetch: Claude Code 2.1.310 and 2.1.311\n'
 python3 "$fixture/fetch-claude.py" "$tools" || refuse 'fetching Claude Code failed'
+strace_args=()
+if [[ $(python3 "$fixture/fixture.py" --traced "$rows") == yes ]]; then
+  printf '== fetch: strace, the witness of the transcript writes a traced row fails\n'
+  bash "$fixture/fetch-strace.sh" "$work/strace" >"$work/strace-fetch.log" 2>&1 ||
+    refuse "fetching strace failed; see $work/strace-fetch.log"
+  cp -- "$work/strace-fetch.log" "$out/strace-fetch.log"
+  strace_args=(--strace "$work/strace/strace")
+fi
 head=$(git -C "$root" rev-parse HEAD 2>/dev/null || printf 'unknown')
 printf '%s\n' "$head" >"$out/head.txt"
 sha256sum "$tools"/* "$fixture"/*.py "$fixture"/*.txt "$fixture"/controls/*.patch "$work/claude-envoy/dist/envoy-channel.js" | tee "$out/tools.sha256"
@@ -167,7 +175,7 @@ for version in 2.1.310 2.1.311; do
   printf '== rows: Claude Code %s\n' "$version"
   code=0
   TMPDIR=$work/tmp python3 "$fixture/fixture.py" --head "$head" --native "$tools/claude-$version" \
-    --bridge "$tools/bridge.test" --legion "$tools/legion" --keeper "$tools/keeper.test" "${control_args[@]}" \
+    --bridge "$tools/bridge.test" --legion "$tools/legion" --keeper "$tools/keeper.test" "${control_args[@]}" "${strace_args[@]}" \
     --plugin-root "$work/claude-envoy" --bun "$(command -v bun)" --session-dsn-file "$work/session-dsn" \
     --envoy-url "$envoy_url" --envoy-token-file "$work/envoy-token" --nats-url "$LEGION_TEST_NATS_URL" \
     --out "$out/native-$version" --rows "$rows" || code=$?
