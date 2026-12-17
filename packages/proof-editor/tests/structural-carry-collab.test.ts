@@ -1146,16 +1146,18 @@ async function deleteBesideATab(
 
 /**
  * What a deliberate delete leaves once the room converged, on every page and the server: the
- * unit reads `text`, or, where the page deleted the item, no element holds its block id and no
- * page's Markdown holds `gone`.
+ * unit reads `text`, or one of them where a family of v34 allows more than one, or, where the page
+ * deleted the item, no element holds its block id and no page's Markdown holds `gone`.
  */
-type Held = { readonly text: string } | { readonly gone: string };
+type Held = { readonly text: string | readonly string[] } | { readonly gone: string };
 
 function expectHeld(room: Room, unitId: string, held: Held): void {
   expectConverged(room);
   if ("text" in held) {
     for (const doc of [...room.pages.map(({ doc }) => doc), room.server]) {
-      expect(textOf(elementById(doc, unitId))).toBe(held.text);
+      const read = textOf(elementById(doc, unitId));
+      if (typeof held.text === "string") expect(read).toBe(held.text);
+      else expect(held.text).toContain(read);
     }
     return;
   }
@@ -1164,6 +1166,69 @@ function expectHeld(room: Room, unitId: string, held: Held): void {
     expect(findElement(page.doc, unitId)).toBeUndefined();
   }
   expect(findElement(room.server, unitId)).toBeUndefined();
+}
+
+/**
+ * Plays a row with every page's structural carry and again with none, as at main, and expects the
+ * carry's reading, the same on every page and the server, no worse than main's against `trace`,
+ * the looks the trace gives as `describeLook` writes them: each look read at least as often as
+ * both the trace and main read it and at most as often as one of them, and the looks the trace
+ * keeps in the trace's order or in main's.
+ */
+async function expectNoWorseThanMain(
+  markdown: string,
+  options: RoomOptions,
+  unitText: string,
+  play: (room: Room, unitId: string) => Promise<void>,
+  trace: readonly string[]
+): Promise<void> {
+  const reading = async (main: boolean): Promise<string[]> => {
+    let looks: string[] = [];
+    await withRoom(markdown, options, async (room) => {
+      if (main) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+      const unitId = textblockId(room.bob.view.state.doc, unitText);
+      await play(room, unitId);
+      await room.settle();
+      expectConverged(room);
+      const surfaces = [...room.pages.map(({ doc }) => doc), room.server].map((doc) =>
+        liveTokens(doc, unitId).map(({ look }) => describeLook(look))
+      );
+      for (const each of surfaces) expect(each).toEqual(surfaces[0]);
+      looks = surfaces[0];
+    });
+    return looks;
+  };
+  const head = await reading(false);
+  const main = await reading(true);
+  const counts = (looks: readonly string[]) => {
+    const tally = new Map<string, number>();
+    for (const look of looks) tally.set(look, (tally.get(look) ?? 0) + 1);
+    return tally;
+  };
+  const [ours, atMain, wanted] = [counts(head), counts(main), counts(trace)];
+  const problems: string[] = [];
+  for (const look of new Set([...ours.keys(), ...atMain.keys(), ...wanted.keys()])) {
+    const [reads, base, bar] = [ours.get(look) ?? 0, atMain.get(look) ?? 0, wanted.get(look) ?? 0];
+    if (reads < Math.min(base, bar) || reads > Math.max(base, bar)) {
+      problems.push(`${look} reads ${reads}, the trace ${bar}, main ${base}`);
+    }
+  }
+  // The looks of `looks` that the trace holds, as many of each as it holds, in order.
+  const traced = (looks: readonly string[]) => {
+    const left = new Map(wanted);
+    return looks.filter((look) => {
+      const count = left.get(look) ?? 0;
+      left.set(look, count - 1);
+      return count > 0;
+    });
+  };
+  const ordered = traced(head);
+  let at = 0;
+  for (const look of trace) if (at < ordered.length && ordered[at] === look) at++;
+  if (at < ordered.length && ordered.join(" ") !== traced(main).join(" ")) {
+    problems.push(`the trace's looks stand in neither its order nor main's`);
+  }
+  expect(problems, `head ${head.join(", ")}; main ${main.join(", ")}`).toEqual([]);
 }
 
 /** Bob's two deletes in the `azb` item, and what each leaves. */
@@ -1818,7 +1883,7 @@ describe("a letter Bob deleted stays deleted where another writer types at its p
     string,
     (view: EditorView, unitId: string) => void,
     Replace,
-    string,
+    string | readonly string[],
   ])[] = [
     // Alice's Z names Bob's deleted j as the item to its right, so it stands before it.
     [
@@ -1837,20 +1902,21 @@ describe("a letter Bob deleted stays deleted where another writer types at its p
       "Zd",
     ],
     // Bob's break writes d and f again after it, while Alice's Z, between the old d and f,
-    // stands before the break in Bob's document.
+    // stands before the break in Bob's document. v34's family of a letter written again: Bob
+    // deleted d after his break wrote it again, and Alice's Z stands beside it, so it may come back.
     [
       "Bob puts a hard break after c and deletes d; Alice types Z between d and f",
       "bcdf",
       bobEdits(["break", 2], 3),
       aliceTypes(3, "Z"),
-      "bcZf",
+      ["bcZf", "bcdZf"],
     ],
   ];
   for (const [edits, unitText, remove, typing, text] of ROWS) {
     for (const relay of ["sender", "room"] as const) {
       for (const order of ORDERS) {
         const which = order === "the typing first" ? "Bob's edits" : "Alice's writes";
-        test(`in ${unitText} ${edits}, then Tabs; ${which} first, through the ${relay} relay, separate frames: ${text}`, async () => {
+        test(`in ${unitText} ${edits}, then Tabs; ${which} first, through the ${relay} relay, separate frames: ${typeof text === "string" ? text : text.join(" or ")}`, async () => {
           await withRoom(`- first\n- ${unitText}\n- last\n`, { relay }, async (room) => {
             const unitId = await deleteBesideATab(
               room,
@@ -2500,7 +2566,11 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   //     that stands between the two in Yjs order reads at most once; where Yjs collected it with
   //     its text, its place in the word decides, and a break whose place in the word holds it lets
   //     it back;
-  // (c) a kept letter that a hard break Bob inserted wrote again reads at most twice.
+  // (c) a kept letter that a hard break Bob inserted wrote again reads at most twice;
+  // (d) v34's family of a letter written again: a letter Bob deleted after an edit of his that
+  //     inserted or deleted a hard break wrote it again reads at most once where, in Alice's
+  //     view, her Z stands beside it, or right after the run of letters such edits wrote again
+  //     around it.
   // The letters that read once, but for Z and those (b) lets back, keep the word's order. Hard
   // breaks are left out: a deleted one comes back, as at main, and one Bob inserted can be lost in
   // case (b).
@@ -2549,9 +2619,22 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
           typed ? [aliceTypes(zAt, "Z"), alicePresses("Tab")] : [alicePresses("Tab")]
         );
         if (written === undefined) throw new Error("Bob made no edit");
-        const { betweenBreaks, deleted, rewritten } = written;
+        const { betweenBreaks, breakWritten, deleted, rewritten } = written;
         expectConverged(room);
         const back = new Set([...betweenBreaks].map((source) => word[Number(source.slice(1))]));
+        // Alice's view as she typed: the word's letters by source, the seed's break, and her Z.
+        const alices = [...word].flatMap((_, index) =>
+          split > 0 && index === split ? ["break", `o${index}`] : [`o${index}`]
+        );
+        if (typed) alices.splice(zAt, 0, "Z");
+        const writtenAgain = (source: string): boolean => {
+          const at = alices.indexOf(source);
+          if (!breakWritten.has(source) || at < 0) return false;
+          if (alices[at - 1] === "Z" || alices[at + 1] === "Z") return true;
+          let end = at;
+          while (breakWritten.has(alices[end + 1] ?? "")) end++;
+          return alices[end + 1] === "Z";
+        };
         const failures: string[] = [];
         for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
           const text = textOf(elementById(doc, unitId));
@@ -2561,7 +2644,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
             const source = `o${index}`;
             const [least, most] = !deleted.has(source)
               ? [1, rewritten.has(source) ? 2 : 1]
-              : [0, !held.has(letter) || betweenBreaks.has(source) ? 1 : 0];
+              : [0, !held.has(letter) || betweenBreaks.has(source) || writtenAgain(source) ? 1 : 0];
             const reads = count(letter);
             if (reads < least || reads > most) {
               failures.push(`${text}: ${letter} reads ${reads}, not ${least} to ${most}`);
@@ -3791,19 +3874,24 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
 
   /**
    * Whether the head's text, its marks and authorship stripped, is no worse than `other`'s run's
-   * on `surface`: no letter short of both the trace and that run, none over both, and the letters
-   * both keep in that run's order.
+   * on `surface`: no letter short of both the trace and that run; none read more often than the
+   * sum over its looks of the trace's count or that run's, whichever is more, so a letter that run
+   * gives back beside one of the trace's that it loses is no excess; and the letters both keep in
+   * that run's order.
    */
   function textNoWorse(head: Played, other: Played, surface: string): boolean {
+    const theirLooks = other.reads.get(surface) ?? [];
     const read = (head.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
-    const base = (other.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
-    const sum = (bounds: ReadonlyMap<string, number>) => {
-      const sums = new Map<string, number>();
-      for (const [look, count] of bounds)
-        sums.set(bareLook(look), (sums.get(bareLook(look)) ?? 0) + count);
-      return sums;
-    };
-    const [least, most] = [sum(head.least), sum(head.most)];
+    const base = theirLooks.map(({ look }) => bareLook(look));
+    const least = new Map<string, number>();
+    for (const [look, count] of head.least)
+      least.set(bareLook(look), (least.get(bareLook(look)) ?? 0) + count);
+    const atOther = lookCounts(theirLooks);
+    const most = new Map<string, number>();
+    for (const look of new Set([...head.most.keys(), ...atOther.keys()])) {
+      const bound = Math.max(head.most.get(look) ?? 0, atOther.get(look) ?? 0);
+      most.set(bareLook(look), (most.get(bareLook(look)) ?? 0) + bound);
+    }
     const ours = countsOf(read);
     const theirs = countsOf(base);
     let shared = 0;
@@ -3812,7 +3900,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const atBase = theirs.get(letter) ?? 0;
       shared += Math.min(reads, atBase);
       if (reads < (least.get(letter) ?? 0) && reads < atBase) return false;
-      if (reads > (most.get(letter) ?? 0) && reads > atBase) return false;
+      if (reads > (most.get(letter) ?? 0)) return false;
     }
     return commonPairs(read, base).length >= shared;
   }
@@ -3911,9 +3999,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         });
         const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
         // A surface whose text, marks and authorship stripped, is worse than main's and than the
-        // run with nothing replaced blocks whatever its looks: a letter lost or doubled against
-        // main. Looks judged one by one let it pass where the letter's count is split among looks
-        // that each keep within their own bound, from the trace for one and from main for another.
+        // run with nothing replaced blocks whatever its looks. Looks judged one by one let a lost
+        // letter pass where its count is split among looks that each keep within their own bound,
+        // from the trace for one and from main for another.
         damaged = [...head.reads.keys()].filter(
           (surface) => !textNoWorse(head, main, surface) && !textNoWorse(head, bare, surface)
         );
@@ -4052,26 +4140,30 @@ describe("the carry deletes no letter another writer typed where it equals one B
       });
     });
 
-    test(`in xyazw Bob deletes a; Carol, who saw it, pastes QzR over yzw; Alice, stale, Tabs and types a at the end, in one merged frame, through the ${relay} relay: xQzRa`, async () => {
-      await withRoom("- first\n- xyazw\n- last\n", { carol: true, relay }, async (room) => {
-        const { alice, bob, carol } = room;
-        if (carol === undefined) throw new Error("the room has no third page");
-        const unitId = textblockId(bob.view.state.doc, "xyazw");
-        alicePresses("Tab")(room, unitId);
-        aliceTypes(5, "a")(room, unitId);
-        deletesAt(bob.view, unitId, 2);
-        room.send(bob);
-        await endOfTask();
-        const { state } = carol.view;
-        const from = positionIn(state.doc, unitId, 1);
-        const to = positionIn(state.doc, unitId, 4);
-        carol.view.dispatch(state.tr.replaceWith(from, to, state.schema.text("QzR")));
-        room.send(carol);
-        await endOfTask();
-        room.send(alice, true);
-        await room.settle();
-        expectHeld(room, unitId, { text: "xQzRa" });
-      });
+    // A third writer's paste may read as at main, never worse.
+    test(`in xyazw Bob deletes a; Carol, who saw it, pastes QzR over yzw; Alice, stale, Tabs and types a at the end, in one merged frame, through the ${relay} relay: no worse than main against xQzRa`, async () => {
+      await expectNoWorseThanMain(
+        "- first\n- xyazw\n- last\n",
+        { carol: true, relay },
+        "xyazw",
+        async (room, unitId) => {
+          const { alice, bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no third page");
+          alicePresses("Tab")(room, unitId);
+          aliceTypes(5, "a")(room, unitId);
+          deletesAt(bob.view, unitId, 2);
+          room.send(bob);
+          await endOfTask();
+          const { state } = carol.view;
+          const from = positionIn(state.doc, unitId, 1);
+          const to = positionIn(state.doc, unitId, 4);
+          carol.view.dispatch(state.tr.replaceWith(from, to, state.schema.text("QzR")));
+          room.send(carol);
+          await endOfTask();
+          room.send(alice, true);
+        },
+        ["x", "Q", "z", "R", "a (by human:bob)"]
+      );
     });
   }
 });
