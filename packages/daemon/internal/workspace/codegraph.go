@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -108,11 +107,18 @@ const (
 // patch of @bopstack/pi-codegraph (packages/daemon/docker/omp-plugins/patches/) read this name.
 const warmLeaseName = "legion-warm.lock"
 
-// indexed holds the workspace directories where this process has already attempted a
-// `codegraph index` repair, so a build that never leaves the index current (codegraphStatus: a
-// `"partial"` or `"failed"` result that recurs, or a status this daemon can't parse) gets
-// re-indexed at most once per workspace per process rather than on every later spawn.
-var indexed sync.Map
+// repairMarkerPrefix begins the name of the record under a workspace's `.codegraph/` that a
+// `codegraph index` repair of it exited 0 under the CodeGraph its name ends in (repairMarker), and
+// that the index has read current nowhere since. A build that never leaves the index current
+// (codegraphStatus: a `"partial"` or `"failed"` result that recurs, or a status this warm-up can't
+// parse) is so repaired at most once per workspace and CodeGraph, rather than at every later
+// warm-up: each warm-up runs in a process of its own (`legion worker-shim host
+// warm-codegraph-run`, which every `legion working-copy` starts), so the record is on the
+// workspace's disk, beside its index, written under the warm-up's lease. A warm-up that reads the
+// index current removes every such record (forgetRepairs), so an index a later stop leaves partial
+// gets its one repair again. CodeGraph's own `.gitignore` there (`*`) keeps it out of the
+// repository.
+const repairMarkerPrefix = "legion-repaired-"
 
 // WarmCodegraphIndexNow is a host's warm-up of dir run to its end in this process: the lease, the
 // `status` and the `init` or `index`, with no issue pod's guard (warmCodegraphIndexOn's podGuard),
@@ -248,6 +254,9 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	// record (podGuard), and every step of the record below does nothing there.
 	recordFile := filepath.Join(codegraphDir, warmBuildName)
 	version := codegraphVersion(codegraphPath)
+	if current {
+		forgetRepairs(dir, codegraphDir)
+	}
 	var record warmBuild
 	recorded, holding, priorExits := false, false, 0
 	if podGuard {
@@ -287,7 +296,8 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	}
 	subcommand := "init"
 	if step == codegraphStepIndex {
-		if !firstRepair(dir) {
+		if repairRan(codegraphDir, version) {
+			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s skipped: a `codegraph index` repair under this CodeGraph already ran here, and the index has read current nowhere since (%s)\n", dir, repairMarker(codegraphDir, version))
 			return
 		}
 		subcommand = "index"
@@ -364,14 +374,73 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		return
 	}
 	removeRecord()
+	if subcommand == "index" {
+		markRepair(dir, codegraphDir, version)
+	}
 	fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s built the index: codegraph %s took %s, done %s after launch\n", dir, subcommand, built.Round(time.Millisecond), time.Since(launched).Round(time.Millisecond))
 }
 
-// firstRepair is whether this warm-up makes the one `codegraph index` repair of dir this process
-// allows, and spends it if so (indexed). An `init` spends nothing.
-func firstRepair(dir string) bool {
-	_, already := indexed.LoadOrStore(dir, struct{}{})
-	return !already
+// repairMarker is the path of the record of a repair under CodeGraph version of the workspace
+// whose `.codegraph/` is codegraphDir (repairMarkerPrefix): the version with every rune that is no
+// letter, digit, `.`, `-`, `+` or `_` read as `_`, at most 64 of them, and `unknown` for a version
+// that could not be read (codegraphVersion's "").
+func repairMarker(codegraphDir, version string) string {
+	name := strings.Map(func(r rune) rune {
+		if 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || strings.ContainsRune(".-+_", r) {
+			return r
+		}
+		return '_'
+	}, version)
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	if name == "" {
+		name = "unknown"
+	}
+	return filepath.Join(codegraphDir, repairMarkerPrefix+name)
+}
+
+// repairRan is whether a repair under CodeGraph version already ran in the workspace whose
+// `.codegraph/` is codegraphDir and its index has read current nowhere since (repairMarker). A
+// record whose presence cannot be read counts as present: a repair made without knowing could
+// repeat at every warm-up.
+func repairRan(codegraphDir, version string) bool {
+	_, err := os.Lstat(repairMarker(codegraphDir, version))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// markRepair records that a repair under CodeGraph version of the workspace dir, whose
+// `.codegraph/` is codegraphDir, exited 0 (repairMarker), by an exclusive create, which follows no
+// link at its path. A record it cannot write is said on stderr; the next warm-up then repairs once
+// more.
+func markRepair(dir, codegraphDir, version string) {
+	marker := repairMarker(codegraphDir, version)
+	made, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not record its repair: %s\n", dir, err)
+		}
+		return
+	}
+	_ = made.Close()
+}
+
+// forgetRepairs removes every repair record of the workspace dir, whose `.codegraph/` is
+// codegraphDir (repairMarkerPrefix), once its index reads current: an index a later stop leaves
+// partial gets its one repair again.
+func forgetRepairs(dir, codegraphDir string) {
+	entries, err := os.ReadDir(codegraphDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), repairMarkerPrefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(codegraphDir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the record of an earlier repair: %s\n", dir, err)
+		}
+	}
 }
 
 // warmBuildReason is what the skipped line says of a record that holds: a build still `running`
@@ -614,10 +683,10 @@ func nextCodegraphStep(dirExists, lockLive, held bool, statusExitCode int, statu
 			return codegraphStepNone
 		default:
 			// Left partial, or built by another CLI version. warmCodegraphIndexOn runs this
-			// `index` at most once per directory per process (indexed), and once it succeeds the
-			// index's builtWithVersion is the running CLI's version, or null when the build indexed
-			// no file, and codegraphStatus reads either as current, so every later start does
-			// nothing: a kept volume's index is rebuilt once, never at each start.
+			// `index` at most once per workspace and CLI version (repairMarkerPrefix), and once it
+			// succeeds the index's builtWithVersion is the running CLI's version, or null when the
+			// build indexed no file, and codegraphStatus reads either as current, so every later
+			// start does nothing: a kept volume's index is rebuilt once, never at each start.
 			return codegraphStepIndex
 		}
 	}
@@ -726,7 +795,8 @@ func codegraphLockHeldByLiveProcess(dir string) bool {
 // `codegraph init` killed mid-build exits in 0.03 s on SIGTERM, exit 143, and in 0.02 s on
 // SIGKILL, exit 137, and either way `status --json` then reads `"initialized":true` and
 // `"state":"indexing"`), which a later warm-up repairs with `codegraph index`, at most once per
-// directory per process (indexed) and never where the record of that build holds (warmBuild).
+// workspace and CodeGraph (repairMarkerPrefix) and never where the record of that build holds
+// (warmBuild).
 // exitCode is -1 where signal is set. cappedAt is the size the run's process group was read at
 // when the cap ended it, and 0 for every other end.
 type codegraphResult struct {

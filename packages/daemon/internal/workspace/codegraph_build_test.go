@@ -295,9 +295,8 @@ index) exit 0 ;;
 }
 
 // warmUpTwiceAfterADeath runs two warm-ups of one workspace whose `init` ends as initEnd, the first
-// by first and the second as a new shim's (indexed.Delete), and checks that the first left the
-// record want and the second ran `status` alone: a build that died is not built again on the same
-// disk.
+// by first and the second as a new process's, and checks that the first left the record want and
+// the second ran `status` alone: a build that died is not built again on the same disk.
 func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir string)) {
 	t.Helper()
 	noStopSettle(t)
@@ -313,7 +312,6 @@ func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir s
 	if !ok || rec.Outcome != want || rec.Subcommand != "init" || rec.CodeGraph != "1.5.0" || rec.Cap != codegraphMemoryCap {
 		t.Fatalf("the first warm-up left the record %+v (present: %v), want init ended %q under CodeGraph 1.5.0 at the cap %d", rec, ok, want, codegraphMemoryCap)
 	}
-	indexed.Delete(dir)
 	captured := captureStderr(t)
 
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
@@ -405,7 +403,6 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 	if want := "ended with its process before `codegraph init` finished"; !strings.Contains(stderr, want) {
 		t.Errorf("stderr lacks %q:\n%s", want, stderr)
 	}
-	indexed.Delete(dir)
 
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status", "index"}) {
@@ -482,14 +479,12 @@ index) `+tc.indexEnd+` ;;
 			if !ok || rec.Subcommand != "init" || rec.Outcome != "exit 1" || rec.Exits != 1 {
 				t.Fatalf("the first warm-up left the record %+v (present: %v), want init ended \"exit 1\", the first exit in a row", rec, ok)
 			}
-			indexed.Delete(dir)
 			warmUpOnce(dir)
 			if tc.wantRecord {
 				rec, ok = readWarmBuildRecord(t, dir)
 				if !ok || rec.Subcommand != "index" || rec.Outcome != "exit 1" || rec.Exits != 2 {
 					t.Fatalf("the second warm-up left the record %+v (present: %v), want index ended \"exit 1\", the second exit in a row", rec, ok)
 				}
-				indexed.Delete(dir)
 				captured := captureStderr(t)
 				warmUpOnce(dir)
 				if stderr := captured(); !strings.Contains(stderr, "the last of 2 non-zero exits in a row") {
@@ -543,7 +538,6 @@ index) exit 1 ;;
 			if !ok || rec.Outcome != "exit 1" || rec.Exits != 1 || rec.CodeGraph != "1.5.0" || rec.Cap != codegraphMemoryCap {
 				t.Fatalf("the warm-up left the record %+v (present: %v), want exit 1 counted as the first of this run", rec, ok)
 			}
-			indexed.Delete(dir)
 			warmUpOnce(dir)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status", "index"}) {
 				t.Fatalf("the calls across both warm-ups = %v, want the second to build again after one exit of this run", calls)
@@ -663,7 +657,6 @@ index) kill -KILL $$ ;;
 			if !ok || rec.Subcommand != "index" || rec.Outcome != warmOutcomeKilled || rec.CodeGraph != "1.5.0" || rec.Cap != codegraphMemoryCap {
 				t.Fatalf("the attempt left the record %+v (present: %v), want index %q under the image's CodeGraph 1.5.0 at the cap %d", rec, ok, warmOutcomeKilled, codegraphMemoryCap)
 			}
-			indexed.Delete(dir)
 
 			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
