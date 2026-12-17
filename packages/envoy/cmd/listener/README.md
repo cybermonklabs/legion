@@ -59,6 +59,7 @@ a field this build does not know is kept across every rewrite.
 | `leaseReceiveLost` | 3 s | How long this pod's receive connection may be down before the holder stops renewing and releases the record ("Take-over" below). |
 
 A standby takes an absent record with a create, a released one at once, and an unreleased one only once the TTL has passed; no wall clocks are compared.
+A take reads its write back by key, a direct get that any copy of the bucket may answer: a read of a lower revision, or of no record just after the take's own create, came from a copy behind the stream's leader and is read again, up to five reads 50 ms apart (`lease.readBack`), and only a revision above the take's own counts the take lost.
 A holder whose renewal finds its record taken (a compare-and-set conflict) steps down and unsubscribes.
 The holder receives with a core subscription on the durable's deliver subject, never `nats.Bind`, and handles a message only while it holds the lease:
 one received while it does not (the moment before an unsubscribe lands, or a subscription nats.go sent again after a reconnect in place) is dropped with no ack and no NAK, and the durable redelivers it to the holder after its ack wait.

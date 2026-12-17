@@ -746,10 +746,12 @@ func (l *lease) poll(down bool) time.Duration {
 // (leaseAcquisition). The record is renewed at once to store service_since and acquired_at. The
 // write is read back by key, a direct get on the key's own subject, which the listener's grant
 // allows; a get by revision is a direct get on the stream's bare subject, which it does not. A
-// read back that finds another revision, or no record, means another write landed first: the
-// lease is not held and the record is polled again at once. A write whose timestamp cannot be read
-// back is not counted as held: the record then expires as any unreleased one does, and a standby,
-// this one included, takes it after the ttl.
+// direct get may be answered by any copy of the bucket, and a copy stands up to a write behind its
+// leader, so a read back of the write from one that has not caught up is read again (readBack). A
+// read back that finds a revision above the write's means another write landed after it: the lease
+// is not held and the record is polled again at once. A write whose timestamp cannot be read back,
+// a copy still behind at readBack's last read included, is not counted as held: the record then
+// expires as any unreleased one does, and a standby, this one included, takes it after the ttl.
 func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how leaseAcquisition) time.Duration {
 	start := l.now()
 	l.mu.Lock()
@@ -778,7 +780,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		l.noteFailure("take", err)
 		return l.cfg.standbyPoll
 	}
-	written, err := kv.Get(l.key)
+	written, err := l.readBack(kv, rev, previous == nil)
 	if err != nil || written.Revision() != rev {
 		l.seenRev, l.seenAt = rev, l.now()
 		if err == nil || errors.Is(err, nats.ErrKeyNotFound) {
@@ -804,6 +806,33 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		slog.Bool("settle", settle), slog.Bool("stale_binding", record.StaleBinding))
 	l.signal()
 	return l.renew()
+}
+
+// leaseReadBackTries bounds the reads of a take's write back from a copy that has not caught up
+// with it (lease.readBack), leaseReadBackSpacing apart: a copy that answers a direct get stands up
+// to one write behind the stream's leader and catches up within milliseconds, so 200 ms of reads
+// cost the holder's validity little and outlast that lag many times over.
+const (
+	leaseReadBackTries   = 5
+	leaseReadBackSpacing = 50 * time.Millisecond
+)
+
+// readBack reads the record a take wrote at revision rev back by key on kv, created saying the take
+// was a create of a key that held no record. Once a compare-and-set has landed at rev, every later
+// write of the key lands above it, so a read of a lower revision, or of no record just after this
+// pod's own create, came from a copy behind the stream's leader, and is made again, up to
+// leaseReadBackTries reads leaseReadBackSpacing apart. It returns the last read's entry and error:
+// rev is the write's own, a revision above it a write that landed after it, and anything else a
+// read back that never caught up or failed, which acquire counts as no hold.
+func (l *lease) readBack(kv bus.KeyValue, rev uint64, created bool) (nats.KeyValueEntry, error) {
+	for read := 1; ; read++ {
+		written, err := kv.Get(l.key)
+		behind := err == nil && written.Revision() < rev || created && errors.Is(err, nats.ErrKeyNotFound)
+		if !behind || read == leaseReadBackTries {
+			return written, err
+		}
+		time.Sleep(leaseReadBackSpacing)
+	}
 }
 
 // noteFailure logs the first failed bucket call of a streak, and has the bucket opened again when

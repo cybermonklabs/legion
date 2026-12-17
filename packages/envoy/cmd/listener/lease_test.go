@@ -179,6 +179,104 @@ func TestLeaseTakeOverwrittenBeforeItsReadBackIsNotHeld(t *testing.T) {
 	}
 }
 
+// laggingCopyKV is the listener state bucket as a copy one write behind the stream's leader
+// answers it: the first write through it lands at the leader, and the lags reads after that write
+// answer what the key held before it, no record for a key it created. Production reads each key
+// with a direct get, which any copy of a bucket of ENVOY_NATS_REPLICAS copies may answer
+// (bus.KeyValue.Get). Every later write and read goes to the bucket as it is.
+type laggingCopyKV struct {
+	natsgo.KeyValue
+	mu      sync.Mutex
+	lags    int
+	written bool
+	behind  int
+	before  natsgo.KeyValueEntry
+	stale   int
+}
+
+func (k *laggingCopyKV) Create(key string, value []byte) (uint64, error) {
+	return k.write(key, func() (uint64, error) { return k.KeyValue.Create(key, value) })
+}
+
+func (k *laggingCopyKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	return k.write(key, func() (uint64, error) { return k.KeyValue.Update(key, value, last) })
+}
+
+func (k *laggingCopyKV) write(key string, write func() (uint64, error)) (uint64, error) {
+	before, _ := k.KeyValue.Get(key)
+	revision, err := write()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err == nil && !k.written {
+		k.written, k.behind, k.before = true, k.lags, before
+	}
+	return revision, err
+}
+
+func (k *laggingCopyKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	k.mu.Lock()
+	if k.behind > 0 {
+		k.behind--
+		k.stale++
+		before := k.before
+		k.mu.Unlock()
+		if before == nil {
+			return nil, natsgo.ErrKeyNotFound
+		}
+		return before, nil
+	}
+	k.mu.Unlock()
+	return k.KeyValue.Get(key)
+}
+
+// staleReads is how many reads the copy answered from before its first write.
+func (k *laggingCopyKV) staleReads() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.stale
+}
+
+// A take whose read back comes from a copy one write behind the leader holds the lease: once its
+// compare-and-set has landed at a revision, every later write has a higher one, so a read of a
+// lower revision, or of no record just after this pod's create, is a copy that has not caught up,
+// and the take reads again. Before, each such read counted the take lost: the standby read the
+// record again, found its own write, and waited the whole ttl to take it as an expired record,
+// with a settle hold after it, two misses past the 10 s and 15 s bounds of a take-over.
+func TestALeaseTakeWhoseReadBackLagsHoldsTheLease(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		released bool
+		how      leaseAcquisition
+	}{
+		{name: "no record just after its create", how: leaseTakenAbsent},
+		{name: "a lower revision just after its update", released: true, how: leaseTakenReleased},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := leaseBucket(t)
+			if row.released {
+				putLease(t, kv, `{"holder":"pod-b","boot":"fedcba9876543210","released":true}`)
+			}
+			lagging := &laggingCopyKV{KeyValue: kv.Legacy(), lags: 2}
+			a := testLease(bus.NewKeyValue(lagging, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+
+			if wait := a.step(); wait != leaseRenewEvery {
+				t.Fatalf("step after a take whose read back lagged waits %s, want the renewal interval %s", wait, leaseRenewEvery)
+			}
+			if status := a.Status(); !status.Holding || status.Term != 1 || status.How != row.how {
+				t.Fatalf("status = %+v, want holding term 1, taken from %s", status, row.how)
+			}
+			if stale := lagging.staleReads(); stale != 2 {
+				t.Fatalf("the copy answered %d reads from before the take, want 2: the row's lag never reached the take", stale)
+			}
+			if record, _ := readLease(t, kv); record.Holder != "pod-a" || record.Released {
+				t.Fatalf("record = %+v, want pod-a's unreleased record", record.leaseFields)
+			}
+		})
+	}
+}
+
 // A standby takes an unreleased record nobody renews only once the revision it saw has stayed
 // unchanged for a full ttl on its own clock, and reports it taken over an expired record, a term
 // that must settle, which its acquiring write marks unsettled.
