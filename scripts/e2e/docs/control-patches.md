@@ -26,7 +26,7 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 
 ## The inventory
 
-`//scripts:e2e_control_patches` holds every patch under `scripts/e2e/testdata/` and `scripts/e2e/controls/` to one control test, or to a reason in its `excluded` that it has none.
+`//scripts:e2e_control_patches` holds every patch under `scripts/e2e/testdata/` and `scripts/e2e/controls/`, at any depth, to one control test, or to a reason in its `excluded` that it has none.
 A new control patch fails it until a control test applies it, so a new control cannot skip the check.
 A control counts for the patch its apply step reads, not for a patch its runfiles hold: `go_control_test` gives the patch it applies, and `ts_control_test` writes its apply line and a `<name>_patch` target, which the inventory lists, from one `patch` attribute.
 A test that carries a patch it never applies names no patch, so the inventory fails it, and the patch counts as uncovered.

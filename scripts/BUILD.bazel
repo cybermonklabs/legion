@@ -312,7 +312,7 @@ exports_files(
 exports_files(
     glob([
         "e2e/controls/**/*.patch",
-        "e2e/testdata/*.patch",
+        "e2e/testdata/**/*.patch",
     ]) + [
         "e2e/composed-workflows.sh",
         "e2e/controller-exchange.sh",
@@ -385,9 +385,9 @@ ts_control_test(
     patch = "e2e/testdata/issue-create-clients-signin-scopes.patch",
 )
 
-# Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls has one
-# control test, which applies it to a copy of the package it mutates and builds the copy, or a
-# reason here that it has none (scripts/e2e/docs/control-patches.md).
+# Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any
+# depth, has one control test, which applies it to a copy of the package it mutates and builds the
+# copy, or a reason here that it has none (scripts/e2e/docs/control-patches.md).
 control_inventory_test(
     name = "e2e_control_patches",
     size = "small",
@@ -418,7 +418,7 @@ control_inventory_test(
     },
     patches = glob([
         "e2e/controls/**/*.patch",
-        "e2e/testdata/*.patch",
+        "e2e/testdata/**/*.patch",
     ]),
     roots = [
         "scripts/e2e/controls/",
