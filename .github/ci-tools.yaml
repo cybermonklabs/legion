@@ -1170,9 +1170,11 @@ tools:
     mirror_member: ""
 
   # shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with
-  # (`shfmt --to-json`), through .github/scripts/fetch-ci-tool.sh. The release ships bare binaries
-  # and no checksum file; the digest is the one GitHub records for this release asset, and a
-  # download of it on 2026-12-16 read the same.
+  # (`shfmt --to-json`), through .github/scripts/fetch-ci-tool.sh outside Bazel. Under Bazel the
+  # scan runs the build of bazel/tools/shfmt-module/go.mod and refuses it unless it prints this
+  # row's version, so the two move together. The release ships bare binaries and no checksum file;
+  # the digest is the one GitHub records for this release asset, and a download of it on 2026-12-16
+  # read the same.
   - name: shfmt
     version: 3.14.1
     digest: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf

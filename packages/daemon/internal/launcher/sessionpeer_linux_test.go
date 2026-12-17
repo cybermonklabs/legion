@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -19,10 +22,56 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// shortScratchCaseEnv marks the test binary re-entered as the stage of a gVisor peer case
+// (runInShortScratch). Its value is the name of the case the stage runs, so a helper the case
+// re-enters in its turn, which inherits it under another name, is no stage.
+const shortScratchCaseEnv = "LEGION_LAUNCHER_TEST_SHORT_SCRATCH_CASE"
+
 // The stand-ins of the session peer test call prctl, which only Linux has, so this file sets the
-// preload's stand-in they run (actAsPreload, sessionpeer_test.go).
+// preload's stand-in they run (actAsPreload, sessionpeer_test.go), and the stage a gVisor peer
+// case runs in where its sockets need one (inShortScratch), which mounts a memory filesystem.
 func init() {
+	helperChildVariables = append(helperChildVariables, shortScratchCaseEnv)
 	actAsPreload = preloadStandIn
+	inShortScratch = runInShortScratch
+}
+
+// runInShortScratch is inShortScratch under Linux. Where namespaceScratch gives the generation's
+// sockets a directory outside /tmp that fits them, it answers true. Otherwise it runs t again in
+// a user and mount namespace of its own (asShortScratchStage, runCaseInStage), where the stage's
+// own scratch (stageScratch) holds them, and answers false; in that stage it makes its mounts its
+// own and answers true.
+func runInShortScratch(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(shortScratchCaseEnv) == t.Name() {
+		if err := privateMounts(); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+	requireRoleNamespaces(t)
+	fits := true
+	for _, socket := range []string{peerFixedSocket, writerSocket} {
+		if _, _, ok := scratchOutsideTmp(t, socket); !ok {
+			fits = false
+		}
+	}
+	if fits {
+		return true
+	}
+	runCaseInStage(t, shortScratchCaseEnv, "a user and mount namespace of its own", asShortScratchStage)
+	return false
+}
+
+// asShortScratchStage starts stage in a user and mount namespace of its own, with uid and gid 0
+// there mapped to the test's own, so that it may mount the memory filesystem of its scratch. It
+// keeps the test's PID namespace and /proc, which a gVisor pod's launcher shares with its
+// generations' role-inits, each of which makes a PID namespace of its own.
+func asShortScratchStage(stage *exec.Cmd) {
+	attr := roleStageAttr()
+	attr.Cloneflags &^= syscall.CLONE_NEWPID
+	stage.SysProcAttr = attr
+	stage.WaitDelay = time.Second
 }
 
 // preloadStandIn is actAsPreload under Linux: pi-legion's preload module as the session peer
@@ -293,7 +342,7 @@ func TestAMicroVMGenerationsAgentIsPreloadedNotDumpable(t *testing.T) {
 		{"microVM", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.microVM && !inMicroVMStage(t) {
+			if tc.microVM && !inMicroVMStage(t) || !tc.microVM && !inShortScratch(t) {
 				return
 			}
 			t.Setenv(shimwire.BunOptionsVariable, "--smol")

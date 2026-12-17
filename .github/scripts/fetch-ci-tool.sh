@@ -27,7 +27,9 @@
 #                           scripts/e2e/lib/nats-server.sh's fetch_nats_release, README.md and
 #                           scripts/e2e/docs/hook-prompt-two-builds.md
 #   natscli                 packages/daemon/internal/notify/testdata/publish/capture.sh
-#   shfmt                   scripts/e2e/lib/source-scan.ts, the source scan's parser
+#   shfmt                   scripts/e2e/lib/source-scan.ts, the source scan's parser, where
+#                           SOURCE_SCAN_SHFMT names none, outside Bazel: under Bazel the declared
+#                           shfmt (bazel/tools/defs.bzl) is SOURCE_SCAN_SHFMT
 # .github/scripts/tool-fallback-row-call-sites.sh reads this file's `row=` lines as the reader of
 # each row they name.
 #

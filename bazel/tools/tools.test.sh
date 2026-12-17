@@ -39,6 +39,8 @@
 #   go-licenses prints no version;
 # - for golangci_lint: golangci-lint is the declared runfile, and `version --short` prints the
 #   release its go.mod (the second argument) pins;
+# - for shfmt: shfmt is the declared runfile, SOURCE_SCAN_SHFMT names it, and `--version` prints
+#   the release of mvdan.cc/sh/v3 its go.mod (the second argument) pins;
 # - for prepush_strace: LEGION_PREPUSH_STRACE is a runfile that prints the version its source.json
 #   (the second argument) pins, and that records the execve of a trivial run with the push rig's
 #   own flags (prepush_rig_test.go's prepushRecorderArgs);
@@ -371,6 +373,13 @@ case $tool in
     pinned=$(sed -n 's|^[[:space:]]*github\.com/golangci/golangci-lint/v2 v\([^[:space:]]*\).*|\1|p' "$runfiles/$2")
     [ -n "$pinned" ] || fail "$2 pins no github.com/golangci/golangci-lint/v2"
     prints "$pinned" golangci-lint version --short
+    ;;
+  shfmt)
+    [ "$#" -ge 2 ] || fail "want the go.mod shfmt is built from"
+    names SOURCE_SCAN_SHFMT shfmt
+    pinned=$(sed -n 's|^[[:space:]]*mvdan\.cc/sh/v3 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no mvdan.cc/sh/v3"
+    prints "$pinned" shfmt --version
     ;;
   prepush_strace)
     [ "$#" -ge 2 ] || fail "want the source.json the recorder is built from"
