@@ -486,7 +486,7 @@ export async function inboxCommand(
   }
   // An ask entry carries the item the Inbox page draws for the ask, and a thread entry the item
   // the page's thread list draws: the shapes the summary reads, generated from the same Go types.
-  const rows: InboxRow[] = inbox.items.flatMap((item) =>
+  const rows: InboxRow[] = (inbox.items ?? []).flatMap((item) =>
     item.kind === "ask" && item.ask !== undefined ? [item.ask] : []
   );
   const viewer = whoamiPerson(identity);
@@ -500,7 +500,7 @@ export async function inboxCommand(
   const threads: readonly MyReplyRow[] | undefined =
     cut !== undefined
       ? undefined
-      : inbox.items.flatMap((item) =>
+      : (inbox.items ?? []).flatMap((item) =>
           item.kind === "thread" && item.thread !== undefined ? [item.thread] : []
         );
   return {
