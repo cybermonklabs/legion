@@ -1,10 +1,14 @@
-// Package webcaps reads whether a request or a websocket comes from an earlier page: a page of a
-// build that names itself (contracts.DispatchWebBuildHeader, contracts.LiveSocketWebBuildParam)
-// and not the document-delete capability (contracts.WebCapabilityDocumentDelete). Such a page's
-// code cannot change, so Dispatch keeps a document's delete and restore from it: it refuses the
-// page's writes of text that can predate a delete, and shows the page no delete and no restore it
-// would tear its editor down over. A caller that names no build, an agent or the command line, is
-// no earlier page. Nothing here grants or withholds authority.
+// Package webcaps reads whether a request or a document socket comes from an earlier page. A
+// request is an earlier page's when it names a page build (contracts.DispatchWebBuildHeader) and not
+// the document-delete capability (contracts.WebCapabilityDocumentDelete); a document socket names
+// no build, so it is an earlier page's when it does not name the capability. Such a page's code
+// cannot change, so Dispatch answers it in the forms that keep its saved rows: 409
+// EARLIER_PAGE_REFUSED at its document socket's upgrade where a capable page's socket is closed with
+// 4410, a 4412 close where a delete closes its socket, and EARLIER_PAGE_REFUSED where a capable
+// page's out-of-date write is refused with DOCUMENT_DELETED_SINCE_READ. The capability changes no
+// answer's content and exempts no write from the check of its count of deletes. A caller that names
+// no build, an agent or the command line, is no earlier page. Nothing here grants or withholds
+// authority.
 package webcaps
 
 import (
@@ -21,14 +25,6 @@ import (
 func RequestIsEarlierPage(r *http.Request) bool {
 	return r.Header.Get(contracts.DispatchWebBuildHeader) != "" &&
 		!holdsDocumentDelete(r.Header.Values(contracts.DispatchWebCapabilitiesHeader))
-}
-
-// LiveSocketIsEarlierPage reports whether a live socket's query names a page build
-// (contracts.LiveSocketWebBuildParam) and no value of contracts.WebCapabilitiesParam holds the
-// document-delete capability.
-func LiveSocketIsEarlierPage(query url.Values) bool {
-	return query.Get(contracts.LiveSocketWebBuildParam) != "" &&
-		!holdsDocumentDelete(query[contracts.WebCapabilitiesParam])
 }
 
 // DocumentSocketIsEarlierPage reports whether no value of a document socket's

@@ -1,9 +1,9 @@
 // Package safedeletehooks holds the switches a test turns off one check of a document's safe
-// delete with, or slows, fails or shortens a step with, to show what that check stops. cmd/dispatch
-// builds one Switches for a server with its test hooks on (DISPATCH_TEST_HOOKS=1), and hands the
-// same one to the API and to the document service; a test sets it through PUT
-// /api/v1/artifacts/_test/safe-delete. Production builds none: a nil *Switches reads every check on,
-// no delay, no failure and production's retirement hour.
+// delete with, or slows or fails a step with, to show what that check stops. cmd/dispatch builds
+// one Switches for a server with its test hooks on (DISPATCH_TEST_HOOKS=1), and hands the same one
+// to the API and to the document service; a test sets it through PUT
+// /api/v1/artifacts/_test/safe-delete. Production builds none: a nil *Switches reads every check
+// on, no delay and no failure.
 package safedeletehooks
 
 import (
@@ -15,19 +15,15 @@ import (
 type Switches struct {
 	capabilityCheckOff  atomic.Bool
 	deleteCountFenceOff atomic.Bool
-	earlierPageListsOff atomic.Bool
-	eventOmissionOff    atomic.Bool
 	generationCheckOff  atomic.Bool
 	failNextAppend      atomic.Pointer[string]
 	storeDelay          atomic.Int64
 	observerDelay       atomic.Int64
 	holdOffArtifact     atomic.Pointer[string]
-	retiredAfter        atomic.Int64
 }
 
 // Settings is every switch at once, with the names PUT /api/v1/artifacts/_test/safe-delete takes.
-// Its zero value is production's: every check on, no delay, no failure and production's
-// retirement hour.
+// Its zero value is production's: every check on, no delay and no failure.
 type Settings struct {
 	// CapabilityCheckOff stops the refusal of an earlier page's document socket to a document
 	// whose count of deletes is above 0.
@@ -35,12 +31,6 @@ type Settings struct {
 	// DeleteCountFenceOff stops the close of a document socket whose count of deletes is below the
 	// document's.
 	DeleteCountFenceOff bool `json:"delete_count_fence_off"`
-	// EarlierPageListsOff stops an earlier page's reads from answering a deleted document as it
-	// stood before the delete.
-	EarlierPageListsOff bool `json:"earlier_page_lists_off"`
-	// EventOmissionOff stops the omission of the delete and restore events an earlier page cannot
-	// draw.
-	EventOmissionOff bool `json:"event_omission_off"`
 	// GenerationCheckOff stops the refusal of a write of caller content that names a count of
 	// deletes other than the document's.
 	GenerationCheckOff bool `json:"generation_check_off"`
@@ -56,10 +46,6 @@ type Settings struct {
 	// HoldOffArtifact is the id of the one document whose sockets receive each document message
 	// without waiting for its edits to be stored; empty holds every document.
 	HoldOffArtifact string `json:"hold_off_artifact"`
-	// RetirementAfterS is how long, in seconds, the fleet must have served one dashboard build
-	// alone before a page of another build is retired, in place of production's hour; 0 keeps the
-	// hour.
-	RetirementAfterS int64 `json:"retirement_after_s"`
 }
 
 // Set makes s hold settings, every switch at once, so a member settings leaves out turns its check
@@ -67,14 +53,11 @@ type Settings struct {
 func (s *Switches) Set(settings Settings) {
 	s.capabilityCheckOff.Store(settings.CapabilityCheckOff)
 	s.deleteCountFenceOff.Store(settings.DeleteCountFenceOff)
-	s.earlierPageListsOff.Store(settings.EarlierPageListsOff)
-	s.eventOmissionOff.Store(settings.EventOmissionOff)
 	s.generationCheckOff.Store(settings.GenerationCheckOff)
 	s.failNextAppend.Store(&settings.FailNextAppend)
 	s.storeDelay.Store(int64(time.Duration(settings.StoreDelayMS) * time.Millisecond))
 	s.observerDelay.Store(int64(time.Duration(settings.ObserverDelayMS) * time.Millisecond))
 	s.holdOffArtifact.Store(&settings.HoldOffArtifact)
-	s.retiredAfter.Store(int64(time.Duration(settings.RetirementAfterS) * time.Second))
 }
 
 // CapabilityCheckOn reports whether an earlier page's document socket is refused for a document
@@ -84,14 +67,6 @@ func (s *Switches) CapabilityCheckOn() bool { return s == nil || !s.capabilityCh
 // DeleteCountFenceOn reports whether a document socket behind the document's count of deletes is
 // closed (Settings.DeleteCountFenceOff).
 func (s *Switches) DeleteCountFenceOn() bool { return s == nil || !s.deleteCountFenceOff.Load() }
-
-// EarlierPageListsOn reports whether an earlier page reads a deleted document as it stood before
-// the delete (Settings.EarlierPageListsOff).
-func (s *Switches) EarlierPageListsOn() bool { return s == nil || !s.earlierPageListsOff.Load() }
-
-// EventOmissionOn reports whether an earlier page is sent no delete or restore event it cannot draw
-// (Settings.EventOmissionOff).
-func (s *Switches) EventOmissionOn() bool { return s == nil || !s.eventOmissionOff.Load() }
 
 // GenerationCheckOn reports whether a write of caller content that names a count of deletes other
 // than the document's is refused (Settings.GenerationCheckOff).
@@ -136,17 +111,4 @@ func (s *Switches) HoldOn(artifactID string) bool {
 	}
 	off := s.holdOffArtifact.Load()
 	return off == nil || *off == "" || *off != artifactID
-}
-
-// RetiredAfter is how long the fleet must have served one dashboard build alone before a page of
-// another build is retired (Settings.RetirementAfterS): production, the caller's hour, for
-// production's nil and for a switch left at 0.
-func (s *Switches) RetiredAfter(production time.Duration) time.Duration {
-	if s == nil {
-		return production
-	}
-	if after := time.Duration(s.retiredAfter.Load()); after > 0 {
-		return after
-	}
-	return production
 }
