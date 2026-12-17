@@ -30,6 +30,14 @@ import (
 // its last message (forcedorder.Servers.AwaitEveryCopyStored), which only nats-server 2.10.29 needs:
 // its replicas clamp a start past their own last sequence
 // (TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream).
+//
+// Every JetStream call of these rows takes the test's own context (testwait.Context). A call given
+// context.Background runs under nats.go's own default instead, five seconds (jetstream.go:461,
+// "used if context.Background() or context.TODO() is passed to API calls"), which a create, a
+// delete or a publish on a three-member cluster under a held write passes on a loaded runner: on
+// 2026-12-17 the R3 topology of the replacement row failed in #8874's merge group with the bare
+// line "context deadline exceeded" (run 50010738902, job 154161324816), and the group behind it
+// was rebuilt. The bound a row needs instead is the test binary's, which testwait gives.
 
 const (
 	protocolMessages = 30
@@ -61,7 +69,7 @@ func (r *protocolRig) publish(t *testing.T, subject string) []uint64 {
 	t.Helper()
 	seqs := make([]uint64, protocolMessages)
 	for i := range seqs {
-		ack, err := r.live.js.Publish(context.Background(), subject, fmt.Appendf(nil, "m%d", i+1))
+		ack, err := r.live.js.Publish(testwait.Context(t), subject, fmt.Appendf(nil, "m%d", i+1))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +83,7 @@ func (r *protocolRig) publish(t *testing.T, subject string) []uint64 {
 // before its I/O, the write of the next ack.
 func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) forcedorder.Held {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	consumer := r.awaitLed(t, name)
 	batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(10*time.Second))
 	if err != nil {
@@ -218,7 +226,7 @@ func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uin
 // deliver none of what it was created to deliver within the window.
 func (r *protocolRig) sameNameControl(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	subject := "names.control"
 	seqs := r.publish(t, subject)
 	name := "control"
@@ -276,7 +284,7 @@ func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMe
 		t.Run(topo.Name, func(t *testing.T) {
 			r := newProtocolRig(t, topo)
 			r.sameNameControl(t)
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			seqs := r.publish(t, "names.replace")
 			names := r.live.names("p1")
 			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
@@ -309,7 +317,7 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 		t.Run(topo.Name, func(t *testing.T) {
 			r := newProtocolRig(t, topo)
 			r.sameNameControl(t)
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			seqs := r.publish(t, "names.delete")
 			names := r.live.names("p1")
 			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
@@ -347,7 +355,7 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 // instead (anEnsureWhoseHeldCandidateReadsAbsent).
 func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[2])
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	seqs := r.publish(t, "names.unled")
 	fresh := testnats.Where("a fresh session consumer", func(e testnats.Event) bool {
 		return strings.HasPrefix(e.Consumer, "session~")
@@ -394,7 +402,7 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 // "not found" when the fresh one is reserved, so the retirement followed that answer.
 func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []uint64, holds []*testnats.Hold) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const logical = "ses-unled"
 	names := r.live.names("p1")
 	held, fresh := "", ""
@@ -456,7 +464,7 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 // consumersOf is every consumer of testStream that names logical in its metadata, sorted.
 func (r *protocolRig) consumersOf(t *testing.T, logical string) []string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	stream, err := r.live.js.Stream(ctx, testStream)
 	if err != nil {
 		t.Fatal(err)
@@ -490,7 +498,7 @@ func TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream(t *testin
 		t.Skipf("nats-server %s's replicas take a consumer's start sequence as its create gives it, so no create waits for them", natsserver.VERSION)
 	}
 	r := newProtocolRig(t, forcedorder.Topologies[2])
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	stored := r.publish(t, "names.lag")
 	stream, err := r.live.js.Stream(ctx, testStream)
 	if err != nil {
