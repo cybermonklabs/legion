@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"golang.org/x/sync/errgroup"
 )
 
 // meInboxQuery is GET /api/v2/me/inbox's query. The route is a report, not a list (INFRA-2946's
@@ -140,7 +141,11 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
-// shapeMeInbox decodes page and shapes its entries in the read's order.
+// shapeMeInbox decodes page and shapes its entries in the read's order. The ask entries and the
+// thread entries are decoded and shaped side by side, as their halves are read side by side
+// (inbox.Read): each touches its own rows, and the gates, which both read, are decoded before
+// them. Neither sends a statement: the ask shape reads the trees the statement already read
+// (primeDisplayTrees) and the thread shape builds its subjects' readings where they stand.
 func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbox.Request) (meInbox, error) {
 	body := meInbox{
 		Items: []meInboxEntry{},
@@ -161,48 +166,59 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return meInbox{}, err
 	}
-	reads, askRanks, err := s.decodeInboxAsks(ctx, page.Asks, request.RewriteBound)
-	if err != nil {
-		return meInbox{}, err
-	}
-	for index := range reads {
-		if issue := reads[index].ask.Issue; issue != nil {
-			reads[index].ask.ApprovalGate = gates[issue.Key]
-		}
-	}
-	threads, threadRanks, err := s.decodeInboxThreads(page.Threads)
-	if err != nil {
-		return meInbox{}, err
-	}
-	agents := make([]displaymodel.MyReplyRow, len(page.Agents))
-	for index, row := range page.Agents {
-		if agents[index], err = scanMyAgentRow(row.Row, s.deps.Origins); err != nil {
-			return meInbox{}, err
-		}
-	}
-	titles, err := decodeInboxTitles(page.Titles)
-	if err != nil {
-		return meInbox{}, err
-	}
-	reader := s.readDisplayTrees(ctx, request.Trees)
-	if request.Trees {
-		stored, err := decodeInboxTrees(page.Trees)
+	var asks []inboxAsk
+	var askRanks, threadRanks []*meInboxPriorityRank
+	var threads, agents []displaymodel.MyReplyRow
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks, request.RewriteBound)
 		if err != nil {
-			return meInbox{}, err
+			return err
 		}
-		reader.primeDisplayTrees(stored)
-	}
-	asks := shapeInboxAsks(reads, s.askReachRoster(ctx, inboxAsksRouted(reads)), reader)
-	reader.resolve()
-	if err := s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries)); err != nil {
+		for index := range reads {
+			if issue := reads[index].ask.Issue; issue != nil {
+				reads[index].ask.ApprovalGate = gates[issue.Key]
+			}
+		}
+		reader := s.readDisplayTrees(groupCtx, request.Trees)
+		if request.Trees {
+			stored, err := decodeInboxTrees(page.Trees)
+			if err != nil {
+				return err
+			}
+			reader.primeDisplayTrees(stored)
+		}
+		asks, askRanks = shapeInboxAsks(reads, s.askReachRoster(groupCtx, inboxAsksRouted(reads)), reader), ranks
+		reader.resolve()
+		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
+	})
+	group.Go(func() error {
+		decoded, ranks, err := s.decodeInboxThreads(page.Threads)
+		if err != nil {
+			return err
+		}
+		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
+		for index, row := range page.Agents {
+			if shaped[index], err = scanMyAgentRow(row.Row, s.deps.Origins); err != nil {
+				return err
+			}
+		}
+		titles, err := decodeInboxTitles(page.Titles)
+		if err != nil {
+			return err
+		}
+		threadGates := gates
+		if request.State != inbox.StateInbox {
+			threadGates = nil
+		}
+		shapeMyReplyRows(decoded, threadGates, titles, request.Trees)
+		shapeMyReplyRows(shaped, nil, titles, request.Trees)
+		threads, threadRanks, agents = decoded, ranks, shaped
+		return nil
+	})
+	if err := group.Wait(); err != nil {
 		return meInbox{}, err
 	}
-	threadGates := gates
-	if request.State != inbox.StateInbox {
-		threadGates = nil
-	}
-	shapeMyReplyRows(threads, threadGates, titles, request.Trees)
-	shapeMyReplyRows(agents, nil, titles, request.Trees)
 	_, atCut := asof.CutFrom(ctx)
 	for position, entry := range page.Entries {
 		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: timestampValue(entry.At)}
