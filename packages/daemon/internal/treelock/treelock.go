@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Kind is a scope's mode. Take refuses the zero value.
@@ -383,20 +384,12 @@ type Fallback string
 // MaxAttempts is the most attempts the runner makes of one write.
 const MaxAttempts = 3
 
-// fallbacks is Next's table: by SQLSTATE, the fallback a refusal names, and whether the same scope
-// is tried once more before Exclusive.
-var fallbacks = map[string]struct {
-	reason         Fallback
-	sameScopeFirst bool
-}{
-	"LGT01": {"fence", false}, "LGT03": {"unrecorded", false}, "25P02": {"aborted", false},
-	"LGT02": {"placement", true}, "40P01": {"deadlock", true}, "40001": {"aborted", true},
-}
-
-// Next is the scope of the attempt after one that failed with err: LGT02, 40P01 and 40001 keep the
-// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02 and ErrNeedsExclusive
-// move to Exclusive at once. An Exclusive scope, an AfterTake hook's error, any other error, or
-// attempt >= MaxAttempts answers ok = false.
+// Next is the scope of the attempt after one that failed with err, as PostgreSQL's boundary policy
+// sorts err (fault.TreeLockFallback): a Transient failure (LGT02, 40P01, 40001) keeps the scope
+// while attempt < 2 and then moves to Exclusive; a Permanent one (LGT01, LGT03, 25P02) and
+// ErrNeedsExclusive move to Exclusive at once. The policy's code names the fallback. An Exclusive
+// scope, an AfterTake hook's error, a failure the policy names no fallback for, or attempt >=
+// MaxAttempts answers ok = false.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var hookErr afterTakeError
 	if errors.As(err, &hookErr) || scope.Kind == KindExclusive || attempt >= MaxAttempts {
@@ -405,16 +398,12 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if errors.Is(err, ErrNeedsExclusive) {
 		return Exclusive(), "needs exclusive", true
 	}
-	var pgerr *pgconn.PgError
-	if !errors.As(err, &pgerr) {
+	sorted := fault.Postgres(fault.TreeLockFallback, err)
+	if sorted == nil {
 		return Scope{}, "", false
 	}
-	fallback, known := fallbacks[pgerr.Code]
-	if !known {
-		return Scope{}, "", false
+	if sorted.Class == fault.Transient && attempt < 2 {
+		return scope, Fallback(sorted.Code), true
 	}
-	if fallback.sameScopeFirst && attempt < 2 {
-		return scope, fallback.reason, true
-	}
-	return Exclusive(), fallback.reason, true
+	return Exclusive(), Fallback(sorted.Code), true
 }
