@@ -483,9 +483,11 @@ release is one value a reader can check the branch against, and a refused push i
 naming the head the branch holds instead. The title's type is `ci`, which release-bump.sh does not
 count, so merging that pull request cuts no release of its own.
 
-The pin push shares the one step that holds the deploy key (check-release-credentials.sh rule 1),
-so it adds no step with a credential. Its merge reruns the tests that read the pin once; the merge
-group keeps no guard that refuses a stale pin. Until it merges, the scheduled run's
+The pin push shares the one step that holds the deploy key, so it adds no step with a credential.
+check-release-credentials.sh rule 1 names it beside push-tag as a push that step may make, and
+refuses any other command there but release-push.sh tag and an echo of a ::warning:: line. Its
+merge reruns the tests that read the pin once; the merge group keeps no guard that refuses a stale
+pin. Until it merges, the scheduled run's
 dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
 uncached, and the release dispatch below compares the release with the one before it. A refused
 pin push warns and leaves the release whole: the step goes on past push-pin's ::error::, so the
