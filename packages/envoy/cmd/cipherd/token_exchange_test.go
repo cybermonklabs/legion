@@ -879,7 +879,7 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 				t.Fatalf("the narrowed answers hold no answer for %s", c.kind)
 			}
 			want.AsOf = c.cut
-			want.ValidFor = answer.ValidFor
+			want.ValidFor, want.IssuedAt = answer.ValidFor, answer.IssuedAt
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("introspection answered %+v, want %+v", answer, want)
 			}
@@ -1016,7 +1016,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 		if !ok {
 			t.Fatal("the narrowed answers hold no answer for pod-entry-no-person")
 		}
-		want.ValidFor = answer.ValidFor
+		want.ValidFor, want.IssuedAt = answer.ValidFor, answer.IssuedAt
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want the golden answer %+v: the read trade keeps the account as its service and the session, narrows the project scope to read-named and holds read alone", answer, want)
 		}

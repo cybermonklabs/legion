@@ -2540,6 +2540,7 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 				Projects:     []string{project},
 				ExpiresAt:    answer.ExpiresAt,
 				ValidFor:     answer.ValidFor,
+				IssuedAt:     answer.IssuedAt,
 				ClientID:     oauthwire.ExchangeClientID,
 				Thumbprint:   jkt,
 			}
@@ -2563,6 +2564,7 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 			Projects:     []string{project},
 			ExpiresAt:    answer.ExpiresAt,
 			ValidFor:     answer.ValidFor,
+			IssuedAt:     answer.IssuedAt,
 			ClientID:     oauthwire.ExchangeClientID,
 			Thumbprint:   jkt,
 		}
