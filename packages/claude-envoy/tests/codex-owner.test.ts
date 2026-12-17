@@ -629,7 +629,9 @@ describe("the owner of a codex process's Envoy session", () => {
             void child.stdin.end()
             if (child.exitCode === null) child.kill()
           }
-          await settled("both racers to exit", Promise.all([a.child.exited, b.child.exited]))
+          // A plain wait: the racers were just ended, and a settled() here would give up at once
+          // after a timed-out wait above, hiding that wait's name; Bun's guard bounds it.
+          await Promise.all([a.child.exited, b.child.exited])
         }
       }
     },
