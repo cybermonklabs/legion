@@ -39,10 +39,10 @@
 # OWNER_STEPS_CLIENT_EVIDENCE_DIR keeps the run's evidence as OWNER_STEPS_EVIDENCE_DIR does for
 # owner-steps.sh. The run around the driver is lib/live-daemon-proof.sh's.
 #
-# The driver's daemon is the one daemon of an e2e driver built with the merge order
-# (scripts/daemon-contract-order.sh --stamp HEAD, which build_daemon_driver writes into the
-# binary), since it alone meets a plugin of another commit, and an unstamped build numbers its
-# entries by id rather than in the order main gives them. The order is main's with this
+# The driver's daemon carries the merge order (scripts/daemon-contract-order.sh --stamp HEAD,
+# which build_daemon_driver writes into the binary), as each driver that meets a plugin of another
+# commit does (lib/live-daemon-proof.sh's STAMP row names them), since an unstamped build numbers
+# its entries by id rather than in the order main gives them. The order is main's with this
 # checkout's own entries after it: the order main takes if this checkout merges next. The script
 # reads the history of HEAD and of main, which a shallow clone, as CI's checkout is, lacks, so
 # this script first fetches both without blobs, main into refs/remotes/origin/main, where the

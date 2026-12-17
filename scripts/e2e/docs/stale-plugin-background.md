@@ -52,7 +52,11 @@ The preflight refuses the run with exit 2, naming the fact, unless all of these 
 
 - the failed-read run's build speaks the fixed side's contract;
 
-- the old contract is 48 or above, the contract the activity route arrived at.
+- the old contract is 48 or above, the contract the activity route arrived at;
+
+- where the fixed side's `legion version --contracts` lists the daemon API contract entry `20261130025255` (state-read-credential), the old side's lists it too.
+  From that entry on, an issue's record answers only a credential of the daemon, and a plugin from before it sends none, so an old side without it would fail `host-read-record` with a 403.
+  The entry's number is its place in the order that numbers it (360 in main's order), and a branch whose main base predates the entry can speak a higher contract without it, so the old side's own list decides, not a contract floor.
 
 `bindings.txt` keeps each side's commit or release, each binary's sha256, each `legion version` and its first contract line, and each plugin's version and integrity (npm's form, `sha512-<base64>`).
 

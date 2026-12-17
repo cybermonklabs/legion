@@ -96,9 +96,10 @@
 #
 # Preflight. The two contracts differ; each side's `legion version --contracts` first line,
 # `contract <n>`, names the <n> its profile's pi-legion manifest declares as
-# legion.daemonApiVersion; the read-fault run's build speaks the fixed side's contract; and the
-# old contract is 48 or above, the contract the activity route arrived at. Each binary's sha256,
-# each `legion version` and each plugin's version and integrity go to bindings.txt.
+# legion.daemonApiVersion; the read-fault run's build speaks the fixed side's contract; the old
+# contract is 48 or above, the contract the activity route arrived at; and the old side registers
+# contract entry 20261130025255 (state-read-credential) where the fixed side does. Each binary's
+# sha256, each `legion version` and each plugin's version and integrity go to bindings.txt.
 #
 # Exit 0: every run made passed. Exit 2: an input refused (a LEGION_OMP_PATH that is unset, not
 # absolute or not executable among them), a failed preflight, a race the pacing did not give, or a
@@ -434,6 +435,11 @@ pass
 begin preflight
 # contract_of LEGION prints the <n> of the first line `contract <n>` of `LEGION version --contracts`.
 contract_of() { exec "$1" version --contracts | awk 'NR == 1 && $1 == "contract" && $2 ~ /^[0-9]+$/ {print $2}'; }
+# entry_number LEGION ID prints the number LEGION's own order gives the contract entry ID, from its
+# `legion version --contracts` line `<id> <number> <slug>`, or nothing where LEGION registers no
+# such entry. A build lists each entry it registers above api.LastNumberedContract, which never
+# moves, whatever order numbers it.
+entry_number() { exec "$1" version --contracts | awk -v id="$2" '$1 == id && $2 ~ /^[0-9]+$/ {print $2}'; }
 old_contract=$(contract_of "$old_legion")
 fixed_contract=$(contract_of "$fixed_legion")
 old_declared=$(jq -r '.legion.daemonApiVersion' "$plugins/old/pi-legion/package.json")
@@ -444,6 +450,15 @@ new_declared=$(jq -r '.legion.daemonApiVersion' "$plugins/new/pi-legion/package.
 [ "$fixed_contract" = "$new_declared" ] || refuse "the fixed legion speaks contract $fixed_contract, and the profile new's pi-legion declares $new_declared"
 [ "$old_contract" != "$fixed_contract" ] || refuse "both sides speak contract $old_contract, so no claim of the old side is stale"
 [ "$old_contract" -ge 48 ] || refuse "the old side speaks contract $old_contract, below 48, the contract the activity route arrived at"
+# From the contract entry state-read-credential on, an issue's record answers only a credential of
+# the daemon, which a plugin from before that entry does not send, so an old side without it would
+# fail host-read-record with a 403 that says nothing of the repair. The entry's number is its place
+# in the order that numbers it, and a branch whose main base predates it can speak a higher
+# contract without it, so the old build's own entry list decides, not a contract floor.
+state_read_credential=20261130025255
+credential_number=$(entry_number "$fixed_legion" "$state_read_credential")
+[ -z "$credential_number" ] || [ -n "$(entry_number "$old_legion" "$state_read_credential")" ] ||
+  refuse "the old side speaks contract $old_contract and does not register the daemon API contract entry $state_read_credential state-read-credential (contract $credential_number on the fixed side): from that entry on, an issue's record answers only a credential of the daemon, and the old plugin sends none, so host-read-record would fail with 403"
 for side in old fixed read-fault; do
   case "$side" in
     old) binary=$old_legion ;;
