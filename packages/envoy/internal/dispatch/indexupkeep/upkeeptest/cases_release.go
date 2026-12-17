@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -271,9 +272,10 @@ const deadlockRuns = 3
 // IndexBuildLockTimeout into its wait; the rebuild where it reaches it later. So two writers hold the
 // rebuild in turn, at its waits for the table's writers before its build and before its validation,
 // and the release starts at the second, just before the validation of a small partial graph and the
-// wait for old snapshots after it. The release tries again; the harness's held snapshot keeps the
-// rebuild at its wait, so the retry waits under the lock watch, whose give-way then cancels the
-// rebuild. Each run records which statement got the 40P01, and only a run in which the release got
+// wait for old snapshots after it. The release tries again; a reader keeps the rebuild at a later
+// wait (deadlockRun), so the retry waits for the rebuild's lock under the lock watch, whose give-way
+// then cancels the rebuild. Each run records which statement got the 40P01, and only a run in which
+// the release got
 // it is judged; a run in which PostgreSQL ended the rebuild instead, or neither, runs again, up to
 // deadlockRuns runs.
 func (h Harness) deadlockArm(ctx context.Context, p Process, t table, kind string, evidence map[string]any) error {
@@ -323,11 +325,20 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 	if err = h.grow(ctx, t.name, 4, ` where id % 2 = 0`); err != nil {
 		return record, false, err
 	}
-	release, err := h.holdSnapshot(ctx)
+	// No snapshot of the harness's is held: a REINDEX waits for its older transactions one after
+	// another, in the server's order of backends, and one it waited for first would keep it from the
+	// release's, so no cycle would form. A reader instead holds the rebuild after that wait, at its
+	// wait for readers before it marks the old index dead: READ COMMITTED and idle, it holds ACCESS
+	// SHARE on the table and no snapshot, so no wait for old snapshots counts it. The release's retry
+	// then waits for the rebuild's lock under its watch, which cancels the rebuild.
+	reader, err := h.DB.Pool.Begin(ctx)
 	if err != nil {
 		return record, false, err
 	}
-	defer func() { _ = ignoreDone(release()) }()
+	defer func() { _ = reader.Rollback(context.Background()) }()
+	if _, err = reader.Exec(ctx, `select 1 from `+name+` limit 1`); err != nil {
+		return record, false, err
+	}
 	writer, err := h.DB.Pool.Begin(ctx)
 	if err != nil {
 		return record, false, err
@@ -381,17 +392,30 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 		return waiting, err
 	})
 	commitErr := second.Commit(armCtx)
-	releaseErr := <-done
+	// The reader ends once the rebuild has ended, or the release has: a drop's retry waits for it too
+	// once it has the table's lock.
+	var releaseErr error
+	released := false
+	endedErr := h.wait(armCtx, "the rebuild's end of "+index+" or the release's", func() (bool, error) {
+		select {
+		case releaseErr = <-done:
+			released = true
+			return true, nil
+		default:
+		}
+		return slices.ContainsFunc(after(p, mark, indexupkeep.LineRebuild, name), func(l Line) bool { return l.Field("index") == index }), nil
+	})
+	readerErr := reader.Commit(armCtx)
+	if !released {
+		releaseErr = <-done
+	}
 	close(attempts)
 	var each []error
 	for e := range attempts {
 		each = append(each, e)
 	}
-	if releaseErr != nil {
-		// A release that failed leaves the rebuild at its wait; the snapshot goes so that it ends.
-		_ = release()
-	}
 	ended, endErr := h.endLine(armCtx, p, mark, name, index)
+	endErr = errors.Join(endErr, endedErr, readerErr)
 	releaseDeadlock := len(each) > 0 && isDeadlock(each[0])
 	rebuildDeadlock := ended.Field("sqlstate") == "40P01"
 	record["release_seconds"] = time.Since(started).Seconds()
@@ -407,9 +431,6 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 	}
 	atEnd, err := h.leftovers(ctx, name, []string{unqualified(index)})
 	if err != nil {
-		return record, releaseDeadlock, err
-	}
-	if err = release(); err != nil {
 		return record, releaseDeadlock, err
 	}
 	return record, releaseDeadlock, h.waitNoLeftover(ctx, p, mark, name, []string{unqualified(index)}, atEnd)
