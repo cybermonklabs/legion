@@ -553,9 +553,9 @@ read_role_apps() {
 
 # write_role_apps writes $work/github-apps.yaml, the github_apps block of the route read_role_apps
 # chose (lib/github-apps.sh, write_github_apps): on the key route the two Apps, the review App's key
-# resolved here into $work/app-key, which cleanup removes; on the proxy route both roles as the
-# implement App, each with a token command whose placeholder is narrowed to $repo, and
-# one_app_for_both_roles, which also has check_github_apps prove the App inside a proxy run.
+# resolved here into $work/app-key, which cleanup removes; on the proxy route the implement App
+# alone, with a token command whose placeholder is narrowed to $repo, and one_app_for_both_roles,
+# which gives the review role that App and has check_github_apps prove it inside a proxy run.
 write_role_apps() {
   case $github_route in
     key) write_github_apps --key-dir "$work/app-key" implement review ;;

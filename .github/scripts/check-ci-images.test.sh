@@ -126,9 +126,9 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
-    "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
+    "$root/packages/daemon/docker" \
     "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
@@ -203,6 +203,10 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
 YAML
+  cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the tar builder packages
+YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
@@ -218,8 +222,7 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/daemon/internal/testnats/nats.go \
-    packages/daemon/internal/ompsessions/searchpath_test.go \
+  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
     packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
@@ -1245,8 +1248,8 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,
-# which the test job runs, is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which
+# //scripts:stage1_skeleton_test runs in ci.yaml's test-x86_64 job, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash

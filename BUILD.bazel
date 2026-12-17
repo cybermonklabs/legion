@@ -34,7 +34,6 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
-# gazelle:exclude scripts/check-comment-citations.go
 #
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.
@@ -121,13 +120,6 @@ filegroup(
         "//tools:go.sum",
     ],
     visibility = ["//visibility:public"],
-)
-
-# The native Go lister's package assignments and complete split-package group files.
-filegroup(
-    name = "native_go_legs",
-    srcs = [".github/go-legs.yaml"] + glob([".github/go-legs/**"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
@@ -368,10 +360,7 @@ exports_files(
     [
         ".gitattributes",
     ],
-    visibility = [
-        "//scripts:__pkg__",
-        "//tools/quality/internal/census:__pkg__",
-    ],
+    visibility = ["//tools/quality/internal/census:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -389,8 +378,7 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
-# the envoy-go step target (//.github/ci/jobs:envoy-go_steps), which reads ci-job-envoy-go.yaml; and
-# //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
+# and //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
 # keep
 exports_files(
     [
@@ -400,14 +388,12 @@ exports_files(
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/ci-image-build.yaml",
-        ".github/workflows/ci-job-envoy-go.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
@@ -415,14 +401,11 @@ exports_files(
     ],
 )
 
-# The shared cancellation contract read by the Go case-table tests and both shell harnesses.
-# The cancel-act harness also runs the removal workflow's step.
+# The shared contract of the merge-group cancel decision: Dispatch's Go case-table tests and the
+# reference decision's harness (//.github/scripts:merge_group_cancels_test) read it.
 # keep
 exports_files(
-    [
-        ".github/merge-group-cancels.cases.json",
-        ".github/workflows/merge-group-removed.yaml",
-    ],
+    [".github/merge-group-cancels.cases.json"],
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
@@ -489,7 +472,7 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
     name = "github_pgvector_textsearch",
@@ -499,13 +482,25 @@ filegroup(
     ],
 )
 
-# No test builds the images of .github/ci-images.yaml's `built:` rows (.github/docker/browser.Dockerfile
-# and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile). .github/workflows/ci-image-build.yaml,
-# which .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job runs the
-# image at the digest its row pins, and //.github/scripts:check_ci_images_package (rule 10 of
-# .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the label of the
-# image at that digest. A build here would download from apt, PGDG and GitHub on every merge group,
-# and no job would run what it built.
+# The tar-build image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_tar_build",
+    srcs = glob([".github/tar-build/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# No test builds the images of .github/ci-images.yaml's `built:` rows
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
+# .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job, and the
+# worker image's tar stage, runs the image at the digest its row pins, and
+# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
+# a tree whose recipe hash differs from the label of the image at that digest. A build here would
+# download from apt, PGDG, Alpine and GitHub on every merge group, and no job would run what it
+# built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
@@ -564,9 +559,6 @@ filegroup(
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/dispatch-results:all_files",
-        "//.github/actions/go-cpu-report:all_files",
-        "//.github/actions/go-cpu-start:all_files",
-        "//.github/actions/go-test-events-upload:all_files",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-claude-code:all_files",
         "//.github/actions/install-codex:all_files",
@@ -590,13 +582,14 @@ filegroup(
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
-        "//.github/ci/jobs:all_files",
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
+        "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/nats:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
         "//bazel/seaweedfs:all_files",
@@ -903,6 +896,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
         "//packages/envoy/internal/dispatch/architecture:all_files",
         "//packages/envoy/internal/dispatch/architecture/notes:all_files",
+        "//packages/envoy/internal/dispatch/architecture/notes/notestest:all_files",
         "//packages/envoy/internal/dispatch/asks:all_files",
         "//packages/envoy/internal/dispatch/asof:all_files",
         "//packages/envoy/internal/dispatch/auth:all_files",
@@ -940,8 +934,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/files/filestest:all_files",
         "//packages/envoy/internal/dispatch/githubapi:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest:all_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:all_files",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest:all_files",
         "//packages/envoy/internal/dispatch/githubauthority:all_files",
         "//packages/envoy/internal/dispatch/githuboauth:all_files",
         "//packages/envoy/internal/dispatch/githubreads:all_files",
@@ -958,6 +952,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legion/legionbench/cmd:all_files",
         "//packages/envoy/internal/dispatch/legion/legiontest:all_files",
         "//packages/envoy/internal/dispatch/legion/metrics:all_files",
+        "//packages/envoy/internal/dispatch/legion/statetoken:all_files",
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
@@ -1089,11 +1084,12 @@ filegroup(
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
+        "//packages/envoy/internal/testnats/cmd/natsimage:all_files",
+        "//packages/envoy/internal/testnats/cmd/natsimage/helper:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
         "//packages/envoy/internal/testpg:all_files",
-        "//packages/envoy/internal/testpg/roundtrips:all_files",
         "//packages/envoy/internal/testpg/testdb:all_files",
         "//packages/envoy/internal/testport:all_files",
         "//packages/envoy/internal/tests3:all_files",
@@ -1138,12 +1134,12 @@ filegroup(
         "//packages/envoy/testcheckout:all_files",
         "//packages/envoy/testexec:all_files",
         "//packages/envoy/testnatscallout:all_files",
-        "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testservicetiming:all_files",
+        "//packages/envoy/testtransport:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlsalert:all_files",
         "//packages/envoy/tlsalert/tlsalerttest:all_files",
@@ -1240,16 +1236,15 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the envoy-go step target
-# (//.github/ci/jobs:envoy-go_steps), whose install action reads it, and fixturegit's pin of jj,
-# which every test that runs the pinned jj reads.
+# list the harnesses of .github/scripts read, and fixturegit's pin of jj, which every test that
+# runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

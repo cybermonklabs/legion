@@ -805,8 +805,8 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
 // who deleted it and when, before any model call, so nothing of it is defined and no definition is
 // stored. A document named by its id whose project caller, the request's credential, does not read
-// now (callerReads) is 404 ARTIFACT_NOT_FOUND, as a document no row holds is, before anything else
-// of it is judged.
+// now (callerReads) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
+// withinSeenDocument states.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {

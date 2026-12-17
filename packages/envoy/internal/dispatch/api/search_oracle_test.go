@@ -2080,7 +2080,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 // their vectors; the other kinds' are written as crowdCommentWindows writes its own.
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
-	handler, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
+	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 	defer stop()
 	createTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()

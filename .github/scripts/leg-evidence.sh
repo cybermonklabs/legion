@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# leg-evidence.sh <job> <leg> <ordinary|fresh>: keeps one Bazel run of a test leg's evidence beside
-# that run's build event file, before a later run of the leg can overwrite bazel-testlogs. The legs
-# of ci.yaml's test jobs (.github/scripts/ci-leg.sh) write a run's BEP to
-# $RUNNER_TEMP/leg/<run>/bep.json with --nobuild_event_json_file_path_conversion, so each file the
-# BEP names is a file:// path even when the remote cache served the result, and with
+# leg-evidence.sh <job> <leg>: keeps a test leg's ordinary Bazel run's evidence beside that run's
+# build event file, in the directory the leg uploads, since bazel-testlogs is outside it. The legs
+# of ci.yaml's test jobs (.github/scripts/ci-leg.sh) write the run's BEP to
+# $RUNNER_TEMP/leg/ordinary/bep.json with --nobuild_event_json_file_path_conversion, so each file
+# the BEP names is a file:// path even when the remote cache served the result, and with
 # --nozip_undeclared_test_outputs, so each target's test.outputs is a directory. The evidence step
-# after the ordinary run calls this with `ordinary`; on a scheduled main run the daily step calls it
-# with `fresh` for its own run. Into $RUNNER_TEMP/leg/<run>/ it writes:
+# after the ordinary run calls this. Into $RUNNER_TEMP/leg/ordinary/ it writes:
 #   test-results.jsonl  one line per testResult event: its BEP id, its native status and where the
 #                       result came from (`executed`, `reused-local` for cachedLocally,
 #                       `reused-remote` for executionInfo.cachedRemotely);
@@ -36,8 +35,8 @@
 #                       below wrote it) and left a BEP: bep.json, a copy of the BEP, and
 #                       go-targets.txt, the labels of leg/go-tests the BEP configured (executed or
 #                       reused); with no leg/go-tests it says so and writes no go-targets.txt.
-# leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>: the run's Go ledger before Bazel
-# starts, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads from the run's
+# leg-evidence.sh ledger <job> <leg> <labels file>: the run's Go ledger before Bazel
+# starts, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: bazel/invocations.jsonl names the one invocation, `{"name": "<job>-<leg>"}`, and
 # bazel/<job>-<leg>/ holds targets.txt, a copy of the labels file (the labels the run requests),
 # and an empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
@@ -52,34 +51,27 @@
 # exits 2.
 set -euo pipefail
 
-usage='usage: leg-evidence.sh <job> <leg> <ordinary|fresh>'
-ledger_usage='usage: leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>'
+usage='usage: leg-evidence.sh <job> <leg>'
+ledger_usage='usage: leg-evidence.sh ledger <job> <leg> <labels file>'
 temp="${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
 if [ "${1:-}" = ledger ]; then
-  if [ "$#" -ne 5 ] || { [ "$4" != ordinary ] && [ "$4" != fresh ]; }; then
+  if [ "$#" -ne 4 ]; then
     echo "::error::$ledger_usage" >&2
     exit 2
   fi
-  events="$temp/leg/$4/go-test-events/bazel"
+  events="$temp/leg/ordinary/go-test-events/bazel"
   mkdir -p "$events/$2-$3"
   jq -nc --arg name "$2-$3" '{name: $name}' > "$events/invocations.jsonl"
-  cp -- "$5" "$events/$2-$3/targets.txt"
+  cp -- "$4" "$events/$2-$3/targets.txt"
   : > "$events/$2-$3/executed.jsonl"
   exit 0
 fi
-if [ "$#" -ne 3 ]; then
+if [ "$#" -ne 2 ]; then
   echo "::error::$usage" >&2
   exit 2
 fi
-job=$1 leg=$2 run=$3
-case "$run" in
-  ordinary | fresh) ;;
-  *)
-    echo "::error::$usage" >&2
-    exit 2
-    ;;
-esac
-out="$temp/leg/$run"
+job=$1 leg=$2
+out="$temp/leg/ordinary"
 bep="$out/bep.json"
 gotests=$temp/leg/go-tests
 
@@ -91,25 +83,25 @@ keep_ledger() {
     return 0
   fi
   if ! cp -- "$bep" "$ledger/bep.json"; then
-    echo "::error::leg-evidence.sh: $job leg $leg: copying the $run run's BEP into $ledger failed" >&2
+    echo "::error::leg-evidence.sh: $job leg $leg: copying the ordinary run's BEP into $ledger failed" >&2
     return 1
   fi
   if [ ! -f "$gotests" ]; then
-    echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so the $run run's Go ledger holds no go-targets.txt" >&2
+    echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so the ordinary run's Go ledger holds no go-targets.txt" >&2
     return 0
   fi
   if ! configured=$(jq -R -r --rawfile listed "$gotests" '
     ($listed | split("\n") | map(select(length > 0))) as $go |
     fromjson? | select(.id.targetConfigured) | .id.targetConfigured["label"] | ltrimstr("@@") |
     select(. as $label | any($go[]; . == $label))' "$bep"); then
-    echo "::error::leg-evidence.sh: $job leg $leg: reading the $run run's BEP $bep for its Go targets failed" >&2
+    echo "::error::leg-evidence.sh: $job leg $leg: reading the ordinary run's BEP $bep for its Go targets failed" >&2
     return 1
   fi
   if ! { [ -z "$configured" ] || LC_ALL=C sort -u <<<"$configured"; } > "$ledger/go-targets.txt"; then
     echo "::error::leg-evidence.sh: $job leg $leg: writing $ledger/go-targets.txt failed" >&2
     return 1
   fi
-  echo "leg-evidence.sh: $job leg $leg: the $run run's Go ledger names $(wc -l < "$ledger/go-targets.txt") Go target(s) in $ledger"
+  echo "leg-evidence.sh: $job leg $leg: the ordinary run's Go ledger names $(wc -l < "$ledger/go-targets.txt") Go target(s) in $ledger"
 }
 # Every exit from here keeps the rest of the Go ledger, a failed evidence step's too, and exits 1
 # where the evidence passed and the ledger could not be kept.
@@ -122,7 +114,7 @@ finish() {
 trap finish EXIT
 
 if [ ! -f "$bep" ]; then
-  echo "leg-evidence.sh: $job leg $leg: the $run run left no $bep, so there is no evidence to keep"
+  echo "leg-evidence.sh: $job leg $leg: the ordinary run left no $bep, so there is no evidence to keep"
   exit 0
 fi
 
@@ -139,18 +131,18 @@ while IFS= read -r uri; do
   log=${uri#file://}
   dir=$(dirname -- "$log")
   if [ "$log" = "$uri" ]; then
-    echo "leg-evidence.sh: $job leg $leg: $run test.log $uri is no file:// path; not copied" >&2
+    echo "leg-evidence.sh: $job leg $leg: test.log $uri is no file:// path; not copied" >&2
     continue
   fi
   case "$dir" in
     */testlogs/*) ;;
     *)
-      echo "leg-evidence.sh: $job leg $leg: $run test.log $uri is under no testlogs directory; not copied" >&2
+      echo "leg-evidence.sh: $job leg $leg: test.log $uri is under no testlogs directory; not copied" >&2
       continue
       ;;
   esac
   if [ ! -d "$dir" ]; then
-    echo "leg-evidence.sh: $job leg $leg: $run test.log directory $dir is not on this runner; not copied" >&2
+    echo "leg-evidence.sh: $job leg $leg: test.log directory $dir is not on this runner; not copied" >&2
     continue
   fi
   relative=${dir#*/testlogs/}
@@ -161,7 +153,7 @@ done <<< "$logs"
 
 events=0
 if [ ! -f "$gotests" ]; then
-  echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so no $run Go test result is converted to test2json events" >&2
+  echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so no Go test result is converted to test2json events" >&2
 else
   # Each executed result of a listed Go test: label, run, shard, attempt, test.log URI, its BEP
   # id and its attempt's seconds, one tab-separated line each.
@@ -226,4 +218,4 @@ else
   done <<< "$results"
 fi
 
-echo "leg-evidence.sh: $job leg $leg: kept $(wc -l < "$out/test-results.jsonl") $run test result(s), $copied test.log director(ies) and $events Go test events file(s) in $out"
+echo "leg-evidence.sh: $job leg $leg: kept $(wc -l < "$out/test-results.jsonl") test result(s), $copied test.log director(ies) and $events Go test events file(s) in $out"
