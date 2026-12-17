@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"reflect"
 	"testing"
 )
@@ -81,7 +80,6 @@ func TestTheRoundCountsMigrationDeletesTheNoticesNoReleaseWrites(t *testing.T) {
 // comparison names.
 func TestTheRoundCountsWayBackRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	before := emptyStore(t)
 	migrateThrough(t, before, noRoundCountVersion-1)
 	shapeBefore := schemaShape(t, before)
@@ -99,8 +97,8 @@ func TestTheRoundCountsWayBackRestoresTheReleaseBefore(t *testing.T) {
 		extra, missing := shapeDiff(got, shapeBefore)
 		t.Fatalf("the schema after the way back differs from the release before's: extra %q; missing %q", extra, missing)
 	}
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want this one", applied, err)
+	if applied := migrateThrough(t, store, noRoundCountVersion); applied != 1 {
+		t.Fatalf("the roll forward applied %d migrations; want this one", applied)
 	}
 	if got := schemaShape(t, store); !reflect.DeepEqual(got, shapeAfter) {
 		extra, missing := shapeDiff(got, shapeAfter)
