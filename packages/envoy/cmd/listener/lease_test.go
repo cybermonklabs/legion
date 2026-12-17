@@ -548,3 +548,101 @@ func TestLeaseAStopMarksNoHandBackForTheRevisionAnEarlierGiveUpReleased(t *testi
 	stalled.release()
 	<-a.done
 }
+
+// A pod's relays may nak what they held on a session's consumer until another pod
+// may act on that consumer (lease.UntilHandedOver). While the pod holds its term that is the loss
+// deadline. Once the pod released the term itself, by a graceful stop's release or for a receive
+// connection that is down, it is the wait every pod that takes a released record keeps before its
+// relays restart a session's consumer (relayFormerSettle, 1 s, lease.FormerSettleWait), counted
+// from the release, which comes before the take, and shortened for clock rates as the loss
+// deadline is, by (ttl - margin) / ttl: 1 s x 4 s / 5 s = 800 ms. It never runs past the loss
+// deadline the release cut. Once another pod took the record, or the term lapsed, it is gone at
+// once, since a pod takes such a record with no wait at all.
+func TestALeaseHandsOverUntilAnotherPodMayActOnASessionsConsumer(t *testing.T) {
+	t.Parallel()
+	// take has a pod take the lease on production timing and a fake clock: its validity runs to
+	// its acquisition + ttl - margin, 4 s.
+	take := func(t *testing.T) (*lease, bus.KeyValue, *fakeLeaseClock, uint64) {
+		t.Helper()
+		kv := leaseBucket(t)
+		clock := newFakeLeaseClock()
+		l := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
+		l.step()
+		status := l.Status()
+		if !status.Holding {
+			t.Fatalf("pod-a did not take the lease: %+v", status)
+		}
+		return l, kv, clock, status.Term
+	}
+	requireLeft := func(t *testing.T, l *lease, term uint64, what string, want time.Duration) {
+		t.Helper()
+		if got := l.UntilHandedOver(term); got != want {
+			t.Fatalf("%s: UntilHandedOver = %s, want %s", what, got, want)
+		}
+	}
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		requireLeft(t, l, term, "at the acquisition", 4*time.Second)
+		clock.advance(3 * time.Second)
+		requireLeft(t, l, term, "3 s on", time.Second)
+	})
+	t.Run("released by a graceful stop", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		clock.advance(time.Second)
+		if err := l.Release(context.Background()); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		if left := l.UntilLoss(term); left != 0 {
+			t.Fatalf("UntilLoss after the release = %s, want 0: no new act on a session's consumer starts after it", left)
+		}
+		requireLeft(t, l, term, "at the release", 800*time.Millisecond)
+		clock.advance(799 * time.Millisecond)
+		requireLeft(t, l, term, "799 ms after the release", time.Millisecond)
+		clock.advance(time.Millisecond)
+		requireLeft(t, l, term, "800 ms after the release", 0)
+	})
+	t.Run("released 300 ms before its loss deadline", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		clock.advance(3700 * time.Millisecond)
+		if err := l.Release(context.Background()); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		requireLeft(t, l, term, "at the release", 300*time.Millisecond)
+	})
+	t.Run("released for a lost receive connection", func(t *testing.T) {
+		t.Parallel()
+		l, kv, clock, term := take(t)
+		var up atomic.Bool
+		l.SetReceiveSignal(up.Load)
+		// The round that first reads the connection down renews and starts timing it; the round
+		// leaseReceiveLost later releases the record.
+		l.step()
+		clock.advance(leaseReceiveLost)
+		l.step()
+		if record, _ := readLease(t, kv); !record.Released {
+			t.Fatalf("record after the receive connection was down for %s = %+v, want released", leaseReceiveLost, record.leaseFields)
+		}
+		requireLeft(t, l, term, "at the release", 800*time.Millisecond)
+	})
+	t.Run("stepped down", func(t *testing.T) {
+		t.Parallel()
+		l, kv, _, term := take(t)
+		if !stepLeaseDown(t, kv, l) {
+			t.Fatal("pod-a still holds the lease after pod-d wrote the record")
+		}
+		requireLeft(t, l, term, "after the step-down", 0)
+	})
+	t.Run("lapsed", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		clock.advance(5 * time.Second)
+		requireLeft(t, l, term, "past the validity", 0)
+		if err := l.Release(context.Background()); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		requireLeft(t, l, term, "after the lapsed term's release", 0)
+	})
+}

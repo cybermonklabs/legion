@@ -97,7 +97,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
 	}
 	// Production handOverCtx has no deadline until a stop.
-	returned, err := pull.Release(context.Background())
+	returned, err := pull.Release(context.Background(), nil)
 	t.Logf("Release after link restore: returned=%d err=%v (stored=%v)", returned, err, stored)
 	if err == nil {
 		// Ack every message Release returned so only unreturned deliveries remain in NumAckPending.

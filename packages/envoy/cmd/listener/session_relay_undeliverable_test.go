@@ -587,9 +587,15 @@ func TestRelayUndeliverableTriesEndWhenTheRunReturnsOnItsOwn(t *testing.T) {
 		t.Fatalf("delete the consumer of %s under its pull: %v", recipient, err)
 	}
 	awaitLines(t, rig, "session relay pull ended; restarting at the ack floor", recipient, 1)
-	fake.AwaitArmedCountAt(t, "the dead letter's retry and the relay's", firstRetry, 2)
-	fake.Set(firstRetry)
-	awaitLines(t, rig, "session relay paused: the session has no consumer; its next registration creates one", recipient, 1)
+	// The relay's retry of its pull runs on the fake clock too; the clock moves a retry step at a
+	// time until the relay finds no consumer and pauses, whatever timer it arms on the way.
+	testwait.Until(t, "the relay to find no consumer and pause", func() (int, bool) {
+		paused := len(linesIn(rig.harness.logs.String(), "session relay paused: the session has no consumer; its next registration creates one", map[string]any{"session_id": recipient}))
+		if paused == 0 {
+			fake.Advance(relayRetryFirst)
+		}
+		return paused, paused > 0
+	})
 	if !rig.relays.runs.wait(testwait.Context(t)) {
 		t.Fatal("the relay did not return once it found no consumer")
 	}

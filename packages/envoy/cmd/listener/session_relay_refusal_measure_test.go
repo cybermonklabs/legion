@@ -729,12 +729,13 @@ func replyUnit(m *sessionRelays, sessionID, token, body string) {
 }
 
 // newUnitRelays is a relay set with no NATS behind it, on clk, whose lines go to the buffer it
-// answers, for rows that drive onReply and the settles directly (unitRelayConfig).
+// answers, for rows that drive onReply and the settles directly (unitRelayConfig). It serves a term
+// no lease bounds, so it passes every reply on to the frame's acker.
 func newUnitRelays(clk clock.Clock) (*sessionRelays, *logtest.Buffer) {
 	logs := &logtest.Buffer{}
 	return &sessionRelays{
 		replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", logs), clock: clk,
-		cfg: unitRelayConfig(),
+		cfg: unitRelayConfig(), term: endlessTerm(),
 	}, logs
 }
 

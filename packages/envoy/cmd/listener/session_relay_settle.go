@@ -53,21 +53,27 @@ func (m *sessionRelays) endFrames(run *relayRun) []*relayFrame {
 // its message acked here, and the consumer's ack floor moves past that message once nothing
 // below it is held. A frame the grace ends without a done is in doubt, a frame the session
 // answered received included: received says the client decoded the frame, not that its host
-// wrote the message, so nothing says the session took it, and one line names it.
+// wrote the message, so nothing says the session took it, and one line names it. The grace runs
+// its course past the hand-over bound (sessionRelays.handOverLeft) too: a done is acked whatever
+// the bound, since an ack only ever names a message the session holds (onReply), while a nak the
+// session sends past the bound is held back and leaves its frame in doubt.
 //
 // It takes those frames off the run and hands them back, for the run to return to the server
-// (sessionRelays.release): the successor is delivered each of them at once rather than after the
+// (sessionRelays.release) inside the bound, each nak only while no other pod may act on the
+// session's consumer: the successor is delivered each of them at once rather than after the
 // consumer's ack wait. A frame answered done inside the grace left the run at that answer
-// (onReply), so it is acked and not among these: no frame is both acked and naked. The pod
-// taking over waits relayFormerSettle, which is this grace and a margin, before it restarts
-// the consumer, so it pulls only once the grace has ended and what the grace returned is
+// (onReply), so it is acked and not among these: no frame is both acked and naked.
+// The pod taking over waits relayFormerSettle, which is this grace and a margin, before it
+// restarts the consumer, so it pulls only once the grace has ended and what the grace returned is
 // waiting for it; a holder taken over by force - killed, its node lost, its record expired -
 // settles nothing and is not waited for, unless the lease record also names a former holder that
 // released the lease, which is waited for all the same however long before the take it released:
 // each former_boots entry stays leaseFormerBootAge (70 s) from the take that replaced it
-// (FormerSettleWait). The successor then sends again every frame above its ack floor, the one in
-// doubt and any the session answered done above a frame still held, each under its own event id;
-// see cmd/listener/README.md, "When a session can see a message twice".
+// (FormerSettleWait). A holder that lives on past its loss deadline, cut off from its lease, is
+// taken over by force too: it acks what the session answers done within its grace, and returns
+// nothing, its bound having run out. The successor then sends again every frame above its ack
+// floor, the one in doubt and any the session answered done above a frame still held, each under
+// its own event id; see cmd/listener/README.md, "When a session can see a message twice".
 func (m *sessionRelays) settleStoppedFrames(run *relayRun) []*relayFrame {
 	deadline := time.Now().Add(relaySettleGrace)
 	for m.outstanding(run) > 0 && time.Now().Before(deadline) {

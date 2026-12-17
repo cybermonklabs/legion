@@ -83,7 +83,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(pullCtx); err != nil {
+	if _, err := pull.Release(pullCtx, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Ack only publishes; a restart before the server applies it can reset the current to the first message.

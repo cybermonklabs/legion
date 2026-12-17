@@ -559,6 +559,19 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	}
 }
 
+// Flush returns once the server has answered a flush sent now on the connection, so it has read
+// every message the connection sent before: the naks of a relay's hand-back, which the relay must
+// know reached the server before another pod may act on the session's consumer (cmd/listener,
+// sessionRelays.confirmGiveBack). A nak only buffers in nats.go, so nothing else says it was read.
+// The flush waits for nats.go's connection lock, which a reconnect holds, on a goroutine of its
+// own within ctx (Bounded), as ReadDelivered's does, and ctx must carry a deadline, which nats.go
+// requires of a flush (nats.ErrNoDeadlineContext). A connection that is not connected cannot
+// answer, and its error is the flush's.
+func (s *SessionConsumers) Flush(ctx context.Context) error {
+	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.client.Connection().FlushWithContext(ctx) })
+	return err
+}
+
 // SessionConsumerStart is what Ensure or RestartAtFloor did to a session's consumer.
 type SessionConsumerStart struct {
 	// Name is the consumer's name, which a pull of it names (Pull): s-<session id> in the fixed

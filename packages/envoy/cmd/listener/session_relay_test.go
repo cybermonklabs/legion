@@ -2195,6 +2195,10 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 	// The term's context stays live while the pull ends, so the bound alone ends it; the row ends
 	// the term itself (setOwned(nil) below) and cancels the context at cleanup. The bound is a
 	// minute away until the row runs it out (boundOver), which no wait of the row's comes near.
+	// The term's hand-over bound stays a minute away throughout, as after the pod's own release of
+	// a lease whose receive connection was down (lease.releaseReceiveLost): the loss deadline that
+	// ends the pull is over, and the successor's settle wait the hand-back is held to is not
+	// (lease.UntilHandedOver), so the run still gives its frame back after the reconnect.
 	termCtx, cancelTerm := context.WithCancel(context.Background())
 	t.Cleanup(cancelTerm)
 	var boundOver atomic.Bool
@@ -2206,6 +2210,7 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 			}
 			return time.Minute
 		},
+		handedOver: func() time.Duration { return time.Minute },
 	})
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), stored)
 	awaitAckState(t, observer, sessionID, 1, 0)
@@ -2840,8 +2845,8 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 // A session that re-registers through another listener moves to it: the first stops relaying it at
 // once and the second relays it, so each frame comes from exactly one listener, the one the session
 // last registered through. What orders the row is the first listener's own hand-over line, which
-// the cancelled run writes only once it has given the server back the messages it held: the row
-// publishes its second batch after that line, so the first listener has demonstrably stopped
+// the cancelled run writes only once it has let go of the messages it held, giving none back:
+// the row publishes its second batch after that line, so the first listener has demonstrably stopped
 // relaying this session, rather than after its session-list cache alone has caught up, which says
 // only where the session now lives and nothing about the run that was relaying it.
 func TestSessionConsumerOwnershipMovesWithTheSessionToOneRelayer(t *testing.T) {
@@ -2882,15 +2887,15 @@ func TestSessionConsumerOwnershipMovesWithTheSessionToOneRelayer(t *testing.T) {
 
 	postListener(t, second.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 	first.awaitSessionMachine(t, sessionID, "relay-second")
-	// This is the ordering the row rests on: the first listener has stopped relaying this session
-	// and has given the messages it held back to the server. WaitForOutput looks for each string
-	// anywhere in the captured output rather than on one line, and these three pin the hand-over
-	// because the row registers exactly one session: relay_machine_id is written by the hand-over
-	// line alone, so the first listener can have written it only for this session, and the
-	// wording is there so a reworded line fails here rather than leaving the row ordered on
+	// This is the ordering the row rests on: the first listener has stopped relaying this session,
+	// giving back nothing it held, since the session is no longer its to relay. WaitForOutput looks
+	// for each string anywhere in the captured output rather than on one line, and these three pin
+	// the hand-over because the row registers exactly one session: relay_machine_id is written by
+	// the hand-over line alone, so the first listener can have written it only for this session,
+	// and the wording is there so a reworded line fails here rather than leaving the row ordered on
 	// nothing. WaitForOutput waits for the lines or for the first listener to exit.
 	first.WaitForOutput(t,
-		`"msg":"session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"`,
+		`"msg":"session relay stopped; the session is no longer this listener's to relay, so it gave the server back nothing: the relay that takes the session next restarts its consumer at the ack floor and sends each message this run held once more"`,
 		`"relay_machine_id":"relay-first"`,
 		`"session_id":"`+sessionID+`"`)
 	after := publishEach("through the second")
@@ -3181,7 +3186,7 @@ func (a *nakLadderAcker) last() time.Duration {
 // rung before it, and never one the shift overflowed.
 func TestTheNakDelayClimbsWithTheMessagesDeliveryCount(t *testing.T) {
 	t.Parallel()
-	relays := &sessionRelays{nakDelay: relayNakDelay, replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test"), cfg: unitRelayConfig()}
+	relays := &sessionRelays{nakDelay: relayNakDelay, replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test"), cfg: unitRelayConfig(), term: endlessTerm()}
 	run := &relayRun{sessionID: "ses_nak_ladder", outstanding: map[string]*relayFrame{}}
 	acker := &nakLadderAcker{}
 	// nakAt refuses one frame of delivery count delivered, as a session that cannot take it
@@ -3402,5 +3407,173 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+// A relay run gives back what it holds only until another pod may act on the session's consumer
+// (sessionRelays.handOverLeft, lease.UntilHandedOver). A run whose term's lease passed its loss
+// deadline before the term's end reached it gives back nothing, neither the frame it published nor
+// the message its pull still holds: the pod that holds the lease next may already have created the
+// consumer again under the same name, and a nak of the deleted consumer's delivery names that
+// pod's own delivery of the message (nats-server v2.15.1 server/consumer.go:3254-3261, processNak),
+// which then reaches the session again, behind later messages. Its hand-over line says the pod
+// that relays the session next sends them once more. A run stopped inside its lease, as a graceful
+// stop stops it before it releases the lease, gives both back and says so.
+//
+// The relay runs on a fake clock, and the lease on a fake clock of its own, which only the row
+// moves. The run's first frame is held at its publish, so the frame awaits an answer and the
+// second message waits in the pull. The row reads every acknowledgement of the session's consumer
+// on the wire, through a subscription of its own, and reads it once both the relay's
+// session-consumer connection and its own have been flushed after the hand-over line, so a nak the
+// run sent before its line is in hand by then.
+func TestARelayStoppedPastItsLeaseGivesBackNothingAndOneStoppedInsideItGivesBackItsFrameAndItsPull(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		past bool
+	}{
+		{name: "inside its lease"},
+		{name: "past its loss deadline", past: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			rig.relays.clock = clocktest.New(time.Unix(0, 0))
+			holdRouteBounds(rig.deps)
+			leaseClock := newFakeLeaseClock()
+			held, _, term := heldLongLease(t, leaseClock)
+			sessionID := "ses_hand_back_bound_" + id.New()
+
+			naked := watchConsumerNaks(t, rig, sessionID)
+
+			startSessionStandIn(t, rig.url, sessionID, nil)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			_, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+			_, secondSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+			reached := make(chan struct{}, 1)
+			rig.relays.publish = func(ctx context.Context, _ *natsgo.Msg, _ bus.PullBound) error {
+				select {
+				case reached <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			rig.relays.setOwned(&relayTerm{
+				ctx:        context.Background(),
+				untilLoss:  func() time.Duration { return held.UntilLoss(term) },
+				handedOver: func() time.Duration { return held.UntilHandedOver(term) },
+			})
+			testwait.Receive(t, "the relay of session "+sessionID+" to reach its first frame's publish", reached)
+			awaitAckState(t, rig.consumers, sessionID, 2, 0)
+			// The server delivered both messages; once the session-consumer connection has read
+			// everything the server sent it, the second waits in the pull, queued while the bound
+			// held.
+			if err := rig.relays.delivery.consumers.ReadDelivered(testwait.Context(t)); err != nil {
+				t.Fatalf("read what the server delivered to the session-consumer connection: %v", err)
+			}
+			if row.past {
+				leaseClock.advance(30 * time.Second)
+				if loss, handOver := held.UntilLoss(term), held.UntilHandedOver(term); loss != 0 || handOver != 0 {
+					t.Fatalf("pod-a's lease has %s left before its loss deadline and %s before its hand-over bound, want neither", loss, handOver)
+				}
+			}
+			rig.relays.setOwned(nil)
+			awaitLogLine(t, rig, "session relay stopped;")
+			record := handOverLineNaming(t, rig.harness.logs.String(), sessionID)
+			naks := naked()
+
+			if row.past {
+				if len(naks) != 0 {
+					t.Fatalf("the run stopped past its lease's loss deadline naked seq %v, want nothing: another pod may hold the lease and have created the consumer again", naks)
+				}
+				if record["msg"] != relayHandOverPastBoundLine || record["returned"] != float64(0) || record["reason"] != relayCancelTermEnded.String() {
+					t.Fatalf("the hand-over line of session %s is %v; want the line of a hand-over whose bound ran out, for term_ended, with nothing returned", sessionID, record)
+				}
+				return
+			}
+			if want := []uint64{firstSeq, secondSeq}; !slices.Equal(naks, want) {
+				t.Fatalf("the run stopped inside its lease naked seq %v, want %v: the frame it published and the message its pull held", naks, want)
+			}
+			whole, _ := relayHandOverLines(relayCancelTermEnded)
+			if record["msg"] != whole || record["returned"] != float64(2) {
+				t.Fatalf("the hand-over line of session %s is %v; want the whole one with both messages returned", sessionID, record)
+			}
+		})
+	}
+}
+
+// watchConsumerNaks reads, on the wire, every answer to sessionID's consumer, through a
+// subscription of the row's own on rig's main connection. The function it returns flushes the
+// relay's session-consumer connection and then the row's own, so every answer the relay sent
+// before the call is in hand, and returns the stream sequences the relay naked, in order. An answer
+// that is no nak fails the row.
+func watchConsumerNaks(t *testing.T, rig *relayRig, sessionID string) func() []uint64 {
+	t.Helper()
+	acks := make(chan *natsgo.Msg, 64)
+	observer := rig.harness.client.Conn
+	sub, err := observer.ChanSubscribe("$JS.ACK."+bus.Stream+"."+fixedConsumerName(t, sessionID)+".>", acks)
+	if err != nil {
+		t.Fatalf("watch %s's consumer acknowledgements: %v", sessionID, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("start watching %s's consumer acknowledgements: %v", sessionID, err)
+	}
+	return func() []uint64 {
+		t.Helper()
+		if err := rig.relays.delivery.consumers.ReadDelivered(testwait.Context(t)); err != nil {
+			t.Fatalf("flush the relay's session-consumer connection: %v", err)
+		}
+		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the row's own connection: %v", err)
+		}
+		var naked []uint64
+		for len(acks) > 0 {
+			msg := <-acks
+			if kind, _, _ := bytes.Cut(msg.Data, []byte(" ")); string(kind) != "-NAK" {
+				t.Fatalf("the relay answered the consumer %q, want only naks or nothing", msg.Data)
+			}
+			ack := *msg
+			ack.Reply = msg.Subject // Metadata reads the delivery's reply address.
+			meta, err := ack.Metadata()
+			if err != nil {
+				t.Fatalf("read the delivery named by the nak %q: %v", msg.Subject, err)
+			}
+			naked = append(naked, meta.Sequence.Stream)
+		}
+		slices.Sort(naked)
+		return naked
+	}
+}
+
+// A relay whose session moved to another machine gives back nothing it held: the session is no
+// longer this listener's to relay (relayCancelNotOurs), so its consumer is no longer this pod's to
+// act on. The relay that takes the session over restarts the consumer at its ack floor, which
+// sends each message once more; where that restart has created the consumer again under the same
+// name, a nak of this relay's would name that relay's own delivery of the message (nats-server
+// v2.15.1 server/consumer.go:3254-3261, processNak) and send it to the session again, behind later
+// messages. The row moves the session by writing its entry for another machine, as that machine's
+// listener writes it at the session's registration there, and reads the naks on the wire.
+func TestARelayWhoseSessionMovedToAnotherMachineGivesBackNothing(t *testing.T) {
+	t.Parallel()
+	rig, sessionID, _, _ := relayHoldingOneMessage(t, "ses_moved_away_")
+	naked := watchConsumerNaks(t, rig, sessionID)
+	entry, err := rig.harness.sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the entry of %s: %v", sessionID, err)
+	}
+	entry.MachineID = "another-machine"
+	if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+		t.Fatalf("move %s to another machine: %v", sessionID, err)
+	}
+	awaitLogLine(t, rig, "session relay stopped;")
+	record := handOverLineNaming(t, rig.harness.logs.String(), sessionID)
+	if naks := naked(); len(naks) != 0 {
+		t.Fatalf("the relay of the session that moved to another machine naked seq %v, want nothing", naks)
+	}
+	whole, _ := relayHandOverLines(relayCancelNotOurs)
+	if record["msg"] != whole || record["reason"] != relayCancelNotOurs.String() || record["returned"] != float64(0) {
+		t.Fatalf("the hand-over line of session %s is %v; want the line of a session no longer this listener's, for %s, with nothing returned", sessionID, record, relayCancelNotOurs)
 	}
 }
