@@ -15834,7 +15834,7 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 				if detail := identifierTokenOwn(call, answered[token], minted[token]); detail != "" {
 					stray = append(stray, identifierStrayCall{i, detail})
 				} else {
-					out[i] = identifierWithOwnToken(call)
+					out[i] = call
 				}
 			}
 			switch {
