@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -85,6 +86,29 @@ func TestForegroundDocumentTransactionsRecordTheirResolvedWriter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An issue create writes its node, its spec document and their tuples in one graph transaction,
+// whose seal moves the issue node's revision to that transaction.
+func TestAnIssueCreateWritesOneGraphTransaction(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{settle: time.Hour})
+	before := graphTransactionIDs(t, rig.database)
+	issue := createInteractionIssue(t, rig.handler, "GONE", "One graph transaction", "The spec.\n")
+	var created []string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select coalesce(array_agg(id::text), '{}'::text[]) from graph_transactions where id::text <> all($1::text[])`, before).Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	if len(created) != 1 {
+		t.Fatalf("the issue create committed %d graph transactions %v; want one", len(created), created)
+	}
+	revision, err := graphstore.NodeRevision(context.Background(), rig.database.Pool, graphstore.KindIssue, issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revision != created[0] {
+		t.Fatalf("issue %s's revision = %q; want its create's graph transaction %s", issue.Key, revision, created[0])
 	}
 }
 
