@@ -1990,7 +1990,6 @@ var deadStatement = `
 	locked as materialized (
 		select e.kind, e.id, e.embedding is not null as holds_vector
 		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		where e.embedded_hash is distinct from e.content_hash
 		for update of e skip locked
 	),
 	owned as materialized (
