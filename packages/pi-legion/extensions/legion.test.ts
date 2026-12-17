@@ -4077,9 +4077,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         )
       ).resolves.toMatchObject({
         isError: true,
-        content: [
-          { type: "text", text: "sign_off is not available to a phase-worker session" },
-        ],
+        content: [{ type: "text", text: "sign_off is not available to a phase-worker session" }],
       });
     });
 
