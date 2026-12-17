@@ -155,6 +155,14 @@ inputs of its needs (`attestedPass`, `Attest.lean:597-599`). -/
 def attesterInputs (s : State) (u : Task) : List String :=
   if implements u then [u.id] else implementationInputs s.tasks u
 
+/-- The ids `taskAttested s a` reads (`growAttested`, `Attest.lean:589-618`): `a` itself, and every input of an
+attester that is covered and reads an id it reads. -/
+inductive AttestReach (s : State) (a : String) : String → Prop
+  | self : AttestReach s a a
+  | via {v : Task} {x y : String} : v ∈ s.tasks → v.line.any (fun step => step.attests) = true →
+      attesterCovered s v = true → AttestReach s a y → y ∈ attesterInputs s v → x ∈ attesterInputs s v →
+      AttestReach s a x
+
 /-- R7 and R24: what the attesting task `t` waits for in the other task `u`, each a term of the settle's gates. -/
 inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- R7, "Legion starts a task when each task that it needs passed its last step": an input its join takes has not
@@ -166,9 +174,11 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- R24, the merge's gate: another task is not done (`mergeAttested`, `Attest.lean:743-745`). -/
   | gate {u : Task} : merges t = true → t.wait = WaitAttestation → u ∈ s.tasks → u.id ≠ t.id → Finished u = false →
       WaitsFor s t u
-  /-- R24: an attester that reads `t` has not covered it (`taskAttested`, `attesterCovered`, `Attest.lean:576-618`). -/
-  | attester {u : Task} : u ∈ s.tasks → u.id ≠ t.id → u.line.any (fun step => step.attests) = true →
-      t.id ∈ attesterInputs s u → attesterCovered s u = false → Finished u = false → WaitsFor s t u
+  /-- R24: an attester that reads an id `t`'s attestation reads (`AttestReach`) has not covered it (`taskAttested`,
+  `attesterCovered`, `Attest.lean:576-618`). -/
+  | attester {u : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id → u.line.any (fun step => step.attests) = true →
+      AttestReach s t.id x → x ∈ attesterInputs s u → attesterCovered s u = false → Finished u = false →
+      WaitsFor s t u
 
 /-! ## M7 and M8 -/
 
@@ -265,9 +275,13 @@ def OneMerge (s : State) : Prop :=
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
-plan's needs acyclic and one merge. -/
+plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
+opened it, never 0: the loader skips a row whose mark names no open obligation,
+`corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
+`corerun/workflowcore/events.go:126-160`). -/
 def Contract (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s
+  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
+    ∀ w ∈ s.agentWaiters, w.episode ≠ 0
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -298,12 +312,15 @@ def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
     (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)
 
-/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, and the history of an
-idle task (`IdleCarried`) and of a task waiting for its agent (a held start, M2). -/
+/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
+for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
+`returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
+for its agent (a held start, M2). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
+    (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
@@ -362,6 +379,13 @@ def handOffs (s : State) : List (String × Int64) :=
   (s.tasks.filter fun t => t.state == TaskRunning && (stepAt t t.«at»).2 && (t.wait == "" || t.wait == WaitAgent)).map
     fun t => (t.id, t.«at»)
 
+/-- The merges a GitHub write leaves the fact to take: where the issue's own pull request newly merged to main (not
+into another issue's branch), each task that runs at its merge waiting for nothing, at that place. -/
+def mergeTakes (s : State) (pr : PullRequest) : List (String × Int64) :=
+  if s.pullRequest.state ≠ PullRequestMerged ∧ pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = false then
+    (s.tasks.filter fun t => t.state == TaskRunning && t.wait == "" && phaseAt t == Merging).map fun t => (t.id, t.«at»)
+  else []
+
 /-- A re-admission into a new generation (`record/plan.go:1536-1600` `CarryPlan` with `carried`): the tasks are carried
 with their ids, lines, places, states and waits (`record/plan.go:1557-1571`), the runs of the old generation are not the
 new one's (`State.runs` holds the current generation's runs alone, `UnreadRules.lean:13-16`), and every other field is
@@ -414,9 +438,12 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       EngineWrite s { s with openRuns := s.openRuns.erase r } [] []
   /-- GitHub's state (`GitHubWrite`): the engine's `putPullRequest` (`workflow/pullrequest.go:60-83`,
   `record/store_pull_request_writes.go:19-140`) and the review decisions (`workflow/review.go:1090-1210`). No handler
-  turns a merged pull request back (`workflow/pullrequest.go:406, 568, 994, 1651, 1751`). -/
+  turns a merged pull request back (`workflow/pullrequest.go:406, 568, 994, 1651, 1751`). Where the own pull request
+  merges to main, the merged handler takes the merge of the task standing at its merge in the same fact
+  (`workflow/pullrequest.go:986-1131`: `putPullRequest`, then `closeMerged`, `takeMerge`, `transition`), so that task
+  is left owed to the fact (`mergeTakes`), which the engine's move (`engineMove`) gives. -/
   | gitHub (s : State) (pr : PullRequest) (linked : List PullRequest) (rows : List Row) (tasks : List Task) :
-      GitHubWrite s pr rows tasks → EngineWrite s { s with pullRequest := pr, linked, rows, tasks } [] []
+      GitHubWrite s pr rows tasks → EngineWrite s { s with pullRequest := pr, linked, rows, tasks } (mergeTakes s pr) []
   /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:99-107`,
   `record/store.go:632-638`, `pods/pods.go:385-387`). -/
   | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
@@ -426,13 +453,14 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   item (b)). -/
   | readmit (s s' : State) : Readmitted s s' → EngineWrite s s' (handOffs s') []
   /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498-1535`
-  `closeMerged`/`takeMerge`), or to a step where it runs, its start given in the same fact (the sign-off of an
-  acceptance, `workflow/engine_acceptance.go:285-321`). Its id and line stay, and the move ends its step wait
-  (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`). -/
+  `closeMerged`/`takeMerge`), which gives the start the merge left owed at its place (`mergeTakes`), or to a step where
+  it runs, its start given in the same fact (the sign-off of an acceptance, `workflow/engine_acceptance.go:285-321`). Its
+  id and line stay, and the move ends its step wait (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`). -/
   | engineMove (s : State) (i : Nat) (t : Task) :
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
       (Finished t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
-      EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)]) []
+      EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)])
+        (if Finished t = true then [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] else [])
   /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:84` `record.InWorkflow`):
   coming back leaves the fact to give the core each running task's start. -/
   | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
@@ -565,39 +593,31 @@ def CloseKeeps (stepFn : State → Event → State × List Effect) : Prop :=
 theorem WaitsFor.mem {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks := by
   cases h <;> assumption
 
-/-- `WaitsFor` read as its four cases over a task of the state, each decidable. -/
+/-- A decidable test that holds wherever `WaitsFor` does (`waitsFor_cases`): its four cases over a task of the state,
+the attester's read of `t` left out. A refutation shows it false of every task. -/
 def WaitsForCases (s : State) (t u : Task) : Prop :=
   (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ (stepsPassed u = false ∨ u.passedHead = "") ∧
       Finished u = false) ∨
     (u.id ∈ t.needs ∧ Finished u = false) ∨
     (merges t = true ∧ t.wait = WaitAttestation ∧ u.id ≠ t.id ∧ Finished u = false) ∨
-    (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ t.id ∈ attesterInputs s u ∧
-      attesterCovered s u = false ∧ Finished u = false)
+    (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧ Finished u = false)
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
 
-theorem waitsFor_iff (s : State) (t u : Task) : WaitsFor s t u ↔ u ∈ s.tasks ∧ WaitsForCases s t u := by
-  constructor
-  · intro h
-    refine ⟨h.mem, ?_⟩
-    cases h with
-    | input _ h1 h2 h3 => exact Or.inl ⟨h1, h2, h3⟩
-    | need _ h1 h3 => exact Or.inr (Or.inl ⟨h1, h3⟩)
-    | gate h1 h2 _ h4 h3 => exact Or.inr (Or.inr (Or.inl ⟨h1, h2, h4, h3⟩))
-    | attester _ h1 h2 h4 h5 h3 => exact Or.inr (Or.inr (Or.inr ⟨h1, h2, h4, h5, h3⟩))
-  · rintro ⟨hm, ⟨h1, h2, h3⟩ | ⟨h1, h3⟩ | ⟨h1, h2, h4, h3⟩ | ⟨h1, h2, h4, h5, h3⟩⟩
-    · exact WaitsFor.input hm h1 h2 h3
-    · exact WaitsFor.need hm h1 h3
-    · exact WaitsFor.gate h1 h2 hm h4 h3
-    · exact WaitsFor.attester hm h1 h2 h4 h5 h3
-
-instance (s : State) (t u : Task) : Decidable (WaitsFor s t u) := decidable_of_iff _ (waitsFor_iff s t u).symm
+theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks ∧ WaitsForCases s t u := by
+  refine ⟨h.mem, ?_⟩
+  cases h with
+  | input _ h1 h2 h3 => exact Or.inl ⟨h1, h2, h3⟩
+  | need _ h1 h3 => exact Or.inr (Or.inl ⟨h1, h3⟩)
+  | gate h1 h2 _ h4 h3 => exact Or.inr (Or.inr (Or.inl ⟨h1, h2, h4, h3⟩))
+  | attester _ h1 h2 _ _ h5 h3 => exact Or.inr (Or.inr (Or.inr ⟨h1, h2, h5, h3⟩))
 
 /-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
-waits for no other task: the form each refutation of progress reads. -/
+waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
+progress reads. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
-    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsFor s t u) : ¬ NextMove reaches s t := by
+    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
@@ -605,7 +625,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | report hi _ => exact hI hi
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
-  | waitsOn _ hw _ => exact hW _ hw.mem hw
+  | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
   | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
 
