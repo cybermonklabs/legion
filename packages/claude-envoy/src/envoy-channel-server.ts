@@ -350,6 +350,13 @@ export interface ChannelNotification {
    *  that Claude Code wrote no earlier than 2 s before it, under an id Claude Code made, as an
    *  earlier bridge that passed no id left it, may be the Send's. */
   readonly publishedAt?: string
+  /** When Envoy's stream stored the frame this card is, as the relay's header carries it
+   *  (`ConsumerFrame.storedAt`): the NATS server's clock, never a time the sending host set. After a
+   *  restart of the Legion bridge whose read of the restored transcript keeps failing, a line that
+   *  names no Dispatch message goes past the delivery that read left owed only where this time
+   *  proves it newer than the bridge's journal's newest read of the transcript; a line without it
+   *  waits for a read that succeeds. */
+  readonly storedAt?: string
   /**
    * The Dispatch message a card delivers, whoever wrote it (`deliveredDispatchMessage`): a
    * person's Send the session takes as a card - its Dispatch attempt spent, the copy Envoy sends
@@ -1126,10 +1133,15 @@ export function createChannelDelivery(input: {
 
   /** The notification a rendered frame is, as `content`: the line, the attempt a person's Send
    *  was handed as (`nativeAttempt`), the envelope's id where it has one, which is what the Legion
-   *  bridge answers the line by, the Dispatch message a person's Send that arrives as this card is
-   *  (`deliveredDispatchMessage`), and the take a message card records once the session took it
+   *  bridge answers the line by, the time Envoy's stream stored the relay's frame (`storedAt`),
+   *  where a relay handed one over, the Dispatch message a person's Send that arrives as this card
+   *  is (`deliveredDispatchMessage`), and the take a message card records once the session took it
    *  (`take`). */
-  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
+  const notification = (
+    rendered: RenderInboundResult,
+    content: string,
+    frame: ConsumerFrame | undefined,
+  ): ChannelNotification => {
     const delivered = deliveredDispatchMessage(rendered)
     return {
       content,
@@ -1142,6 +1154,7 @@ export function createChannelDelivery(input: {
           }
         : {}),
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+      ...(frame === undefined ? {} : { storedAt: frame.storedAt }),
       ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
       ...(rendered.delivery?.resource === "message"
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
@@ -1818,7 +1831,7 @@ export function createChannelDelivery(input: {
             ? await guardWrite(async () => {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
-                const card = { ...notification(shown, shown.content), waitStart }
+                const card = { ...notification(shown, shown.content, frame), waitStart }
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
                   : input.notifier.notification(card)

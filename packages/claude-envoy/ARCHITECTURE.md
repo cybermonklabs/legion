@@ -69,6 +69,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - A line that hands a person's Send to the Legion bridge gives the time of its frame's envelope (`published_at`, `src/user-turn-router.ts`), so after a run of a bridge that kept no journal, the bridge's first-start rule can weigh a restored row of its words written no earlier than that time, less the difference the listener's clock and Claude Code's may have, and answers the line `transcript_unread`, never writing it, where such a row may be the Send's; an older bridge ignores the member.
 
+- A card's line to the Legion bridge gives the time Envoy's stream stored its frame (`stored_at`, the relay's `Envoy-Stored-At`), the NATS server's clock and never the sending host's (`src/envoy-channel-server.ts`), so after a restart whose read of the restored transcript keeps failing, the bridge lets a card past the delivery that read left owed only where that time proves the card newer than its journal's newest read; an older bridge ignores the member.
+
 ## Decisions
 
 - The MCP server serves no Dispatch tool: the model reaches Dispatch only through the `dispatch` command, built from the same `@legion/envoy-client` CLI as pi-envoy's.

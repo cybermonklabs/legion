@@ -613,6 +613,16 @@ export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
 export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
 
 /**
+ * The longest keep window Dispatch can ask the listener to use for a role message (`keep_for`):
+ * a kept lane holds the message up to this long before it stores the copy for its holder, so a
+ * copy can reach the stream this long after its frame. Generated into Go as
+ * `contracts.KeptRoleWindowMax`, the bound the bus and the listener hold a keep request to; the
+ * Claude Code bridge adds it to `DELIVERY_DUPLICATE_WINDOW_MS` for how long Envoy may still store
+ * a copy of a frame it handed over.
+ */
+export const KEPT_ROLE_WINDOW_MAX_MS = 3 * 60 * 60 * 1000;
+
+/**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
  * the recipient — which is what makes re-sending in another mode a genuine second delivery, and

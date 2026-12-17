@@ -101,6 +101,12 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 
+// KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use for a role
+// message: a kept lane holds the message up to this long before it stores the copy for its
+// holder. Generated from KEPT_ROLE_WINDOW_MAX_MS in packages/contracts, so the bus, the listener
+// and the Claude Code bridge's bound on a copy's arrival read one number.
+const KeptRoleWindowMax = 10800000 * time.Millisecond
+
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
 // was last seen longer ago than this, and only then may another agent take or release the claim

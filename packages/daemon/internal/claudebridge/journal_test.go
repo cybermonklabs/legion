@@ -1005,6 +1005,56 @@ func TestJournalStoreStaysBoundedToTheKeptRecords(t *testing.T) {
 	}
 }
 
+// A rewrite keeps, in the transcript_read record it keeps, the event id of each hand-over it drops
+// of a line that names no Dispatch message, at that hand-over's time, and each id an earlier such
+// record kept, while Envoy may still store a copy of its frame: its stream's 72 hours and its kept
+// lane's 3 hours from the hand-over (droppedLive). An id past that goes at the next rewrite, also
+// one that drops no record. A person's Send's hand-over leaves no id: Dispatch's time of its
+// message, which every copy of its frame carries, proves its line new or not. A rewrite that keeps
+// no such id lets a later bridge read a copy of a dropped hand-over as new by its stored time.
+func TestARewriteKeepsTheEventIDOfEachHandoverItDropsWhileEnvoyMayStoreItAgain(t *testing.T) {
+	t.Parallel()
+	fresh := JournalDropped{ID: "evt-fresh", At: time.Now().Add(-time.Hour).UTC()}
+	past := JournalDropped{ID: "evt-past", At: time.Now().Add(-deliveryDuplicateWindow - keptRoleWindowMax - time.Minute).UTC()}
+	reads := func(path string) []JournalRecord {
+		return slices.DeleteFunc(journalRead(t, path), func(r JournalRecord) bool { return r.Kind != JournalTranscriptRead })
+	}
+	same := func(got, want []JournalDropped) bool {
+		return slices.EqualFunc(got, want, func(x, y JournalDropped) bool { return x.ID == y.ID && x.At.Equal(y.At) })
+	}
+
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) {
+		return a.ID != "kept", nil
+	}}
+	j := journalOpen(t, opts)
+	send := journalFrame("dispatch-send")
+	send.DispatchMessageID = "dispatch-send"
+	journalAppend(t, j, JournalRecord{Kind: JournalTranscriptRead, Rows: []string{"row-1"}, Dropped: []JournalDropped{past, fresh}},
+		journalFrame("evt-agent"), journalRow(JournalTake, "evt-agent"), send, journalRow(JournalTake, "dispatch-send"), journalFrame("kept"),
+		JournalRecord{Kind: JournalTranscriptRead, Rows: []string{"row-2"}})
+	agent := j.Records()[slices.IndexFunc(j.Records(), func(r JournalRecord) bool { return r.Kind == JournalHandover && r.ID == "evt-agent" })]
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	want := []JournalDropped{fresh, {ID: "evt-agent", At: agent.At}}
+	if got := reads(opts.Path); len(got) != 1 || !slices.Equal(got[0].Rows, []string{"row-2"}) || !same(got[0].Dropped, want) {
+		t.Fatalf("the rewrite kept the transcript_read records %+v, want the newest alone, keeping %+v", got, want)
+	}
+	if kinds := journalKinds(journalRead(t, opts.Path)); !reflect.DeepEqual(kinds, []JournalKind{JournalHandover, JournalTranscriptRead}) {
+		t.Fatalf("the rewrite kept %v, want the unsettled hand-over and the transcript_read record", kinds)
+	}
+
+	lapsed := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
+	j = journalOpen(t, lapsed)
+	journalAppend(t, j, journalFrame("kept"), JournalRecord{Kind: JournalTranscriptRead, Rows: []string{"row"}, Dropped: []JournalDropped{past, fresh}})
+	if err := j.Rewrite(lapsed.Holds); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads(lapsed.Path); len(got) != 1 || !same(got[0].Dropped, []JournalDropped{fresh}) || len(journalRead(t, lapsed.Path)) != 2 {
+		t.Fatalf("a rewrite that drops no record kept the transcript_read record %+v, want it without the id past Envoy's window", got)
+	}
+}
+
 func TestJournalFailedStoreReplaceDropsNothing(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}

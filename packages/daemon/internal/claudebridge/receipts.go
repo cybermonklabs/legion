@@ -23,10 +23,11 @@ import (
 // its own. The client answers each with
 // {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"settled"|"refused"|"transcript_unread","count":n},
 // count only for a refused line, and the bridge journals the ack, which retires that line. A
-// refused line of a stop's withdrawal, the one refusal whose record carries a reason, says so
-// ("withdrawn":true) and carries the stop's words as its error. A refused line of a frame Claude
-// Code dropped for good names that drop ("drop":"hook"|"prompt_check"), as the answer to a line
-// does (InboxAnswer.Drop), where its record names one.
+// refused line of a stop's withdrawal says so ("withdrawn":true) and carries the stop's words as
+// its error. A refused line of a marked line the bridge answered already and then found superseded
+// carries the superseded answer's words as its error (refuseSuperseded). A refused line of a frame
+// Claude Code dropped for good names that drop ("drop":"hook"|"prompt_check"), as the answer to a
+// line does (InboxAnswer.Drop), where its record names one.
 //
 // A settled line goes out only once a sync of the transcript covers its take's row, since Claude
 // Code never syncs it and the client's receipt is its last record of the take (publishReceipts).
@@ -228,7 +229,7 @@ func (b *bridge) publishReceipts() {
 			case JournalAckSettled:
 				line.RowUUID = b.namedRow(r.Attempt)
 			case JournalAckRefused:
-				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "", r.Drop
+				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "" && r.Outcome != codeSuperseded, r.Drop
 			case JournalAckUnsynced:
 				line.Error, line.Taken = r.Reason, b.takenOf(r.Attempt)
 			}
@@ -298,8 +299,9 @@ func (b *bridge) awaitSettled(a JournalAttempt) {
 }
 
 // heldDelivery is a delivery of attempt a with the identities its hold is reported by: those of
-// its handover or saved line, or, for a line marked row_seen that has neither, the message its owed
-// mark carries (oweSeen).
+// its handover or saved line, or, for a line that has neither, the message its mark carries: the
+// owed mark of a line marked row_seen (oweSeen), or the undecided mark of a line that waited with a
+// restart's owed attempts (holdWithOwed).
 func (b *bridge) heldDelivery(a JournalAttempt) delivery {
 	d := delivery{id: a.ID, uuid: a.UUID}
 	if s := b.attempts[a]; s != nil {
@@ -309,7 +311,7 @@ func (b *bridge) heldDelivery(a JournalAttempt) delivery {
 		}
 	}
 	for _, r := range b.journal.Records() {
-		if r.Kind == JournalOwed && r.ID == a.ID && r.UUID == a.UUID && r.DispatchMessageID != "" {
+		if (r.Kind == JournalOwed || r.Kind == JournalUndecided) && r.ID == a.ID && r.UUID == a.UUID && r.DispatchMessageID != "" {
 			d.message = r.DispatchMessageID
 			break
 		}

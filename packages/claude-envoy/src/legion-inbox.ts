@@ -462,7 +462,8 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge takes an attempt's own row ids (`rows`,
  * `InboxRows`) only where it names `socketPath` itself, since a value inherited from an older
  * bridge's parent advertises nothing. A person's Send's line gives the time of its frame's
- * envelope (`published_at`, `ChannelNotification.publishedAt`).
+ * envelope (`published_at`, `ChannelNotification.publishedAt`), and a card's line the time Envoy's
+ * stream stored its frame (`stored_at`, `ChannelNotification.storedAt`).
  *
  * `receipts` is the value of `INBOX_RECEIPTS_VARIABLE`, and is read the same way. Where it names
  * `socketPath`, each line is marked `take_receipts`, and a hold (`InboxHoldCode`) resolves as a
@@ -1055,7 +1056,7 @@ export function createInboxNotifier(
       const person = notification.messageId !== undefined
       const marked = takesReceipts && person
       // The text stays on every line. Older bridges ignore the optional blocks, message id,
-      // legacy tag, receipts mark, re-handover mark, handoff mark and the Send's time.
+      // legacy tag, receipts mark, re-handover mark, handoff mark, the Send's time and the frame's.
       const text = `${JSON.stringify({
         id,
         uuid,
@@ -1065,6 +1066,7 @@ export function createInboxNotifier(
         message: notification.messageId,
         published_at: notification.publishedAt,
         wait_start: notification.waitStart,
+        stored_at: notification.storedAt,
         ...(takesReceipts ? { take_receipts: true } : {}),
         ...(marked ? { rehand_uuid: true } : {}),
         // A Send this session accepted as its user's turn is handed to Claude Code only once its

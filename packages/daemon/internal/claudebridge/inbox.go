@@ -84,6 +84,12 @@ type InboxDelivery struct {
 	// the client reads whole first. A line without it, or with one later than its arrival, waits
 	// from its arrival.
 	WaitStart string `json:"wait_start,omitempty"`
+	// StoredAt is when Envoy's stream stored the frame of a line that names no Dispatch message, an
+	// agent's message among them, in RFC 3339 with nanoseconds as the relay's Envoy-Stored-At header
+	// carries it: the NATS server's clock, never one a sending host set. Past the bound of an
+	// attempt a restart's failed read left owed, such a line goes past that attempt only where this
+	// time proves it new (goesPastOwed). A line of a person's Send is judged by PublishedAt instead.
+	StoredAt string `json:"stored_at,omitempty"`
 	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
 	// delivery is more than its text: a person's own message and the pictures it embeds
 	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
@@ -371,7 +377,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				}
 				// A row id of the bridge's own is announced, and its take named, only on the receipts
 				// wire, which a line marked take_receipts alone reads.
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, handoffRecord: d.HandoffRecord && d.TakeReceipts && d.Message != "", queuedAt: waitStartOf(d.WaitStart), answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, stored: d.StoredAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, handoffRecord: d.HandoffRecord && d.TakeReceipts && d.Message != "", queuedAt: waitStartOf(d.WaitStart), answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

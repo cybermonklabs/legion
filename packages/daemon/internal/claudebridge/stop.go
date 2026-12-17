@@ -561,9 +561,10 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 }
 
 // owedRecords is p's intent for each person's Send a restart left owed, its read having failed
-// (owedSends): a later read that finds it absent withdraws it, late (recoverAttempt). A Send
-// another stop's intent already targets stays that stop's, which p's answer neither applies nor
-// drops.
+// (owedSends), and for each one that waits with those Sends past their bound, a card's Send among
+// them (heldIntents): a later read that finds it absent withdraws it, late, and one that finds its
+// row takes it (recoverAttempt, releaseWithOwed). A Send another stop's intent already targets stays
+// that stop's, which p's answer neither applies nor drops.
 func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
 	var records []JournalRecord
 	for _, a := range b.owedSends() {
@@ -571,7 +572,7 @@ func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
 			records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: s.handover.DispatchMessageID, Stop: p.id, Reason: stopReason(p)})
 		}
 	}
-	return records
+	return append(records, b.heldIntents(p)...)
 }
 
 // unstarted is whether Claude Code holds h queued or has reported no state of it, where this Claude

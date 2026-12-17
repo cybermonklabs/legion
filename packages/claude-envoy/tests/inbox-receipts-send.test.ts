@@ -38,6 +38,8 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import {
+  deliveryRaw,
+  directSubject,
   FakeNats,
   liveRow,
   noInterest,
@@ -80,6 +82,7 @@ interface Line {
   readonly of?: string
   readonly legacy_uuid?: string
   readonly published_at?: string
+  readonly stored_at?: string
   readonly reads?: readonly string[]
   readonly handoff_record?: boolean
 }
@@ -631,6 +634,34 @@ test("a person's Send's line gives the bridge the time of the frame's envelope a
       session.nats.repliesOn("_INBOX.send").includes("done"),
     )
     expect(inbox.send()?.published_at).toBe("2025-10-09T08:53:20Z")
+  } finally {
+    await session.close()
+  }
+})
+
+// After a restart whose read of the restored transcript keeps failing, the bridge lets a line that
+// names no Dispatch message past the delivery that read left owed only on a time no sending host
+// set: the time Envoy's stream stored its frame, which the NATS server stamps and the relay's
+// header carries. The line gives it as the header carries it, to the nanosecond.
+test("an agent's message's line gives the bridge the time Envoy's stream stored its frame as stored_at", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory)
+  try {
+    const storedAt = new Date().toISOString().replace("Z", "456789Z")
+    session.nats.emitRelay(SESSION, {
+      subject: directSubject,
+      raw: deliveryRaw,
+      seq: 1,
+      storedAt,
+      reply: "_INBOX.agent",
+    })
+    await until("the agent's frame settling", () =>
+      session.nats.repliesOn("_INBOX.agent").includes("done"),
+    )
+    const line = inbox.lines.find((each) => each.id === "evt-42")
+    expect(line?.message).toBeUndefined()
+    expect(line?.stored_at).toBe(storedAt)
   } finally {
     await session.close()
   }

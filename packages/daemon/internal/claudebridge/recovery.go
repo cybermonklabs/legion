@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +23,10 @@ import (
 //     where the journal holds its take; a redelivery gets the answer a live bridge gives a frame
 //     no read decided (refuseUnread). Nothing is recorded that a later read could not overturn.
 //     The transcript is read again on the clock, backing off, until a read succeeds, which
-//     decides the delivery as the restart would have (rereadOwed, decideOwed).
+//     decides the delivery as the restart would have (rereadOwed, decideOwed). Later deliveries
+//     wait for that read only until the delivery's bound, unreadBound from the restart's
+//     decision, and then go to Claude Code past it (boundOwed, passRestart), so the delivery may
+//     reach Claude Code after them once a read decides it.
 //   - The transcript holds the delivery's own row, a fold attachment naming it, or a row whose
 //     parent chain reaches its attempt UUID, in the session's transcript or its sidechain files.
 //     It is taken (a decided record), not handed over again.
@@ -88,6 +92,11 @@ type attemptState struct {
 	decided       bool
 	unsynced      bool
 	repaired      bool
+	// pass is the bound at which later deliveries stop waiting for the read of the restored
+	// transcript that a failed read at the restart left the attempt owed to (boundOwed), and
+	// passed whether it has passed (passRestart).
+	pass   <-chan time.Time
+	passed bool
 }
 
 // stopIntent is whether a stop targeted the attempt's Send meaning to withdraw it: its
@@ -503,6 +512,7 @@ func (b *bridge) decideRestart(open []JournalAttempt, end recoveryReadEnd) {
 		for _, a := range open {
 			b.recoverAttempt(a, end.read, end.err)
 		}
+		b.boundOwed(open, end.err)
 		b.recheckQueue()
 	}
 	b.rereadOwed()
@@ -519,6 +529,395 @@ func (b *bridge) inHandoverOrder(attempts []JournalAttempt) {
 	slices.SortFunc(attempts, func(x, y JournalAttempt) int {
 		return int(b.attempts[x].handover.Seq) - int(b.attempts[y].handover.Seq)
 	})
+}
+
+// boundOwed starts the bound of each attempt of open that readErr, the restart's failed read, left
+// owed: unreadBound from now on the bridge's clock, at which the deliveries the journal proves new
+// go past it (passRestart), as later frames go past an undecided one at its evidence bound
+// (passUndecided). Without it a read that keeps failing would hold every later delivery for as
+// long as it fails (sendable). It starts none where the first-start rule may need this start's
+// read (restoredRead): there each later delivery waits for that read within its own bound
+// (expireQueue).
+func (b *bridge) boundOwed(open []JournalAttempt, readErr error) {
+	if readErr == nil {
+		return
+	}
+	read, needed := b.restoredRead()
+	if needed {
+		return
+	}
+	b.newAfter, b.droppedEvents = read.Add(restoredSkew), b.keptDropped()
+	var pass <-chan time.Time
+	for _, a := range open {
+		s := b.attempts[a]
+		if s.outcome != recoveredOwed {
+			continue
+		}
+		if pass == nil {
+			pass = b.cfg.clock().After(unreadBound)
+		}
+		s.pass = pass
+	}
+}
+
+// restoredRead is when the journal's newest transcript_read record was written, and whether the
+// first-start rule may need this start's read of the restored transcript: the journal holds no
+// such record, so a hand-over before that read would make this run's rows the rule's at a later
+// start (recordRestoredRows), or it holds a live restored_rows record, whose rows' words only that
+// read loads (indexRestored).
+func (b *bridge) restoredRead() (newest time.Time, needed bool) {
+	read := false
+	for _, r := range b.journal.Records() {
+		switch {
+		case r.Kind == JournalRestoredRows && restoredRowsLive(r):
+			return time.Time{}, true
+		case r.Kind == JournalTranscriptRead:
+			read, newest = true, r.At
+		}
+	}
+	return newest, !read
+}
+
+// keptDropped is the event id of each hand-over the journal's transcript_read records keep as one
+// a rewrite dropped while Envoy may still store its frame again (keptJournal, droppedLive).
+func (b *bridge) keptDropped() map[string]struct{} {
+	events := make(map[string]struct{})
+	for _, r := range b.journal.Records() {
+		if r.Kind != JournalTranscriptRead {
+			continue
+		}
+		for _, d := range r.Dropped {
+			if droppedLive(d) {
+				events[d.ID] = struct{}{}
+			}
+		}
+	}
+	return events
+}
+
+// restartPass is the bound of an attempt the restart's failed read left owed (boundOwed) while it
+// has not passed and no read has loaded the restored transcript, and nil otherwise.
+func (b *bridge) restartPass() <-chan time.Time {
+	if b.restoredLoaded {
+		return nil
+	}
+	var pending <-chan time.Time
+	for _, s := range b.attempts {
+		switch {
+		case s.passed:
+			return nil
+		case s.pass != nil:
+			pending = s.pass
+		}
+	}
+	return pending
+}
+
+// restartPassed is whether an attempt the restart's failed read left owed has passed its bound
+// (passRestart).
+func (b *bridge) restartPassed() bool {
+	for _, s := range b.attempts {
+		if s.passed {
+			return true
+		}
+	}
+	return false
+}
+
+// owedHolds is whether a delivery the journal does not prove new waits with the attempts a
+// restart's failed read left owed (heldWithOwed): one has passed its bound, and no read has loaded
+// the restored transcript.
+func (b *bridge) owedHolds() bool {
+	return !b.restoredLoaded && b.restartPassed()
+}
+
+// passRestart passes each attempt whose bound is bound (boundOwed), and answers whether one was.
+// The bridge then goes on as though a read had loaded a snapshot of the transcript that holds none
+// of the restored rows, as after a read made while the journal was shut (journalOpenEnded), but
+// only for the deliveries the journal proves new (goesPastOwed): each other waits with the owed
+// attempts (holdWithOwed), as each card held on Dispatch's read and each queued delivery the
+// journal does not prove new do from now (passQueue), and each later one as it comes (deliver,
+// answeredAsCard). Those it proves new go to Claude Code without the read that loads the restored
+// transcript (sendable). That read is still tried each rereadDelay (awaitsRead), and the first one
+// that succeeds decides the owed attempts (decideOwed) and what waits with them
+// (releaseWithOwed).
+func (b *bridge) passRestart(bound <-chan time.Time) bool {
+	passed := false
+	for a, s := range b.attempts {
+		if s.pass == nil || s.pass != bound {
+			continue
+		}
+		s.pass, s.passed, passed = nil, true, true
+		b.log.Printf("the restart keeps attempt %s owed %v after its failed read: later deliveries the journal proves new go past it to Claude Code without the read of the restored transcript, and the first read that succeeds decides it and what waits with it", a.UUID, unreadBound)
+	}
+	if !passed {
+		return false
+	}
+	if b.native == nil {
+		b.native = make(map[string]struct{})
+	}
+	for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
+		for _, card := range b.cardReads[id].cards {
+			b.holdWithOwed(card)
+		}
+		delete(b.cardReads, id)
+	}
+	b.passQueue()
+	if b.reading == nil {
+		b.readNative()
+	}
+	return true
+}
+
+// passQueue holds with the owed attempts each queued delivery the journal does not prove new
+// (goesPastOwed), a card of a Send the bridge holds no attempt of among them (answeredAsCard), and
+// decides each other with a native UUID, in the order they came, as a read that loads a snapshot
+// does (answeredNatively), each one kept keeping its place; then it supersedes each unsent line an
+// exact line claimed (supersedeQueued).
+func (b *bridge) passQueue() {
+	kept := b.queue[:0]
+	for _, d := range b.queue {
+		switch {
+		case d.uuid == "":
+		case b.answeredAsCard(d):
+			continue
+		case !b.goesPastOwed(d):
+			b.holdWithOwed(d)
+			continue
+		case b.answeredNatively(d, kept, true):
+			continue
+		}
+		kept = append(kept, d)
+	}
+	clear(b.queue[len(kept):])
+	b.queue = kept
+	b.supersedeQueued()
+}
+
+// goesPastOwed is whether the journal proves that no Claude Code took d's line before this start,
+// so that d goes past the attempts the restart's failed read left owed though no read shows the
+// restored rows. A failed read proves no absence, so without that proof d waits with them
+// (holdWithOwed). No delivery of its UUID may wait with them already, and then: the journal holds
+// the hand-over or the saved line of its attempt, whose own records decide it, or a refusal of its
+// UUID that answers it again (unread, matched); or else d names neither the message nor the family
+// of an owed attempt (familyOf), and a server's clock dates it later than the newest
+// transcript_read record by more than that clock and the bridge's may differ (newAfter): Dispatch's
+// time of a person's Send's message (published), or the time Envoy's stream stored the frame of a
+// line that names no message (stored), which no sending host sets. Each rewrite that drops records
+// appends such a record first (transcriptRows.mark), and drops only those of attempts handed over
+// before it, so the journal still holds any hand-over of a line its server dated after it. Envoy
+// may store a frame again, a kept lane's copy, under its event id and with a stored time of the
+// copy's own, so a line of an event id whose hand-over a rewrite dropped, which the journal keeps
+// while such a copy can come (droppedEvents), is not proven new by that time. A line with no such
+// time, a notice or a phase reminder among them, waits.
+func (b *bridge) goesPastOwed(d delivery) bool {
+	if slices.ContainsFunc(b.withOwed, func(w delivery) bool { return w.uuid == d.uuid }) {
+		return false
+	}
+	if s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]; s != nil && (s.handover != nil || s.held != nil) {
+		return true
+	}
+	_, unread := b.unread[d.uuid]
+	_, matched := b.matched[d.uuid]
+	if unread || matched {
+		return true
+	}
+	family, tagged := familyOf(d.uuid)
+	for a, s := range b.attempts {
+		if !s.passed {
+			continue
+		}
+		if f, ok := familyOf(a.UUID); d.message != "" && d.message == s.handover.DispatchMessageID || tagged && ok && f == family {
+			return false
+		}
+	}
+	dated := d.published
+	if d.message == "" {
+		if _, dropped := b.droppedEvents[d.id]; dropped {
+			return false
+		}
+		dated = d.stored
+	}
+	at, err := time.Parse(time.RFC3339, dated)
+	return err == nil && at.After(b.newAfter)
+}
+
+// heldWithOwed holds d with the attempts a restart's failed read left owed where those hold one
+// (owedHolds) and the journal does not prove d new (goesPastOwed), and answers whether it did.
+func (b *bridge) heldWithOwed(d delivery) bool {
+	if d.uuid == "" || !b.owedHolds() || b.goesPastOwed(d) {
+		return false
+	}
+	b.holdWithOwed(d)
+	return true
+}
+
+// holdWithOwed keeps d with the attempts a restart's failed read left owed, never handed over while
+// reads fail, until a read loads the restored transcript and decides it (releaseWithOwed). It is
+// kept as a line of an undecided frame is (holdUndecided): owned, its undecided mark recorded, and
+// reported held as undecided input. A marked line is answered undecided once that mark is durable
+// or the journal fails it, and the read's decision of it reaches its client as a settled or refused
+// line (Journal.Receipts). A line or card of claude-envoy 7.3.0 to 10.0.6 is refused plainly at
+// once, held as a line of the message it names (legacySend), since that client writes none of its
+// later deliveries while one waits. Any other line's request stays pending. A line of a delivery
+// that waits already is answered as that one was, and kept once, so the read that decides it hands
+// it over once at most.
+func (b *bridge) holdWithOwed(d delivery) {
+	held, answer := d, d
+	if message, ok := legacySend(d); ok {
+		held.message = message
+	}
+	if slices.ContainsFunc(b.withOwed, func(w delivery) bool { return w.id == d.id && w.uuid == d.uuid }) {
+		switch {
+		case d.receipts:
+			d.refuse(codeUndecided, owedUndecidedReason)
+		case held.derived && held.message != "":
+			b.refuseHeld(held)
+		default:
+			d.respond(errors.New("this delivery already waits for a read of the restored transcript"))
+		}
+		return
+	}
+	b.log.Printf("Envoy delivery %s waits with the restart's owed attempts for a read of the restored transcript that succeeds: the journal does not prove that no Claude Code took it", d.wireID())
+	switch {
+	case d.receipts:
+		d.answer = nil
+	case held.derived && held.message != "" && d.answer != nil:
+		b.refuseHeld(held)
+		d.answer, d.owned = nil, true
+	}
+	b.hold(held, HeldUndecidedInput)
+	b.withOwed = append(b.withOwed, d)
+	answered := false
+	undecided := func() {
+		if answered || !answer.receipts {
+			return
+		}
+		answered = true
+		answer.refuse(codeUndecided, owedUndecidedReason)
+	}
+	mark := markRecord(JournalUndecided, d)
+	if d.receipts {
+		// An undecided frame's line has its handover record carry its receipts mark; no record of
+		// this line does, and without one the journal owes its client no settled or refused line.
+		mark.DispatchMessageID, mark.ReceiptRequired = d.message, true
+	}
+	b.record(&journalOp{records: []JournalRecord{mark}, durable: undecided,
+		unwritable: func(err error) bool {
+			b.log.Printf("the undecided mark of Envoy delivery %s waits for the journal: %v", d.id, err)
+			undecided()
+			return true
+		}})
+}
+
+// owedUndecidedReason is the error of the undecided answer of a marked line that waits with the
+// restart's owed attempts (holdWithOwed).
+const owedUndecidedReason = "whether a Claude Code took this delivery before the restart is not known: the transcript cannot be read, and the first read that succeeds decides it; this answer claims no take, no refusal and no write"
+
+// releaseWithOwed decides, once a read has loaded the restored transcript, each delivery that waits
+// with the owed attempts, as those attempts are decided (owedReadEnded). One a stop meant to
+// withdraw waits on while that stop has not answered (intentWaits), and is then taken where the
+// snapshot records its row and otherwise withdrawn with the stop's words, late (decideStopped). Each
+// other goes back to the queue's head, in the order it was held, where the snapshot decides it as
+// it decides any queued delivery (reconciled), a card at its send (answeredAsCard): one whose row it
+// records is never written, and one whose row it lacks goes to Claude Code once.
+func (b *bridge) releaseWithOwed() {
+	if len(b.withOwed) == 0 {
+		return
+	}
+	var back []delivery
+	waiting := b.withOwed[:0]
+	for _, d := range b.withOwed {
+		s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
+		_, card := cardSend(d)
+		switch {
+		case card || s == nil || !s.stopIntent():
+			back = append(back, d)
+		case s.intentWaits():
+			waiting = append(waiting, d)
+		default:
+			b.decideStopped(s, d)
+		}
+	}
+	clear(b.withOwed[len(waiting):])
+	b.withOwed = waiting
+	if len(back) > 0 {
+		b.queue = append(back, b.queue...)
+	}
+}
+
+// decideStopped decides d, which waited with the owed attempts and which a stop meant to withdraw
+// (s.stopTarget), on the snapshot a read of the restored transcript loaded, as the restart decides
+// an owed Send a stop targeted (recoverAttempt): taken where the snapshot records its row or, for an
+// exact line, its legacy UUID's (takeByLegacyRow), since a Claude Code took it before the restart;
+// and otherwise withdrawn with the stop's words, late (withdrawHeld), so it never runs after the
+// person stopped it.
+func (b *bridge) decideStopped(s *attemptState, d delivery) {
+	_, own := b.native[d.uuid]
+	_, legacy := b.native[d.legacy]
+	switch {
+	case own:
+		b.log.Printf("Envoy delivery %s, which waited with the restart's owed attempts and which a stop targeted, is in the native transcript, so a Claude Code took it before the restart", d.id)
+		b.answerTaken(d, JournalEvidenceRow)
+	case d.legacy != "" && legacy:
+		b.takeByLegacyRow(d)
+	default:
+		b.withdrawHeld(s, d)
+	}
+}
+
+// withdrawHeld gives d, which waited with the owed attempts, the withdrawal the stop that targeted
+// it meant (s.stopTarget), with that stop's words, late and unnamed by the stop's answer, as a
+// restart gives an owed Send a stop targeted (withdrawStopped): every later line, card or notice of
+// its Send is answered withdrawn, and a marked line's client, which the bridge answered undecided,
+// gets the refusal its withdrawal records, its attempt's next one. A pending line is answered
+// withdrawn once that record is durable, and Dispatch hears of the withdrawal of a Send whose client
+// keeps no withdrawal record of its own (replyWithdrawals).
+func (b *bridge) withdrawHeld(s *attemptState, d delivery) {
+	w := sendWithdrawal{stop: s.stopTarget.Stop, reason: s.stopTarget.Reason}
+	d.message = s.stopTarget.DispatchMessageID
+	b.log.Printf("Envoy delivery %s, which waited with the restart's owed attempts and which a stop targeted, is withdrawn: the read of the restored transcript holds no row of it", d.id)
+	s.outcome = recoveredWithdrawn
+	if b.withdrawnSends == nil {
+		b.withdrawnSends = make(map[string]sendWithdrawal)
+	}
+	b.withdrawnSends[d.message] = w
+	withdrawal := JournalRecord{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, DispatchMessageID: d.message, Stop: w.stop, Reason: w.reason}
+	records := []JournalRecord{withdrawal}
+	if d.receipts && s.marked {
+		s.refused++
+		records = append(records, JournalRecord{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Reason: w.reason})
+	}
+	b.record(&journalOp{records: records,
+		durable: func() {
+			b.retireHeld(d)
+			b.refusedLine(d, false)
+			d.refuse("withdrawn", w.reason)
+			if !d.receipts {
+				b.replyWithdrawals([]JournalRecord{withdrawal})
+			}
+		},
+		unwritable: keepTrying})
+}
+
+// heldIntents is p's intent for each person's Send that waits with the owed attempts
+// (holdWithOwed), a card's Send among them, as owedRecords gives one for each owed Send: the first
+// read that loads the restored transcript decides it (releaseWithOwed). A Send another stop's
+// intent already targets stays that stop's.
+func (b *bridge) heldIntents(p *turnStop) []JournalRecord {
+	var records []JournalRecord
+	for _, d := range b.withOwed {
+		message := d.message
+		if send, ok := cardSend(d); ok {
+			message = send.message
+		}
+		if s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]; message == "" || s != nil && s.stopTarget != nil ||
+			slices.ContainsFunc(records, func(r JournalRecord) bool { return r.ID == d.id && r.UUID == d.uuid }) {
+			continue
+		}
+		records = append(records, JournalRecord{Kind: JournalStopTarget, ID: d.id, UUID: d.uuid, DispatchMessageID: message, Stop: p.id, Reason: stopReason(p)})
+	}
+	return records
 }
 
 // decideOwed has the transcript read again for each owed mark that waits, by what may decide it.
@@ -1348,7 +1747,10 @@ func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 // until the attempt is decided, at most its bound, which answers the card with it
 // (settleWaiting). A card of a Send a stop withdrew is answered withdrawn again, and one a stop
 // meant to withdraw before any read of the transcript had succeeded is decided by such a read
-// (answeredTargetedCard). A card of a Send of which the loaded snapshot of the transcript holds a
+// (answeredTargetedCard). Past the bound of an attempt a restart's failed read left owed, any other
+// card of a Send the bridge holds no attempt of waits with that attempt until a read loads the
+// restored transcript (holdWithOwed), since only that read can show whether its Send ran before the
+// restart. A card of a Send of which the loaded snapshot of the transcript holds a
 // row of any attempt (ranAsAttempt) is answered taken: the Send reached Claude Code, whatever
 // attempt of it the journal still holds after its rewrites. A card is sent only once a snapshot is
 // loaded (sendable), and the send asks again (sendNext). Any other card is answered from
@@ -1370,6 +1772,10 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 			b.retireHeld(d)
 			b.refusedLine(delivery{id: d.id, uuid: d.uuid, message: message}, false)
 			d.refuse("withdrawn", withdrawal.reason)
+			return true
+		}
+		if b.owedHolds() {
+			b.holdWithOwed(d)
 			return true
 		}
 		if s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]; s != nil && s.stopIntent() {

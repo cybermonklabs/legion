@@ -114,6 +114,7 @@ type delivery struct {
 	derived   bool   // the bridge derived uuid from the inbox wire id
 	message   string // Dispatch message id; empty for agent and phase deliveries
 	published string // its line's published_at (InboxDelivery.PublishedAt); "" where it gives none
+	stored    string // its line's stored_at (InboxDelivery.StoredAt); "" where it gives none
 	content   string
 	blocks    []json.RawMessage
 	answer    chan<- InboxAnswer
@@ -291,6 +292,16 @@ type bridge struct {
 	restored                      []restoredRow
 	matched                       map[string]string
 	cannotTellReplies             map[string]int
+	// withOwed is each delivery that waits with the attempts a restart's failed read left owed, past
+	// their bound, since the journal does not prove it new (holdWithOwed), until a read loads the
+	// restored transcript (releaseWithOwed). newAfter is the time, plus the clocks' difference, of
+	// the journal's newest record of a read of the transcript: a line a server dated after it, a
+	// person's Send by its message's event and any other line by its frame's store, is new
+	// (goesPastOwed), unless it is a line of an event id in droppedEvents: one a rewrite dropped
+	// the hand-over of while Envoy may still store its frame again (droppedLive).
+	withOwed      []delivery
+	newAfter      time.Time
+	droppedEvents map[string]struct{}
 	// takeRows is the row each take rests on where that row is not its attempt's own
 	// (JournalRecord.Row): a sync of that row answers the take's line, and sends its settled line
 	// (rowOf). The journal's take records give it after a restart (indexJournal).
@@ -801,6 +812,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			answerAll(b.queue, errClaudeExited)
 			answerAll(b.pending, errClaudeExited)
 			answerAll(b.undecided, errClaudeExited)
+			answerAll(b.withOwed, errClaudeExited)
 			for _, w := range b.syncWaits {
 				if !w.held {
 					w.held = true
@@ -811,7 +823,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			for _, c := range b.cardReads {
 				answerAll(c.cards, errClaudeExited)
 			}
-			b.pending, b.undecided, b.handed, b.cardReads = nil, nil, nil, nil
+			b.pending, b.undecided, b.handed, b.cardReads, b.withOwed = nil, nil, nil, nil, nil
 			b.taking, b.unechoed, b.covered, b.queue = nil, nil, 0, nil
 			b.oldestBoundKnown = false
 			b.dropWithdrawals(errClaudeExited)
@@ -1192,6 +1204,10 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // though that exact line had never come (superseded), and where it is a person's Send, its legacy
 // UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
 // refused as that Send was, never written (expireQueue).
+// Past the bound of an attempt a restart's failed read left owed, that read holds the queue no
+// more: a delivery the journal proves new is answered as a snapshot that holds none of the restored
+// rows answers it, and any other waits with that attempt, out of the queue, for a read that
+// succeeds (passRestart, heldWithOwed).
 func (b *bridge) deliver(d delivery) {
 	b.lineCame(d)
 	if b.answeredWithdrawn(d) || b.answeredNotice(d) {
@@ -1212,6 +1228,9 @@ func (b *bridge) deliver(d delivery) {
 		}
 	}
 	if b.answeredUntold(d) {
+		return
+	}
+	if b.heldWithOwed(d) {
 		return
 	}
 	if d.uuid != "" {
@@ -1266,8 +1285,9 @@ func (b *bridge) deliver(d delivery) {
 // sendable is whether the oldest queued delivery can be Claude Code's next user message. One
 // with a native UUID waits for the transcript's snapshot to load and for the read that loads the
 // restored transcript (restoredLoaded, reconciled), whose record of how far it read the journal
-// appends before any handover record of this start, and for a journal that records
-// (journalWritable); every one waits while a stop whose turn has ended may still withdraw it
+// appends before any handover record of this start, until an attempt a restart's failed read left
+// owed passes its bound (passRestart), and for a journal that records (journalWritable); every one
+// waits while a stop whose turn has ended may still withdraw it
 // (settling) or waits for the record of a withdrawal (withdrawing), while a frame's record is being
 // made durable (recording), behind a frame Claude Code may still hold (framesHold), while its own
 // held record is being made durable (saveBehind), while it is a frame given back whose row its
@@ -1278,12 +1298,15 @@ func (b *bridge) sendable() bool {
 }
 
 // sendableBeforeHandoff is whether nothing but its handoff record holds the oldest queued delivery
-// back (sendable).
+// back (sendable). Once an attempt the restart's failed read left owed has passed its bound
+// (passRestart), one with a native UUID no longer waits for the read that loads the restored
+// transcript: that bound starts only where the journal already holds an earlier start's record of
+// such a read, which a hand-over of this start then follows (boundOwed).
 func (b *bridge) sendableBeforeHandoff() bool {
 	if len(b.queue) == 0 || b.recording || b.settlingHolds() || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving || b.awaitsRehand() {
 		return false
 	}
-	return b.queue[0].uuid == "" || b.native != nil && b.restoredLoaded && b.journalWritable() && b.recovered
+	return b.queue[0].uuid == "" || b.native != nil && (b.restoredLoaded || b.restartPassed()) && b.journalWritable() && b.recovered
 }
 
 // settlingHolds is whether a stop in settling may still withdraw the oldest queued delivery: one
