@@ -37,9 +37,17 @@ A package with no test of the bare tag, or a file whose constraint names the tag
 
 `api_test`, `api_group1_test` and `api_group2_test` (`packages/envoy/internal/dispatch/api/BUILD.bazel`) each carry `cpu:4`.
 Each runs eight of its tests at once (`apiTestParallelism`, server_test.go) on a Postgres of its own, so one group keeps several CPUs busy where Bazel counted one.
-In builds Jobs of `bazel test --config=ci --jobs=6 --local_resources=cpu=6 --local_resources=memory=22000` over the store, api and embedqueue packages, in a test container limited to 8 CPUs, the user and system time of each group and its Postgres over its wall time was 2.9 to 3.9 CPUs beside other tests and up to 6.1 alone, on 32-vCPU nodes (main 5d0dad64, runs of 2026-12-17).
-Counted as one CPU each, two groups ran at once there (overlaps of 157 to 562 s; the memory budget admits two of their 7,500 MB reservations).
-On 8-vCPU nodes, four cores of two threads each, the container reached at most 5.9 to 7.8 cores at its busiest minute and the same tests took 1.3 to 1.9 times the CPU time (`api_group2_test` with its Postgres: 1,606 s on a 32-vCPU node, 2,869 s on an 8-vCPU one), and `api_group1_test` or `api_group2_test` ran past its 900 s deadline (main b29a7d9a and two other heads).
-With `cpu:4` a budget of six CPUs runs one group at a time, beside at most two one-CPU actions.
+In builds Jobs of `bazel test --config=ci --jobs=6 --local_resources=cpu=6 --local_resources=memory=22000` over the store, api and embedqueue packages, in a test container limited to 8 CPUs, the user and system time of each group and its Postgres over its wall time was 2.9 to 3.9 CPUs beside other tests and 4.3 to 5.6 alone.
+Counted as one CPU each, two groups ran at once (the memory budget admits two of their 7,500 MB reservations), and each took longer.
+On 2026-12-17, with each Job's node to itself, main `f70e6663` and the change that added `cpu:4` (`3846765c`) took these times for their slowest race group:
+
+| Node | Without `cpu:4` | With `cpu:4` |
+| --- | --- | --- |
+| n4d-highcpu-32 | 563 s (`20261217T132901Z-f70e66631bc1-3c60`) | 410 s (`20261217T132858Z-3846765c01c3-2a13`) |
+| n4d-highmem-8 | 643 s (`20261217T132859Z-f70e66631bc1-196e`) | 453 s (`20261217T132858Z-3846765c01c3-aaec`) |
+| n4-standard-8 | 860 s, 40 s under the 900 s deadline (`20261217T132857Z-f70e66631bc1-8115`) | 631 s (`20261217T132900Z-3846765c01c3-b7c1`) |
+
+The whole Bazel run took about as long either way (1,764 and 1,766 s; 2,197 and 2,192 s; 3,299 and 3,517 s): with `cpu:4` the groups run one after another.
+The deadlines those Jobs passed were passed on shared nodes: two identical Jobs of main held to one n4d-highmem-8 node, each requesting 3.25 CPUs, reached 5.8 and 5.9 cores at their busiest minute and all three race groups of each ran past 900 s (`20261217T142045Z-f70e66631bc1-9a39`, `20261217T142046Z-f70e66631bc1-c3a3`), while the same Job requesting 7.25 CPUs had its node to itself and its slowest group took 598 s (`20261217T142045Z-f70e66631bc1-97a7`).
 In CI, build:ci's `--local_resources=memory=8000` already ran each group as the only action of its test-arm64 leg in merge group run 50040953223 (646, 626 and 678 s).
 In a leg-shaped run on a four-CPU arm64 container (`api_group1_test` with the store and embedqueue tests, build:ci's memory), `api_group1_test` took 763 s beside the other tests and 653 s after them with `cpu:4`, and the whole test step 777 and 824 s.
