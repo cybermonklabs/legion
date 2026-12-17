@@ -993,6 +993,46 @@
       "test": "TestLean_Witnesses_UnreadReturn_attester_run_is_read"
     },
     {
+      "name": "Workflow.EntryZeroRuns.latestRunAt_ran",
+      "module": "Cores.Workflow.EntryZeroRuns",
+      "test": "TestLean_EntryZeroRuns_latestRunAt_ran"
+    },
+    {
+      "name": "Workflow.EntryZeroRuns.unreadable_of_run",
+      "module": "Cores.Workflow.EntryZeroRuns",
+      "test": "TestLean_EntryZeroRuns_unreadable_of_run"
+    },
+    {
+      "name": "Workflow.EntryZeroRuns.entryRun_entry_zero",
+      "module": "Cores.Workflow.EntryZeroRuns",
+      "test": "TestLean_EntryZeroRuns_entryRun_entry_zero"
+    },
+    {
+      "name": "Workflow.EntryZeroRuns.entryRun_later",
+      "module": "Cores.Workflow.EntryZeroRuns",
+      "test": "TestLean_EntryZeroRuns_entryRun_later"
+    },
+    {
+      "name": "Workflow.Witnesses.EntryZeroRuns.entry_zero_only_run_is_read",
+      "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
+      "test": "TestLean_Witnesses_EntryZeroRuns_entry_zero_only_run_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.EntryZeroRuns.entry_zero_later_run_is_current",
+      "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
+      "test": "TestLean_Witnesses_EntryZeroRuns_entry_zero_later_run_is_current"
+    },
+    {
+      "name": "Workflow.Witnesses.EntryZeroRuns.two_entry_zero_runs_excluded",
+      "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
+      "test": "TestLean_Witnesses_EntryZeroRuns_two_entry_zero_runs_excluded"
+    },
+    {
+      "name": "Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothing",
+      "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
+      "test": "TestLean_Witnesses_EntryZeroRuns_settle_start_entry_zero_withdraws_nothing"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"

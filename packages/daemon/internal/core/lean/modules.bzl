@@ -470,6 +470,7 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttesterUnreadWaits",
@@ -577,6 +578,7 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
+        "Cores.Workflow.Witnesses.EntryZeroRuns",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
@@ -652,6 +654,9 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
+    ],
+    "Cores.Workflow.EntryZeroRuns": [
+        "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
@@ -1097,6 +1102,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Witnesses.EntryZeroRuns": [
+        "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.Witnesses.UnreadReturn",
     ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",

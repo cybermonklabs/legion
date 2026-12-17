@@ -881,6 +881,50 @@ func TestLean_Witnesses_UnreadReturn_attester_run_is_read(t *testing.T) {
 	witnessesUnreadReturn.Check(t, "Workflow.Witnesses.UnreadReturn.attester_run_is_read")
 }
 
+var entryZeroRuns = leanlink.NewTheorems("../../lean", "Cores.Workflow.EntryZeroRuns",
+	"Workflow.EntryZeroRuns.latestRunAt_ran",
+	"Workflow.EntryZeroRuns.unreadable_of_run",
+	"Workflow.EntryZeroRuns.entryRun_entry_zero",
+	"Workflow.EntryZeroRuns.entryRun_later")
+
+func TestLean_EntryZeroRuns_latestRunAt_ran(t *testing.T) {
+	entryZeroRuns.Check(t, "Workflow.EntryZeroRuns.latestRunAt_ran")
+}
+
+func TestLean_EntryZeroRuns_unreadable_of_run(t *testing.T) {
+	entryZeroRuns.Check(t, "Workflow.EntryZeroRuns.unreadable_of_run")
+}
+
+func TestLean_EntryZeroRuns_entryRun_entry_zero(t *testing.T) {
+	entryZeroRuns.Check(t, "Workflow.EntryZeroRuns.entryRun_entry_zero")
+}
+
+func TestLean_EntryZeroRuns_entryRun_later(t *testing.T) {
+	entryZeroRuns.Check(t, "Workflow.EntryZeroRuns.entryRun_later")
+}
+
+var witnessesEntryZeroRuns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.EntryZeroRuns",
+	"Workflow.Witnesses.EntryZeroRuns.entry_zero_only_run_is_read",
+	"Workflow.Witnesses.EntryZeroRuns.entry_zero_later_run_is_current",
+	"Workflow.Witnesses.EntryZeroRuns.two_entry_zero_runs_excluded",
+	"Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothing")
+
+func TestLean_Witnesses_EntryZeroRuns_entry_zero_only_run_is_read(t *testing.T) {
+	witnessesEntryZeroRuns.Check(t, "Workflow.Witnesses.EntryZeroRuns.entry_zero_only_run_is_read")
+}
+
+func TestLean_Witnesses_EntryZeroRuns_entry_zero_later_run_is_current(t *testing.T) {
+	witnessesEntryZeroRuns.Check(t, "Workflow.Witnesses.EntryZeroRuns.entry_zero_later_run_is_current")
+}
+
+func TestLean_Witnesses_EntryZeroRuns_two_entry_zero_runs_excluded(t *testing.T) {
+	witnessesEntryZeroRuns.Check(t, "Workflow.Witnesses.EntryZeroRuns.two_entry_zero_runs_excluded")
+}
+
+func TestLean_Witnesses_EntryZeroRuns_settle_start_entry_zero_withdraws_nothing(t *testing.T) {
+	witnessesEntryZeroRuns.Check(t, "Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothing")
+}
+
 var faultsUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.UnreadWaits",
 	"Workflow.Faults.UnreadWaits.control",
 	"Workflow.Faults.UnreadWaits.refutes")
