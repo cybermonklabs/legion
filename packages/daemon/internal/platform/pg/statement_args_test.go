@@ -125,3 +125,29 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 		}
 	})
 }
+
+// Every constructor keeps its own copy of the arguments it checked: a change the caller makes to
+// the slice it passed, after the call, is not in the statement.
+func TestEveryConstructorKeepsACopyOfItsArguments(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		args  []any
+		build func(args []any) Statement
+	}{
+		{"Write", []any{"before"}, func(args []any) Statement { return Write("select $1::text", args...) }},
+		{"Read", []any{"before"}, func(args []any) Statement { return Read("select $1::text", args...) }},
+		{"Observe", []any{"before"}, func(args []any) Statement { return Observe("select $1::text", args...) }},
+		{"Lock", []any{"before"}, func(args []any) Statement { return Lock(KeyIntakeGiveUpNotice, args...) }},
+		{"LockEach", []any{"before", "notice"}, func(args []any) Statement { return LockEach(KeyOutboxCatchUp, args...) }},
+	} {
+		s := c.build(c.args)
+		if s.err != nil {
+			t.Fatalf("%s refused plain arguments: %v", c.name, s.err)
+		}
+		c.args[0] = "after"
+		if len(s.args) == 0 || s.args[0] != "before" {
+			t.Errorf("%s sends %v after the caller changed its slice, want its first argument \"before\"", c.name, s.args)
+		}
+	}
+}
