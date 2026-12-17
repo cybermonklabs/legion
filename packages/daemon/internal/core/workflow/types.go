@@ -240,8 +240,10 @@ type AgentOccupant struct {
 	ChildrenHeld bool
 }
 
-// AgentWaiter includes legacy waiters (Episode 0), because they retain their place in the queue.
-// The slice is sorted by Since and then Task. Start is kept for a core-owned wait until it ends.
+// AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
+// loader gives no waiter of Episode 0, since the record writes and clears a wait row and its start
+// obligation together (INFRA-3570 S2, the copy's input contract), though the step still reads one as
+// a wait it does not own. The slice is sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
 	Generation   int64
 	Task         string

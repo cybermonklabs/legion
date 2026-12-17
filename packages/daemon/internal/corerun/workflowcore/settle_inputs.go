@@ -88,12 +88,12 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 
 // agentWaiters is each wait of issue's for an agent as the core reads it (State.AgentWaiters), in
 // the core's order (by Since, then task, then episode): each step of the issue's generation that
-// waits for its agent (record.Store.AgentWaiters), the core's own where its row's mark names a start
-// obligation the project's table holds open for that step (Episode, the mark), else a wait the core
-// does not own yet (Episode 0), which the engine's settle hands it (Events.Settle); and each start
-// obligation the table holds open for the issue whose step no longer waits, a wait the core opened
-// whose step moved, stopped, left the generation or started elsewhere, which the core withdraws at
-// its next agent_available (invalidAgentWait). A waiting step's claim and agents are its line's at
+// waits for its agent (record.Store.AgentWaiters) whose row's mark names a start obligation the
+// project's table holds open for that step (Episode, the mark), a row with no such mark being none
+// the core owns, and no waiter (INFRA-3570 S2); and each start obligation the table holds open for
+// the issue whose step no longer waits, a wait the core opened whose step moved, stopped, left the
+// generation or started elsewhere, which the core withdraws at its next agent_available
+// (invalidAgentWait). A waiting step's claim and agents are its line's at
 // its place, Since the moment the record keeps its wait from, and its start the step as the core
 // names it, with the move back and the reason its row keeps.
 func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, lines []line,
