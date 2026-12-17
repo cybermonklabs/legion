@@ -20,7 +20,7 @@ import (
 // that adds a column to the partitioned table, run by a store opened with WithGiveWay as a server
 // opens its own, applies inside its own 5 s lock_timeout: its lock watch cancelled the call's
 // backend, which holds UPKP and is named dispatch-maintenance:cleanup, and told Gave of it. The call
-// answers GaveWay, and its run's outcome is cancelled. A store opened without the give-way waits
+// answers GaveWay, and its end is logged cancelled. A store opened without the give-way waits
 // instead, which is the control of store's TestTheMigrationRunnerGivesWay.
 func TestACleanupVacuumGivesWayToAMigration(t *testing.T) {
 	t.Parallel()
@@ -108,8 +108,8 @@ func TestACleanupVacuumGivesWayToAMigration(t *testing.T) {
 	if answer.err != nil || answer.result.Outcome != GaveWay {
 		t.Fatalf("the call answered %+v, %v, want %s", answer.result, answer.err, GaveWay)
 	}
-	if outcome, _ := h.lastRun(); outcome != "cancelled" {
-		t.Errorf("the call's run's outcome is %q, want cancelled", outcome)
+	if outcome := h.field(h.line(LineCleanup), "outcome"); outcome != "cancelled" {
+		t.Errorf("the call's end logs the outcome %q, want cancelled", outcome)
 	}
 	mu.Lock()
 	defer mu.Unlock()
