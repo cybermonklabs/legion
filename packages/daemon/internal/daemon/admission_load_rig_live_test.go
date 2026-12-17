@@ -1105,8 +1105,15 @@ func (r *loadRig) seedRecords() {
 			}
 			if i.role != "" {
 				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
-				if i.role == claim.RoleReviewer {
+				// A seeded reviewer and a completion root's planner each stand on the open entry
+				// of their phase, which the engine's loader reads as the role's open step: a
+				// planner on none is read at admitted and given no phase task, so its completion
+				// is refused (HANDOFF_REPORT_UNEXPECTED) and its task is never confirmed.
+				switch {
+				case i.role == claim.RoleReviewer:
 					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Review "+i.key, time.Now().Add(-time.Hour)
+				case i.completion:
+					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Plan "+i.key, time.Now().Add(-time.Hour)
 				}
 				if err := records.PutPhase(ctx, tx, row); err != nil {
 					return err
