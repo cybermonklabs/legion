@@ -978,9 +978,11 @@ class Shape(unittest.TestCase):
         document = load(CI_TEXT)
         self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
+        # The test legs read their own check run for their results step (checks: read); no job
+        # writes one.
         for name, job in document["jobs"].items():
-            self.assertNotIn("checks", job.get("permissions") or {}, name)
-        self.assertNotIn("checks", document.get("permissions") or {})
+            self.assertNotEqual((job.get("permissions") or {}).get("checks"), "write", name)
+        self.assertNotEqual((document.get("permissions") or {}).get("checks"), "write")
 
     # The jobs of ci.yaml that ci-ok does not need, each with why. The old catalog harness's
     # every-job-has-a-class, whose lasting duty is this: a job either decides the verdict or says
@@ -1015,12 +1017,13 @@ class Shape(unittest.TestCase):
 def leg_own(step):
     """A step a leg whose part is empty still runs: its checkout, its one fetch of history, which
     validate reads the change base in, its selection's download, its evidence's upload,
-    ci-leg.sh's subcommands, which decide an empty part themselves, and group-held.sh's checks
-    that the queue still holds the run's group."""
+    ci-leg.sh's subcommands, which decide an empty part themselves, group-held.sh's checks that
+    the queue still holds the run's group, and its results step, which finds no spec report and
+    writes nothing."""
     action = str(step.get("uses", "")).split("@")[0]
     run = str(step.get("run", ""))
     return "ci-leg.sh" in run or "group-held.sh" in run or run == ".github/scripts/fetch-main-history.sh" or action in (
-        "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
+        "actions/checkout", "actions/download-artifact", "actions/upload-artifact", "./.github/actions/dispatch-results")
 
 
 def graph_step(step):

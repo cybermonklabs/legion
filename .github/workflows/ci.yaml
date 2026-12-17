@@ -415,8 +415,13 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
+    # id-token: write and checks: read are for the leg's results step, which asks GitHub for the
+    # job's own token and reads the job's check run. ci-leg.sh and setup-bazel unset the token's
+    # request variables before any Bazel command, whose build events record its environment.
     permissions: &leg-permissions
       contents: read
+      checks: read
+      id-token: write
     services:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -715,6 +720,18 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+      # The leg's results of the checks of .dispatch/spec, from the spec reports the evidence steps
+      # wrote, one file a label (leg-evidence.sh), written to Dispatch with the job's own token.
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - &results
+        name: Report the results of this leg's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          report: ${{ runner.temp }}/spec-report/*.jsonl
 
   # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
   # release-comparison population and the eight Dispatch Playwright targets that run on the host
@@ -913,6 +930,7 @@ jobs:
       - *upload-warning
       - *verdict
       - *failed-targets
+      - *results
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
@@ -963,6 +981,7 @@ jobs:
         with: *upload-with
       - *verdict
       - *failed-targets
+      - *results
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]

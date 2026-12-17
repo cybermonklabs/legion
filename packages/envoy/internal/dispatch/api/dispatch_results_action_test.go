@@ -149,6 +149,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	s := &resultsActionSuite{action: action, bun: bun, dispatchEntry: dispatchEntry, report: report, actionPath: actionPath, specCheck: specCheck, ciReport: ciReport, sh: sh, fakes: fakes, repo: repo}
 
 	t.Run("a report from the leg envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go with its test's verdict", s.writesALegsReport)
+	t.Run("ci.yaml's own step of the action in test-arm64, run from its leg test-arm64 (2) with the inputs ci.yaml gives it, writes each check of test-arm64, which the results route serves", s.writesACILegsReport)
+	t.Run("ci.yaml's own step of the action in test-arm64, run from a leg the runner gives no token, writes nothing, and the results route serves none", s.stopsACILegWithNoToken)
 	t.Run("a failed Tailscale join still posts each result to the configured url and prints a notice", s.writesPastAFailedJoin)
 	t.Run("a write token near its exp is renewed for the config's audience before each call, and each result is written", s.renewsAWriteTokenNearItsExp)
 	t.Run("a failed write masks both the raw url and the normalized url its error prints", s.masksBothURLsOfAFailedWrite)

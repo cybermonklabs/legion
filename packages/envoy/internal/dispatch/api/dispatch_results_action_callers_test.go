@@ -22,15 +22,16 @@ import (
 // resultsActionSpecDir is the repository's .dispatch/spec, from this package's directory.
 var resultsActionSpecDir = filepath.Join("..", "..", "..", "..", "..", ".dispatch", "spec")
 
-// Each job of ci.yaml that reaches a step of the action in the file it calls passes that file
-// DISPATCH_RESULTS as dispatch_results (R5), which the file declares and the step reads as its
-// config. A job of a file that two jobs of ci.yaml call runs for the one whose input job its
-// `if:` names (ci.md, "Two jobs that call one file"). No job of ci.yaml passes any other
-// secret but the remote cache's, or a secret to a file it reaches no step of the action in.
-// R4: each step of the action in a called file runs with if: ${{ !cancelled() }}, so a failed
-// test still has its results written, and continue-on-error: true, so a failed write fails no
-// job, and it is its job's last step, so it reads the events of every test step of the job.
-// Each such step has a timeout-minutes of its own, at least a one-check job's minutes
+// A job of ci.yaml with a step of the action takes its config from DISPATCH_RESULTS (R5); a job
+// of ci.yaml that reaches a step of the action in the file it calls passes that file
+// DISPATCH_RESULTS as dispatch_results, which the file declares and the step reads as its config.
+// A job of a file that two jobs of ci.yaml call runs for the one whose input job its `if:` names
+// (ci.md, "Two jobs that call one file"). No job of ci.yaml passes any other secret but the
+// remote cache's, or a secret to a file it reaches no step of the action in.
+// R4: each step of the action, in ci.yaml or a called file, runs with if: ${{ !cancelled() }}, so
+// a failed test still has its results written, and continue-on-error: true, so a failed write
+// fails no job, and it is its job's last step, so it reads the events of every test step of the
+// job. Each such step has a timeout-minutes of its own, at least a one-check job's minutes
 // (resultsActionStepMinutes), and a job that checks name more of them (resultsActionCheckJobs): a
 // job that reaches its own limit fails whatever continue-on-error says, so only the step's limit
 // keeps a stalled step from failing its job (the action's README.md derives the value).
@@ -155,11 +156,29 @@ func resultsActionCallerWorkflows(t *testing.T) {
 		return expression.ReplaceAllString(name, "1")
 	}
 	reporters := 0
+	ciJobs := checkrunjob.ReadJobs(ci.text)
+	place("ci.yaml", ci)
 	for id, job := range ci.Jobs {
 		called, ok := strings.CutPrefix(job.Uses, "./.github/workflows/")
 		if !ok {
 			if job.Secrets != nil {
 				t.Errorf("ci.yaml's job %s passes the secrets %v, and calls no workflow file", id, job.Secrets)
+			}
+			hasStep := false
+			for _, step := range job.Steps {
+				if step.Uses != resultsStep {
+					continue
+				}
+				hasStep = true
+				if step.With["config"] != passed {
+					t.Errorf("ci.yaml's job %s's step of the action takes the config %q, want %s", id, step.With["config"], passed)
+				}
+			}
+			if hasStep {
+				reporters++
+			}
+			if name, err := checkrunjob.JobOf(aRunOf(id, job.Name, job.Strategy.Matrix), ciJobs); err == nil {
+				named[name] = append(named[name], resultsActionCalledJob{ci: id, file: "ci.yaml", id: id, reports: hasStep, steps: job.Steps})
 			}
 			continue
 		}
@@ -206,7 +225,7 @@ func resultsActionCallerWorkflows(t *testing.T) {
 		}
 	}
 	if reporters == 0 {
-		t.Errorf("no job of ci.yaml calls a file with a step of the action")
+		t.Errorf("no job of ci.yaml has a step of the action, or calls a file with one")
 	}
 
 	t.Run("each check of .dispatch/spec that a program runs names a job whose step of the action writes its result", func(t *testing.T) {
@@ -229,10 +248,18 @@ func resultsActionCallerWorkflows(t *testing.T) {
 		if len(problems) > 0 {
 			t.Fatalf("specgraph refuses the spec files of %s: %+v", resultsActionSpecDir, problems)
 		}
-		// noJob says why no called job is the job name: no job of ci.yaml of the name before its
-		// first " / " calls a file, or what JobOf reads it as, as a check run's name of that file.
+		// noJob says why no job is the job name: no job of ci.yaml of the name before its first
+		// " / " calls a file, or what JobOf reads it as, as a check run's name of ci.yaml or of that
+		// file.
 		noJob := func(name string) string {
-			ciName, _, _ := strings.Cut(name, checkrunjob.CalledJobSeparator)
+			ciName, _, nested := strings.Cut(name, checkrunjob.CalledJobSeparator)
+			if !nested {
+				mapped, err := checkrunjob.JobOf(name, ciJobs)
+				if err != nil {
+					return fmt.Sprintf("and checkrunjob.JobOf maps the check runs of no job of ci.yaml to it: read as a check run's name, it is refused (%v)", err)
+				}
+				return fmt.Sprintf("and checkrunjob.JobOf maps the check runs of no job of ci.yaml to it: read as a check run's name, it maps to %q", mapped)
+			}
 			file, ok := callers[ciName]
 			if !ok {
 				return fmt.Sprintf("and no job of ci.yaml named %q calls a workflow file", ciName)
@@ -301,6 +328,9 @@ func resultsActionCheckJobs(checks []specgraph.Check, named map[string][]results
 		}
 		for _, job := range jobs {
 			where := fmt.Sprintf("check %s of .dispatch/spec names the job %q, the job %s of %s that ci.yaml's job %s calls", check.ID, check.Test.Job, job.id, job.file, job.ci)
+			if job.file == "ci.yaml" {
+				where = fmt.Sprintf("check %s of .dispatch/spec names the job %q, ci.yaml's job %s", check.ID, check.Test.Job, job.id)
+			}
 			if !job.reports {
 				problems = append(problems, fmt.Sprintf("%s, which has no step of the action, so no result of the check is ever written: add the step to that job (.github/actions/dispatch-results/README.md, How a job calls it), or name a job that has it", where))
 				continue

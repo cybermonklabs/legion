@@ -100,17 +100,18 @@ The action takes `report` or `outcomes`, exactly one.
 The step runs after the job's test steps, as the job's last step.
 The job names its `go test -json` files in `report`, and the action reads each file a pattern matches and no other.
 Which files hold the job's results is the concern of the steps that write them, the job's producers of `go test -json` events: where a producer keeps the results a build tool reused from its cache apart from those it executed, the job names both in `report`, since such a reuse counts as a run of its test at the commit.
-The native Go test steps write their events to `$RUNNER_TEMP/go-test-events/`, and the results step runs after the job's upload of that directory:
+The legs of `.github/workflows/ci.yaml`'s Bazel test jobs (`test-arm64`, `test-x86_64`, `test-browser`) call it.
+Their evidence steps (`.github/scripts/leg-evidence.sh`) write one spec report for each label the leg's runs hold, executed or reused, to `$RUNNER_TEMP/spec-report/`, and on a run that owes the daily pair, a pass the run from nothing disproved is reported as its failure:
 
 ```yaml
-      - name: Report the results of this job's spec checks
+      - name: Report the results of this leg's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
-          config: ${{ secrets.dispatch_results }}
-          report: ${{ runner.temp }}/go-test-events/*.jsonl
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          report: ${{ runner.temp }}/spec-report/*.jsonl
 ```
 
 - `if: ${{ !cancelled() }}`, in the expression braces, since YAML reads a bare leading `!` as a tag.
@@ -121,8 +122,8 @@ The native Go test steps write their events to `$RUNNER_TEMP/go-test-events/`, a
 - `timeout-minutes: 5`, the step's own bound ("The step's time bound", below).
   A job that reaches its own `timeout-minutes` fails whatever `continue-on-error` says, so without the step's bound a stalled step would fail the job.
 
-- The called workflow declares `on.workflow_call.secrets.dispatch_results`, with `required: false`.
-  The calling job of `.github/workflows/ci.yaml` passes `secrets: { dispatch_results: ${{ secrets.DISPATCH_RESULTS }} }`, never `secrets: inherit`, and grants `id-token: write` beside `checks: read`, which covers the read of the check run.
+- The job grants `id-token: write` beside `checks: read`, which covers the read of the check run, and takes `config` from the repository secret `DISPATCH_RESULTS`.
+  A job of a workflow file that ci.yaml calls takes it as a secret the called file declares (`on.workflow_call.secrets.dispatch_results`, `required: false`), which the calling job passes by name, never as `secrets: inherit`.
 
 - The job checks out this repository and installs a Go at least as new as the `go` line of `packages/envoy/go.mod` before the step, since the action builds `spec-check` and `ci-report` with `.github/scripts/build-envoy-command.sh`, in `packages/envoy` alone, with the job's module and build caches and `GOTOOLCHAIN=local`.
   A job that installs the Go of another module meets this while that module's `go` line is no older; an older Go fails the build by name.
