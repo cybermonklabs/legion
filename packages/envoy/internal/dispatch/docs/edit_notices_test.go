@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // editNoticeRow is a document's pending edit notice as document_edit_notices holds it, with the
@@ -480,13 +481,8 @@ func TestEditNoticeSweepSendsADueNotice(t *testing.T) {
 	if _, open := readEditNotice(t, service, artifactID); open {
 		t.Fatal("the sent notice's row is still there")
 	}
-	select {
-	case event := <-published:
-		if event.Type != "artifact.human_edited" {
-			t.Fatalf("published %q, want artifact.human_edited", event.Type)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the sent notice was never published")
+	if event := testwait.Receive(t, "the sent notice to be published", published); event.Type != "artifact.human_edited" {
+		t.Fatalf("published %q, want artifact.human_edited", event.Type)
 	}
 }
 
@@ -509,6 +505,8 @@ func TestEditNoticeSweepOwnsAProjectDocumentsNoticeByTheDocument(t *testing.T) {
 // writer holding the document owner's lock can do - is not the notice it read, so the claim's
 // callback refuses it, and the event append the server already ran in the same batch rolls back
 // with it: no event, nothing published, the moved notice left as it stands, no failure reported.
+// Nothing published is read from the order the broker hands a subscriber its events in: a marker
+// the test publishes once the sweep has returned arrives after every event the sweep published.
 func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -548,10 +546,14 @@ func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) 
 	if from != 1 || to != 3 {
 		t.Fatalf("notice = %d..%d, want the moved 1..3 left as it stands", from, to)
 	}
-	select {
-	case event := <-published:
+	// The sweep publishes synchronously (events.Stream.Publish delivers before returning), so any
+	// event it published is already buffered. The marker also catches a publish whose delivery is
+	// delayed while holding the fan-out lock: that earlier publish still reaches this
+	// subscription before the marker.
+	marker := model.Event{Type: "test.edit-notice-sweep-returned"}
+	service.events.Publish(marker)
+	if event := testwait.Receive(t, "the marker published once the sweep returned", published); event.Type != marker.Type {
 		t.Fatalf("published %s for a notice the sweep did not claim", event.Type)
-	case <-time.After(200 * time.Millisecond):
 	}
 }
 

@@ -50,7 +50,6 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 		GHOwnersDir: runtime.GHConfigDir("/state", spec.Claim), GHDefault: "acme", GH: "/usr/bin/gh",
 		SessionDSNFile:          "/etc/legion/session-dsn",
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
-		GitHubSessionRESTBudget: 731,
 	}
 	pairs := panePairs(spec, in, secretFiles("/state", spec))
 	told := map[string]string{}
@@ -63,9 +62,6 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	}
 	if value, ok := told["LEGION_SLACK_CHANNELS"]; !ok || value != "" {
 		t.Errorf("LEGION_SLACK_CHANNELS = %q (set %v), want it set and empty", value, ok)
-	}
-	if got := told[ghconfig.SessionRESTBudgetVariable]; got != "731" {
-		t.Errorf("%s = %q, want 731", ghconfig.SessionRESTBudgetVariable, got)
 	}
 	want := map[string]bool{}
 	for name := range runtimeOwned {

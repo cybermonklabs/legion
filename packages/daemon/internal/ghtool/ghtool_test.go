@@ -56,20 +56,20 @@ func servedRepositories(repo ghrepo.Repository) bool {
 	})
 }
 
-// fakeTokens mints a lease per App role and owner, a read-only one marked as such, as
-// appauth.Manager does, and records what it was asked. It answers that each App is installed on
-// the two owners of servedRepositories (appauth.OwnerInstallations), which a bundle reads at
-// every build.
+// fakeTokens mints a lease per App role and owner, whatever repositories the mint is narrowed to,
+// a read-only one marked as such, as appauth.Manager does, and records what it was asked. It
+// answers that each App is installed on the two owners of servedRepositories
+// (appauth.OwnerInstallations), which a bundle reads at every build.
 type fakeTokens struct {
 	mu    sync.Mutex
 	asked []string
 }
 
-func (f *fakeTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (f *fakeTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return f.lease("ghs_" + string(role) + "_" + strings.ToLower(owner))
 }
 
-func (f *fakeTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (f *fakeTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return f.lease("ghs_" + string(role) + "_" + owner + "_read")
 }
 
@@ -260,7 +260,7 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	f.host = Host{
 		GH: filepath.Join(f.stand, "gh"), Git: filepath.Join(root, "gitbin", "git"), Legion: filepath.Join(root, "legion"),
 		StateDir: filepath.Join(root, "state"), Calls: f.calls, Log: slog.New(slog.NewJSONHandler(f.logs, nil)), Now: time.Now,
-		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, nil, slog.New(slog.DiscardHandler)),
 		// The guard's own seams, as the daemon fills them: the check an installed one, as a
 		// Kubernetes daemon's is once its install lands, a stand-in of this test's, since the real
 		// one is a script no clone of this repository holds, recording in the fixture's record
@@ -439,7 +439,7 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 		host := Host{
 			GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: stale, LeakCheck: installedAt("/opt/legion/leak-check/public-leak-check.sh"),
 			Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-			Credential: appauth.GitHubCredential(tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
+			Credential: appauth.GitHubCredential(tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, nil, slog.New(slog.DiscardHandler)),
 		}
 		answer, err := Open(context.Background(), host, tc.agent, question)
 		if err != nil {
@@ -481,7 +481,7 @@ func TestOpenRefusesAHostThatNamesNoLeakCheck(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	host := Host{
 		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: state, Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, nil, slog.New(slog.DiscardHandler)),
 	}
 	answer, err := Open(context.Background(), host, implementer, question)
 	const want = "the gh tool's host names no shared public leak check for its guard to run before every call"
@@ -1090,7 +1090,7 @@ func TestACallNamingARenamedRepositoryRunsWithTheDirectoryOfTheOwnerHoldingIt(t 
 	host := Host{
 		GH: filepath.Join(standInGH(t, behaviour{}), "gh"), Legion: filepath.Join(root, "legion"), StateDir: filepath.Join(root, "state"),
 		LeakCheck: installedAt(filepath.Join(root, "leak-check", "public-leak-check.sh")), Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, moved, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, moved, nil, nil, appauth.RoleApps{}, nil, slog.New(slog.DiscardHandler)),
 	}
 	answer, err := Open(context.Background(), host, implementer, question)
 	if err != nil {

@@ -9,8 +9,8 @@ import (
 )
 
 // The migration rebuilds outbox_pause_due under its name with agent_message in its predicate, on
-// a database that 20261212064021 already gave the index. Its way back restores the predicate
-// 20261212064021 wrote and deletes only its own version row, so a roll-forward runs it again.
+// a database that 20261213032308 last gave the index. Its way back restores the predicate
+// 20261213032308 wrote and deletes only its own version row, so a roll-forward runs it again.
 // Neither direction changes a queued row.
 func TestThePauseDueAgentMessageMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
