@@ -8083,8 +8083,8 @@ type identifierInventoryEffectCapture struct {
 	// snapshot (latestListenerReadyLog).
 	readyReports int
 	// presentedAt counts the requests the harness had sent to the stack's database at the before
-	// snapshot (identifierPresentedCount), and linesAt is the output length of each process launched
-	// on it then (identifierAccessOffsets), past which the window's access lines are read.
+	// snapshot, and linesAt is the output length of each process launched on it then, read together
+	// (identifierAccessMarkOf): where the window's span opens (identifierAccessSpanOf).
 	presentedAt int
 	linesAt     []int
 	// t is the case the capture runs in, which a hook stack's relay viewer fails where a frame
@@ -8173,8 +8173,8 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		capture.failure = identifierFailedEffects("before-snapshot", err)
 		return capture
 	}
-	capture.before, capture.readyReports, capture.presentedAt = snap, ready, identifierPresentedCount(s.DatabaseURL)
-	capture.linesAt = identifierAccessOffsets(s.DatabaseURL)
+	capture.before, capture.readyReports = snap, ready
+	capture.presentedAt, capture.linesAt = identifierAccessMarkOf(s.DatabaseURL)
 	capture.logFrom = len(s.Process.Output.String())
 	return capture
 }
@@ -8226,18 +8226,20 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	for _, sweep := range identifierSweepsStartedIn(identifierSweepPassesOn(s.DatabaseURL), identifierTimeWindow{Start: opened, End: window.End}) {
 		c.t.Errorf("%s: %s", s.Role, sweep)
 	}
-	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
-	read := func() []identifierAccessLine {
-		return identifierAccessLinesSince(identifierDatabaseKey(s.DatabaseURL), c.linesAt)
+	read := func() identifierAccessSpan {
+		return identifierAccessSpanOf(identifierDatabaseKey(s.DatabaseURL), c.presentedAt, -1, c.linesAt)
 	}
 	var refreshes []string
 	for _, table := range tables {
 		if _, compared := after.Rows[table]; compared && identifierOwnRequestTables[table] {
 			beforeRows, afterRows := identifierSnapshotRowsOf(c.before, table), identifierSnapshotRowsOf(after, table)
-			lines := identifierAwaitAccessLines(read, identifierAccessLinesOwed(table, presented, beforeRows, afterRows), identifierAccessLineBound)
-			guard = append(guard, identifierOwnRequestRowChanges(table, beforeRows, afterRows, presented, lines, window, slices.Contains(caseTables, table))...)
+			owed := func(window []identifierPresentation) []string {
+				return identifierAccessLinesOwed(table, window, beforeRows, afterRows)
+			}
+			span := identifierAwaitAccessSpan(read, owed, identifierAccessLineBound)
+			guard = append(guard, identifierOwnRequestRowChanges(table, beforeRows, afterRows, span, window, slices.Contains(caseTables, table))...)
 			if table == "people" {
-				refreshes = identifierSignInRefreshesOf(beforeRows, afterRows, presented, lines, window)
+				refreshes = identifierSignInRefreshesOf(beforeRows, afterRows, span, window)
 			}
 		}
 	}

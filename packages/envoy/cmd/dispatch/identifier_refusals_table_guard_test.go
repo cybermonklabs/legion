@@ -794,7 +794,7 @@ var identifierSignInRefreshColumns = []string{"confirmed_at", "refresh_token"}
 // URL), how many requests the harness had sent to it when the snapshot was read (PresentedAt), so
 // the presentations between two snapshots are the ledger's entries between their two counts, and
 // how long the output of each process the stack launched on it was then (AccessLinesAt), so the
-// access lines written after a snapshot are those past its lengths (identifierAccessLinesSince).
+// access lines written after a snapshot are those past its lengths (identifierAccessLinesAround).
 type identifierTableImage struct {
 	Rows          map[string]map[string]any `json:"rows"`
 	LogMax        *json.Number              `json:"log_max,omitempty"`
@@ -914,25 +914,34 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 		}
 		return identifierCursorViolations(table, old, next, horizonBefore, horizonAfter, identifierFillHolders(before.At, nil, holds(after), holds(before)), window), true
 	default:
-		presented := identifierPresentedBetween(old, next)
-		owed := identifierAccessLinesOwed(table, presented, old.Rows, next.Rows)
-		lines := identifierAwaitAccessLines(func() []identifierAccessLine { return identifierAccessLinesSince(next.Database, old.AccessLinesAt) }, owed, identifierAccessLineBound)
-		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, presented, lines, window, false), true
+		read := func() identifierAccessSpan {
+			if old.Database != next.Database {
+				return identifierAccessSpan{}
+			}
+			return identifierAccessSpanOf(next.Database, old.PresentedAt, next.PresentedAt, old.AccessLinesAt)
+		}
+		owed := func(window []identifierPresentation) []string {
+			return identifierAccessLinesOwed(table, window, old.Rows, next.Rows)
+		}
+		span := identifierAwaitAccessSpan(read, owed, identifierAccessLineBound)
+		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, span, window, false), true
 	}
 }
 
 // identifierPresentation is what one request presented to a Dispatch process: the claims of the
 // DPoP proof it carried, the SHA-256 of the token its Authorization carried, never the token, and
 // whether it carried a cookie, with the User-Agent it carried, which its access line repeats
-// (identifierAccessOf). A request that carried none of the three is recorded too, by its
-// User-Agent, since its access line counts among that User-Agent's lines.
+// (identifierAccessOf), and the time the harness recorded it, right before sending it. A request
+// that carried none of the three is recorded too, by its User-Agent, since its access line counts
+// among that User-Agent's lines.
 type identifierPresentation struct {
-	JTI         string `json:"jti,omitempty"`
-	HTU         string `json:"htu,omitempty"`
-	IAT         int64  `json:"iat,omitempty"`
-	TokenSHA256 string `json:"token_sha256,omitempty"`
-	Cookie      bool   `json:"cookie,omitempty"`
-	UserAgent   string `json:"user_agent,omitempty"`
+	JTI         string    `json:"jti,omitempty"`
+	HTU         string    `json:"htu,omitempty"`
+	IAT         int64     `json:"iat,omitempty"`
+	TokenSHA256 string    `json:"token_sha256,omitempty"`
+	Cookie      bool      `json:"cookie,omitempty"`
+	UserAgent   string    `json:"user_agent,omitempty"`
+	At          time.Time `json:"at"`
 }
 
 // The ledger of what the harness presented to each database's processes, the highest
@@ -961,9 +970,9 @@ func identifierServesDatabase(origin, databaseURL string) {
 
 // identifierRecordPresentation records what a request to target presents (header's DPoP proof,
 // Authorization token and cookie) and the User-Agent it carries against the database the process
-// at target's origin serves, before the request is sent, so a snapshot read after any write it
-// makes counts it. A request to no such process, or one that carries nothing of the four, records
-// nothing.
+// at target's origin serves, with the time, before the request is sent, so a snapshot read after
+// any write it makes counts it. A request to no such process, or one that carries nothing of the
+// four, records nothing.
 func identifierRecordPresentation(target string, header http.Header) {
 	parsed, err := url.Parse(target)
 	if err != nil {
@@ -987,20 +996,50 @@ func identifierRecordPresentation(target string, header http.Header) {
 	}
 	presented.UserAgent = header.Get("User-Agent")
 	if presented != (identifierPresentation{}) {
+		presented.At = time.Now()
 		identifierPresentedTo[database] = append(identifierPresentedTo[database], presented)
 	}
 }
 
-// identifierPresentedBetween is what the harness presented to the database of before and after
-// between the two snapshots.
-func identifierPresentedBetween(before, after *identifierTableImage) []identifierPresentation {
+// identifierAccessSpan is what ties a window's requests to their access lines on its database
+// (identifierAccessOf): the requests the harness recorded presenting to it before the window opened
+// (Before), in the window (Window) and after it closed (After), up to the reading, and the access
+// lines the processes the stack launched on it wrote before the window opened (LinesBefore) and
+// since (Lines). A window still open at the reading has no After.
+type identifierAccessSpan struct {
+	Before, Window, After []identifierPresentation
+	LinesBefore, Lines    []identifierAccessLine
+}
+
+// identifierAccessSpanOf reads the span of the database named database (identifierDatabaseKey) for
+// a window that opened when the ledger held opened presentations and each launch's output had the
+// length at holds (identifierAccessMarkOf), and closed when the ledger held closed; closed < 0 is a
+// window still open. It reads the lines first and the ledger after them, so the ledger it reads
+// holds the presentation of every request whose line it read. Counts the ledger does not hold read
+// an empty span.
+func identifierAccessSpanOf(database string, opened, closed int, at []int) identifierAccessSpan {
+	linesBefore, lines := identifierAccessLinesAround(database, at)
+	identifierPresentedMu.Lock()
+	ledger := slices.Clone(identifierPresentedTo[database])
+	identifierPresentedMu.Unlock()
+	if closed < 0 {
+		closed = len(ledger)
+	}
+	if opened > closed || closed > len(ledger) {
+		return identifierAccessSpan{}
+	}
+	return identifierAccessSpan{Before: ledger[:opened], Window: ledger[opened:closed], After: ledger[closed:], LinesBefore: linesBefore, Lines: lines}
+}
+
+// identifierAccessMarkOf is where a window on the database at databaseURL opens in the ledger and
+// in its launches' outputs: how many presentations the ledger holds, and each launch's output
+// length (identifierAccessOffsetsLocked), read together, so a request is in the window exactly when
+// its line is written past those lengths or it is still in flight.
+func identifierAccessMarkOf(databaseURL string) (presented int, at []int) {
+	database := identifierDatabaseKey(databaseURL)
 	identifierPresentedMu.Lock()
 	defer identifierPresentedMu.Unlock()
-	ledger := identifierPresentedTo[after.Database]
-	if before.Database != after.Database || before.PresentedAt > after.PresentedAt || after.PresentedAt > len(ledger) {
-		return nil
-	}
-	return slices.Clone(ledger[before.PresentedAt:after.PresentedAt])
+	return len(identifierPresentedTo[database]), identifierAccessOffsetsLocked(database)
 }
 
 // identifierPresentedCount is how many presentations the ledger holds for the database at
@@ -1054,14 +1093,14 @@ const (
 
 // identifierOwnRequestRowChanges is each write to table, one of identifierOwnRequestTables, between
 // its rows before and after a window that is not the own effect of a credential presented in the
-// window (presented). A dpop_proofs row may only be inserted, and only as a presented proof: its
+// window (span.Window). A dpop_proofs row may only be inserted, and only as a presented proof: its
 // jti and its htu exactly the proof's, the htu as the proof named it without query or fragment;
 // expires_at is the server's own time, the end of the proof's acceptance window on the checking
 // process's clock plus identifierProofRetention, so it falls between the proof's iat plus the
 // retention and the window's end plus the acceptance and the retention. An agent_tokens or
 // agent_read_tokens row may only move last_used_at, forward, into the window, and only on the row
 // of a presented token (its token_hash). Where a request that presented the token wrote an access
-// line naming its owner (identifierTokenAuthenticated, against lines), that row's own earlier last
+// line naming its owner (identifierTokenAuthenticated, over span), that row's own earlier last
 // use decides whether it must, may or must not move (identifierTokenUseOwed); where none did, the
 // build never authenticated the token and it must not move. Where the case's compared set holds the
 // token table (caseCompares), only last_used_at is judged here, the one column a token's use writes
@@ -1069,11 +1108,12 @@ const (
 // judges every other column and every row the case's request added or deleted. A people row may
 // only take a sign-in refresh (identifierSignInRefreshProblems). Any other insert, delete or column
 // fails.
-func identifierOwnRequestRowChanges(table string, before, after map[string]map[string]any, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow, caseCompares bool) []string {
+func identifierOwnRequestRowChanges(table string, before, after map[string]map[string]any, span identifierAccessSpan, window identifierTimeWindow, caseCompares bool) []string {
 	var violations []string
 	refuse := func(key, format string, args ...any) {
 		violations = append(violations, fmt.Sprintf("%s row %s ", table, key)+fmt.Sprintf(format, args...))
 	}
+	presented := span.Window
 	tokens := slices.Contains(identifierTokenTables, table)
 	useOnly := tokens && caseCompares
 	presentedToken := func(row map[string]any) bool {
@@ -1095,7 +1135,7 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 				}
 			}
 			if tokens && presentedToken(old) {
-				authenticated, err := identifierTokenAuthenticated(old, presented, lines)
+				authenticated, err := identifierTokenAuthenticated(old, span)
 				if err != nil {
 					refuse(key, "%v", err)
 					continue
@@ -1142,7 +1182,7 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 		case !had:
 			refuse(key, "inserted")
 		case table == "people":
-			for _, problem := range identifierSignInRefreshProblems(old, next, moved, presented, lines, window) {
+			for _, problem := range identifierSignInRefreshProblems(old, next, moved, span, window) {
 				refuse(key, "%s", problem)
 			}
 		case !slices.Equal(moved, []string{"last_used_at"}):
@@ -1169,14 +1209,14 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 // its changed columns), from being a sign-in refresh in window and nothing else: a column the
 // refresh does not write (identifierSignInRefreshColumns), and what keeps the move of the columns
 // it does write from being a refresh (identifierSignInRefreshFailures).
-func identifierSignInRefreshProblems(row, next map[string]any, moved []string, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
+func identifierSignInRefreshProblems(row, next map[string]any, moved []string, span identifierAccessSpan, window identifierTimeWindow) []string {
 	var problems []string
 	for _, column := range moved {
 		if !slices.Contains(identifierSignInRefreshColumns, column) {
 			problems = append(problems, fmt.Sprintf("changed %s, which a sign-in refresh does not write", column))
 		}
 	}
-	return append(problems, identifierSignInRefreshFailures(row, next, moved, presented, lines, window)...)
+	return append(problems, identifierSignInRefreshFailures(row, next, moved, span, window)...)
 }
 
 // identifierSignInRefreshFailures is what keeps a people row's change, from row to next (moved, its
@@ -1186,7 +1226,7 @@ func identifierSignInRefreshProblems(row, next map[string]any, moved []string, p
 // person as its user (identifierAccessOf). A request whose access lines cannot be tied is named
 // only where no tied line names the person. No value of refresh_token is named: it is the person's
 // sealed credential.
-func identifierSignInRefreshFailures(row, next map[string]any, moved []string, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
+func identifierSignInRefreshFailures(row, next map[string]any, moved []string, span identifierAccessSpan, window identifierTimeWindow) []string {
 	var problems []string
 	confirmed, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["confirmed_at"]))
 	switch {
@@ -1199,11 +1239,11 @@ func identifierSignInRefreshFailures(row, next map[string]any, moved []string, p
 	}
 	email := fmt.Sprint(row["email"])
 	var untied []string
-	for _, p := range presented {
+	for _, p := range span.Window {
 		if !p.Cookie {
 			continue
 		}
-		tied, err := identifierAccessOf(p, presented, lines)
+		tied, _, err := identifierAccessOf(p, span)
 		if err != nil {
 			untied = append(untied, err.Error())
 			continue
@@ -1224,7 +1264,7 @@ func identifierSignInRefreshFailures(row, next map[string]any, moved []string, p
 // else the row changed: a comparison leaves out that row's refresh columns
 // (leaveOutSignInRefreshes), and the guard judges its other columns on this side
 // (identifierSignInRefreshProblems).
-func identifierSignInRefreshesOf(before, after map[string]map[string]any, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
+func identifierSignInRefreshesOf(before, after map[string]map[string]any, span identifierAccessSpan, window identifierTimeWindow) []string {
 	var refreshed []string
 	for _, key := range sortedMapKeys(before, after) {
 		old, had := before[key]
@@ -1238,7 +1278,7 @@ func identifierSignInRefreshesOf(before, after map[string]map[string]any, presen
 				moved = append(moved, column)
 			}
 		}
-		if len(moved) > 0 && len(identifierSignInRefreshFailures(old, next, moved, presented, lines, window)) == 0 {
+		if len(moved) > 0 && len(identifierSignInRefreshFailures(old, next, moved, span, window)) == 0 {
 			refreshed = append(refreshed, fmt.Sprint(old["email"]))
 		}
 	}
@@ -1306,16 +1346,15 @@ func identifierAccessLinesOf(output string) []identifierAccessLine {
 	return lines
 }
 
-// identifierAccessLinesSince is every access line the processes the stack launched on the database
-// named database (identifierDatabaseKey) wrote past at, each launch's output length when a snapshot
-// was read (identifierAccessOffsetsLocked); a launch that at holds no length for started after that
-// snapshot and is read whole. A line a process was still writing at that moment began before it
-// and is skipped.
-func identifierAccessLinesSince(database string, at []int) []identifierAccessLine {
+// identifierAccessLinesAround is every access line the processes the stack launched on the
+// database named database (identifierDatabaseKey) wrote, split at at, each launch's output length
+// when a window opened (identifierAccessMarkOf): the lines written before it (before) and past it
+// (since). A launch that at holds no length for started after the window opened and is read whole
+// as since. A line a process was still writing at that moment began before it and is before.
+func identifierAccessLinesAround(database string, at []int) (before, since []identifierAccessLine) {
 	identifierPresentedMu.Lock()
 	outputs := slices.Clone(identifierLaunches[database])
 	identifierPresentedMu.Unlock()
-	var lines []identifierAccessLine
 	for i, output := range outputs {
 		text := output.String()
 		from := 0
@@ -1329,9 +1368,10 @@ func identifierAccessLinesSince(database string, at []int) []identifierAccessLin
 				}
 			}
 		}
-		lines = append(lines, identifierAccessLinesOf(text[from:])...)
+		before = append(before, identifierAccessLinesOf(text[:from])...)
+		since = append(since, identifierAccessLinesOf(text[from:])...)
 	}
-	return lines
+	return before, since
 }
 
 // identifierAccessOffsetsLocked is the output length of each process the stack launched on the
@@ -1343,14 +1383,6 @@ func identifierAccessOffsetsLocked(database string) []int {
 		at[i] = output.Len()
 	}
 	return at
-}
-
-// identifierAccessOffsets is identifierAccessOffsetsLocked for the database at databaseURL, read
-// when a window opens beside its count of presentations (identifierPresentedCount).
-func identifierAccessOffsets(databaseURL string) []int {
-	identifierPresentedMu.Lock()
-	defer identifierPresentedMu.Unlock()
-	return identifierAccessOffsetsLocked(identifierDatabaseKey(databaseURL))
 }
 
 // identifierAccessLineBound is how long a request's access line may take to reach its process's
@@ -1406,62 +1438,110 @@ func identifierAccessLinesOwed(table string, presented []identifierPresentation,
 	return owed
 }
 
-// identifierAwaitAccessLines reads the access lines (read) until they carry each User-Agent of owed
-// (identifierAccessLinesOwed) at least as often as owed names it, or bound has passed, and answers
-// the last reading; where none is owed, it reads nothing. These are the only lines the own-request
-// rule reads for its rows; a User-Agent whose lines are still fewer than its requests at the bound
-// fails there (identifierAccessOf), naming it and both counts.
-func identifierAwaitAccessLines(read func() []identifierAccessLine, owed []string, bound time.Duration) []identifierAccessLine {
-	if len(owed) == 0 {
-		return nil
+// identifierAwaitAccessSpan reads the span (read) until, for each User-Agent owed names over the
+// reading's window (identifierAccessLinesOwed), the lines since the window opened are at least as
+// many as the requests they owe (identifierAccessCountOf), or a line no recorded request explains
+// has come, or bound has passed, and answers that last reading: the requests and the lines the rule
+// reads end at the same reading. Where none is owed, it answers the first reading at once. A
+// User-Agent whose lines are still fewer at the bound fails there (identifierAccessOf), naming it
+// and both counts.
+func identifierAwaitAccessSpan(read func() identifierAccessSpan, owed func(window []identifierPresentation) []string, bound time.Duration) identifierAccessSpan {
+	span := read()
+	agents := owed(span.Window)
+	if len(agents) == 0 {
+		return span
 	}
-	want := map[string]int{}
-	for _, userAgent := range owed {
-		want[userAgent]++
-	}
-	var lines []identifierAccessLine
 	identifierAwait(bound, func() bool {
-		lines = read()
-		got := map[string]int{}
-		for _, line := range lines {
-			got[line.UserAgent]++
-		}
-		for userAgent, requests := range want {
-			if got[userAgent] < requests {
+		for _, agent := range agents {
+			if count, err := identifierAccessCountOf(agent, span); err == nil && len(count.tied) < count.want() {
+				span = read()
 				return false
 			}
 		}
 		return true
 	})
-	return lines
+	return span
 }
 
-// identifierAccessOf is the access lines of lines tied to presented by the User-Agent it carried:
-// the requests of the window (requests) that carried that User-Agent tie, as one group, to the
-// lines that carry it, exactly one line for each request, so a client that sends one User-Agent
-// on all its requests ties within the window its lines are read from (identifierAccessLinesSince).
-// A request that carried no User-Agent, or a group with more or fewer lines than requests, is no
-// tie.
-func identifierAccessOf(presented identifierPresentation, requests []identifierPresentation, lines []identifierAccessLine) ([]identifierAccessLine, error) {
+// identifierAccessCount is how the access lines that carry one User-Agent since a window opened
+// (tied) stand against the requests that carried it: inFlight, those the harness recorded before
+// the opening less the lines of the User-Agent written before it, still in flight then; window and
+// after, those of the window and after it up to the reading. counted holds the requests the lines
+// can be: those of the window and after it and, where any was in flight, every one recorded before
+// the opening, since the ledger does not say which.
+type identifierAccessCount struct {
+	tied                    []identifierAccessLine
+	counted                 []identifierPresentation
+	inFlight, window, after int
+}
+
+func (c identifierAccessCount) want() int { return c.inFlight + c.window + c.after }
+
+// identifierAccessCountOf is the identifierAccessCount of User-Agent agent over span. A line of
+// agent written before the window opened that no request recorded by then explains, or a counted
+// request without the time the harness recorded it, is an error.
+func identifierAccessCountOf(agent string, span identifierAccessSpan) (identifierAccessCount, error) {
+	var count identifierAccessCount
+	carrying := func(requests []identifierPresentation) []identifierPresentation {
+		var out []identifierPresentation
+		for _, request := range requests {
+			if request.UserAgent == agent {
+				out = append(out, request)
+			}
+		}
+		return out
+	}
+	linesBefore := 0
+	for _, line := range span.LinesBefore {
+		if line.UserAgent == agent {
+			linesBefore++
+		}
+	}
+	for _, line := range span.Lines {
+		if line.UserAgent == agent {
+			count.tied = append(count.tied, line)
+		}
+	}
+	before, window, after := carrying(span.Before), carrying(span.Window), carrying(span.After)
+	if linesBefore > len(before) {
+		return count, fmt.Errorf("%d access lines with User-Agent %q were written before the window opened, but the harness recorded %d requests carrying it by then: a line no recorded presentation explains", linesBefore, agent, len(before))
+	}
+	count.inFlight, count.window, count.after = len(before)-linesBefore, len(window), len(after)
+	if count.inFlight > 0 {
+		count.counted = before
+	}
+	count.counted = append(append(slices.Clone(count.counted), window...), after...)
+	for _, request := range count.counted {
+		if request.At.IsZero() {
+			return count, fmt.Errorf("a request with User-Agent %q that its access lines can be has no time the harness recorded it at", agent)
+		}
+	}
+	return count, nil
+}
+
+// identifierAccessOf is the access lines tied to presented, a request of span's window, by the
+// User-Agent it carried, and the requests they can be (identifierAccessCountOf): as one group,
+// exactly one line since the window opened for each request of that User-Agent in the window, after
+// it up to the reading, or still in flight when it opened, so a client that sends one User-Agent on
+// all its requests ties wherever the lines read reach its requests. A request that carried no
+// User-Agent, or a group with more or fewer lines than requests, is no tie.
+func identifierAccessOf(presented identifierPresentation, span identifierAccessSpan) ([]identifierAccessLine, []identifierPresentation, error) {
 	if presented.UserAgent == "" {
-		return nil, fmt.Errorf("the request that presented the credential carried no User-Agent to tie its access line to")
+		return nil, nil, fmt.Errorf("the request that presented the credential carried no User-Agent to tie its access line to")
 	}
-	sent := 0
-	for _, request := range requests {
-		if request.UserAgent == presented.UserAgent {
-			sent++
+	count, err := identifierAccessCountOf(presented.UserAgent, span)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(count.tied) != count.want() {
+		times := make([]string, 0, len(count.counted))
+		for _, request := range count.counted {
+			times = append(times, request.At.UTC().Format(time.RFC3339Nano))
 		}
+		return nil, nil, fmt.Errorf("%d access lines with User-Agent %q were written since the window opened, not one for each of its %d requests: %d still in flight when it opened, %d in the window and %d after it (recorded at %s)",
+			len(count.tied), presented.UserAgent, count.want(), count.inFlight, count.window, count.after, strings.Join(times, ", "))
 	}
-	var tied []identifierAccessLine
-	for _, line := range lines {
-		if line.UserAgent == presented.UserAgent {
-			tied = append(tied, line)
-		}
-	}
-	if len(tied) != sent {
-		return nil, fmt.Errorf("the window's %d requests with User-Agent %q have %d access lines, not one for each", sent, presented.UserAgent, len(tied))
-	}
-	return tied, nil
+	return count.tied, count.counted, nil
 }
 
 // identifierAccessNamesOwner reports whether line names owner as the personal token's owner: as
@@ -1470,29 +1550,28 @@ func identifierAccessNamesOwner(line identifierAccessLine, owner string) bool {
 	return owner != "" && ((line.CallerKind == "token" && line.Caller == owner) || line.Credential == "token:"+owner)
 }
 
-// identifierTokenAuthenticated reports whether a request that presented the personal token of row
-// (its token_hash and owner) wrote an access line naming the owner, among the lines tied to its
-// User-Agent (identifierAccessOf). Those lines are the token's own only where every request of
-// that User-Agent in the window that carried a token carried this one: two tokens under one
-// User-Agent are no tie. A request the build answered without resolving the token (a route it does
-// not mount, a refusal before authentication) writes an anonymous line, and only an authenticated
-// use stamps the token's last use (api/agent_tokens.go agentTokenUse, :444-446 at W, :442-444 at B
-// and H).
-func identifierTokenAuthenticated(row map[string]any, presented []identifierPresentation, lines []identifierAccessLine) (bool, error) {
+// identifierTokenAuthenticated reports whether a request of span's window that presented the
+// personal token of row (its token_hash and owner) wrote an access line naming the owner, among the
+// lines tied to its User-Agent (identifierAccessOf). Those lines are the token's own only where
+// every request they can be that carried a token carried this one: two tokens among them are no
+// tie. A request the build answered without resolving the token (a route it does not mount, a
+// refusal before authentication) writes an anonymous line, and only an authenticated use stamps
+// the token's last use (api/agent_tokens.go agentTokenUse, :444-446 at W, :442-444 at B and H).
+func identifierTokenAuthenticated(row map[string]any, span identifierAccessSpan) (bool, error) {
 	hash, owner := fmt.Sprint(row["token_hash"]), fmt.Sprint(row["owner"])
 	authenticated := false
-	for _, p := range presented {
+	for _, p := range span.Window {
 		if p.TokenSHA256 == "" || `\x`+p.TokenSHA256 != hash {
 			continue
 		}
-		tied, err := identifierAccessOf(p, presented, lines)
+		tied, counted, err := identifierAccessOf(p, span)
 		if err != nil {
 			return false, err
 		}
-		if slices.ContainsFunc(presented, func(other identifierPresentation) bool {
-			return other.UserAgent == p.UserAgent && other.TokenSHA256 != "" && other.TokenSHA256 != p.TokenSHA256
+		if slices.ContainsFunc(counted, func(other identifierPresentation) bool {
+			return other.TokenSHA256 != "" && other.TokenSHA256 != p.TokenSHA256
 		}) {
-			return false, fmt.Errorf("requests with User-Agent %q in the window presented more than one token, so its access lines tie to none of them", p.UserAgent)
+			return false, fmt.Errorf("the requests the access lines with User-Agent %q can be presented more than one token, so those lines tie to none of them", p.UserAgent)
 		}
 		if slices.ContainsFunc(tied, func(line identifierAccessLine) bool { return identifierAccessNamesOwner(line, owner) }) {
 			authenticated = true
@@ -1779,14 +1858,14 @@ func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (
 // failure. Where the stack stopped or launched a process, changes is the set of what those
 // processes did (identifierProcessChanges), which the window's delta carries for the comparison
 // across sides. It also judges what the window's own credentials wrote (identifierOwnRequestTables,
-// identifierOwnRequestRowChanges, against presented and the access lines written past linesAt,
-// identifierAccessLinesSince), a token table's columns other than its use left to the comparison
+// identifierOwnRequestRowChanges, against the span read settles, identifierAwaitAccessSpan), a
+// token table's columns other than its use left to the comparison
 // where the window's case compares that table (caseTables). What they wrote
 // stays in the delta for the comparison across sides: a proof and a token's use to bind, and each
 // people row whose change holds a sign-in refresh, named in refreshes
 // (identifierSignInRefreshesOf), to have its refresh columns left out (leaveOutSignInRefreshes).
 // The window runs from before's snapshot to closed.
-func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, processes []identifierStackProcess, presented []identifierPresentation, linesAt []int, closed time.Time, caseTables []string) (violations, drop, changes, refreshes []string) {
+func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, processes []identifierStackProcess, read func() identifierAccessSpan, closed time.Time, caseTables []string) (violations, drop, changes, refreshes []string) {
 	window := identifierTimeWindow{Start: before.At, End: closed}
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
@@ -1830,15 +1909,15 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 			judged(table, identifierCursorViolations(table, beforeImages[table], afterImages[table], beforeImages["event_horizon"], afterImages["event_horizon"], fillHolders, window))
 		}
 	}
-	read := func() []identifierAccessLine {
-		return identifierAccessLinesSince(identifierDatabaseKey(databaseURL), linesAt)
-	}
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRequestTables)) {
 		beforeRows, afterRows := identifierSnapshotRowsOf(before, table), identifierSnapshotRowsOf(after, table)
-		lines := identifierAwaitAccessLines(read, identifierAccessLinesOwed(table, presented, beforeRows, afterRows), identifierAccessLineBound)
-		violations = append(violations, identifierOwnRequestRowChanges(table, beforeRows, afterRows, presented, lines, window, slices.Contains(caseTables, table))...)
+		owed := func(window []identifierPresentation) []string {
+			return identifierAccessLinesOwed(table, window, beforeRows, afterRows)
+		}
+		span := identifierAwaitAccessSpan(read, owed, identifierAccessLineBound)
+		violations = append(violations, identifierOwnRequestRowChanges(table, beforeRows, afterRows, span, window, slices.Contains(caseTables, table))...)
 		if table == "people" {
-			refreshes = identifierSignInRefreshesOf(beforeRows, afterRows, presented, lines, window)
+			refreshes = identifierSignInRefreshesOf(beforeRows, afterRows, span, window)
 		}
 	}
 	return violations, drop, changes, refreshes
@@ -3750,13 +3829,19 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // request, a proof's expires_at outside its bounds, a last use outside the window, a move the
 // earlier value owed that is missing, a move it forbade, another token's row moving, a token that
 // moved under an anonymous line or one naming another caller, and a request tied to no access line
-// or to two fail. Requests that share one User-Agent tie as a group, one line each: two requests
-// of one token with a line each, or a token's request beside one that carried no credential, pass;
-// two requests with one line, and two tokens under one User-Agent, fail. Only the lines written
-// past the window's offsets are read (identifierAccessLinesSince): a line of the same User-Agent
-// written before the window, or still being written as it opened, is not counted. An access line
-// that reaches the log within the bound is waited for and passes; one that never does fails by the
-// request's User-Agent (identifierAwaitAccessLines). A cookie request's sign-in refresh of its own
+// or to two fail. Requests that share one User-Agent tie as a group, one line since the window
+// opened for each of its requests in the window, after it up to the reading, and still in flight
+// when it opened (identifierAccessCountOf): two requests of one token with a line each, a token's
+// request beside one that carried no credential, a request in flight at the opening and one after
+// the window, each with its line, pass; two requests with one line, a request after the window
+// whose line is missing, two tokens under one User-Agent, in the window or after it, a line
+// written before the opening that no recorded request explains, and a counted request with no
+// recorded time fail. The lines are split where the window opened (identifierAccessLinesAround):
+// a line written before the window, or still being written as it opened, is before it. An access
+// line that reaches the log within the bound is waited for and passes, also one of a request after
+// the window, and the rule reads the requests of the reading that settled them; one that never
+// does fails by the request's User-Agent, and a line no recorded request explains ends the wait
+// (identifierAwaitAccessSpan). A cookie request's sign-in refresh of its own
 // person's row inside the window passes; another person's row, a column the refresh does not
 // write, a confirmed_at outside the window, an ended membership and a line that names no user
 // fail, and a people table that did not change owes no access line. The rows whose change holds a
@@ -3766,7 +3851,7 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // row the case's request added pass; the same revoke whose owed use is missing, and a use of a token
 // no request presented, fail, and so does the same revoke in a case whose set has no agent_tokens.
 // A request's cookie is recorded as presented, a request that carried no credential by its
-// User-Agent alone, and one that carried neither not at all.
+// User-Agent alone, and one that carried neither not at all, each with the time it was recorded.
 func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -3774,8 +3859,11 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
 	const owner = "ada@example.com"
 	presented := []identifierPresentation{
-		{JTI: "jti-own", HTU: "https://dispatch.example/api/v1/issues?q=1", IAT: start.Unix()},
-		{TokenSHA256: "aa", UserAgent: "idref-case"},
+		{JTI: "jti-own", HTU: "https://dispatch.example/api/v1/issues?q=1", IAT: start.Unix(), At: start.Add(time.Second)},
+		{TokenSHA256: "aa", UserAgent: "idref-case", At: start.Add(time.Second)},
+	}
+	span := func(requests []identifierPresentation, lines []identifierAccessLine) identifierAccessSpan {
+		return identifierAccessSpan{Window: requests, Lines: lines}
 	}
 	authenticated := []identifierAccessLine{{UserAgent: "idref-case", CallerKind: "token", Caller: owner}}
 	anonymous := []identifierAccessLine{{UserAgent: "idref-case", CallerKind: "anonymous"}}
@@ -3816,7 +3904,7 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 		{"two lines tied to the request", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(time.Second)), append(slices.Clone(authenticated), authenticated...), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := identifierOwnRequestRowChanges(c.table, c.before, c.after, presented, c.lines, window, false)
+			got := identifierOwnRequestRowChanges(c.table, c.before, c.after, span(presented, c.lines), window, false)
 			if c.fails != (len(got) > 0) {
 				t.Errorf("violations=%q, want fails=%t", got, c.fails)
 			}
@@ -3824,72 +3912,109 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 	}
 	t.Run("requests that share a User-Agent", func(t *testing.T) {
 		before, after := token("aa", at(-5*time.Minute)), token("aa", at(time.Second))
+		earlier := identifierPresentation{TokenSHA256: "aa", UserAgent: "idref-case", At: start.Add(-time.Minute)}
+		later := identifierPresentation{TokenSHA256: "aa", UserAgent: "idref-case", At: start.Add(3 * time.Second)}
+		twice := append(slices.Clone(authenticated), authenticated...)
 		for _, c := range []struct {
-			name     string
-			requests []identifierPresentation
-			lines    []identifierAccessLine
-			fails    bool
+			name  string
+			span  identifierAccessSpan
+			fails bool
 		}{
-			{"two requests of one token with a line each", append(slices.Clone(presented), presented[1]), append(slices.Clone(authenticated), authenticated...), false},
-			{"a token's request beside one that carried no credential, a line each", append(slices.Clone(presented), identifierPresentation{UserAgent: "idref-case"}),
-				append(slices.Clone(authenticated), anonymous...), false},
-			{"two requests of one token with one line", append(slices.Clone(presented), presented[1]), authenticated, true},
-			{"two tokens under one User-Agent", append(slices.Clone(presented), identifierPresentation{TokenSHA256: "bb", UserAgent: "idref-case"}),
-				append(slices.Clone(authenticated), authenticated...), true},
+			{"two requests of one token with a line each", span(append(slices.Clone(presented), presented[1]), twice), false},
+			{"a token's request beside one that carried no credential, a line each",
+				span(append(slices.Clone(presented), identifierPresentation{UserAgent: "idref-case", At: start.Add(time.Second)}), append(slices.Clone(authenticated), anonymous...)), false},
+			{"a request in flight when the window opened, with its line since",
+				identifierAccessSpan{Before: []identifierPresentation{earlier, earlier}, LinesBefore: authenticated, Window: presented, Lines: twice}, false},
+			{"a request after the window, with its line", identifierAccessSpan{Window: presented, After: []identifierPresentation{later}, Lines: twice}, false},
+			{"two requests of one token with one line", span(append(slices.Clone(presented), presented[1]), authenticated), true},
+			{"a request after the window whose line is missing", identifierAccessSpan{Window: presented, After: []identifierPresentation{later}, Lines: authenticated}, true},
+			{"two tokens under one User-Agent",
+				span(append(slices.Clone(presented), identifierPresentation{TokenSHA256: "bb", UserAgent: "idref-case", At: start.Add(time.Second)}), twice), true},
+			{"a request after the window that presented another token",
+				identifierAccessSpan{Window: presented, After: []identifierPresentation{{TokenSHA256: "bb", UserAgent: "idref-case", At: start.Add(3 * time.Second)}}, Lines: twice}, true},
+			{"a line written before the window that no recorded request explains", identifierAccessSpan{LinesBefore: authenticated, Window: presented, Lines: authenticated}, true},
+			{"a counted request with no recorded time", span([]identifierPresentation{{TokenSHA256: "aa", UserAgent: "idref-case"}}, authenticated), true},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				got := identifierOwnRequestRowChanges("agent_tokens", before, after, c.requests, c.lines, window, false)
+				got := identifierOwnRequestRowChanges("agent_tokens", before, after, c.span, window, false)
 				if c.fails != (len(got) > 0) {
 					t.Errorf("violations=%q, want fails=%t", got, c.fails)
 				}
 			})
 		}
 	})
-	t.Run("only the window's access lines are read", func(t *testing.T) {
+	t.Run("the lines are split where the window opened", func(t *testing.T) {
 		const line = `time=2026-12-15T01:00:00.500Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues path=/api/v1/issues caller_kind=token caller=` + owner + ` user_agent=idref-case status=200` + "\n"
 		database := "postgres://lines-since/" + url.PathEscape(t.Name())
 		var output strings.Builder
 		output.WriteString(line)
 		output.WriteString(line[:40])
 		identifierRecordLaunch(database, &output)
-		opened := identifierAccessOffsets(database)
+		_, opened := identifierAccessMarkOf(database)
 		output.WriteString(line[40:])
 		output.WriteString(line)
-		lines := identifierAccessLinesSince(identifierDatabaseKey(database), opened)
-		if !slices.Equal(lines, authenticated) {
-			t.Fatalf("lines=%+v, want only the line written after the window opened: %+v", lines, authenticated)
+		linesBefore, lines := identifierAccessLinesAround(identifierDatabaseKey(database), opened)
+		if want := append(slices.Clone(authenticated), authenticated...); !slices.Equal(linesBefore, want) || !slices.Equal(lines, authenticated) {
+			t.Fatalf("before=%+v since=%+v, want the line written and the one being written before the window opened, and only the one after it since", linesBefore, lines)
 		}
 		before, after := token("aa", at(-5*time.Minute)), token("aa", at(time.Second))
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window, false); len(got) > 0 {
+		earlier := identifierPresentation{TokenSHA256: "aa", UserAgent: "idref-case", At: start.Add(-time.Minute)}
+		read := identifierAccessSpan{Before: []identifierPresentation{earlier, earlier}, LinesBefore: linesBefore, Window: presented, Lines: lines}
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, read, window, false); len(got) > 0 {
 			t.Errorf("the window's one request with its one line: violations=%q, want none", got)
 		}
 	})
 	t.Run("a late access line is waited for up to the bound", func(t *testing.T) {
 		before, after := token("aa", at(-5*time.Minute)), token("aa", at(time.Second))
+		owed := func(window []identifierPresentation) []string {
+			return identifierAccessLinesOwed("agent_tokens", window, before, after)
+		}
 		reads := 0
-		late := func() []identifierAccessLine {
+		late := func() identifierAccessSpan {
 			reads++
 			if reads < 3 {
-				return nil
+				return span(presented, nil)
 			}
-			return authenticated
+			return span(presented, authenticated)
 		}
-		lines := identifierAwaitAccessLines(late, identifierAccessLinesOwed("agent_tokens", presented, before, after), 2*time.Second)
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window, false); len(got) > 0 || reads != 3 {
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, identifierAwaitAccessSpan(late, owed, 2*time.Second), window, false); len(got) > 0 || reads != 3 {
 			t.Errorf("a line arriving on the third reading: violations=%q reads=%d, want none after 3 readings", got, reads)
 		}
-		never := func() []identifierAccessLine { return nil }
-		lines = identifierAwaitAccessLines(never, identifierAccessLinesOwed("agent_tokens", presented, before, after), 100*time.Millisecond)
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window, false); len(got) != 1 || !strings.Contains(got[0], `"idref-case"`) {
+		reads = 0
+		later := identifierPresentation{TokenSHA256: "aa", UserAgent: "idref-case", At: start.Add(3 * time.Second)}
+		lateAfter := func() identifierAccessSpan {
+			reads++
+			lines := authenticated
+			if reads >= 3 {
+				lines = append(slices.Clone(authenticated), authenticated...)
+			}
+			return identifierAccessSpan{Window: presented, After: []identifierPresentation{later}, Lines: lines}
+		}
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, identifierAwaitAccessSpan(lateAfter, owed, 2*time.Second), window, false); len(got) > 0 || reads != 3 {
+			t.Errorf("the line of a request after the window arriving on the third reading: violations=%q reads=%d, want none after 3 readings", got, reads)
+		}
+		never := func() identifierAccessSpan { return span(presented, nil) }
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, identifierAwaitAccessSpan(never, owed, 100*time.Millisecond), window, false); len(got) != 1 || !strings.Contains(got[0], `"idref-case"`) {
 			t.Errorf("a line that never arrives: violations=%q, want one naming the request's User-Agent", got)
 		}
 		reads = 0
-		if lines := identifierAwaitAccessLines(late, identifierAccessLinesOwed("agent_tokens", presented, token("bb", nil), token("bb", nil)), 2*time.Second); lines != nil || reads != 0 {
-			t.Errorf("a request that presented no row's token was waited for: %d readings, want none", reads)
+		unexplained := func() identifierAccessSpan {
+			reads++
+			return identifierAccessSpan{LinesBefore: authenticated, Window: presented}
+		}
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, identifierAwaitAccessSpan(unexplained, owed, 2*time.Second), window, false); len(got) != 1 || !strings.Contains(got[0], "no recorded presentation explains") || reads != 1 {
+			t.Errorf("a line no recorded request explains: violations=%q reads=%d, want one naming it after 1 reading", got, reads)
+		}
+		reads = 0
+		unowed := func(window []identifierPresentation) []string {
+			return identifierAccessLinesOwed("agent_tokens", window, token("bb", nil), token("bb", nil))
+		}
+		if read := identifierAwaitAccessSpan(late, unowed, 2*time.Second); read.Lines != nil || reads != 1 {
+			t.Errorf("a request that presented no row's token was waited for: %d readings, want the first alone", reads)
 		}
 	})
 	t.Run("the failure of an untied request names it", func(t *testing.T) {
-		got := identifierOwnRequestRowChanges("agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), presented, nil, window, false)
+		got := identifierOwnRequestRowChanges("agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), span(presented, nil), window, false)
 		if len(got) != 1 || !strings.Contains(got[0], `"idref-case"`) {
 			t.Errorf("violations=%q, want one naming the request's User-Agent", got)
 		}
@@ -3905,7 +4030,7 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 		}
 	})
 	t.Run("a cookie request's sign-in refresh", func(t *testing.T) {
-		cookie := []identifierPresentation{{Cookie: true, UserAgent: "idref-cookie"}}
+		cookie := []identifierPresentation{{Cookie: true, UserAgent: "idref-cookie", At: start.Add(time.Second)}}
 		signedIn := []identifierAccessLine{{UserAgent: "idref-cookie", CallerKind: "user", Caller: owner}}
 		person := func(email string, sealed, confirmed, name any) map[string]map[string]any {
 			return map[string]map[string]any{email: {"email": email, "signed_in_at": at(-48 * time.Hour), "refresh_token": sealed, "confirmed_at": confirmed, "sub": "sub-1", "name": name}}
@@ -3928,12 +4053,15 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 				[]identifierAccessLine{{UserAgent: "idref-cookie", CallerKind: "anonymous"}}, true, nil},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				lines := identifierAwaitAccessLines(func() []identifierAccessLine { return c.lines }, identifierAccessLinesOwed("people", cookie, c.before, c.after), time.Second)
-				got := identifierOwnRequestRowChanges("people", c.before, c.after, cookie, lines, window, false)
+				owed := func(window []identifierPresentation) []string {
+					return identifierAccessLinesOwed("people", window, c.before, c.after)
+				}
+				read := identifierAwaitAccessSpan(func() identifierAccessSpan { return span(cookie, c.lines) }, owed, time.Second)
+				got := identifierOwnRequestRowChanges("people", c.before, c.after, read, window, false)
 				if c.fails != (len(got) > 0) {
 					t.Errorf("violations=%q, want fails=%t", got, c.fails)
 				}
-				if refreshes := identifierSignInRefreshesOf(c.before, c.after, cookie, lines, window); !slices.Equal(refreshes, c.refreshes) {
+				if refreshes := identifierSignInRefreshesOf(c.before, c.after, read, window); !slices.Equal(refreshes, c.refreshes) {
 					t.Errorf("refreshes=%q, want %q", refreshes, c.refreshes)
 				}
 				for _, violation := range got {
@@ -3956,23 +4084,24 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 		}
 		before := tokens(at(-5*time.Minute), nil)
 		revoked := tokens(at(time.Second), at(time.Second))
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, revoked, presented, authenticated, window, true); len(got) > 0 {
+		read := span(presented, authenticated)
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, revoked, read, window, true); len(got) > 0 {
 			t.Errorf("a revoke beside the presented token's owed use: violations=%q, want none", got)
 		}
 		added := tokens(at(time.Second), nil)
 		added["n"] = map[string]any{"id": "n", "owner": owner, "name": "new", "token_hash": `\xdd`, "last_used_at": nil, "revoked_at": nil}
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, added, presented, authenticated, window, true); len(got) > 0 {
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, added, read, window, true); len(got) > 0 {
 			t.Errorf("a row the case's request added: violations=%q, want none", got)
 		}
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, tokens(at(-5*time.Minute), at(time.Second)), presented, authenticated, window, true); len(got) != 1 || !strings.Contains(got[0], "did not move") {
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, tokens(at(-5*time.Minute), at(time.Second)), read, window, true); len(got) != 1 || !strings.Contains(got[0], "did not move") {
 			t.Errorf("the same revoke whose owed use is missing: violations=%q, want one naming the use", got)
 		}
 		unpresented := tokens(at(time.Second), at(time.Second))
 		unpresented["r"]["last_used_at"] = at(time.Second)
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, unpresented, presented, authenticated, window, true); len(got) != 1 || !strings.Contains(got[0], "no token a request in the window presented") {
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, unpresented, read, window, true); len(got) != 1 || !strings.Contains(got[0], "no token a request in the window presented") {
 			t.Errorf("a use of a token no request presented: violations=%q, want one naming the row", got)
 		}
-		if got := identifierOwnRequestRowChanges("agent_tokens", before, revoked, presented, authenticated, window, false); len(got) != 1 || !strings.Contains(got[0], "changed revoked_at") {
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, revoked, read, window, false); len(got) != 1 || !strings.Contains(got[0], "changed revoked_at") {
 			t.Errorf("the same revoke in a case whose set has no agent_tokens: violations=%q, want one naming revoked_at", got)
 		}
 	})
@@ -3981,11 +4110,18 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 		database := "postgres://control/cookie-presentation"
 		identifierServesDatabase(origin, database)
 		from := identifierPresentedCount(database)
+		sent := time.Now()
 		identifierRecordPresentation(origin+"/api/v1/issues", http.Header{"Cookie": {"dsession=v"}, "User-Agent": {"idref-cookie"}})
 		identifierRecordPresentation(origin+"/api/v1/issues", http.Header{"User-Agent": {"idref-bare"}})
 		identifierRecordPresentation(origin+"/api/v1/issues", http.Header{})
-		want := []identifierPresentation{{Cookie: true, UserAgent: "idref-cookie"}, {UserAgent: "idref-bare"}}
-		if got := identifierPresentedSince(database, from); !slices.Equal(got, want) {
+		got := identifierPresentedSince(database, from)
+		for i := range got {
+			if got[i].At.Before(sent) {
+				t.Errorf("presentation %d was recorded at %s, before it was sent at %s", i, got[i].At, sent)
+			}
+			got[i].At = time.Time{}
+		}
+		if want := []identifierPresentation{{Cookie: true, UserAgent: "idref-cookie"}, {UserAgent: "idref-bare"}}; !slices.Equal(got, want) {
 			t.Errorf("presented=%+v, want %+v", got, want)
 		}
 	})
@@ -4126,17 +4262,15 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 	unmoved := horizon(1, at(-time.Minute), at(-50*time.Second))
 	check := func(t *testing.T, before, after map[string][]map[string]any, presented []identifierPresentation, caseTables []string, accessLines string, fails bool, dropped, kept, refreshed []string) {
 		database := "postgres://control/" + url.PathEscape(t.Name())
-		if accessLines != "" {
-			var output strings.Builder
-			output.WriteString(accessLines)
-			identifierRecordLaunch(database, &output)
+		read := func() identifierAccessSpan {
+			return identifierAccessSpan{Window: presented, Lines: identifierAccessLinesOf(accessLines)}
 		}
 		beforeSnap := snapshot(start, before)
 		beforeImages, err := identifierWindowImages(database, beforeSnap)
 		if err != nil {
 			t.Fatal(err)
 		}
-		violations, drop, _, refreshes := identifierJudgeR4Window(database, beforeSnap, snapshot(start.Add(2*time.Second), after), beforeImages, nil, presented, nil, start.Add(2*time.Second), caseTables)
+		violations, drop, _, refreshes := identifierJudgeR4Window(database, beforeSnap, snapshot(start.Add(2*time.Second), after), beforeImages, nil, read, start.Add(2*time.Second), caseTables)
 		if !slices.Equal(refreshes, refreshed) {
 			t.Errorf("refreshes=%q, want %q", refreshes, refreshed)
 		}
@@ -4179,7 +4313,7 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 	}
 
 	const owner = "ada@example.com"
-	credentials := []identifierPresentation{{Cookie: true, UserAgent: "r4-cookie"}, {TokenSHA256: "aa", UserAgent: "r4-token"}}
+	credentials := []identifierPresentation{{Cookie: true, UserAgent: "r4-cookie", At: start.Add(time.Second)}, {TokenSHA256: "aa", UserAgent: "r4-token", At: start.Add(time.Second)}}
 	accessLines := `time=2026-12-15T01:00:00.500Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues path=/api/v1/issues caller_kind=user caller=` + owner + ` user_agent=r4-cookie status=200` + "\n" +
 		`time=2026-12-15T01:00:01.000Z level=INFO msg="dispatch: request" method=DELETE route=/api/v1/me/agent-tokens/r path=/api/v1/me/agent-tokens/r caller_kind=token caller=` + owner + ` user_agent=r4-token status=204` + "\n"
 	withCredentials := func(email, sealed, confirmed string, used, revoked any) map[string][]map[string]any {

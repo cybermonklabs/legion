@@ -235,8 +235,8 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 	if err != nil {
 		t.Fatalf("%s R4 window images: %v", label, err)
 	}
-	w.images, w.presentedAt = images, identifierPresentedCount(pool.Config().ConnString())
-	w.linesAt = identifierAccessOffsets(pool.Config().ConnString())
+	w.images = images
+	w.presentedAt, w.linesAt = identifierAccessMarkOf(pool.Config().ConnString())
 	if w.stack != nil {
 		w.readyReports, w.appStarted = w.stack.listenerReadyReports(), w.stack.githubWindowStart
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -514,7 +514,10 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			if !w.readyAt.IsZero() {
 				w.serving.logWindowSpan(t, identifierWindowSpan{label: w.label, span: after.At.Sub(w.readyAt), bound: w.bound})
 			}
-			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), w.linesAt, closed, w.caseTables)
+			read := func() identifierAccessSpan {
+				return identifierAccessSpanOf(identifierDatabaseKey(database), w.presentedAt, -1, w.linesAt)
+			}
+			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, read, closed, w.caseTables)
 			_, launched := identifierWindowProcesses(processes, identifierTimeWindow{Start: w.before.At, End: closed})
 			delta.SignInRefreshes, delta.Launched = refreshes, len(launched)
 			for _, violation := range violations {
@@ -3643,7 +3646,7 @@ func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
 	for _, p := range presented {
 		lines = append(lines, identifierAccessLine{UserAgent: p.UserAgent, CallerKind: "token", Caller: owner})
 	}
-	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window, false)
+	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, identifierAccessSpan{Window: presented, Lines: lines}, window, false)
 	if want := "agent_tokens row unpresented is the row of no token a request in the window presented"; len(violations) != 1 || violations[0] != want {
 		t.Fatalf("violations=%q, want only %q", violations, want)
 	}
