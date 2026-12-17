@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -293,33 +294,23 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.ControllerNotice:
-		return c.Core.flow.Enqueue(ctx, tx, subject, record.ControllerNotice{Kind: record.CoreObligationControllerNotice,
-			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open at its controller point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
-	case composed.OutageJoin:
-		// The issue and generation the outage obligation opened on are its live projection's,
-		// written in the apply that opened it and asked this point, and standing while the
-		// point's event applies.
-		var issue string
-		var generation int64
-		err := tx.QueryRow(ctx, `select issue, generation from core_live_obligations
-			where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
-			Name, project, ref.Kind, ref.Subject, ref.Episode).Scan(&issue, &generation)
+		reason := fmt.Sprintf("Obligation %s %s episode %d remains open at its controller point.", ref.Kind, ref.Subject, ref.Episode)
+		_, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
 		if err != nil {
-			return fmt.Errorf("read the outage obligation's issue and generation: %w", err)
+			return fmt.Errorf("read the controller point's start error: %w", err)
+		}
+		if found {
+			reason += " Its start failed: " + strings.TrimSuffix(startError, ".") + "."
+		}
+		return c.Core.flow.Enqueue(ctx, tx, subject, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: reason, Obligation: ref})
+	case composed.OutageJoin:
+		issue, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
+		if err != nil {
+			return fmt.Errorf("read the outage's exact start failure: %w", err)
 		}
 		lastError := "no start error is recorded"
-		if ref.Kind == workflow.ObligationStep {
-			reader, ok := c.Core.store.(startFailureReader)
-			if !ok {
-				return fmt.Errorf("read the outage's exact start failure: store reader is unavailable")
-			}
-			text, found, err := reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
-			if err != nil {
-				return fmt.Errorf("read the outage's exact start failure: %w", err)
-			}
-			if found {
-				lastError = text
-			}
+		if found {
+			lastError = startError
 		}
 		if _, err := tx.Exec(ctx, `insert into core_outage_origins (core, project, item, issue)
 			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, issue); err != nil {
@@ -338,6 +329,33 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return fmt.Errorf("the composed table refused %s of %s/%s episode %d", effect.Kind, ref.Kind, ref.Subject, ref.Episode)
 	}
 	return fmt.Errorf("unknown table effect %q while applying %s", effect.Kind, subject)
+}
+
+// startErrorOf is the issue the live obligation ref opened on, its live projection's (written in
+// the apply that opened it, and standing while a point of it applies), and the start error
+// recorded against its owed start at that generation (core_start_errors, which the engine writes
+// when it refuses or fails the step's start), found false where none is recorded or ref is no step
+// obligation.
+func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project string, ref *record.ObligationRef) (string, string, bool, error) {
+	var issue string
+	var generation int64
+	if err := tx.QueryRow(ctx, `select issue, generation from core_live_obligations
+		where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
+		Name, project, ref.Kind, ref.Subject, ref.Episode).Scan(&issue, &generation); err != nil {
+		return "", "", false, fmt.Errorf("read the obligation's issue and generation: %w", err)
+	}
+	if ref.Kind != workflow.ObligationStep {
+		return issue, "", false, nil
+	}
+	reader, ok := c.Core.store.(startFailureReader)
+	if !ok {
+		return "", "", false, fmt.Errorf("store reader is unavailable")
+	}
+	text, found, err := reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
+	if err != nil {
+		return "", "", false, err
+	}
+	return issue, text, found, nil
 }
 
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {

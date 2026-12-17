@@ -23,9 +23,10 @@ func (failingStartFailureStore) StartFailure(context.Context, pgx.Tx, string, st
 	return "", false, errStartFailureRead
 }
 
-// If an outage carrier fails, earlier work/controller point transactions have
-// already committed. The lanes report them, and leave the failed point's row
-// in the outbox, unspent, for its retry.
+// If a carrier fails, the point transactions before it have already committed. The lanes report
+// them, and leave the failed point's row, and the rows after it, in the outbox, unspent, for their
+// retry. The controller point reads the step's recorded start error, as the outage point does, so
+// with that reader failing the work point commits and the controller point fails.
 func TestSweepReportsCommittedPointsBeforeACarrierFailure(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -34,13 +35,13 @@ func TestSweepReportsCommittedPointsBeforeACarrierFailure(t *testing.T) {
 	records := record.NewStore()
 	flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler))
 	runner := r.daemonOf(workflowcore.Runner(r.pool, workflowcore.New(failingStartFailureStore{Store: records}, flow)), rigProject, r.clock)
-	if n, err := runner.Sweep(t.Context()); n != 2 || !errors.Is(err, errStartFailureRead) {
-		t.Fatalf("Sweep = %d, %v; want two committed points and the outage reader failure", n, err)
+	if n, err := runner.Sweep(t.Context()); n != 1 || !errors.Is(err, errStartFailureRead) {
+		t.Fatalf("Sweep = %d, %v; want the committed work point and the start-error reader's failure", n, err)
 	}
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' = 'outage'`); n != 1 {
-		t.Fatalf("unspent outage points = %d, want 1", n)
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' in ('controller', 'outage')`); n != 2 {
+		t.Fatalf("unspent controller and outage points = %d, want 2", n)
 	}
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' in ('work', 'controller')`); n != 0 {
-		t.Fatalf("already-delivered work/controller points = %d, want 0", n)
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' = 'work'`); n != 0 {
+		t.Fatalf("already-delivered work points = %d, want 0", n)
 	}
 }
