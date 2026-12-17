@@ -126,9 +126,9 @@ class Books {
 
 /**
  * Plans the carry of each remote transaction `doc` applies, inside `afterTransaction` as the page
- * does, with every client id the document has had as its own. With `books`, it records each
- * local transaction into the log as the page does, and settles each plan into the pending
- * records and the log's moves; without, it reads an empty log and no pending record.
+ * does, with every client id the document has had as its own. With `books`, it settles each plan
+ * into the pending records and the log's moves, and then reads each transaction into the log as
+ * the page does; without, it reads an empty log and no pending record.
  */
 function watchCarry(doc: Y.Doc, books?: Books): Watch {
   const watch: Watch = {
@@ -138,12 +138,7 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
     own: new Set([doc.clientID]),
     plans: [],
   };
-  doc.on("afterTransaction", (transaction: Y.Transaction) => {
-    watch.own.add(doc.clientID);
-    if (transaction.local) {
-      books?.log.recordLocalDeletes(transaction);
-      return;
-    }
+  const planned = (transaction: Y.Transaction): void => {
     const state = Y.encodeStateAsUpdate(doc);
     const log = books?.log ?? NO_LOG;
     const plan = planCarry(transaction, watch.own, log, books?.pending ?? NO_PENDING);
@@ -157,6 +152,11 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
     if (units.length + attributes.length + blocks.length + deletes.length > 0) {
       watch.plans.push({ plan, state });
     }
+  };
+  doc.on("afterTransaction", (transaction: Y.Transaction) => {
+    watch.own.add(doc.clientID);
+    if (!transaction.local) planned(transaction);
+    books?.log.record(transaction, [], []);
   });
   return watch;
 }
@@ -1906,7 +1906,14 @@ describe("no work for an ordinary transaction", () => {
     resetCarryWork();
     page.receive(alice.flush());
     expect(plans).toEqual([undefined, undefined, undefined]);
-    expect(carryWork).toEqual({ alignments: 0, passed: 0, scanned: 0, walked: 0 });
+    expect(carryWork).toEqual({
+      alignments: 0,
+      logBlocks: 0,
+      logScanned: 0,
+      passed: 0,
+      scanned: 0,
+      walked: 0,
+    });
   });
 
   test("a remote delete of the page's own character walks the items", () => {
@@ -2716,6 +2723,47 @@ describe("the log follows the block's life", () => {
       expect(holders(carried(planned), cItem)).toBe(0);
     });
   }
+});
+
+describe("a neighbour's hand-over", () => {
+  test("keeps the entry's number and time: it still ages out 60 s after the page's own delete, before an entry logged after it", () => {
+    const list = seed("- xyazw\n");
+    const unit = textblockId(list.doc, "xyazw");
+    const { books, page } = bookedPage(list);
+    const [x] = liveCharacters(page.doc, unit);
+    page.write(deleteAt(unit, 2));
+    books.time = 10_000;
+    // The y was the a's neighbour before it: its delete hands the x over.
+    page.write(deleteAt(unit, 1));
+    const a = books.log.characters(unit).find(({ content }) => content === "a");
+    expect(a).toMatchObject({ at: 0, before: x?.id });
+    books.time = 59_999;
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["a", "y"]);
+    books.time = 60_000;
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["y"]);
+  });
+
+  test("reads only a textblock that holds an entry and that a transaction deletes in, and nothing for a remote transaction while the log holds no character", () => {
+    const list = seed("- xyazw\n- pqr\n- stu\n");
+    const unit = textblockId(list.doc, "xyazw");
+    const { page } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    alice.write(deleteAt(textblockId(list.doc, "pqr"), 1));
+    resetCarryWork();
+    page.receive(alice.flush());
+    expect([carryWork.logScanned, carryWork.logBlocks]).toEqual([0, 0]);
+    page.write(deleteAt(unit, 2));
+    resetCarryWork();
+    alice.write(deleteAt(textblockId(list.doc, "stu"), 1));
+    page.receive(alice.flush());
+    expect([carryWork.logScanned, carryWork.logBlocks]).toEqual([1, 0]);
+    alice.write(typing(unit, "k"));
+    page.receive(alice.flush());
+    expect(carryWork.logBlocks).toBe(0);
+    alice.write(deleteAt(unit, 1));
+    page.receive(alice.flush());
+    expect(carryWork.logBlocks).toBe(1);
+  });
 });
 
 describe("a move in two transactions", () => {

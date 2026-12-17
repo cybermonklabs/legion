@@ -10,6 +10,7 @@
  */
 
 import { afterEach, beforeAll, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import { closeHistory } from "@milkdown/kit/prose/history";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -1049,7 +1050,7 @@ type Replace = (room: Room, unitId: string) => void;
 /**
  * Bob deletes with `remove`, inserting nothing, while Alice replaces the item unseen with each of
  * `replace` in turn (a Tab by default), with no task between them, in `order`, delivered as
- * `delivery` says; the room then settles.
+ * `delivery` says, Alice's writes as one frame where `merged` says so; the room then settles.
  */
 async function deleteBesideATab(
   room: Room,
@@ -1057,7 +1058,8 @@ async function deleteBesideATab(
   unitText: string,
   delivery: Delivery,
   order: Order,
-  replace: readonly Replace[] = [alicePresses("Tab")]
+  replace: readonly Replace[] = [alicePresses("Tab")],
+  merged = false
 ): Promise<string> {
   const { alice, bob } = room;
   const unitId = textblockId(bob.view.state.doc, unitText);
@@ -1074,9 +1076,9 @@ async function deleteBesideATab(
   } else if (order === "the typing first") {
     // Bob's delete reaches the room first, then Alice's writes reach Bob.
     room.send(bob);
-    room.send(alice);
+    room.send(alice, merged);
   } else {
-    room.send(alice);
+    room.send(alice, merged);
     room.send(bob);
   }
   await room.settle();
@@ -1160,8 +1162,11 @@ describe("the carry's own deletes do not enter the log, and an entry they explai
         const [b] = liveCharacterIds(bob.doc, unitId, "b");
         if (a === undefined || b === undefined || item === null) throw new Error("no copy to read");
         const { client, clock } = item.id;
+        // The copy writes azb as one run, so its z, which the carry deleted, follows its a.
+        const z = { client: a.client, clock: a.clock + 1 };
+        expect(Y.getItem(bob.doc.store, Y.createID(z.client, z.clock)).deleted).toBe(true);
         expect(log.characters(unitId)).toEqual([
-          { ...logged, after: b, before: a, unit: { client, clock } },
+          { ...logged, after: b, before: a, id: z, unit: { client, clock } },
         ]);
         expect(log.size).toBe(1);
       });
@@ -1432,53 +1437,529 @@ describe("a deleted character whose logged neighbours both left the unit stays d
   }
 });
 
-describe("a deleted hard break comes back beside a stale replacement, as at main, with a character of the second text deleted before it, and Alice's typing stays", () => {
+/** How Alice's or Carol's writes reach Bob: as their frames, as one merged frame, or on a reconnect. */
+type Via = "separate frames" | "one merged frame" | "a reconnect";
+const VIAS: readonly Via[] = ["separate frames", "one merged frame", "a reconnect"];
+
+/** The delivery `deleteBesideATab` reads for `via` through `relay`. */
+function deliveryOf(relay: Relay, via: Via): Delivery {
+  if (via === "a reconnect") return "a reconnect";
+  return relay === "sender" ? "the sender relay" : "the room relay";
+}
+
+/** Bob deletes the characters or inline nodes at `offsets` of the unit, in turn. */
+function deletesInTurn(...offsets: readonly number[]) {
+  return (view: EditorView, unitId: string): void => {
+    for (const offset of offsets) deletesAt(view, unitId, offset);
+  };
+}
+
+describe("a hard break Bob deletes comes back beside a stale replacement, as at main, while the character he deletes beside it stays deleted and Alice's typing stays", () => {
   /** Alice, unseen, Tabs the item and types c at its end. */
-  const tabAndTypeC = (room: Room, unitId: string) => {
+  const tabAndTypeC: Replace = (room, unitId) => {
     alicePresses("Tab")(room, unitId);
     caretAt(room.alice.view, positionIn(room.alice.view.state.doc, unitId));
     typeText(room.alice.view, "c");
   };
   /**
-   * Bob's two deletes in `ab<hard break>cd`, by offset in turn, what Bob then reads, and what
-   * every surface reads at the end.
+   * Bob's deletes in `ab<hard break>cd`, by offset in turn, what Bob then reads, and what every
+   * surface reads at the end.
    */
   const SEQUENCES: readonly (readonly [string, readonly number[], string, string])[] = [
-    ["c, then the break, which merges the texts", [3, 2], "abd", "ab<hardbreak>cdc"],
+    ["c", [3], "ab<hardbreak>d", "ab<hardbreak>dc"],
+    ["c, then the break, which merges the texts", [3, 2], "abd", "ab<hardbreak>dc"],
     ["the break, which merges the texts, then c", [2, 2], "abd", "ab<hardbreak>dc"],
     ["d, then the break, which merges the texts", [4, 2], "abc", "ab<hardbreak>cc"],
+    ["b, then the break, which merges the texts", [1, 1], "acd", "a<hardbreak>cdc"],
   ];
   for (const [deletes, offsets, read, text] of SEQUENCES) {
     for (const relay of ["sender", "room"] as const) {
-      for (const via of ["one merged frame", "separate frames", "a reconnect"] as const) {
+      for (const via of VIAS) {
         for (const order of ORDERS) {
           const which = order === "the typing first" ? "Bob's deletes" : "Alice's writes";
           test(`in ab<hard break>cd Bob deletes ${deletes}; Alice, stale, Tabs and types c at the end; ${which} first, through the ${relay} relay, ${via}: ${text}`, async () => {
             await withRoom("- first\n- ab\\\n  cd\n- last\n", { relay }, async (room) => {
-              const { alice, bob } = room;
-              const unitId = textblockId(bob.view.state.doc, "ab\ncd");
-              if (via === "a reconnect") room.disconnect(bob);
-              if (order === "the edit first") tabAndTypeC(room, unitId);
-              for (const offset of offsets) deletesAt(bob.view, unitId, offset);
-              expect(textOf(elementById(bob.doc, unitId))).toBe(read);
-              if (order === "the typing first") tabAndTypeC(room, unitId);
-              if (via === "a reconnect") {
-                room.sync();
-                room.reconnect(bob);
-              } else if (order === "the typing first") {
-                room.send(bob);
-                room.send(alice, via === "one merged frame");
-              } else {
-                room.send(alice, via === "one merged frame");
-                room.send(bob);
-              }
-              await room.settle();
+              const remove = (view: EditorView, unitId: string): void => {
+                deletesInTurn(...offsets)(view, unitId);
+                expect(textOf(elementById(room.bob.doc, unitId))).toBe(read);
+              };
+              const unitId = await deleteBesideATab(
+                room,
+                remove,
+                "ab\ncd",
+                deliveryOf(relay, via),
+                order,
+                [tabAndTypeC],
+                via === "one merged frame"
+              );
               expectHeld(room, unitId, { text });
             });
           });
         }
       }
     }
+  }
+});
+
+describe("the characters Bob deletes until a text beside an inline node is empty stay deleted beside a stale Tab", () => {
+  const SEEDS: readonly (readonly [string, string, string, string])[] = [
+    ["a hard break", "- first\n- ab\\\n  xyz\n- last\n", "ab\nxyz", "ab<hardbreak>"],
+    ["an image", "- first\n- ab![i](https://example.com/i.png)xyz\n- last\n", "abxyz", "ab<image>"],
+  ];
+  for (const [node, markdown, unitText, text] of SEEDS) {
+    for (const delivery of DELIVERIES) {
+      const relay = delivery === "the sender relay" ? "sender" : "room";
+      for (const order of ORDERS) {
+        const which = order === "the typing first" ? "the deletes" : "the Tab";
+        test(`after ${node}, Bob deletes y, x and z of xyz, ${which} first, through ${delivery}: ${text}`, async () => {
+          await withRoom(markdown, { relay }, async (room) => {
+            const unitId = await deleteBesideATab(
+              room,
+              deletesInTurn(4, 3, 3),
+              unitText,
+              delivery,
+              order
+            );
+            expectHeld(room, unitId, { text });
+          });
+        });
+      }
+    }
+  }
+});
+
+describe("Bob's deleted character stays deleted where he then puts a hard break inside its word, and Alice's typing stays", () => {
+  /** Bob deletes the x of `abcxd`, then puts a hard break after b, which writes c and d again. */
+  const deletesXAndBreaks = (view: EditorView, unitId: string): void => {
+    deletesAt(view, unitId, 3);
+    caretAt(view, positionIn(view.state.doc, unitId, 2));
+    view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.hardbreak.create()));
+  };
+  const aliceTypesX: Replace = (room, unitId) => {
+    caretAt(room.alice.view, positionIn(room.alice.view.state.doc, unitId, 2));
+    typeText(room.alice.view, "x");
+  };
+  const ALICES: readonly (readonly [string, readonly Replace[]])[] = [
+    ["types x after b, then Tabs", [aliceTypesX, alicePresses("Tab")]],
+    ["Tabs, then types x after b", [alicePresses("Tab"), aliceTypesX]],
+  ];
+  for (const [alices, writes] of ALICES) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const via of VIAS) {
+        for (const order of ORDERS) {
+          const which = order === "the typing first" ? "Bob's edits" : "Alice's writes";
+          // Bob's break is lost: the alignment matches his rewritten c and d to Alice's copies,
+          // which she never saw (d-boundary's fourth case).
+          test(`in abcxd Alice, stale, ${alices}; ${which} first, through the ${relay} relay, ${via}: abxcd`, async () => {
+            await withRoom("- first\n- abcxd\n- last\n", { relay }, async (room) => {
+              const unitId = await deleteBesideATab(
+                room,
+                deletesXAndBreaks,
+                "abcxd",
+                deliveryOf(relay, via),
+                order,
+                writes,
+                via === "one merged frame"
+              );
+              expectHeld(room, unitId, { text: "abxcd" });
+            });
+          });
+        }
+      }
+    }
+  }
+});
+
+describe("a neighbour of Bob's deleted character that a later edit deletes or types over hands over its place", () => {
+  /** Alice deletes the character at `index` of the unit in her stale view. */
+  const aliceDeletesAt =
+    (index: number): Replace =>
+    (room, unitId) =>
+      deletesAt(room.alice.view, unitId, index);
+  for (const relay of ["sender", "room"] as const) {
+    for (const via of VIAS) {
+      for (const order of ORDERS) {
+        const which = order === "the typing first" ? "Bob's delete" : "Alice's writes";
+        test(`in xyazw Bob deletes a; Alice, stale, deletes y and z, then Tabs; ${which} first, through the ${relay} relay, ${via}: xw`, async () => {
+          await withRoom("- first\n- xyazw\n- last\n", { relay }, async (room) => {
+            const unitId = await deleteBesideATab(
+              room,
+              deletesInTurn(2),
+              "xyazw",
+              deliveryOf(relay, via),
+              order,
+              [aliceDeletesAt(1), aliceDeletesAt(2), alicePresses("Tab")],
+              via === "one merged frame"
+            );
+            expectHeld(room, unitId, { text: "xw" });
+          });
+        });
+      }
+    }
+    for (const delivery of DELIVERIES) {
+      for (const order of ORDERS) {
+        const which = order === "the typing first" ? "Bob's edits" : "Alice's Tab";
+        test(`in xyazw Bob deletes a, then types q over y, beside a stale Tab, ${which} first, through ${delivery}: xqzw`, async () => {
+          await withRoom(
+            "- first\n- xyazw\n- last\n",
+            { relay: delivery === "the sender relay" ? "sender" : "room" },
+            async (room) => {
+              const typesQOverY = (view: EditorView, unitId: string): void => {
+                deletesAt(view, unitId, 2);
+                const at = positionIn(view.state.doc, unitId, 1);
+                view.dispatch(view.state.tr.insertText("q", at, at + 1));
+              };
+              const unitId = await deleteBesideATab(room, typesQOverY, "xyazw", delivery, order);
+              expectHeld(room, unitId, { text: "xqzw" });
+            }
+          );
+        });
+      }
+    }
+  }
+  for (const delivery of DELIVERIES) {
+    const relay = delivery === "the sender relay" ? "sender" : "room";
+    test(`in xyazw Bob deletes a, then y, then undoes the y, beside a stale Tab, through ${delivery}: the a comes back, as at main`, async () => {
+      await withRoom("- first\n- xyazw\n- last\n", { relay, undo: "local" }, async (room) => {
+        const undoesTheY = (view: EditorView, unitId: string): void => {
+          deletesAt(view, unitId, 2);
+          view.dispatch(closeHistory(view.state.tr));
+          deletesAt(view, unitId, 1);
+          expect(pressKey(view, "Mod-z").defaultPrevented).toBe(true);
+          expect(textOf(elementById(room.bob.doc, unitId))).toBe("xyzw");
+        };
+        const unitId = await deleteBesideATab(
+          room,
+          undoesTheY,
+          "xyazw",
+          delivery,
+          "the typing first"
+        );
+        expectHeld(room, unitId, { text: "xyazw" });
+      });
+    });
+  }
+});
+
+/** Alice types `text` at `offset` of the unit in her stale view. */
+const aliceTypes =
+  (offset: number, text: string): Replace =>
+  (room, unitId) => {
+    const { view } = room.alice;
+    caretAt(view, positionIn(view.state.doc, unitId, offset));
+    typeText(view, text);
+  };
+
+/**
+ * Alice, unseen, writes each of `alice` (a Tab by default) into the item reading `unitText`; Bob
+ * deletes the character at `offset` and the room takes his delete; Carol, who saw it, edits with
+ * `edit`; her writes, then Alice's as one frame, reach Bob as `via` says; the room then settles.
+ */
+async function carolEditsBesideATab(
+  room: Room,
+  unitText: string,
+  offset: number,
+  edit: (view: EditorView, unitId: string) => void,
+  via: Via,
+  alice: readonly Replace[] = [alicePresses("Tab")]
+): Promise<string> {
+  const { bob, carol } = room;
+  if (carol === undefined) throw new Error("the room has no third page");
+  const unitId = textblockId(bob.view.state.doc, unitText);
+  for (const write of alice) write(room, unitId);
+  deletesAt(bob.view, unitId, offset);
+  room.send(bob);
+  if (via === "a reconnect") room.disconnect(bob);
+  edit(carol.view, unitId);
+  if (via === "a reconnect") {
+    room.sync();
+    room.reconnect(bob);
+  } else {
+    room.send(carol, via === "one merged frame");
+    room.send(room.alice, true);
+  }
+  await room.settle();
+  return unitId;
+}
+
+describe("a neighbour of Bob's deleted character that another writer deletes, types over or writes again hands over its place", () => {
+  /**
+   * Each row: what Carol does, the seed, the unit's text, the offset of Bob's delete, Carol's
+   * edit, what every surface reads for each way Carol's writes reach Bob (none for a way the row
+   * leaves out), and Alice's writes.
+   */
+  const ROWS: readonly (readonly [
+    string,
+    string,
+    string,
+    number,
+    (view: EditorView, unitId: string) => void,
+    (via: Via) => string | undefined,
+    (readonly Replace[])?,
+  ])[] = [
+    [
+      "Carol deletes y and z",
+      "- first\n- xyazw\n- last\n",
+      "xyazw",
+      2,
+      deletesInTurn(1, 1),
+      () => "xw",
+    ],
+    [
+      "Carol types Q over y",
+      "- first\n- xyazw\n- last\n",
+      "xyazw",
+      2,
+      (view, unitId) => {
+        const at = positionIn(view.state.doc, unitId, 1);
+        view.dispatch(view.state.tr.insertText("Q", at, at + 1));
+      },
+      () => "xQzw",
+    ],
+    // The break's delete merges the texts and writes y, z and w again, which the pairing pairs.
+    [
+      "Carol deletes the break before y",
+      "- first\n- x\\\n  yazw\n- last\n",
+      "x\nyazw",
+      3,
+      deletesInTurn(1),
+      () => "x<hardbreak>yzw",
+    ],
+    // In one frame of Carol's, the merge writes p again between x and q, and q goes: a's place
+    // beside the copy of p is unknown, so its entry retires and a comes back, as at main, and the
+    // a Alice typed after x stays. Placed after x, it would delete her a. A reconnect is left out:
+    // Alice's writes then arrive in the same transaction, which the page plans from the
+    // neighbours a had before it, and Carol's page carries the z her merge wrote again by an
+    // alignment its client ids decide (the generated test's case c).
+    [
+      "Carol deletes the break before p, then q",
+      "- first\n- x\\\n  pqaz\n- last\n",
+      "x\npqaz",
+      4,
+      deletesInTurn(1, 2),
+      (via) =>
+        via === "a reconnect"
+          ? undefined
+          : via === "one merged frame"
+            ? "xa<hardbreak>paz"
+            : "xa<hardbreak>pz",
+      [aliceTypes(1, "a"), alicePresses("Tab")],
+    ],
+  ];
+  for (const [edit, markdown, unitText, offset, carols, read, alice] of ROWS) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const via of VIAS) {
+        const text = read(via);
+        if (text === undefined) continue;
+        test(`in ${unitText.replace("\n", "<hard break>")} Bob deletes the character at ${offset}; ${edit}; then Alice's stale writes arrive, through the ${relay} relay, ${via}: ${text}`, async () => {
+          await withRoom(markdown, { carol: true, relay }, async (room) => {
+            const unitId = await carolEditsBesideATab(room, unitText, offset, carols, via, alice);
+            expectHeld(room, unitId, { text });
+          });
+        });
+      }
+    }
+  }
+});
+
+describe("a letter Bob deleted stays deleted where another writer types at its place in a frame of its own", () => {
+  /** Bob's edits, at offsets in turn: a number deletes, `break` inserts a hard break there. */
+  const bobEdits =
+    (...edits: readonly (number | readonly ["break", number])[]) =>
+    (view: EditorView, unitId: string): void => {
+      for (const edit of edits) {
+        if (typeof edit === "number") {
+          deletesAt(view, unitId, edit);
+          continue;
+        }
+        const at = positionIn(view.state.doc, unitId, edit[1]);
+        view.dispatch(view.state.tr.insert(at, view.state.schema.nodes.hardbreak.create()));
+      }
+    };
+  const ROWS: readonly (readonly [
+    string,
+    string,
+    (view: EditorView, unitId: string) => void,
+    Replace,
+    string,
+  ])[] = [
+    // Alice's Z names Bob's deleted j as the item to its right, so it stands before it.
+    [
+      "Bob deletes j; Alice types Z between h and j",
+      "bcdfghj",
+      bobEdits(6),
+      aliceTypes(6, "Z"),
+      "bcdfghZ",
+    ],
+    // Her Z names the deleted b and c as the items to its left and right.
+    [
+      "Bob deletes b, f, then c; Alice types Z between b and c",
+      "bcdf",
+      bobEdits(0, 2, 0),
+      aliceTypes(1, "Z"),
+      "Zd",
+    ],
+    // Bob's break writes d and f again after it, while Alice's Z, between the old d and f,
+    // stands before the break in Bob's document.
+    [
+      "Bob puts a hard break after c and deletes d; Alice types Z between d and f",
+      "bcdf",
+      bobEdits(["break", 2], 3),
+      aliceTypes(3, "Z"),
+      "bcZf",
+    ],
+  ];
+  for (const [edits, unitText, remove, typing, text] of ROWS) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const order of ORDERS) {
+        const which = order === "the typing first" ? "Bob's edits" : "Alice's writes";
+        test(`in ${unitText} ${edits}, then Tabs; ${which} first, through the ${relay} relay, separate frames: ${text}`, async () => {
+          await withRoom(`- first\n- ${unitText}\n- last\n`, { relay }, async (room) => {
+            const unitId = await deleteBesideATab(
+              room,
+              remove,
+              unitText,
+              deliveryOf(relay, "separate frames"),
+              order,
+              [typing, alicePresses("Tab")]
+            );
+            expectHeld(room, unitId, { text });
+          });
+        });
+      }
+    }
+  }
+  // Carol, who has not seen Bob's delete, types Z before his deleted j, and Alice, who has her Z
+  // but not Bob's delete, Tabs. Carol's Z, matched in Alice's copy, names j as the item to its
+  // right, so j's place is after it.
+  for (const relay of ["sender", "room"] as const) {
+    test(`in bcdfghj Bob deletes j; Carol, who has not seen it, types Z between h and j; Alice, who has her Z, Tabs, through the ${relay} relay: bcdfghZ`, async () => {
+      await withRoom("- first\n- bcdfghj\n- last\n", { carol: true, relay }, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no third page");
+        const unitId = textblockId(bob.view.state.doc, "bcdfghj");
+        deletesAt(bob.view, unitId, 6);
+        caretAt(carol.view, positionIn(carol.view.state.doc, unitId, 6));
+        typeText(carol.view, "Z");
+        room.send(carol);
+        alicePresses("Tab")(room, unitId);
+        room.send(alice);
+        room.send(bob);
+        await room.settle();
+        expectHeld(room, unitId, { text: "bcdfghZ" });
+      });
+    });
+  }
+});
+
+/**
+ * Picks from a seed (mulberry32): `pick(n)` answers a whole number below `n`, the same for one
+ * seed on every run, so a failure reproduces from its seed.
+ */
+function seeded(seed: number): (n: number) => number {
+  let state = seed >>> 0;
+  return (n) => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4_294_967_296) * n);
+  };
+}
+
+describe("generated: Bob deletes letters and inserts or deletes hard breaks beside a stale Tab", () => {
+  const LETTERS = "bcdfghjkmnp";
+  // The oracle, on every page and the server: Alice's Z reads once; a letter Bob kept reads once,
+  // in its order; and a letter Bob deleted reads nowhere while his log holds its entry. The stated
+  // cases, one by one:
+  // (a) A letter whose entry retired reads at most once: its neighbour handed over past a
+  //     character the same transaction wrote again (`DeliberateDeleteLog.handOver`).
+  // (b) Where Bob deletes a hard break and inserts another, a letter he deleted reads at most
+  //     once: the alignment can match his new break to Alice's copy of the deleted one, which
+  //     ProseMirror and y-prosemirror tell apart from no other, so the place it reads for the
+  //     letters he deleted lies on their other side (d-boundary's fourth case).
+  // (c) Where Bob inserts or deletes a hard break inside a text, y-prosemirror writes the text
+  //     after it again with his ids; a letter of it that the alignment cannot match to Alice's copy
+  //     is carried and reads at most twice, and the order is not read.
+  // Hard breaks are left out: a deleted one comes back, as at main, and one Bob inserted is lost
+  // in the fourth case.
+  for (let run = 1; run <= 150; run++) {
+    test(`seed ${run}`, async () => {
+      const pick = seeded(run);
+      const word = LETTERS.slice(0, 3 + pick(6));
+      const split = pick(2) === 0 ? 0 : 1 + pick(word.length - 1);
+      const left = word.slice(0, split);
+      const right = word.slice(split);
+      const markdown = `- first\n- ${split === 0 ? word : `${left}\\\n  ${right}`}\n`;
+      const relay = pick(2) === 0 ? "sender" : "room";
+      const via = VIAS[pick(VIAS.length)];
+      const order = ORDERS[pick(ORDERS.length)];
+      const typed = pick(2) === 0;
+      const zAt = pick(word.length + (split > 0 ? 2 : 1));
+      const tokens: string[] = [...word];
+      if (split > 0) tokens.splice(split, 0, "original break");
+      const edits: (readonly ["delete" | "break", number, string])[] = [];
+      for (let count = 1 + pick(5); count > 0; count--) {
+        if (tokens.length > 0 && pick(3) < 2) {
+          const at = pick(tokens.length);
+          const [token] = tokens.splice(at, 1);
+          edits.push(["delete", at, token ?? ""]);
+        } else {
+          const at = pick(tokens.length + 1);
+          tokens.splice(at, 0, "break");
+          edits.push(["break", at, "break"]);
+        }
+      }
+      const deleted = new Set(edits.flatMap(([, , token]) => (token.length === 1 ? [token] : [])));
+      const breaks = edits.filter(([edit, , token]) => edit === "break" || token.endsWith("break"));
+      const swapped =
+        breaks.some(([edit]) => edit === "delete") && breaks.some(([edit]) => edit === "break");
+      await withRoom(markdown, { relay }, async (room) => {
+        let held = new Set<string>();
+        const bobEdits = (view: EditorView, unitId: string): void => {
+          for (const [edit, at] of edits) {
+            const position = positionIn(view.state.doc, unitId, at);
+            const { schema, tr } = view.state;
+            if (edit === "break")
+              view.dispatch(tr.insert(position, schema.nodes.hardbreak.create()));
+            else view.dispatch(tr.delete(position, position + 1));
+          }
+          const log = structuralCarryOf(view)?.log;
+          held = new Set(log?.characters(unitId).map(({ content }) => content));
+        };
+        const aliceTypesZ: Replace = (writing, unitId) => {
+          const { view } = writing.alice;
+          caretAt(view, positionIn(view.state.doc, unitId, zAt));
+          typeText(view, "Z");
+        };
+        const unitId = await deleteBesideATab(
+          room,
+          bobEdits,
+          split === 0 ? word : `${left}\n${right}`,
+          deliveryOf(relay, via),
+          order,
+          typed ? [aliceTypesZ, alicePresses("Tab")] : [alicePresses("Tab")],
+          via === "one merged frame"
+        );
+        expectConverged(room);
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          const letters = [...textOf(elementById(doc, unitId)).replaceAll("<hardbreak>", "")];
+          const count = (letter: string) => letters.filter((each) => each === letter).length;
+          for (const letter of word) {
+            if (!deleted.has(letter)) {
+              expect(count(letter)).toBeGreaterThanOrEqual(1);
+              expect(count(letter)).toBeLessThanOrEqual(breaks.length > 0 ? 2 : 1);
+            } else if (held.has(letter) && !swapped) {
+              expect([letter, count(letter)]).toEqual([letter, 0]);
+            } else expect(count(letter)).toBeLessThanOrEqual(1);
+          }
+          if (typed) expect(count("Z")).toBe(1);
+          if (breaks.length > 0) continue;
+          const order = letters.filter((letter) => letter !== "Z");
+          expect(order).toEqual([...word].filter((letter) => order.includes(letter)));
+        }
+      });
+    });
   }
 });
 

@@ -300,12 +300,22 @@ export class StructuralCarry {
     }
   };
 
+  /**
+   * Plans the carry of a remote transaction, then reads every transaction into the log: the plan
+   * places each logged character by the neighbours it had before the transaction, and the log
+   * then hands over those the transaction deleted, past the deletes the plan queued.
+   */
   private read(transaction: Y.Transaction): void {
     this.promotions.onTransaction(transaction);
-    if (transaction.local) {
-      this.log.recordLocalDeletes(transaction, excludedItems(transaction));
-      return;
+    try {
+      if (!transaction.local) this.carry(transaction);
+    } finally {
+      const excluded = transaction.local ? excludedItems(transaction) : [];
+      this.log.record(transaction, excluded, this.unwrittenDeletes());
     }
+  }
+
+  private carry(transaction: Y.Transaction): void {
     const caret = this.carets.get(transaction);
     this.carets.delete(transaction);
     const plan = planCarry(

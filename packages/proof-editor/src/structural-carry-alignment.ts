@@ -53,7 +53,8 @@ export interface TargetToken {
 
 /**
  * Where a character the page deliberately deleted stood: its content, and the characters or inline
- * nodes it stood between that stayed visible, `null` at the unit's start or end.
+ * nodes it stands between, `null` at the unit's start or end. The log keeps both visible: a later
+ * delete of one hands over that delete's own neighbours, and a rewrite of one its new id.
  */
 export interface LoggedPlace {
   readonly content: string;
@@ -62,28 +63,19 @@ export interface LoggedPlace {
 }
 
 /**
- * Characters of a unit's text that were not visible before the transaction, deleted earlier or
- * by a compensating delete not written yet: `length` code units from `client` at `clock`, with
- * `at` tokens of the unit before them. A logged character whose neighbour is among them stood
- * there.
- */
-export interface GoneRun {
-  readonly client: number;
-  readonly clock: number;
-  readonly length: number;
-  readonly at: number;
-}
-
-/**
  * The replacer's characters the page's logged deletes in a unit explain, aligned once every
- * visible character is: a logged character stands where its neighbours put it among the unit's
- * characters, or anywhere in the run of characters equal to it there, which no reader can tell
- * apart. It explains one live character the replacer inserted that the first alignment left
- * over, between the counterparts of the nearest matched characters on either side, and that
- * character is deleted by its id (case 8). A character the update kept explains nothing (case
- * 7), and a copy that already lacks the logged character leaves nothing over to explain. Answers
- * each explained character with the logged one that explains it and its index in `target`.
- * `gone` places a logged character whose neighbours both left the unit before the transaction.
+ * visible character is: a logged character stands at the gap `own` gives it, read from its own
+ * deleted item, or else where `gapOf` puts it among the unit's characters, or anywhere in the run
+ * of characters equal to it there, which no reader can tell apart. It explains one live character
+ * the replacer inserted that the first alignment left over, between the counterparts of the
+ * nearest matched characters on either side of another client than the replacer, and that
+ * character is deleted by its id (case 8). The replacer's own characters do not bound it: text
+ * the replacer typed before its replacement, at a place the page's hard break or a merge wrote
+ * again, stands on the other side of the break in the page's document than in the replacer's
+ * copy, and every character of the replacer's the alignment matched is no candidate. A
+ * character the update kept explains nothing (case 7), and a copy that already lacks the logged
+ * character leaves nothing over to explain. Answers each explained character with the logged one
+ * that explains it and its index in `target`.
  */
 export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
@@ -91,7 +83,7 @@ export function explainLogged<Logged extends LoggedPlace>(
   matches: Int32Array,
   replacer: number | undefined,
   logged: readonly Logged[],
-  gone: readonly GoneRun[]
+  own: ReadonlyMap<Logged, number>
 ): { readonly logged: Logged; readonly at: number; readonly range: ItemRange }[] {
   if (logged.length === 0 || replacer === undefined) return [];
   const count = unit.length;
@@ -101,18 +93,19 @@ export function explainLogged<Logged extends LoggedPlace>(
   const used = new Uint8Array(target.length);
   for (const matched of matches) if (matched >= 0) used[matched] = 1;
   // For each gap between unit characters, the counterpart of the nearest matched character
-  // before it, and of the nearest one after it.
+  // before it, and of the nearest one after it, of a client other than the replacer's.
+  const bound = (at: number) => (unit[at].client === replacer ? -1 : matches[at]);
   const before = new Int32Array(count + 1).fill(-1);
   for (let gap = 1; gap <= count; gap++) {
-    before[gap] = matches[gap - 1] >= 0 ? matches[gap - 1] : before[gap - 1];
+    before[gap] = bound(gap - 1) >= 0 ? bound(gap - 1) : before[gap - 1];
   }
   const after = new Int32Array(count + 1).fill(target.length);
   for (let gap = count - 1; gap >= 0; gap--) {
-    after[gap] = matches[gap] >= 0 ? matches[gap] : after[gap + 1];
+    after[gap] = bound(gap) >= 0 ? bound(gap) : after[gap + 1];
   }
   const placed = logged
     .flatMap((character, order) => {
-      const gap = gapOf(character, index, count, gone);
+      const gap = own.get(character) ?? gapOf(character, index, count);
       return gap === undefined ? [] : [{ character, gap, order }];
     })
     .sort((a, b) => a.gap - b.gap || a.order - b.order);
@@ -136,16 +129,15 @@ export function explainLogged<Logged extends LoggedPlace>(
 }
 
 /**
- * The gap among a unit's characters, `index` by id, where a logged character stood: after the
- * neighbour before it, or before the one after it, or at the unit's start or end where it stood
- * there; where neither neighbour is a character of the unit any longer, where `gone` puts the one
- * before it, or else the one after it. Undefined where `gone` holds neither.
+ * The gap among a unit's characters, `index` by id, where a logged character stood, read from its
+ * neighbours: after the one before it, or before the one after it, or at the unit's start or end
+ * where it stood there. Undefined where neither neighbour is a character of the unit before the
+ * transaction.
  */
 function gapOf(
   character: LoggedPlace,
   index: ReadonlyMap<string, number>,
-  count: number,
-  gone: readonly GoneRun[]
+  count: number
 ): number | undefined {
   const { before, after } = character;
   const left = before === null ? undefined : index.get(`${before.client}:${before.clock}`);
@@ -154,15 +146,6 @@ function gapOf(
   if (right !== undefined) return right;
   if (before === null) return 0;
   if (after === null) return count;
-  return goneAt(gone, before) ?? goneAt(gone, after);
-}
-
-/** How many tokens of the unit stand before `id`, where `gone` holds it. */
-function goneAt(gone: readonly GoneRun[], { client, clock }: ItemId): number | undefined {
-  for (const run of gone) {
-    if (run.client === client && clock >= run.clock && clock < run.clock + run.length)
-      return run.at;
-  }
   return undefined;
 }
 

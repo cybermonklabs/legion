@@ -28,7 +28,6 @@ import {
   alignTokens,
   alignTokensBanded,
   explainLogged,
-  type GoneRun,
   type TargetToken,
   type UnitToken,
   WILDCARD,
@@ -143,13 +142,16 @@ export interface LoggedElement {
 /** A character the page deleted deliberately inside an element it kept, and when. */
 export interface LoggedCharacter {
   readonly content: string;
+  /** The deleted character's own item, or that of the copy the carry deleted it in last. */
+  readonly id: ItemId;
   readonly unitBlockId: string;
   /** The unit's own item, which a delete set names when a transaction deletes the unit. */
   readonly unit: ItemId;
   /**
-   * The characters or inline nodes it stood between that stayed visible after the delete, `null`
-   * at the unit's start or end: every character of one deleted run has the same two, so an Undo
-   * that recreates the run with new ids, its inner neighbours included, still finds them.
+   * The characters or inline nodes it stands between, `null` at the unit's start or end: those
+   * that stayed visible after the delete, which every character of one deleted run shares, so an
+   * Undo that recreates the run with new ids, its inner neighbours included, still finds them;
+   * then those a later delete or rewrite of one hands over (`DeliberateDeleteLog.record`).
    */
   readonly before: ItemId | null;
   readonly after: ItemId | null;
@@ -157,13 +159,14 @@ export interface LoggedCharacter {
 }
 
 /**
- * Where a logged character goes once the carry deleted the copy of it that a replacement wrote:
- * into that copy's textblock, between the copy's visible characters around it, so a later
+ * Where a logged character goes once the carry deleted the copy of it that a replacement wrote,
+ * `id`: into that copy's textblock, between the copy's visible characters around it, so a later
  * replacement of the copy, made from a view that still held the character, is explained again.
  */
 export interface CharacterMove {
   /** The entry the log holds, which keeps its number, content and time. */
   readonly entry: LoggedCharacter;
+  readonly id: ItemId;
   readonly unit: ItemId;
   readonly unitBlockId: string;
   readonly before: ItemId | null;
@@ -204,11 +207,8 @@ export interface PendingMoveRecord {
   readonly containerBlockId: string;
   readonly characters: readonly RecordedCharacter[];
   readonly attributes: readonly RecordedAttribute[];
-  /**
-   * Where the unit's characters that were not visible before the cut stood among `characters`,
-   * read where the log holds deletes of the unit's characters.
-   */
-  readonly gone: readonly GoneRun[];
+  /** Where the unit's characters that were not visible before the cut stood among `characters`. */
+  readonly deleted: readonly DeletedRun[];
 }
 
 /** The page's pending records of moves in two transactions, as `planCarry` reads them. */
@@ -223,12 +223,22 @@ export interface PendingMoves {
  * The work `planCarry` has done since `resetCarryWork`, for tests: the transactions that passed
  * its fast path, the items of the document it walked, the structs a transaction added that it
  * scanned for block ids, and the elements it aligned, by their whole table or a band, leaving out
- * each one that took the fallback.
+ * each one that took the fallback; and the work of the log of deliberate deletes
+ * (./structural-carry-log.ts): the structs of a delete set it scanned, and the textblocks it read.
  */
-export const carryWork = { alignments: 0, passed: 0, scanned: 0, walked: 0 };
+export const carryWork = {
+  alignments: 0,
+  logBlocks: 0,
+  logScanned: 0,
+  passed: 0,
+  scanned: 0,
+  walked: 0,
+};
 
 export function resetCarryWork(): void {
   carryWork.alignments = 0;
+  carryWork.logBlocks = 0;
+  carryWork.logScanned = 0;
   carryWork.passed = 0;
   carryWork.scanned = 0;
   carryWork.walked = 0;
@@ -399,6 +409,18 @@ interface UnitCharacter extends UnitToken {
   readonly node: CarriedNode;
 }
 
+/**
+ * Characters of a unit's text that were not visible before the transaction, deleted earlier or
+ * by a compensating delete not written yet: `length` code units from `client` at `clock`, with
+ * `at` tokens of the unit before them.
+ */
+interface DeletedRun {
+  readonly client: number;
+  readonly clock: number;
+  readonly length: number;
+  readonly at: number;
+}
+
 /** What one alignment reads: a replaced unit, its target's sequence and the writer of the copy. */
 interface AlignmentInput {
   /** The deleted textblock, or undefined for a unit a pending record of a cut stands for. */
@@ -413,7 +435,7 @@ interface AlignmentInput {
   /** The page's logged deletes of characters in the unit. */
   readonly logged: readonly LoggedCharacter[];
   /** Where the unit's characters that were not visible before the transaction stood. */
-  readonly gone: readonly GoneRun[];
+  readonly deleted: readonly DeletedRun[];
 }
 
 /** A replaced unit and its alignment. */
@@ -697,6 +719,69 @@ class Carry {
   }
 
   /**
+   * The gap among `tokens` that each logged character's own deleted item gives, read from
+   * `deleted`, where it lies between the character's neighbours and each token between them
+   * stands on its side of that item for certain: a token stands before an item it names, or one
+   * before it, as the item to its right, and after one it names, or one after it, as the item to
+   * its left. Text written at the same place by a writer that did not have the item is ordered by
+   * client id, which says nothing of the character's place, so such a token leaves the neighbours
+   * to place it. Every other character takes its place from its neighbours (`explainLogged`).
+   */
+  private ownGaps(
+    tokens: readonly UnitToken[],
+    logged: readonly LoggedCharacter[],
+    deleted: readonly DeletedRun[]
+  ): Map<LoggedCharacter, number> {
+    const gaps = new Map<LoggedCharacter, number>();
+    if (deleted.length === 0) return gaps;
+    const index = new Map(tokens.map(({ client, clock }, at) => [`${client}:${clock}`, at]));
+    // An item's place in the unit, in order: a run of deleted characters stands after the tokens
+    // its `at` counts and before the next, in the order `deleted` holds the runs.
+    const placeOf = (id: ItemId | null): readonly number[] | undefined => {
+      if (id === null) return undefined;
+      const token = index.get(`${id.client}:${id.clock}`);
+      if (token !== undefined) return [token, 1, 0, 0];
+      const run = deleted.findIndex(
+        ({ client, clock, length }) =>
+          client === id.client && id.clock >= clock && id.clock < clock + length
+      );
+      return run < 0 ? undefined : [deleted[run].at, 0, run, id.clock - deleted[run].clock];
+    };
+    const compare = (a: readonly number[], b: readonly number[]) =>
+      a.reduce((order, each, at) => order || each - b[at], 0);
+    const indexOf = (id: ItemId | null, edge: number) =>
+      id === null ? edge : index.get(`${id.client}:${id.clock}`);
+    for (const character of logged) {
+      const own = placeOf(character.id);
+      const left = indexOf(character.before, -1);
+      const right = indexOf(character.after, tokens.length);
+      if (own === undefined || own[1] !== 0 || left === undefined || right === undefined) continue;
+      const [at] = own;
+      if (at <= left || at > right) continue;
+      let sure = true;
+      for (let token = left + 1; token < right && sure; token++) {
+        const { origin, rightOrigin } = this.originsOf(tokens[token]);
+        const named = placeOf(token < at ? rightOrigin : origin);
+        sure =
+          named !== undefined && (token < at ? compare(named, own) <= 0 : compare(named, own) >= 0);
+      }
+      if (sure) gaps.set(character, at);
+    }
+    return gaps;
+  }
+
+  /** The items `token` was written between: its left origin and its right origin. */
+  private originsOf({ client, clock }: UnitToken): {
+    origin: Y.ID | null;
+    rightOrigin: Y.ID | null;
+  } {
+    const item = Y.getItem(this.transaction.doc.store, Y.createID(client, clock));
+    if (!(item instanceof Y.Item)) return { origin: null, rightOrigin: null };
+    const origin = clock > item.id.clock ? Y.createID(client, clock - 1) : item.origin;
+    return { origin, rightOrigin: item.rightOrigin };
+  }
+
+  /**
    * The writer of the copy: the client of the target's `blockId` entry this transaction wrote,
    * or of the target itself when this transaction inserted it.
    */
@@ -732,10 +817,10 @@ class Carry {
     const target = this.twin(targetBlockId, element);
     if (target === undefined) return undefined;
     const logged = this.log.characters(targetBlockId);
-    const gone: GoneRun[] = [];
-    const tokens = this.unitTokens(element, logged.length > 0 ? gone : undefined);
+    const deleted: DeletedRun[] = [];
+    const tokens = this.unitTokens(element, logged.length > 0 ? deleted : undefined);
     if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
-    return this.input(element, undefined, targetBlockId, tokens, target, logged, gone);
+    return this.input(element, undefined, targetBlockId, tokens, target, logged, deleted);
   }
 
   /**
@@ -749,11 +834,21 @@ class Carry {
     tokens: readonly UnitCharacter[],
     target: Y.XmlElement,
     logged: readonly LoggedCharacter[],
-    gone: readonly GoneRun[]
+    deleted: readonly DeletedRun[]
   ): AlignmentInput {
     const targetTokens = this.targetTokens(target);
     const replacer = this.replacer(target);
-    return { element, gone, logged, record, replacer, target, targetBlockId, targetTokens, tokens };
+    return {
+      deleted,
+      element,
+      logged,
+      record,
+      replacer,
+      target,
+      targetBlockId,
+      targetTokens,
+      tokens,
+    };
   }
 
   /**
@@ -801,7 +896,14 @@ class Carry {
     }
     const explained = fallback
       ? []
-      : explainLogged(tokens, targetTokens, matches, replacer, logged, input.gone);
+      : explainLogged(
+          tokens,
+          targetTokens,
+          matches,
+          replacer,
+          logged,
+          this.ownGaps(tokens, logged, input.deleted)
+        );
     const deletes = explained.map(
       ({ range: { id, length } }): CarryDelete => ({ id, kind: "fresh-character", length })
     );
@@ -811,10 +913,11 @@ class Carry {
       targetItem === undefined
         ? []
         : explained.map(
-            ({ at, logged: entry }): CharacterMove => ({
+            ({ at, logged: entry, range }): CharacterMove => ({
               after: visibleNeighbour(targetTokens, at + 1, 1, deleted),
               before: visibleNeighbour(targetTokens, at - 1, -1, deleted),
               entry,
+              id: range.id,
               unit: { client: targetItem.client, clock: targetItem.clock },
               unitBlockId: input.targetBlockId,
             })
@@ -852,8 +955,8 @@ class Carry {
     }
     const containerBlockId = container === undefined ? undefined : this.blockIdBefore(container);
     const logged = this.log.characters(unitBlockId).length > 0;
-    const gone: GoneRun[] = [];
-    const tokens = this.unitTokens(element, logged ? gone : undefined);
+    const deleted: DeletedRun[] = [];
+    const tokens = this.unitTokens(element, logged ? deleted : undefined);
     if (containerBlockId === undefined || tokens === undefined) return undefined;
     if (!tokens.some(({ own }) => own) && !logged) return;
     const attributes: RecordedAttribute[] = [];
@@ -877,7 +980,7 @@ class Carry {
         length,
       })),
       containerBlockId,
-      gone,
+      deleted,
       unitBlockId,
     };
   }
@@ -910,7 +1013,9 @@ class Carry {
         own: this.own.has(id.client),
       }));
       const logged = this.log.characters(unitBlockId);
-      inputs.push(this.input(undefined, record, unitBlockId, tokens, target, logged, record.gone));
+      inputs.push(
+        this.input(undefined, record, unitBlockId, tokens, target, logged, record.deleted)
+      );
     }
     return inputs;
   }
@@ -1024,18 +1129,16 @@ class Carry {
   /**
    * `element`'s characters and inline nodes as they stood before the transaction, or undefined
    * for an element that holds a block (every block holds a block id), which is no textblock. With
-   * `gone`, each run of characters of a text visible before the transaction that was not goes
-   * there with the count of tokens read before it. A whole text or inline node that was not
-   * visible is left out: when a delete merges two texts, y-prosemirror writes the second text's
-   * characters again, with new ids, into the first, so a count read past it places nothing.
+   * `deleted`, each run of characters of a text visible before the transaction that was not goes
+   * there with the count of tokens read before it.
    */
-  private unitTokens(element: Y.XmlElement, gone?: GoneRun[]): UnitCharacter[] | undefined {
+  private unitTokens(element: Y.XmlElement, deleted?: DeletedRun[]): UnitCharacter[] | undefined {
     const tokens: UnitCharacter[] = [];
     const skip =
-      gone === undefined
+      deleted === undefined
         ? undefined
         : (client: number, clock: number, length: number) => {
-            gone.push({ at: tokens.length, client, clock, length });
+            deleted.push({ at: tokens.length, client, clock, length });
           };
     const read = this.contentBefore(
       element,
@@ -1070,8 +1173,8 @@ class Carry {
   /**
    * Hands `text` each character of `element`'s texts as it stood before the transaction, as
    * `textBefore` reads them, and `inline` each child element visible before it, in order, until
-   * `inline` answers false, and `skip` each run of characters that was not visible before it
-   * inside a text that was. Answers whether it read every child.
+   * `inline` answers false, and `skip` each run of characters of a text visible before it that
+   * was not. Answers whether it read every child.
    */
   private contentBefore(
     element: Y.XmlElement,
@@ -1095,10 +1198,11 @@ class Carry {
   }
 
   /**
-   * Hands `visit` each character of `text` that was visible before the transaction, a code point
-   * at a time (Yjs never keeps half of a surrogate pair in an item), with the marks the format
-   * items visible before it gave it, read as `YText.toDelta` reads formatting, and `skip` each run
-   * of characters that was not.
+   * Hands `visit` each character of `text` that was visible before the transaction and that no
+   * compensating delete the page has not written yet names, a code point at a time (Yjs never
+   * keeps half of a surrogate pair in an item), with the marks the format items visible before it
+   * gave it, read as `YText.toDelta` reads formatting, and `skip` each run of characters that is
+   * not one of those.
    */
   private textBefore(
     text: Y.XmlText,

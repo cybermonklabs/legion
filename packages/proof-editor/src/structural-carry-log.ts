@@ -4,15 +4,16 @@
  * the deleted text back, and the pending records of a move in two transactions, so the paste of a
  * cut carries the page's text the cut took.
  *
- * The page records each of its local transactions into the log inside `afterTransaction`, before
- * Yjs collects what the transaction deleted, and settles each plan `planCarry` returns into the
- * pending records and into the log, whose entries follow the plan's `moves` into the copies the
- * carry deletes their characters in. Both read the time from the `now` they are given, and both
- * hold their entries for 60 s: a copy of what the page deleted, or the paste of a cut, that
- * arrives later is left alone, as at `main`. The log holds at most 10,000 entries in all and the
- * pending records at most 200; what either drops at its count bound, and a pending record that
- * ages out, goes with a `console.warn` line, while a log entry that ages out is the window working
- * and ends without one.
+ * The page reads each transaction into the log inside `afterTransaction`, before Yjs collects
+ * what the transaction deleted: its own transactions add entries, and every transaction keeps
+ * the neighbours of the entries in the textblocks it changes visible (`record`). It settles each
+ * plan `planCarry` returns into the pending records and into the log, whose entries follow the
+ * plan's `moves` into the copies the carry deletes their characters in. Both read the time from
+ * the `now` they are given, and both hold their entries for 60 s: a copy of what the page deleted,
+ * or the paste of a cut, that arrives later is left alone, as at `main`. The log holds at most
+ * 10,000 entries in all and the pending records at most 200; what either drops at its count
+ * bound, and a pending record that ages out, goes with a `console.warn` line, while a log entry
+ * that ages out is the window working and ends without one.
  */
 
 import * as Y from "yjs";
@@ -23,6 +24,7 @@ import {
   blockIdBefore,
   type CarryPlan,
   type CharacterMove,
+  carryWork,
   type DeletionLog,
   forEachNewStruct,
   isCarryContainer,
@@ -47,31 +49,43 @@ type Entry =
   | { readonly kind: "element"; readonly value: LoggedElement }
   | { readonly kind: "character"; readonly value: LoggedCharacter };
 
-/** A character a local transaction deleted, before it becomes an entry. */
+/**
+ * A character a transaction deleted that a rewrite may pair, with the neighbours that stayed
+ * visible around it: of a local transaction, it becomes an entry where nothing pairs it.
+ */
 interface Deleted {
+  readonly id: ItemId;
   readonly content: string;
   readonly before: ItemId | null;
   readonly after: ItemId | null;
 }
 
 /**
- * A character a local transaction inserted, and the neighbours it may have been restored
- * between: the visible characters around its run, and past each of them the run of visible
- * characters equal to the run's first or last one, since a restore among equal characters (an
- * Undo through ProseMirror's history, which the binding writes as a diff) can land anywhere in
- * it. `START` and `END` stand for the unit's start and end.
+ * A character a transaction inserted, and the neighbours it may have been restored between: the
+ * visible characters around its run, and past each of them the run of visible characters equal
+ * to the run's first or last one, since a restore among equal characters (an Undo through
+ * ProseMirror's history, which the binding writes as a diff) can land anywhere in it. `START` and
+ * `END` stand for the unit's start and end.
  */
 interface Restored {
+  readonly id: ItemId;
   readonly content: string;
   readonly window: ReadonlySet<string>;
 }
 
-/** What one local transaction did to the characters of one textblock it kept. */
+/**
+ * What one transaction did to one textblock it kept: the characters it deleted that a rewrite may
+ * pair, those it inserted, and every token of the textblock in order, with the visible token
+ * before and after each (`-1` and the count past the ends).
+ */
 interface UnitReading {
   readonly blockId: string;
   readonly unit: ItemId;
   readonly deleted: Deleted[];
   readonly restored: Restored[];
+  readonly tokens: readonly Token[];
+  readonly previous: Int32Array;
+  readonly next: Int32Array;
 }
 
 const START = "start";
@@ -85,8 +99,10 @@ function idKey({ client, clock }: ItemId): string {
  * The log of the page's deliberate deletes: the list items and rows it deleted whose block id
  * it wrote onto no other element, and the characters it deleted inside a textblock it kept that
  * a list item or row holds. A character's entry follows each copy the carry deletes it in
- * (`follow`), so a later replacement of that copy finds it. Reads answer only the entries within
- * their 60 s.
+ * (`follow`), so a later replacement of that copy finds it, and after each transaction that
+ * changes its textblock, the page's or another writer's, its two neighbours are the textblock's
+ * start or end or characters and inline nodes visible then that no compensating delete waits
+ * for (`record`). Reads answer only the entries within their 60 s.
  */
 export class DeliberateDeleteLog implements DeletionLog {
   private next = 0;
@@ -137,28 +153,41 @@ export class DeliberateDeleteLog implements DeletionLog {
   }
 
   /**
-   * Records `transaction`, a local transaction of the page, read inside `afterTransaction`
-   * before Yjs collects what it deleted. It logs the list items and rows the transaction deleted
-   * whose block id it wrote onto no other element (so the page's own Tab, Shift-Tab and
-   * promotion log nothing), and each character it deleted inside a textblock it kept, whose
-   * block id it did not rewrite, under a list item or row. It never logs an item `excluded`
-   * names: the deletes of the carry and of the promotion yield, which their write's marker
-   * names, while every other delete of a transaction they share is logged. It retires the entry
-   * of an element whose block id the transaction writes onto a live element again (the paste of
-   * the page's own outliner move, an Undo or a Redo), and of a character it restores, found by
-   * unit, content and neighbours since a restore gets a new id; a character it deletes and
-   * inserts again at the same place in the same transaction is no delete. A textblock where the
-   * transaction only inserted, and whose block id holds no logged character, is not read: there
-   * is nothing to log or retire in it, so typing costs no read of its paragraph. Past 10,000
-   * entries it drops the oldest, with one `console.warn` line that says how many. A remote
-   * transaction records nothing.
+   * Reads `transaction` inside `afterTransaction`, before Yjs collects what it deleted, and after
+   * the carry planned it. `queued` names the compensating deletes the page planned and has not
+   * written yet.
+   *
+   * Of a local transaction, it logs the list items and rows the transaction deleted whose block
+   * id it wrote onto no other element (so the page's own Tab, Shift-Tab and promotion log
+   * nothing), and each character it deleted inside a textblock it kept, whose block id it did not
+   * rewrite, under a list item or row. It never logs an item `excluded` names: the deletes of the
+   * carry and of the promotion yield, which their write's marker names, while every other delete
+   * of a transaction they share is logged. It retires the entry of an element whose block id the
+   * transaction writes onto a live element again (the paste of the page's own outliner move, an
+   * Undo or a Redo), and of a character it restores, found by unit, content and neighbours since a
+   * restore gets a new id; a character it deletes and inserts again at the same place in the same
+   * transaction is no delete. Past 10,000 entries it drops the oldest, with one `console.warn`
+   * line that says how many.
+   *
+   * Of every transaction, the page's or another writer's, it reads each textblock it kept whose
+   * block id holds a logged character and where it deleted a character or an inline node, and
+   * hands each entry there whose neighbour it deleted a visible one in its place (`handOver`).
+   * A textblock where the transaction only inserted is read only where a local transaction may
+   * restore a logged character in it, so typing costs no read of its paragraph, and a remote
+   * transaction costs nothing while the log holds no character.
    */
-  recordLocalDeletes(transaction: Y.Transaction, excluded: readonly ItemRange[] = []): void {
+  record(
+    transaction: Y.Transaction,
+    excluded: readonly ItemRange[],
+    queued: Iterable<ItemRange>
+  ): void {
     this.prune();
-    if (!transaction.local) return;
-    const { written, elements, units } = readLocalTransaction(
+    const { local } = transaction;
+    if (!local && this.characterEntries.size === 0) return;
+    const { written, elements, units } = readTransaction(
       transaction,
       new ItemRangeSet(excluded),
+      new ItemRangeSet(queued),
       (blockId) => this.characterEntries.has(blockId)
     );
     for (const blockId of written) {
@@ -171,17 +200,26 @@ export class DeliberateDeleteLog implements DeletionLog {
       if (known !== undefined) this.remove(known);
       this.add({ kind: "element", value: { at, blockId } });
     }
-    for (const { blockId, deleted, restored, unit } of units) {
+    for (const reading of units) {
+      const { blockId, deleted, restored, unit } = reading;
       const kept = [...deleted];
+      const rewrites = new Map<string, ItemId>();
       for (const character of restored) {
         const same = kept.findIndex((candidate) => restores(character, candidate));
-        if (same >= 0) kept.splice(same, 1);
-        else this.retireCharacter(blockId, character);
+        if (same >= 0) {
+          rewrites.set(idKey(kept[same].id), character.id);
+          kept.splice(same, 1);
+        } else if (local) {
+          this.retireCharacter(blockId, character);
+        }
       }
-      for (const { after, before, content } of kept) {
+      pairInlineNodes(reading, rewrites);
+      this.handOver(reading, rewrites);
+      if (!local) continue;
+      for (const { after, before, content, id } of kept) {
         this.add({
           kind: "character",
-          value: { after, at, before, content, unit, unitBlockId: blockId },
+          value: { after, at, before, content, id, unit, unitBlockId: blockId },
         });
       }
     }
@@ -199,6 +237,91 @@ export class DeliberateDeleteLog implements DeletionLog {
   }
 
   /**
+   * Hands each entry of `reading`'s textblock whose neighbour the transaction deleted a visible
+   * one in its place, under the same number and time, so the entry keeps its place among the
+   * entries and its 60 s. A neighbour the transaction wrote again (`rewrites`) hands over its new
+   * id. Any other hands over the new content the transaction inserted between the visible tokens
+   * around it, which stands where it stood: its last token for the neighbour before the entry, and
+   * its first for the one after; with none, the visible token past it. Where both neighbours hand
+   * over new content of one place, the entry stands somewhere in it, between the visible tokens
+   * around it. The planner reads an entry's place from its neighbour before it, or from the one
+   * after it at the unit's start (`gapOf`). The entry retires, and its character comes back as at
+   * `main`, where the neighbour that place is read from hands over past a character the
+   * transaction wrote again: that copy's place beside the entry is unknown.
+   */
+  private handOver(reading: UnitReading, rewrites: ReadonlyMap<string, ItemId>): void {
+    const characters = this.characterEntries.get(reading.blockId);
+    if (characters === undefined) return;
+    const { tokens, previous, next } = reading;
+    const deletedAt = new Map<string, number>();
+    for (const [at, token] of tokens.entries()) {
+      if (token.kind === "deleted") deletedAt.set(idKey(token.id), at);
+    }
+    if (deletedAt.size === 0) return;
+    const written = new Set([...rewrites.values()].map(idKey));
+    // The new content of each place, by the visible token before it.
+    const fresh = new Map<number, ItemId[]>();
+    for (const [at, token] of tokens.entries()) {
+      if (token.kind !== "inserted" || written.has(idKey(token.id))) continue;
+      const place = fresh.get(previous[at]) ?? [];
+      place.push(token.id);
+      fresh.set(previous[at], place);
+    }
+    const place = (at: number): readonly ItemId[] => fresh.get(previous[at]) ?? [];
+    const visible = (at: number): ItemId | null => {
+      const token = tokens[at];
+      return token?.kind === "visible" ? token.id : null;
+    };
+    const deletedHere = (id: ItemId | null) => (id === null ? undefined : deletedAt.get(idKey(id)));
+    const rewriteOf = (id: ItemId | null) => (id === null ? undefined : rewrites.get(idKey(id)));
+    // Whether the transaction wrote again a character that stood strictly between `from` and `to`.
+    const rewroteBetween = (from: number, to: number): boolean => {
+      for (let at = from + 1; at < to; at++) {
+        const token = tokens[at];
+        if (token.kind === "deleted" && rewrites.has(idKey(token.id))) return true;
+      }
+      return false;
+    };
+    for (const [number, entry] of [...characters]) {
+      const beforeAt = deletedHere(entry.before);
+      const afterAt = deletedHere(entry.after);
+      if (beforeAt === undefined && afterAt === undefined) continue;
+      const beforeNew = rewriteOf(entry.before);
+      const afterNew = rewriteOf(entry.after);
+      const beforeHanded = beforeAt !== undefined && beforeNew === undefined;
+      const afterHanded = afterAt !== undefined && afterNew === undefined;
+      const shared =
+        beforeHanded &&
+        afterHanded &&
+        previous[beforeAt] === previous[afterAt] &&
+        place(beforeAt).length > 0;
+      let { before, after } = entry;
+      if (beforeNew !== undefined) before = beforeNew;
+      else if (beforeHanded) {
+        const content = shared ? [] : place(beforeAt);
+        before = content.at(-1) ?? visible(previous[beforeAt]);
+      }
+      if (afterNew !== undefined) after = afterNew;
+      else if (afterHanded) {
+        const content = shared ? [] : place(afterAt);
+        after = content[0] ?? visible(next[afterAt]);
+      }
+      const unsure =
+        before === null
+          ? afterHanded && rewroteBetween(afterAt, next[afterAt])
+          : beforeHanded && rewroteBetween(previous[beforeAt], beforeAt);
+      if (unsure) {
+        this.remove(number);
+        continue;
+      }
+      this.unindex(number, entry);
+      const value: LoggedCharacter = { ...entry, after, before };
+      this.entries.set(number, { kind: "character", value });
+      this.index(number, value);
+    }
+  }
+
+  /**
    * Moves each entry a plan's `moves` names into the copy the carry deleted it in, under the same
    * number, so it keeps its place among the entries, its content and its time: the count bound and
    * the 60 s from the page's own delete hold as before. An entry the log no longer holds, aged out
@@ -206,11 +329,11 @@ export class DeliberateDeleteLog implements DeletionLog {
    * first move replaced: a character two copies explain follows the first.
    */
   follow(moves: readonly CharacterMove[]): void {
-    for (const { after, before, entry, unit, unitBlockId } of moves) {
+    for (const { after, before, entry, id, unit, unitBlockId } of moves) {
       const number = this.numbers.get(entry);
       if (number === undefined) continue;
       this.unindex(number, entry);
-      const value: LoggedCharacter = { ...entry, after, before, unit, unitBlockId };
+      const value: LoggedCharacter = { ...entry, after, before, id, unit, unitBlockId };
       this.entries.set(number, { kind: "character", value });
       this.index(number, value);
     }
@@ -272,7 +395,7 @@ export class DeliberateDeleteLog implements DeletionLog {
 }
 
 /** Whether `character` puts back `deleted`: the same content, between the same neighbours. */
-function restores(character: Restored, deleted: Deleted): boolean {
+function restores(character: Restored, deleted: Omit<Deleted, "id">): boolean {
   const { before, after } = deleted;
   return (
     character.content === deleted.content &&
@@ -282,25 +405,26 @@ function restores(character: Restored, deleted: Deleted): boolean {
 }
 
 /**
- * What a local transaction wrote and deleted: the block ids it wrote onto live elements, the
- * block ids of the list items and rows it deleted, or kept but took the block id off, that no
- * live element holds after it, and, for each textblock it kept under a list item or row, the
- * characters it deleted and inserted. A textblock where it deleted no text is read only where
- * `holdsCharacters` says the log holds a character of its block id, which an insert may restore.
+ * What a transaction wrote and deleted. Of a local transaction: the block ids it wrote onto live
+ * elements, and the block ids of the list items and rows it deleted, or kept but took the block
+ * id off, that no live element holds after it. Of every transaction: each textblock it kept
+ * under a list item or row, read where it deleted a character there and is local, or where
+ * `holdsCharacters` says the log holds a character of its block id and it deleted a character or
+ * an inline node there, or is local and inserted a character there, which may restore one.
  */
-function readLocalTransaction(
+function readTransaction(
   transaction: Y.Transaction,
   excluded: ItemRangeSet,
+  queued: ItemRangeSet,
   holdsCharacters: (blockId: string) => boolean
 ) {
-  const { deleteSet, doc } = transaction;
+  const { deleteSet, doc, local } = transaction;
   const written = new Set<string>();
   const textblocks = new Map<
     Y.XmlElement,
     { readonly blockId: string; readonly unit: ItemId; deleted: boolean }
   >();
-  const keptTextblock = (text: unknown, deleted: boolean): void => {
-    const owner = text instanceof Y.XmlText ? text._item?.parent : undefined;
+  const keptTextblock = (owner: unknown, deleted: boolean): void => {
     if (!(owner instanceof Y.XmlElement) || owner._item === null || owner._item.deleted) return;
     const known = textblocks.get(owner);
     if (known !== undefined) {
@@ -320,14 +444,17 @@ function readLocalTransaction(
       parent = parent._item?.parent;
     }
   };
-  forEachNewStruct(transaction, (struct) => {
-    const blockId = writtenBlockId(struct);
-    if (blockId !== undefined) written.add(blockId);
-    else if (struct instanceof Y.Item && struct.content instanceof Y.ContentString) {
-      if (!struct.deleted) keptTextblock(struct.parent, false);
-    }
-    return false;
-  });
+  const textOwner = (text: unknown) => (text instanceof Y.XmlText ? text._item?.parent : undefined);
+  if (local) {
+    forEachNewStruct(transaction, (struct) => {
+      const blockId = writtenBlockId(struct);
+      if (blockId !== undefined) written.add(blockId);
+      else if (struct instanceof Y.Item && struct.content instanceof Y.ContentString) {
+        if (!struct.deleted) keptTextblock(textOwner(struct.parent), false);
+      }
+      return false;
+    });
+  }
   const elements: string[] = [];
   const relabeled: { readonly blockId: string; readonly owner: Y.XmlElement }[] = [];
   const handed = new Set<string>();
@@ -338,6 +465,7 @@ function readLocalTransaction(
       for (let index = Y.findIndexSS(structs, rangeStart); index < structs.length; index++) {
         const struct = structs[index];
         if (struct.id.clock >= rangeStart + len) break;
+        carryWork.logScanned += 1;
         if (!(struct instanceof Y.Item) || addedBy(transaction, struct)) continue;
         const { content } = struct;
         // ProseMirror fills a list it empties with a new item, which y-prosemirror writes into
@@ -346,7 +474,7 @@ function readLocalTransaction(
         if (struct.parentSub === BLOCK_ID_ATTR) {
           const owner = struct.parent;
           const [before] = content.getContent();
-          if (owner instanceof Y.XmlElement && typeof before === "string") {
+          if (local && owner instanceof Y.XmlElement && typeof before === "string") {
             const kept = owner._item;
             if (
               kept !== null &&
@@ -361,15 +489,21 @@ function readLocalTransaction(
           continue;
         }
         if (content instanceof Y.ContentString) {
-          keptTextblock(struct.parent, true);
+          keptTextblock(textOwner(struct.parent), local);
           continue;
         }
         if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlElement))
           continue;
-        const { client: itemClient, clock: itemClock } = struct.id;
-        if (!isCarryContainer(content.type) || excluded.has(itemClient, itemClock)) continue;
+        // Every block holds a block id, so an element without one is an inline node.
         const blockId = blockIdBefore(transaction, content.type);
-        if (blockId === undefined) continue;
+        if (blockId === undefined) {
+          keptTextblock(struct.parent, false);
+          continue;
+        }
+        const { client: itemClient, clock: itemClock } = struct.id;
+        if (!local || !isCarryContainer(content.type) || excluded.has(itemClient, itemClock)) {
+          continue;
+        }
         handed.add(blockId);
         if (!written.has(blockId)) elements.push(blockId);
       }
@@ -382,11 +516,11 @@ function readLocalTransaction(
       elements.push(blockId);
     }
   }
-  const units = [...textblocks].flatMap(([textblock, { blockId, deleted, unit }]) => {
-    if (!deleted && !holdsCharacters(blockId)) return [];
-    const reading = readTextblock(transaction, textblock, blockId, unit, excluded);
-    return reading.deleted.length + reading.restored.length > 0 ? [reading] : [];
-  });
+  const units = [...textblocks].flatMap(([textblock, { blockId, deleted, unit }]) =>
+    deleted || holdsCharacters(blockId)
+      ? [readTextblock(transaction, textblock, blockId, unit, excluded, queued)]
+      : []
+  );
   return { elements, units, written };
 }
 
@@ -404,34 +538,52 @@ function heldInDocument(element: Y.XmlElement, blockId: string): boolean {
   return holds(rootOf(element));
 }
 
-/** A character or inline node of a textblock, read in its order with what the transaction did. */
+/**
+ * A character or inline node of a textblock, read in its order with what the transaction did: a
+ * visible one, which it neither inserted nor deleted and no compensating delete waits for; a
+ * `queued` one, which a compensating delete the page has not written yet waits for; one it
+ * deleted, which a rewrite may pair where it is a character no `excluded` range names; and one it
+ * inserted. `content` is a character's text, and undefined for an inline node.
+ */
 type Token =
   | { readonly kind: "visible"; readonly key: string; readonly id: ItemId }
-  | { readonly kind: "deleted"; readonly content: string }
-  | { readonly kind: "inserted"; readonly content: string | undefined };
+  | { readonly kind: "queued" }
+  | {
+      readonly kind: "deleted" | "inserted";
+      readonly key: string;
+      readonly id: ItemId;
+      readonly content: string | undefined;
+    };
 
 /**
- * The characters a local transaction deleted from `textblock` and those it inserted, each with
- * the neighbours that stayed visible around it: the visible characters and inline nodes before
- * and after it, which the transaction neither inserted nor deleted.
+ * Every token of `textblock` after `transaction`, the characters it deleted that a rewrite may
+ * pair and those it inserted, each with the neighbours that stayed visible around it: the visible
+ * characters and inline nodes before and after it.
  */
 function readTextblock(
   transaction: Y.Transaction,
   textblock: Y.XmlElement,
   blockId: string,
   unit: ItemId,
-  excluded: ItemRangeSet
+  excluded: ItemRangeSet,
+  queued: ItemRangeSet
 ): UnitReading {
+  carryWork.logBlocks += 1;
+  const { deleteSet } = transaction;
   const tokens: Token[] = [];
+  const pairable = new Set<number>();
   for (let child = textblock._start; child !== null; child = child.right) {
     if (!(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
     if (type instanceof Y.XmlElement) {
       const id = { client: child.id.client, clock: child.id.clock };
+      const key = `<${type.nodeName}>`;
       if (addedBy(transaction, child)) {
-        if (!child.deleted) tokens.push({ content: undefined, kind: "inserted" });
+        if (!child.deleted) tokens.push({ content: undefined, id, key, kind: "inserted" });
       } else if (!child.deleted) {
-        tokens.push({ id, key: `<${type.nodeName}>`, kind: "visible" });
+        tokens.push({ id, key, kind: "visible" });
+      } else if (Y.isDeleted(deleteSet, child.id)) {
+        tokens.push({ content: undefined, id, key, kind: "deleted" });
       }
       continue;
     }
@@ -439,17 +591,21 @@ function readTextblock(
     for (let item = type._start; item !== null; item = item.right) {
       if (!(item.content instanceof Y.ContentString)) continue;
       const inserted = addedBy(transaction, item);
-      const deletedHere = !inserted && item.deleted && Y.isDeleted(transaction.deleteSet, item.id);
+      const deletedHere = !inserted && item.deleted && Y.isDeleted(deleteSet, item.id);
       let offset = 0;
       for (const character of item.content.str) {
         const id = { client: item.id.client, clock: item.id.clock + offset };
         offset += character.length;
+        const token = { content: character, id, key: character };
         if (inserted) {
-          if (!item.deleted) tokens.push({ content: character, kind: "inserted" });
+          if (!item.deleted) tokens.push({ ...token, kind: "inserted" });
         } else if (!item.deleted) {
-          tokens.push({ id, key: character, kind: "visible" });
-        } else if (deletedHere && !excluded.has(id.client, id.clock)) {
-          tokens.push({ content: character, kind: "deleted" });
+          tokens.push(
+            queued.has(id.client, id.clock) ? { kind: "queued" } : { ...token, kind: "visible" }
+          );
+        } else if (deletedHere) {
+          if (!excluded.has(id.client, id.clock)) pairable.add(tokens.length);
+          tokens.push({ ...token, kind: "deleted" });
         }
       }
     }
@@ -468,11 +624,11 @@ function readTextblock(
     return token?.kind === "visible" ? token.id : null;
   };
   const deleted: Deleted[] = [];
-  for (let at = 0; at < count; at++) {
+  for (const at of pairable) {
     const token = tokens[at];
-    if (token.kind !== "deleted") continue;
-    const { content } = token;
-    deleted.push({ after: neighbour(next[at]), before: neighbour(previous[at]), content });
+    if (token.kind !== "deleted" || token.content === undefined) continue;
+    const { content, id } = token;
+    deleted.push({ after: neighbour(next[at]), before: neighbour(previous[at]), content, id });
   }
   const restored: Restored[] = [];
   for (let at = 0; at < count; at++) {
@@ -483,15 +639,38 @@ function readTextblock(
     const run = tokens
       .slice(at, last + 1)
       .flatMap((inner) =>
-        inner.kind === "inserted" && inner.content !== undefined ? [inner.content] : []
+        inner.kind === "inserted" && inner.content !== undefined
+          ? [{ content: inner.content, id: inner.id }]
+          : []
       );
     const window = new Set<string>();
-    widen(window, tokens, previous, previous[at], run[0], START);
-    widen(window, tokens, next, next[last], run.at(-1), END);
-    for (const content of run) restored.push({ content, window });
+    widen(window, tokens, previous, previous[at], run[0]?.content, START);
+    widen(window, tokens, next, next[last], run.at(-1)?.content, END);
+    for (const { content, id } of run) restored.push({ content, id, window });
     at = last;
   }
-  return { blockId, deleted, restored, unit };
+  return { blockId, deleted, next, previous, restored, tokens, unit };
+}
+
+/**
+ * Pairs each inline node the transaction deleted with one it inserted of the same kind between
+ * the same two visible tokens, in order, as a rewrite: y-prosemirror writes an inline node again
+ * where it can no longer match it to its element.
+ */
+function pairInlineNodes(reading: UnitReading, rewrites: Map<string, ItemId>): void {
+  const { tokens, previous } = reading;
+  const deleted = new Map<string, ItemId[]>();
+  for (const [at, token] of tokens.entries()) {
+    if (token.kind !== "deleted" || token.content !== undefined) continue;
+    const place = `${previous[at]} ${token.key}`;
+    deleted.set(place, [...(deleted.get(place) ?? []), token.id]);
+  }
+  if (deleted.size === 0) return;
+  for (const [at, token] of tokens.entries()) {
+    if (token.kind !== "inserted" || token.content !== undefined) continue;
+    const old = deleted.get(`${previous[at]} ${token.key}`)?.shift();
+    if (old !== undefined) rewrites.set(idKey(old), token.id);
+  }
 }
 
 /**
