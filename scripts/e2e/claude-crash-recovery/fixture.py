@@ -167,7 +167,8 @@ def strace_calls(path):
     resumed) joined into one: thread id, wall time, name, arguments and result."""
     pending, calls = {}, []
     for line in path.read_text(errors='replace').splitlines() if path.exists() else []:
-        found = re.match(r'(\d+) (\d+\.\d+) (.*)$', line)
+        # strace -f pads the thread id to a column of its own.
+        found = re.match(r'(\d+) +(\d+\.\d+) (.*)$', line)
         if not found:
             continue
         tid, at, rest = found.groups()
@@ -730,7 +731,7 @@ class Case:
             self.trace_file = self.d / f'g{self.gen}.strace'
             paths = [transcript_at(self), Path('/dev/full'), shm_copy(self)]
             command = [str(self.args.strace), '-f', '-qq', '-yy', '-ttt', '-s', '65536', '--seccomp-bpf', '-o', str(self.trace_file),
-                       '-e', 'trace=' + TRACED_CALLS] + [a for p in paths for a in ('-P', str(p))] + ['--'] + command
+                       '-e', 'trace=' + TRACED_CALLS, '-e', 'signal=none'] + [a for p in paths for a in ('-P', str(p))] + ['--'] + command
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
         self.p = subprocess.Popen(command, env=environ, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
@@ -4002,7 +4003,7 @@ def self_check():
         raise AssertionError('a control whose oracle passed was accepted')
     with tempfile.NamedTemporaryFile('w', dir=os.environ['TMPDIR'], suffix='.strace', delete=False) as log:
         log.write('7 1.500000 openat(AT_FDCWD</d>, "/d/t.jsonl", O_WRONLY|O_APPEND <unfinished ...>\n'
-                  '8 1.600000 write(4</dev/full<char 1:7>>, "a) = b", 6) = -1 ENOSPC (No space left on device)\n'
+                  '8  1.600000 write(4</dev/full<char 1:7>>, "a) = b", 6) = -1 ENOSPC (No space left on device)\n'
                   '7 1.700000 <... openat resumed>) = 3</dev/full<char 1:7>>\n')
     try:
         calls = strace_calls(Path(log.name))
