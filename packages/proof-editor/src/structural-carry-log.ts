@@ -62,6 +62,8 @@ interface Deleted {
   readonly marks: string;
   readonly before: ItemId | null;
   readonly after: ItemId | null;
+  /** Its index among its reading's tokens. */
+  readonly at: number;
 }
 
 /**
@@ -241,7 +243,9 @@ export class DeliberateDeleteLog implements DeletionLog {
       pairInlineNodes(reading, rewrites);
       this.handOver(reading, rewrites);
       if (!local) continue;
-      for (const { after, before, content, id, marks } of kept) {
+      for (const { at: place, content, id, marks } of kept) {
+        const before = rewrittenNeighbour(reading, rewrites, place, -1);
+        const after = rewrittenNeighbour(reading, rewrites, place, 1);
         this.add({
           kind: "character",
           value: { after, at, before, content, id, marks, unit, unitBlockId: blockId },
@@ -660,6 +664,7 @@ function readTextblock(
     const { key: content, id, marks: deletedMarks = marksKey({}) } = token;
     deleted.push({
       after: neighbour(next[at]),
+      at,
       before: neighbour(previous[at]),
       content,
       id,
@@ -686,6 +691,30 @@ function readTextblock(
     at = last;
   }
   return { blockId, deleted, next, previous, restored, tokens, unit };
+}
+
+/**
+ * The neighbour of the token at `at` of `reading` in the direction `step`: the nearest visible
+ * token, or a token the transaction deleted and wrote again, as the item it wrote (`rewrites`), or
+ * `null` at the textblock's start or end. A transaction that deletes a hard break merges two texts
+ * and writes the tail of one again, so a character it deletes beside that tail keeps the tail's
+ * new item as its neighbour.
+ */
+function rewrittenNeighbour(
+  reading: UnitReading,
+  rewrites: ReadonlyMap<string, ItemId>,
+  at: number,
+  step: -1 | 1
+): ItemId | null {
+  const { tokens } = reading;
+  for (let k = at + step; k >= 0 && k < tokens.length; k += step) {
+    const token = tokens[k];
+    if (token.kind === "visible") return token.id;
+    if (token.kind !== "deleted") continue;
+    const id = rewrites.get(idKey(token.id));
+    if (id !== undefined) return id;
+  }
+  return null;
 }
 
 /**
