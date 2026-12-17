@@ -39,8 +39,17 @@
 // own, shared by every client it serves. That person carries both claim shapes Dispatch reads:
 // a Google Workspace account of the email's domain (identity.DomainRule), and a Cognito sign-in
 // pool user federated from the provider DevIdP, a member of --sign-in-group's group when it is
-// given (identity.GroupRule). Dispatch takes a domain only from Google's own issuer, so a Dispatch
-// signing people in here runs under DISPATCH_SIGNIN_GROUP set to --sign-in-group's group.
+// given (identity.GroupRule). Dispatch takes a domain only from Google's own issuer unless a test
+// lets another stand in for it (DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1 under DISPATCH_TEST_HOOKS=1),
+// so a Dispatch signing people in here runs under DISPATCH_SIGNIN_GROUP set to --sign-in-group's
+// group, or under DISPATCH_SIGNIN_DOMAIN with that test setting, as the browser harness's oidc mode
+// runs it.
+//
+// The loopback-only control route POST <issuer URL>/_dev/refuse-refresh, whose body is
+// {"email": "…"}, makes the issuer refuse, invalid_grant, every refresh token it issued so far to
+// that person, as Google refuses the refresh of a suspended or deleted account; the token of a
+// sign-in the person completes afterwards is served, and so is everyone else's. It is mounted
+// beside /_dev/sign-in-as, wherever a client signs a person in here.
 //
 // --device-flow serves the OAuth 2.0 device authorization grant (RFC 8628) for one confidential
 // client, in the shape of --code-flow and from a secret file read the same way, so a client with
@@ -339,6 +348,31 @@ func approveDeviceCodeHandler(issuer *oidctest.Issuer) http.Handler {
 	})
 }
 
+// refuseRefreshHandler is POST /_dev/refuse-refresh: it makes the issuer refuse every refresh token
+// it issued so far to the person whose address its JSON body names, as Google refuses the refresh
+// of a suspended or deleted account (oidctest.Issuer.RefuseRefreshOf); the token of a sign-in that
+// person completes afterwards is served. A body that names no address is refused. It answers
+// loopback callers only, for the reason the sign-in control does: whoever can reach it ends a
+// person's sign-in at every client the issuer serves.
+func refuseRefreshHandler(issuer *oidctest.Issuer) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !loopbackCaller(w, r, "the refresh refusal control") {
+			return
+		}
+		var want struct {
+			Email string `json:"email"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&want)
+		email := strings.TrimSpace(want.Email)
+		if err != nil || email == "" {
+			http.Error(w, `want {"email": "…"}, the address of the person whose refresh tokens Google refuses`, http.StatusBadRequest)
+			return
+		}
+		issuer.RefuseRefreshOf(email)
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
 // mintHandler is POST /_dev/mint: it mints one ServiceAccount token for the subject, audience and
 // pod uid its JSON body names, as a --token file's token is minted, and answers {"token": "…"}.
 // A caller that names no pod uid gets a random one, as the API server assigns a pod's. The token
@@ -502,6 +536,7 @@ func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []acti
 			issuer.SignInByDefault(person(flow.signInAs, flow.signInGroup))
 		}
 		issuer.Handle("POST /_dev/sign-in-as", signInAsHandler(issuer))
+		issuer.Handle("POST /_dev/refuse-refresh", refuseRefreshHandler(issuer))
 	}
 	if len(flow.deviceClients.clients) > 0 {
 		issuer.Handle("POST /_dev/approve-device-code", approveDeviceCodeHandler(issuer))

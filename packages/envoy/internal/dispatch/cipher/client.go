@@ -7,7 +7,10 @@
 // login or one of their own sign-ins; and it reads the broker's public RFC 8414 metadata, so a
 // page can know which grants this broker serves and whether it serves a Dispatch sign-in. Reads
 // and the machine-login lookup carry and return json.RawMessage, so a broker read-shape change
-// never requires a Dispatch code change.
+// never requires a Dispatch code change. PersonAccess and the metadata read behind Capabilities
+// decode their answers instead, since Dispatch decides on them: Outliving asks PersonAccess
+// whether a person holds anything at the broker that outlives their browser session, after
+// Dispatch's own personal token tables.
 // Every decision (a machine login's approve or deny, a dismissal, a revoke) instead carries a
 // body Dispatch builds itself: the person it names is the login Dispatch's own session resolved,
 // so nothing the browser sends can name who decided.
@@ -40,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // CallTimeout is the window every broker call of Dispatch gets, the dial and the answer's body
@@ -101,9 +105,10 @@ const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
 // Error carries the broker's status and its {"code","error"} body so handlers can forward
 // both verbatim to the browser, and the Retry-After the broker sent with them, which /api/v2
 // passes on beside its own body (relayBrokerRefusalV2). Only a non-2xx broker response produces
-// one; a call that stopped before reaching the broker is an *AccountTokenError when Dispatch could
-// not read its own token, and a plain wrapped error for a transport failure (connection refused,
-// timeout, context canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
+// one, and a 2xx other than 200 from the route PersonAccess asks; a call that stopped before
+// reaching the broker is an *AccountTokenError when Dispatch could not read its own token, and a
+// plain wrapped error for a transport failure (connection refused, timeout, context canceled),
+// which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
 type Error struct {
 	Status int
 	Code   string
@@ -137,9 +142,16 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 
 // send sets the browser header only for a lookup or decision made by Dispatch's human caller.
 func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
+	_, answer, err := c.sendStatus(ctx, method, path, body, browser)
+	return answer, err
+}
+
+// sendStatus is send that also answers the broker's 2xx status, for a caller that takes one
+// status alone.
+func (c *Client) sendStatus(ctx context.Context, method, path string, body json.RawMessage, browser bool) (int, json.RawMessage, error) {
 	token, err := c.Account.Read()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	var reader io.Reader
 	if body != nil {
@@ -147,7 +159,7 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -158,12 +170,12 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
@@ -173,9 +185,9 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 		if err := json.Unmarshal(responseBody, &decoded); err == nil {
 			brokerErr.Code = decoded.Code
 		}
-		return nil, brokerErr
+		return 0, nil, brokerErr
 	}
-	return json.RawMessage(responseBody), nil
+	return response.StatusCode, json.RawMessage(responseBody), nil
 }
 
 // Pending lists the credential requests awaiting the named approver's decision, and the expired
@@ -302,6 +314,52 @@ func (c *Client) RevokeSignIn(ctx context.Context, signInID, person string) (jso
 		return nil, err
 	}
 	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body)
+}
+
+// PersonAccess is what a person holds at the broker that outlives their browser session, as GET
+// /v1/person-access counts it (wire.PersonAccessResponse): their own live machine logins, their
+// unrevoked sign-ins on a machine, the exchange entries that name them and the Kubernetes service
+// accounts BROKER_POD_OPERATORS maps to them.
+type PersonAccess struct {
+	MachineLogins, SignIns, ExchangeEntries, PodOperatorMappings int
+}
+
+// Any reports whether the person holds anything at the broker that outlives their browser.
+func (a PersonAccess) Any() bool {
+	return a.MachineLogins > 0 || a.SignIns > 0 || a.ExchangeEntries > 0 || a.PodOperatorMappings > 0
+}
+
+// PersonAccess asks the broker what person holds there that outlives their browser session (GET
+// /v1/person-access), within the client's window (CallTimeout). The broker reads person as
+// fold.Login spells a login and names it so in its answer. Any answer but the broker's 200 for that
+// person with all four counts is an error and no counts: another 2xx is an *Error of its status,
+// and so is a 404, since the route needs a broker that serves it and any other 404 is a wrong
+// DISPATCH_AGENT_SECRETS_URL or a proxy in the way.
+func (c *Client) PersonAccess(ctx context.Context, person string) (PersonAccess, error) {
+	query := url.Values{"person": {person}}
+	status, body, err := c.sendStatus(ctx, http.MethodGet, "/v1/person-access?"+query.Encode(), nil, false)
+	if err == nil && status != http.StatusOK {
+		err = &Error{Status: status, Body: body}
+	}
+	if err != nil {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: ask what %s holds that outlives the browser: %w", person, err)
+	}
+	// A count the answer leaves out keeps -1, which no count the broker writes is, so an answer
+	// lacking one is refused below and never read as none.
+	answer := wire.PersonAccessResponse{MachineLogins: -1, SignIns: -1, ExchangeEntries: -1, PodOperatorMappings: -1}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: read what %s holds that outlives the browser: %w", person, err)
+	}
+	if answer.Person != fold.Login(person) {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: asked what %s holds that outlives the browser, and the broker answered for %q", person, answer.Person)
+	}
+	if answer.MachineLogins < 0 || answer.SignIns < 0 || answer.ExchangeEntries < 0 || answer.PodOperatorMappings < 0 {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: the broker's answer of what %s holds that outlives the browser lacks a count: %s", person, body)
+	}
+	return PersonAccess{
+		MachineLogins: answer.MachineLogins, SignIns: answer.SignIns,
+		ExchangeEntries: answer.ExchangeEntries, PodOperatorMappings: answer.PodOperatorMappings,
+	}, nil
 }
 
 // signInRevoke is the body the broker's sign-in revoke takes. It is not a Decision because a

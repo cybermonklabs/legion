@@ -26,11 +26,11 @@ func TestSignInPersistsAndKeepsProviderName(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(new("Sam One"))
-	if err := people.SignInSubject(ctx, email, "subject", "refresh", "Sam Two"); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject", "refresh", "Sam Two", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	check(new("Sam Two"))
-	if err := people.SignInSubject(ctx, email, "subject", "refresh", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject", "refresh", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	check(new("Sam Two"))
@@ -38,7 +38,7 @@ func TestSignInPersistsAndKeepsProviderName(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(new("Sam Two"))
-	if err := people.SignInSubject(ctx, email, "new-subject", "refresh", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "new-subject", "refresh", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	check(nil)
@@ -62,7 +62,7 @@ func TestSignInSanitizesProviderName(t *testing.T) {
 	if got == nil || *got != want {
 		t.Fatalf("stored name = %v, want %q", got, want)
 	}
-	if err := people.SignInSubject(ctx, "domain@example.com", "subject", "refresh", input); err != nil {
+	if _, err := people.SignInSubject(ctx, "domain@example.com", "subject", "refresh", input, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select name from people where email = $1`, "domain@example.com").Scan(&got); err != nil {
@@ -71,7 +71,7 @@ func TestSignInSanitizesProviderName(t *testing.T) {
 	if got == nil || *got != want {
 		t.Fatalf("domain name = %v, want %q", got, want)
 	}
-	if err := people.SignInSubject(ctx, "domain@example.com", "subject", "refresh", "\x07\u202e"); err != nil {
+	if _, err := people.SignInSubject(ctx, "domain@example.com", "subject", "refresh", "\x07\u202e", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select name from people where email = $1`, "domain@example.com").Scan(&got); err != nil {

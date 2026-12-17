@@ -11,6 +11,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/contracts",
     ],
 )

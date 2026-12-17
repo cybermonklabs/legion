@@ -111,6 +111,9 @@ type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	// Standing answers whether a credential's person is held (identity.StandingReader); nil
+	// answers every person not held (server.standing).
+	Standing identity.StandingReader
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -439,6 +442,8 @@ type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	// Standing answers whether a credential's person is held; see Deps.Standing.
+	Standing identity.StandingReader
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -670,6 +675,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Store:                    input.Store,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
+		Standing:                 input.Standing,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,
@@ -3069,6 +3075,16 @@ func (s *server) log() *slog.Logger {
 		return slog.Default()
 	}
 	return s.deps.Logger
+}
+
+// standing is whether email's person is held (Deps.Standing names who answers): Deps.Standing's
+// answer, or not held where that is nil, for a server Register builds and for one built directly
+// alike, so no caller reads Deps.Standing itself.
+func (s *server) standing(ctx context.Context, email string) (identity.Standing, error) {
+	if s.deps.Standing == nil {
+		return identity.Standing{}, nil
+	}
+	return s.deps.Standing.Standing(ctx, email)
 }
 
 // pollClock is what the server's polls and the retries of its background reads wait on

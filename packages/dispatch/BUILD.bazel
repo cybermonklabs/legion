@@ -112,9 +112,9 @@ bun_test(
 # order. e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
 # contracts' built dist/, so the lane builds contracts in its copy first (`bun run build:contracts`,
 # the first command of the test script). Two files run a row under zsh, which skips where zsh is
-# missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
-# replace-blocks-guard.test.ts and migration-tables.test.ts skip where LEGION_TEST_PG_DSN names no
-# server.
+# missing from PATH; the database cases of psql-session.test.ts, refused-sign-in.test.ts,
+# harness-stacks.test.ts, replace-blocks-guard.test.ts and migration-tables.test.ts skip where
+# LEGION_TEST_PG_DSN names no server.
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
@@ -621,8 +621,8 @@ filegroup(
 # what Bazel built for the leg, from its runfiles, as the variables the harness reads
 # (.github/scripts/dispatch-browser-built-inputs.sh lists them), so no leg reads a build of the
 # job's own and no leg builds one. _FULL_BUILT adds the historical web app the full lane reads,
-# and _VERIFIED_GITHUB_BUILT the webhook listener, its fixturebuckets and the signed-IAP server
-# that :e2e_verified_github's rows run.
+# and _VERIFIED_GITHUB_BUILT the webhook listener and its fixturebuckets that
+# :e2e_verified_github's rows run.
 # A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA, _VERIFIED_GITHUB_BUILT_DATA),
 # where $(rlocationpath) finds it.
 _BUILT_OPTIONS = [
@@ -1073,12 +1073,11 @@ step_test(
 # CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's
 # JetStream and the Postgres notification relay; each run lists its rows with --list first. Like
 # every browser target here it takes the web app, the server, the issuer and natsd from Bazel, and
-# with them the webhook listener with its fixturebuckets and the test-only IAP server
-# (_VERIFIED_GITHUB_BUILT). Each run starts its own stack, runs Chromium with one worker, retries
-# no row and writes under its own directory beneath e2e/test-results (--output), so it empties no
-# other target's results when it starts. It carries neither slow nor
-# merge-group-placement, so a pull request whose change reaches it runs it, as it runs
-# :e2e_multiprocess.
+# with them the webhook listener with its fixturebuckets (_VERIFIED_GITHUB_BUILT). Each run starts
+# its own stack, runs Chromium with one worker, retries no row and writes under its own directory
+# beneath e2e/test-results (--output), so it empties no other target's results when it starts. It
+# carries neither slow nor merge-group-placement, so a pull request whose change reaches it runs
+# it, as it runs :e2e_multiprocess.
 step_test(
     name = "e2e_verified_github",
     timeout = "long",

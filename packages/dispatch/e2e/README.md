@@ -576,7 +576,9 @@ The harness does not enable RUM for the OIDC sign-in test or when B runs a relea
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
 `e2e/signin.multiprocess.e2e.ts` and the verified GitHub specs run then.
-The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B.
+Both servers admit the Workspace domain `example.com` (`DISPATCH_SIGNIN_DOMAIN`), as production does, with the issuer standing in for Google (`DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`).
+`e2e/refused-sign-in.ts` makes the issuer refuse one person, as Google refuses a suspended or deleted account: `refuseRefresh` has it refuse every refresh token it issued that person so far, and `ageConfirmation` dates the person's last confirmation back, so Dispatch asks the issuer about them at their next request.
+The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B, refuses an address outside the domain, and signs out a person the issuer refuses until she signs in again.
 The command names it alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
 
 ```bash
@@ -646,6 +648,7 @@ The claims come from `e2e/testdata/identity/`, decoded and verified by the exist
 The fake GitHub (`e2e/fake-github.ts`, `e2e/fake-github-oauth.ts`) serves the OAuth web flow with ONE registered callback, `<DISPATCH_SERVER_URL>/auth/github/callback`, for both trusted Dispatch origins (`127.0.0.1` and `localhost` on the proxy's port), with per-user repository authority, visibility, rate buckets keyed by the numeric GitHub user, and holds; every answer's shape comes from `e2e/testdata/github-provider/`, whose READMEs say which bodies are live captures and which are provider examples.
 It records every repository read as it arrives, before it checks the credential or charges a bucket, so a read with an expired, revoked or unknown token, or one a quota refused, is counted too; each credential is named by its numeric user, token sequence and state, never by its value.
 Rows move authority through time with `ageGithubState` (`e2e/github-account.ts`), the `DISPATCH_TEST_HOOKS` route `POST /api/v1/github/_test/age`, never by sleeping.
+A browser reaches the fake GitHub, and the proxy's second Dispatch origin, as `localhost`, which Chromium tries at `[::1]` before `127.0.0.1`; so each holds its port at both addresses (`e2e/localhost-serve.ts`), and no other program on the machine can take the port at `[::1]` and answer the browser in its place.
 
 `DISPATCH_E2E_GITHUB_EVENTS=1` adds the real webhook listener for CACHE's event rows: the pool gives the stack its bus (`e2e/harness-bus.ts`) and a throwaway webhook secret, and `e2e/run-github-listener.sh` starts the head's `envoy-listener` that `DISPATCH_E2E_LISTENER_BIN` names, with the caller's environment swept, before Dispatch A and B.
 No listener creates a key-value bucket it copies, so the script first provisions the stack's bus with the `fixturebuckets` that must stand beside that listener: the Bazel target below takes both from one directory, and a run outside Bazel builds it from packages/envoy with `go build -o <build>/ ./internal/testnats/cmd/fixturebuckets`.
@@ -653,12 +656,7 @@ The same run puts the Postgres notification relay (`e2e/pg-notify-relay.ts`) bet
 The relay connects upstream to the TCP host or unix socket directory and port the stack's libpq URL names; each Dispatch process connects to the relay's loopback TCP port, with no query `host`, `port` or `hostaddr` left to override it.
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
 
-ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
-The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
-A pair started on the stack's database shares its signing key too, so one row can hold a link made under the OIDC issuer and read it under IAP's.
-An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
-
-Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
+Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener and its `fixturebuckets`.
 `//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
 It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
 Run it on a remote build machine or in CI rather than a shared workstation, from the repository's root, once the checkout holds its install (`bazel run //bazel/tools:publish_bun_checkout`), its contracts (`bun run build:dispatch` in packages/contracts) and Playwright's Chromium:

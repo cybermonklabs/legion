@@ -5,8 +5,8 @@
 # row reads it); then the dashboard against two server processes, both serving this tree's
 # dashboard; then a sign-in across them, which names its one spec: the same OIDC profile also
 # selects the verified GitHub specs, which //packages/dispatch:e2e_verified_github runs with the
-# webhook listener and the signed-IAP server they need. e2e/playwright.config.ts runs the
-# two-builds spec only in a run that names a B.
+# webhook listener they need. e2e/playwright.config.ts runs the two-builds spec only in a run that
+# names a B.
 #
 #   e2e/multiprocess-run.sh
 #

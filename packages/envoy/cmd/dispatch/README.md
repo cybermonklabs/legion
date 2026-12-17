@@ -4200,6 +4200,11 @@ it moves nothing backwards, and a write the seed saw stays read.
 On a copy of the 2026-10-12 production dump (11,497 comments, 3,882 asks, 14,289 messages) the seed wrote 3,819 rows for three logins, all of them read, in 0.93 s, and `0099` ran in 0.11 s under the server's own runner and moved no row, taking `ACCESS SHARE` on the three tables it reads and `ROW EXCLUSIVE` on `user_threads` alone.
 None of the five refuses or rewrites a stored row: `0095`-`0097` create functions and triggers, and `0098` and `0099` write only the table `0095` creates.
 
+Migration `20261217170928_user_threads_login_canonical` replaces the body of `user_threads_login` so that it gives a login the form `model.CanonicalLogin` gives it in Go: every Unicode white space trimmed, and the ASCII letters lowered and nothing else.
+The reads that compare a stored author by it bind the caller in that form, so the body `0095` wrote, which lowered every letter and trimmed the ASCII white space alone, read a login holding U+212A KELVIN SIGN as another person's and one padded with U+00A0 NO-BREAK SPACE as nobody's.
+Every ASCII login keeps its answer, so the release before reads as it did for every such login; a `user_threads` row keyed before keeps its key.
+No index is built on the function, and replacing its body takes no lock on a table.
+
 Migration `0113_repo_projects_default_and_issue_repo` adds `repo_projects.is_default` and `issues.repo`.
 From its release on, an issue sits at most 32 links below its root, and the API refuses a write past that (`409 PARENT_INPUT`);
 the release before it did not, so `0113` refuses to apply while any issue sits more than 32 links below its root or in a parent loop, naming up to 20 of them and the repair:

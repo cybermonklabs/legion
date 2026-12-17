@@ -53,29 +53,20 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # server mounts its dev sign-in route (DISPATCH_DEV_SIGNIN=1, below). `oidc` is
 # the production sign-in instead, at the dev OIDC issuer the harness started
 # (e2e/run-signin-issuer.sh) on DISPATCH_E2E_SIGNIN_ISSUER_PORT: the server takes
-# it as DISPATCH_SIGNIN_ISSUER, with DISPATCH_E2E_SIGNIN_CLIENT_ID,
-# DISPATCH_E2E_SIGNIN_CLIENT_SECRET and DISPATCH_E2E_SIGNIN_GROUP as its client
-# and the group it admits, and DISPATCH_E2E_SIGNING_KEY as DISPATCH_SIGNING_KEY,
-# one key for every process of the run, all required, and no dev sign-in.
-#
-# Identity (DISPATCH_E2E_IDENTITY): unset or `cookie` is the cookie identity above. `iap` is the
-# signed Identity-Aware Proxy identity of the isolated pair e2e/iap-pair.ts starts for the account
-# rows: two processes (DISPATCH_E2E_PROCESSES=2) behind e2e/iap-fixture-proxy.ts on
-# DISPATCH_E2E_PORT, which signs each request's assertion with a throwaway ES256 key and serves its
-# key set at /_iap/keys. The server is the test-only process entry DISPATCH_E2E_IAP_SERVER_BIN
-# names, the cmd/dispatch test binary run in its IAP fixture role
-# (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go), which starts the real application with
-# that key set as bootConfig.IAPKeySetURL and changes no other check: IAP's issuer, the
-# DISPATCH_E2E_IAP_AUDIENCE audience, ES256 and the expiry stay production's. It takes
-# DISPATCH_SIGNIN_DOMAIN=example.com, one DISPATCH_E2E_SIGNING_KEY for both processes, and no
-# DISPATCH_E2E_SIGNIN, which is the cookie identity's.
+# it as DISPATCH_SIGNIN_ISSUER, with DISPATCH_E2E_SIGNIN_CLIENT_ID and
+# DISPATCH_E2E_SIGNIN_CLIENT_SECRET as its client, DISPATCH_E2E_SIGNING_KEY as
+# DISPATCH_SIGNING_KEY, one key for every process of the run, and one of
+# DISPATCH_E2E_SIGNIN_DOMAIN or DISPATCH_E2E_SIGNIN_GROUP as who it admits: the
+# Workspace domain, as production admits people, with the dev issuer in Google's
+# place (DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1, under the DISPATCH_TEST_HOOKS=1
+# below), or a sign-in pool group. All are required, and no dev sign-in.
 #
 # GitHub linking: the server takes the fake GitHub's web flow at DISPATCH_GITHUB_WEB_ORIGIN, which
 # is http://localhost:<FAKE_GITHUB_PORT> so it is another site than the dashboard origin, the App's
 # existing client id (DISPATCH_APP_CLIENT_ID, below), the run's throwaway client secret from
 # DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET as DISPATCH_GITHUB_LINK_CLIENT_SECRET, and ONE callback,
 # DISPATCH_GITHUB_LINK_CALLBACK_URL, the dashboard origin's /auth/github/callback, whichever origin
-# a browser starts from. Two processes under DISPATCH_E2E_SIGNIN=oidc or DISPATCH_E2E_IDENTITY=iap
+# a browser starts from. Two processes under DISPATCH_E2E_SIGNIN=oidc
 # also serve their origin under a second host name, http://localhost:<DISPATCH_E2E_PORT>
 # (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
 # DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
@@ -87,7 +78,7 @@ case "${DISPATCH_E2E_PROCESSES:-1}" in
     dashboard_origin="${DISPATCH_E2E_SERVER_URL:-}"
     ;;
   2)
-    if [ -z "${DISPATCH_E2E_SIGNIN:-}" ] && [ "${DISPATCH_E2E_IDENTITY:-cookie}" != iap ]; then
+    if [ -z "${DISPATCH_E2E_SIGNIN:-}" ]; then
       : "${DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY:?DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes of DISPATCH_E2E_PROCESSES=2 one cookie key}"
     fi
     : "${DISPATCH_E2E_PORT:?DISPATCH_E2E_PORT must name the round-robin proxy (e2e/round-robin-proxy.ts) both processes of DISPATCH_E2E_PROCESSES=2 serve behind}"
@@ -177,41 +168,8 @@ dev_embedder=0
 # signin_secret_env holds the sign-in settings that are secrets (the shared cookie key, the
 # client's secret, the signing key); the exec below exports them rather than naming them to env.
 signin_secret_env=()
-identity="${DISPATCH_E2E_IDENTITY:-cookie}"
-iap_env=()
-case "$identity" in
-  cookie) ;;
-  iap)
-    if [ "${DISPATCH_E2E_PROCESSES:-1}" != 2 ] || [ -n "${DISPATCH_E2E_SIGNIN:-}" ]; then
-      echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
-      exit 2
-    fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c ./cmd/dispatch)}"
-    : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
-    : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
-    # GO_TEST_WRAP=0: a test binary rules_go built (the Bazel-built dispatch-iap-e2e) that finds
-    # XML_OUTPUT_FILE, which `bazel test` gives the browser target and every process it starts,
-    # runs itself again as a child under a reporting wrapper that writes its own report over the
-    # target's, and under CI's GO_TEST_WRAP_TESTV=1 hands that child -test.v=test2json, which the
-    # server refuses as an unknown subcommand. Unwrapped, the server is the process the exec below
-    # starts, as with `go test -c`'s binary.
-    iap_env=(
-      DISPATCH_E2E_IAP_FIXTURE_SERVE=1
-      DISPATCH_E2E_IAP_KEY_SET_URL="http://127.0.0.1:$DISPATCH_E2E_PORT/_iap/keys"
-      GO_TEST_WRAP=0
-    )
-    ;;
-  *)
-    echo "DISPATCH_E2E_IDENTITY must be cookie, iap or unset, not '$identity'" >&2
-    exit 1
-    ;;
-esac
-case "$identity:${DISPATCH_E2E_SIGNIN:-}" in
-  iap:)
-    signin_env=(DISPATCH_IAP_AUDIENCE="$DISPATCH_E2E_IAP_AUDIENCE" DISPATCH_SIGNIN_DOMAIN=example.com)
-    signin_secret_env=(DISPATCH_SIGNING_KEY="$DISPATCH_E2E_SIGNING_KEY")
-    ;;
-  cookie:)
+case "${DISPATCH_E2E_SIGNIN:-}" in
+  "")
     signin_env=(DISPATCH_DEV_SIGNIN=1)
     if [ "${DISPATCH_E2E_EMBEDDER:-}" = "1" ]; then
       signin_env+=(DISPATCH_DEV_EMBEDDER=1)
@@ -221,16 +179,23 @@ case "$identity:${DISPATCH_E2E_SIGNIN:-}" in
       signin_secret_env+=(DISPATCH_DEV_SIGNIN_SHARED_KEY="$DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY")
     fi
     ;;
-  cookie:oidc)
+  oidc)
     : "${DISPATCH_E2E_SIGNIN_ISSUER_PORT:?DISPATCH_E2E_SIGNIN_ISSUER_PORT must name the dev OIDC issuer (e2e/run-signin-issuer.sh) DISPATCH_E2E_SIGNIN=oidc signs in at}"
     : "${DISPATCH_E2E_SIGNIN_CLIENT_ID:?DISPATCH_E2E_SIGNIN_CLIENT_ID must name the Dispatch client at the dev OIDC issuer}"
     : "${DISPATCH_E2E_SIGNIN_CLIENT_SECRET:?DISPATCH_E2E_SIGNIN_CLIENT_SECRET must give the secret of that client}"
-    : "${DISPATCH_E2E_SIGNIN_GROUP:?DISPATCH_E2E_SIGNIN_GROUP must name the sign-in pool group the server admits}"
+    if [ -n "${DISPATCH_E2E_SIGNIN_DOMAIN:-}" ] && [ -z "${DISPATCH_E2E_SIGNIN_GROUP:-}" ]; then
+      signin_rule_env=(DISPATCH_SIGNIN_DOMAIN="$DISPATCH_E2E_SIGNIN_DOMAIN" DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1)
+    elif [ -n "${DISPATCH_E2E_SIGNIN_GROUP:-}" ] && [ -z "${DISPATCH_E2E_SIGNIN_DOMAIN:-}" ]; then
+      signin_rule_env=(DISPATCH_SIGNIN_GROUP="$DISPATCH_E2E_SIGNIN_GROUP")
+    else
+      echo "run-server.sh: DISPATCH_E2E_SIGNIN=oidc takes one of DISPATCH_E2E_SIGNIN_DOMAIN or DISPATCH_E2E_SIGNIN_GROUP: the Workspace domain or the sign-in pool group the server admits" >&2
+      exit 2
+    fi
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give every process of DISPATCH_E2E_SIGNIN=oidc one cookie key}"
     signin_env=(
       DISPATCH_SIGNIN_ISSUER="http://127.0.0.1:$DISPATCH_E2E_SIGNIN_ISSUER_PORT"
       DISPATCH_SIGNIN_CLIENT_ID="$DISPATCH_E2E_SIGNIN_CLIENT_ID"
-      DISPATCH_SIGNIN_GROUP="$DISPATCH_E2E_SIGNIN_GROUP"
+      "${signin_rule_env[@]}"
     )
     signin_secret_env=(
       DISPATCH_SIGNIN_CLIENT_SECRET="$DISPATCH_E2E_SIGNIN_CLIENT_SECRET"
@@ -399,16 +364,11 @@ fi
 # cookies with the run's shared key, exactly as a build from this tree does. Unset, the build
 # below is this checkout's, as it always was. The path is made absolute here, against the
 # caller's directory, since this script changes to packages/envoy before it runs it.
-server_variable=DISPATCH_E2E_SERVER_BIN
 server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
-if [ "$identity" = iap ]; then
-  server_variable=DISPATCH_E2E_IAP_SERVER_BIN
-  server_bin="$DISPATCH_E2E_IAP_SERVER_BIN"
-fi
 if [ -n "$server_bin" ]; then
   [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
   if [ ! -x "$server_bin" ]; then
-    echo "run-server.sh: $server_variable=$server_bin is not an executable file" >&2
+    echo "run-server.sh: DISPATCH_E2E_SERVER_BIN=$server_bin is not an executable file" >&2
     exit 2
   fi
 fi
@@ -506,7 +466,7 @@ if [ -n "${DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET:-}" ]; then
   github_link_secret_env=(DISPATCH_GITHUB_LINK_CLIENT_SECRET="$DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET")
 fi
 if [ "${#served_origins_env[@]}" -eq 0 ] && [ "${DISPATCH_E2E_PROCESSES:-1}" = 2 ] &&
-  { [ "${DISPATCH_E2E_SIGNIN:-}" = oidc ] || [ "$identity" = iap ]; }; then
+  [ "${DISPATCH_E2E_SIGNIN:-}" = oidc ]; then
   served_origins_env=(DISPATCH_SERVED_ORIGINS="http://localhost:$DISPATCH_E2E_PORT")
 fi
 server_log=""
@@ -660,8 +620,7 @@ exec "${listen[@]}" env \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
   "${github_link_env[@]}" \
-  "${iap_env[@]}" \
-  DISPATCH_IDENTITY="$identity" \
+  DISPATCH_IDENTITY=cookie \
   DISPATCH_INSECURE_COOKIE=1 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   "${nats_env[@]}" \

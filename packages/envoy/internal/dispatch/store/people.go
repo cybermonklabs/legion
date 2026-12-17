@@ -106,7 +106,7 @@ func safePersonName(name string) string {
 // principal (SignInPrincipal does), and its write of signed_in_at moves the address's sign-in
 // epoch, so a principal bound before it binds no browser after it.
 func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name string) error {
-	_, err := s.signIn(ctx, email, nil, refreshToken, name, nil)
+	_, _, err := s.signIn(ctx, email, nil, refreshToken, name, "", nil, nil)
 	return err
 }
 
@@ -123,53 +123,74 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 // before it records subject with the refresh token. A revoke that fails rolls the sign-in back,
 // leaving the old subject for the next sign-in to revoke again; one that commits is logged at WARN
 // with the address. It stores name, the verified name claim, keeps the stored name where the
-// subject is unchanged and name is empty, and otherwise clears it. Like SignIn it binds no browser
-// principal and moves the sign-in epoch.
-func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
-	_, err := s.signIn(ctx, email, &subject, refreshToken, name, nil)
-	return err
+// subject is unchanged and name is empty, and otherwise clears it, and records hostedDomain.
+// Where the row records another Google account, or holds the hold such a sign-in recorded, it asks
+// outlives first and may record a hold (signIn). Like SignIn it binds no browser principal and
+// moves the sign-in epoch.
+func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk) (bool, error) {
+	_, held, err := s.signIn(ctx, email, &subject, refreshToken, name, hostedDomain, outlives, nil)
+	return held, err
 }
 
 // signIn records a sign-in of email in one transaction, the write SignIn, SignInSubject and the
 // principal sign-ins (SignInPrincipal, SignInSubjectPrincipal) share: subject is the Workspace
 // account a domain sign-in records (SignInSubject's), nil for a sign-in that neither reads nor
 // writes people.sub; name is the verified name claim, written as SignIn or SignInSubject writes
-// it (safePersonName); principal, where it is not nil, is the verified account the sign-in binds
-// to email's browsers (bindPrincipal), and the answer is that binding's run, "" for none. It
-// retires a refresh token the row holds in plain text first (retirePlainBeforeSignIn). Then it
-// creates email's row when there is none and takes it `for update`, reading its subject and its
-// sign-in epoch, so two sign-ins to one address take turns; ends every session of the address
-// under a domain sign-in whose subject another account held (SignInSubject); binds the principal;
-// and writes the sign-in, whose write of signed_in_at moves the epoch (migration 20261208222018),
-// all in that one transaction, the locks in that order: people, user_sessions, browser_principals.
-func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
+// it (safePersonName); hostedDomain is the ID token's `hd`, recorded as it is, null for "";
+// principal, where it is not nil, is the verified account the sign-in binds to email's browsers
+// (bindPrincipal), and the first answer is that binding's run, "" for none. It retires a refresh
+// token the row holds in plain text first (retirePlainBeforeSignIn). Then it creates email's row
+// when there is none and takes it `for update`, reading its subject, its sign-in epoch and the
+// earlier account of a hold, so two sign-ins to one address take turns; ends every session of the
+// address under a domain sign-in whose subject another account held (SignInSubject); binds the
+// principal; and writes the sign-in, whose write of signed_in_at moves the epoch (migration
+// 20261208222018), all in that one transaction, the locks in that order: people, user_sessions,
+// browser_principals.
+//
+// The sign-in ends a recorded hold and a sign-out, except where a domain sign-in finds a row that
+// already existed and either records another Google account or holds held_earlier_sub. That
+// sign-in asks outlives whether the address has access that outlives the browser, while it holds
+// the row, so a mint, which takes the row `for share` (LockForShare), falls before the question or
+// after the write. A yes, or a question that fails, records the hold in the same write: held_since
+// later than the new signed_in_at, and held_earlier_sub the account already recorded there, else
+// the row's earlier subject; the second answer is then true. A row that records no Google account
+// asks nothing: no account is known to have had the address.
+func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal *auth.Principal) (string, bool, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
-		return "", err
+		return "", false, err
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "", fmt.Errorf("record a sign-in: %w", err)
+		return "", false, fmt.Errorf("record a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
-		return "", fmt.Errorf("record a sign-in: %w", err)
+		return "", false, fmt.Errorf("record a sign-in: %w", err)
 	}
 	var stored string
 	var epoch int64
-	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), signin_epoch from people where email = $1 for update`, email).Scan(&stored, &epoch); err != nil {
-		return "", fmt.Errorf("read the subject a sign-in replaces: %w", err)
+	var heldEarlier *string
+	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), signin_epoch, held_earlier_sub from people where email = $1 for update`, email).Scan(&stored, &epoch, &heldEarlier); err != nil {
+		return "", false, fmt.Errorf("read the subject a sign-in replaces: %w", err)
 	}
-	revoked := subject != nil && inserted.RowsAffected() == 0 && stored != *subject
+	existed := inserted.RowsAffected() == 0
+	revoked := subject != nil && existed && stored != *subject
+	held := false
+	var askErr error
+	if subject != nil && existed && outlives != nil && ((stored != "" && stored != *subject) || heldEarlier != nil) {
+		held, askErr = outlives(ctx, email)
+		held = held || askErr != nil
+	}
 	if revoked {
 		if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
-			return "", fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
+			return "", false, fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
 		}
 	}
 	var run string
 	if principal != nil {
 		if run, err = bindPrincipalRun(ctx, tx, email, epoch, *principal); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	sealed := s.seal.seal(email, refreshToken)
@@ -177,65 +198,111 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	if subject == nil {
 		signedIn = tx.QueryRow(ctx, `
 			update people
-			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), name = coalesce(nullif($3, ''), name)
+			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), name = coalesce(nullif($3, ''), name),
+			    hosted_domain = nullif($4, ''), held_since = null, held_earlier_sub = null, signed_out_at = null
 			where email = $1
 			returning signin_epoch
-		`, email, sealed, safePersonName(name))
+		`, email, sealed, safePersonName(name), hostedDomain)
 	} else {
 		signedIn = tx.QueryRow(ctx, `
 			update people
 			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3,
-			    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end
+			    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end,
+			    hosted_domain = nullif($6, ''), signed_out_at = null,
+			    held_since = case when $7 then clock_timestamp() end,
+			    held_earlier_sub = case when $7 then coalesce(held_earlier_sub, nullif($8, '')) end
 			where email = $1
 			returning signin_epoch
-		`, email, sealed, *subject, safePersonName(name), stored == *subject)
+		`, email, sealed, *subject, safePersonName(name), stored == *subject, hostedDomain, held, stored)
 	}
 	if err := signedIn.Scan(&epoch); err != nil {
-		return "", fmt.Errorf("record a sign-in: %w", err)
+		return "", false, fmt.Errorf("record a sign-in: %w", err)
 	}
 	if principal != nil {
 		if err := writePrincipal(ctx, tx, email, run, epoch, *principal); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("record a sign-in: %w", err)
+		return "", false, fmt.Errorf("record a sign-in: %w", err)
 	}
 	if revoked {
 		slog.Warn("dispatch: a sign-in under another Google account ended every session of the address", "email", email)
 	}
-	return run, nil
+	if held {
+		fields := []any{"email", email}
+		if askErr != nil {
+			fields = append(fields, "error", askErr)
+		}
+		slog.Warn("dispatch: a sign-in holds the address while the earlier Google account's personal tokens, machine logins or broker access may still work; an operator ends them, then the new account signs in again", fields...)
+	}
+	return run, held, nil
 }
 
+// membershipColumns is the one read of a people row that Membership and LockForShare answer from:
+// the token as stored, the confirmation's age and the read's time on the database's clock, the
+// subject, the recorded hold and sign-out, the sign-in, the hosted domain, and whether a row was
+// found.
+const membershipColumns = `refresh_token, now() - confirmed_at, coalesce(sub, ''),
+	coalesce(held_since > signed_in_at, false), coalesce(held_earlier_sub, ''),
+	coalesce(signed_out_at > signed_in_at, false), signed_in_at, coalesce(hosted_domain, ''), now(),
+	people.email is not null`
+
 // Membership reads email's membership; found is false for a person who never signed in. The
+// statement answers one row whether or not people holds email, so even a person with no row is
+// answered the database's time of the read (ReadAt), which a hold's answer carries. The
 // confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
 // process's clock takes part and every process judges a confirmation alike. A refresh token that
 // does not open (sealed under no key of the signing key set, for another person, or stored in plain
-// text) is no refresh token: the read answers none, so the person signs in again, and logs that
-// without the value. The read writes nothing: the next boot retires a token stored in plain text
-// (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
-// subject is read whatever the refresh token holds.
+// text) is no refresh token, so the person signs in again, but the read tells it from none
+// (Unopenable, with TokenRead and the confirmation's age) and logs it without the value. The read
+// writes nothing: the next boot retires a token stored in plain text (RetirePlainRefreshTokens),
+// and the person's next sign-in replaces whatever the row holds. The subject is read whatever the
+// refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+	return s.scanMembership(s.pool.QueryRow(ctx, `select `+membershipColumns+` from (select) as asked left join people on people.email = $1`, email), email)
+}
+
+// LockForShare reads email's membership as Membership does, inside tx, and takes the row `for
+// share` until tx ends: a mint or a scope change calls it before it reads the hold, so a sign-in,
+// which takes the row `for update` before it asks its question (signIn), commits its hold either
+// before the read or after tx. No row answers no membership, with no read time: a lock cannot be
+// taken on the missing side of Membership's outer join.
+func (s *PgPeopleStore) LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error) {
+	membership, _, err := s.scanMembership(tx.QueryRow(ctx, `select `+membershipColumns+` from people where email = $1 for share`, email), email)
+	return membership, err
+}
+
+func (s *PgPeopleStore) scanMembership(row pgx.Row, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration
-	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	var signedInAt *time.Time
+	var found bool
+	var membership auth.PersonMembership
+	err := row.Scan(&sealed, &age, &membership.Subject, &membership.Held, &membership.HeldEarlierSub,
+		&membership.SignedOut, &signedInAt, &membership.HostedDomain, &membership.ReadAt, &found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
 	}
+	if !found {
+		return membership, false, nil
+	}
+	membership.SignedInAt = *signedInAt
 	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
 		return membership, true, nil
 	}
+	membership.TokenRead, membership.ConfirmedAge = *sealed, *age
 	refreshToken, err := s.seal.open(email, *sealed)
 	if err != nil {
 		slog.Warn("dispatch: a stored refresh token did not open; the person signs in again", "email", email, "reason", err.Error())
+		membership.Unopenable = true
 		return membership, true, nil
 	}
-	membership.RefreshToken, membership.Confirmed, membership.ConfirmedAge = refreshToken, true, *age
+	membership.RefreshToken, membership.Confirmed = refreshToken, true
 	return membership, true, nil
 }
 
@@ -249,16 +316,22 @@ func (s *PgPeopleStore) Confirm(ctx context.Context, email, refreshToken string)
 }
 
 // ConfirmSubject records a refresh that confirmed email's domain-mode membership at the database's
-// now() (auth.PeopleStore.ConfirmSubject). It writes only while the row still records subject, the
-// Google account the refresh read; a row another account signed in to since is left as it is, and
-// the confirmation still returns nil. That is safe: the one request whose refresh it was passed
-// its generation check before the refresh, and the other account's sign-in advanced the
-// generation, so that browser's next request fails the check.
-func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, refreshToken string) error {
-	if _, err := s.pool.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now() where email = $1 and sub is not distinct from $3`, email, s.seal.seal(email, refreshToken), subject); err != nil {
-		return fmt.Errorf("confirm a person's membership: %w", err)
+// now(), with the refreshed token's hostedDomain (auth.PeopleStore.ConfirmSubject). It writes only
+// while the row still records subject and tokenRead, the Google account and the stored token the
+// refresh read; a row signed in to since, by another account or by the same one, is left as it is,
+// and the confirmation still returns no error. That is safe: the one request whose refresh it was
+// passed its generation check before the refresh, another account's sign-in advanced the
+// generation, so that browser's next request fails the check, and the same account's sign-in has
+// just confirmed the person itself.
+func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, tokenRead, refreshToken, hostedDomain string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		update people set refresh_token = $2, confirmed_at = now(), hosted_domain = nullif($5, '')
+		where email = $1 and sub is not distinct from $3 and refresh_token is not distinct from nullif($4, '')
+	`, email, s.seal.seal(email, refreshToken), subject, tokenRead, hostedDomain)
+	if err != nil {
+		return false, fmt.Errorf("confirm a person's membership: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }
 
 // End forgets email's refresh token and confirmation, keeping the person.
@@ -328,36 +401,184 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 
 var _ auth.PeopleStore = (*PgPeopleStore)(nil)
 
+// endWrites is what each end mode writes to email's row ($1) after the sessions end. Keep dates
+// the confirmation and the sign-out with one reading of the clock, and dates no confirmation on a
+// row with no token, since people's check pairs the two.
+var endWrites = map[auth.EndMode]string{
+	auth.EndForget: `update people set refresh_token = null, confirmed_at = null where email = $1`,
+	auth.EndHold:   `update people set refresh_token = null, confirmed_at = null, held_since = clock_timestamp() where email = $1`,
+	auth.EndKeep: `
+		update people set confirmed_at = case when refresh_token is not null then clock.stamp end, signed_out_at = clock.stamp
+		from (select clock_timestamp() as stamp) clock
+		where email = $1`,
+}
+
 // EndSubject ends email's domain-mode sign-in only while its row records subject, empty meaning
-// none (auth.PeopleStore.EndSubject). It locks the row, compares its subject, and only then
-// advances the session generation (revokeSessionsSQL) and forgets the refresh token and
-// confirmation, all in one transaction, so a sign-in by another account cannot land between the
-// check and the writes.
-func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+// none, and tokenRead, the stored token the refresh read, empty meaning none
+// (auth.PeopleStore.EndSubject). It locks the row, compares both, and only then advances the
+// session generation (revokeSessionsSQL) and writes what mode says (endWrites), all in one
+// transaction, so a sign-in, by another account or by the same one, cannot land between the check
+// and the writes, and a refusal of a token a later sign-in replaced ends and holds nothing.
+func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
+	write, ok := endWrites[mode]
+	if !ok {
+		return false, fmt.Errorf("end a sign-in: no end mode %d", mode)
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("end a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	var stored string
-	err = tx.QueryRow(ctx, `select coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored)
+	var token *string
+	err = tx.QueryRow(ctx, `select coalesce(sub, ''), refresh_token from people where email = $1 for update`, email).Scan(&stored, &token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read the subject the end of a sign-in expects: %w", err)
 	}
-	if stored != subject {
+	if stored != subject || (token == nil) != (tokenRead == "") || (token != nil && *token != tokenRead) {
 		return false, nil
 	}
 	if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
 		return false, fmt.Errorf("end the sessions of a sign-in: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
+	if _, err := tx.Exec(ctx, write, email); err != nil {
 		return false, fmt.Errorf("end a person's membership: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("end a sign-in: %w", err)
 	}
 	return true, nil
+}
+
+// KeepAfterSignOut marks email signed out at the database's clock_timestamp(), keeping the
+// refresh token and the confirmation for membership checks, while the row's signed_in_at is still
+// signedInAt (auth.PeopleStore.KeepAfterSignOut).
+func (s *PgPeopleStore) KeepAfterSignOut(ctx context.Context, email string, signedInAt time.Time) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `update people set signed_out_at = clock_timestamp() where email = $1 and signed_in_at = $2`, email, signedInAt)
+	if err != nil {
+		return false, fmt.Errorf("keep a signed-out person's refresh token: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ForgetAfterSignOut forgets email's refresh token and confirmation while the row's signed_in_at
+// is still signedInAt (auth.PeopleStore.ForgetAfterSignOut).
+func (s *PgPeopleStore) ForgetAfterSignOut(ctx context.Context, email string, signedInAt time.Time) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1 and signed_in_at = $2`, email, signedInAt)
+	if err != nil {
+		return false, fmt.Errorf("forget a signed-out person's refresh token: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ClaimOverdueConfirmation claims the row with a stored refresh token that is due longest, due
+// meaning the later of its confirmation and its last attempt (confirm_tried_at) is older than age,
+// and dates its attempt at the database's now(), answering its address. It skips a row another
+// transaction holds, so two claimers never take one row, and ok is false when no row is due.
+func (s *PgPeopleStore) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (string, bool, error) {
+	var email string
+	err := s.pool.QueryRow(ctx, `
+		update people set confirm_tried_at = now()
+		where email = (
+			select email from people
+			where refresh_token is not null
+			  and greatest(confirmed_at, confirm_tried_at) < now() - $1::bigint * interval '1 microsecond'
+			order by greatest(confirmed_at, confirm_tried_at), email
+			limit 1
+			for update skip locked)
+		returning email
+	`, age.Microseconds()).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("claim a membership due for confirmation: %w", err)
+	}
+	return email, true, nil
+}
+
+// ClaimSignedOutHolder claims a signed-out row with a stored refresh token whose last check of
+// access that outlives the browser (outliving_checked_at) is missing or older than age, the
+// missing first, then the oldest, dates its check at the database's now(), and answers its
+// address with the sign-out and the sign-in ForgetSignedOut compares. It skips a row another
+// transaction holds, and ok is false when no row is due.
+func (s *PgPeopleStore) ClaimSignedOutHolder(ctx context.Context, age time.Duration) (email string, signedOutAt, signedInAt time.Time, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		update people set outliving_checked_at = now()
+		where email = (
+			select email from people
+			where refresh_token is not null and signed_out_at > signed_in_at
+			  and (outliving_checked_at is null or outliving_checked_at < now() - $1::bigint * interval '1 microsecond')
+			order by outliving_checked_at nulls first, email
+			limit 1
+			for update skip locked)
+		returning email, signed_out_at, signed_in_at
+	`, age.Microseconds()).Scan(&email, &signedOutAt, &signedInAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, time.Time{}, false, nil
+	}
+	if err != nil {
+		return "", time.Time{}, time.Time{}, false, fmt.Errorf("claim a signed-out person to check: %w", err)
+	}
+	return email, signedOutAt, signedInAt, true, nil
+}
+
+// ForgetSignedOut forgets email's refresh token and confirmation while the row still holds the
+// sign-out and the sign-in a claim read (ClaimSignedOutHolder), so a sign-in or another sign-out
+// since keeps its token.
+func (s *PgPeopleStore) ForgetSignedOut(ctx context.Context, email string, signedOutAt, signedInAt time.Time) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		update people set refresh_token = null, confirmed_at = null
+		where email = $1 and signed_out_at = $2 and signed_in_at = $3
+	`, email, signedOutAt, signedInAt)
+	if err != nil {
+		return false, fmt.Errorf("forget a signed-out person's refresh token: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ForgetHostedDomains clears every recorded hosted domain, for an intended change of the
+// Workspace's domain, and answers how many rows recorded one. It takes the pool, not a
+// PgPeopleStore, because it opens no refresh token: `envoy-dispatch forget-hosted-domains` runs it
+// with no signing key, which a PgPeopleStore cannot be built without.
+func ForgetHostedDomains(ctx context.Context, pool *Pool) (int64, error) {
+	tag, err := pool.Exec(ctx, `update people set hosted_domain = null where hosted_domain is not null`)
+	if err != nil {
+		return 0, fmt.Errorf("forget the recorded hosted domains: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// BootPeople is the boot's one read of people. Checkable counts the rows with a stored refresh
+// token, whether or not it opens, and a recorded Google account; Held the rows with a recorded
+// hold; Uncheckable every row in neither. A row that another account's sign-in holds keeps that
+// account's token, so it counts in both of the first two. FullMemberDomains lists, sorted and
+// once each, the hosted domains of full members' rows that hold a refresh token.
+type BootPeople struct {
+	Checkable, Held, Uncheckable int
+	FullMemberDomains            []string
+}
+
+// BootPeople reads every people row once, in one statement (BootPeople's counts and domains).
+func (s *PgPeopleStore) BootPeople(ctx context.Context) (BootPeople, error) {
+	var boot BootPeople
+	if err := s.pool.QueryRow(ctx, `
+		select
+			count(*) filter (where checkable),
+			count(*) filter (where held),
+			count(*) filter (where not checkable and not held),
+			coalesce(array_agg(distinct hosted_domain order by hosted_domain) filter (
+				where member_kind = 'full' and refresh_token is not null and hosted_domain is not null), '{}')
+		from (
+			select refresh_token is not null and coalesce(sub, '') <> '' as checkable,
+			       coalesce(held_since > signed_in_at, false) as held,
+			       member_kind, refresh_token, hosted_domain
+			from people) person
+	`).Scan(&boot.Checkable, &boot.Held, &boot.Uncheckable, &boot.FullMemberDomains); err != nil {
+		return BootPeople{}, fmt.Errorf("read the people the boot counts: %w", err)
+	}
+	return boot, nil
 }

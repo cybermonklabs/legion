@@ -107,7 +107,11 @@ type bootConfig struct {
 	SignInClientSecret string
 	SignInGroup        string
 	SignInDomain       string
-	NATSDisabled       bool
+	// TestSignInDomainIssuer lets SignInDomain take an issuer other than Google's, a fake one a
+	// test serves in Google's place; only DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1, under the test
+	// hooks, sets it.
+	TestSignInDomainIssuer bool
+	NATSDisabled           bool
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the webhook
 	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
@@ -434,7 +438,8 @@ type bootConfig struct {
 // reach their readers from env instead, through the table's lookup: the GitHub App credentials
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
-// A variable a release removed (removedSettings) refuses startup before anything else is read.
+// DISPATCH_IDENTITY=iap refuses startup first, and then a variable a release removed
+// (removedSettings), before anything else is read.
 // A retired setting warns without refusing the start (retiredSettings).
 //
 // It reads in three stages, in this order, and answers the first refusal: resolveBootCore, then

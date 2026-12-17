@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 type myAnswerRowRead struct {
@@ -349,18 +350,20 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 }
 
 // TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes holds the one canonicalisation of who a
-// person is (R14) on the SQL side: user_threads_login, which both halves of
-// GET /api/v1/me/answers compare a stored author by (api/answers.go), lowercases a login and
-// trims the ASCII white space around it, as model.CanonicalLogin reads the caller in Go. Every
-// sign-in path stores a login in that form already (identity.HeaderIdentity, the dev sign-in and
-// the sign-in rules), so no writer stores "Alice " and the answers tests above write the logins
-// people sign in with, TestListMyAnswersListsAnAnswerStoredInAnotherCase restating its rows in
-// the case alone, as an earlier build stored them; the trim is the function's own, and it is held
-// here, on the function alone.
+// person is (R14) on the SQL side: user_threads_login, which keys a person's user_threads row and
+// which the reads of their answers, replies and reviews compare a stored author by, gives every
+// login the form model.CanonicalLogin gives it in Go, the form those reads bind the caller in.
+// CanonicalLogin trims every Unicode white space and lowers the ASCII letters and nothing else,
+// so the logins here include the ones a Unicode lower() or an ASCII-only trim spells otherwise: a
+// KELVIN SIGN, which lower() makes the k of another person's login, a NO-BREAK SPACE, which an
+// ASCII trim keeps, and a login wrapped in every white space strings.TrimSpace trims.
 func TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	for _, login := range []string{"alice", "Alice ", " ALICE@Example.COM\t", "\n\v\f\ralice\r\n"} {
+	for _, login := range []string{
+		"alice", "Alice ", " ALICE@Example.COM\t", "\n\v\f\ralice\r\n",
+		"\u212aate@example.com", "nina@example.com\u00a0", fold.WhiteSpaceSQL + "Pat@Example.com" + fold.WhiteSpaceSQL,
+	} {
 		var read string
 		if err := database.Pool.QueryRow(context.Background(), `select user_threads_login($1)`, login).Scan(&read); err != nil {
 			t.Fatalf("user_threads_login(%q): %v", login, err)

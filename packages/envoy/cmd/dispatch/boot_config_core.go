@@ -28,6 +28,14 @@ import (
 )
 
 func resolveBootCore(env settingValues) (bootConfig, error) {
+	// Before every other check, so a deployment behind IAP learns why it must move rather than
+	// meeting another refusal of a setting its IAP entrance renders.
+	if strings.TrimSpace(env.get("DISPATCH_IDENTITY")) == "iap" {
+		return bootConfig{}, errors.New("DISPATCH_IDENTITY=iap is not supported: Dispatch does not run behind Identity-Aware Proxy. " +
+			"Under IAP it keeps no Google refresh token, so it cannot see Google refuse a person's sign-in, " +
+			"and that person's personal tokens and broker credentials would keep working. " +
+			"Use DISPATCH_IDENTITY=cookie with DISPATCH_SIGNIN_DOMAIN. INFRA-7005 removes the staging IAP entrance.")
+	}
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}

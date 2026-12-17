@@ -49,9 +49,9 @@
 #                          .bun-version pins), node, PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
 #   dashboard              packages/contracts and build:web in packages/dispatch, as CI's jobs
-#   verified-binaries      dispatch, dev-oidc-issuer and natsd, cmd/dispatch's test binary as
-#                          dispatch-iap-e2e, and fixturebuckets where the commit holds its
-#                          command, each built with CGO_ENABLED=0 as
+#   verified-binaries      dispatch, dev-oidc-issuer and natsd, and, where the commit holds each,
+#                          cmd/dispatch's test binary as dispatch-iap-e2e (the signed-IAP server)
+#                          and fixturebuckets, each built with CGO_ENABLED=0 as
 #                          //packages/envoy:dispatch_e2e_binaries and
 #                          :dispatch_e2e_verified_github_binaries build them
 #   listener               the listener commit's envoy listener, which the cache profile runs,
@@ -630,16 +630,16 @@ static_build() {
 }
 
 # verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows with
-# CGO_ENABLED=0, as //packages/envoy:dispatch_e2e_binaries and
-# :dispatch_e2e_verified_github_binaries build them: dispatch, dev-oidc-issuer and natsd,
-# cmd/dispatch's test binary as dispatch-iap-e2e (its test-only entry is the signed-IAP server),
-# and fixturebuckets. A commit without ./internal/testnats/cmd/fixturebuckets predates
+# CGO_ENABLED=0, as //packages/envoy:dispatch_e2e_binaries and :dispatch_e2e_verified_github_binaries
+# build them: dispatch, dev-oidc-issuer, natsd and fixturebuckets, and, where the commit holds the
+# signed-IAP rows' server (cmd/dispatch/iap_fixture_entry_test.go), cmd/dispatch's test binary as
+# dispatch-iap-e2e. A commit without ./internal/testnats/cmd/fixturebuckets predates
 # e2e/run-github-listener.sh's provisioning of the stack's bus, so none is built there.
 verified_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_verified_dir"
   static_build "$dgv_verified_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go test -c -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+  [ ! -f ./cmd/dispatch/iap_fixture_entry_test.go ] || CGO_ENABLED=0 go test -c -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
     static_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else
@@ -810,7 +810,7 @@ profile_env() {
       echo DISPATCH_E2E_SIGNIN=oidc
       echo "DISPATCH_E2E_BROKER_BIN_DIR=$dgv_verified_dir"
       echo "DISPATCH_E2E_SERVER_BIN=$dgv_verified_dir/dispatch"
-      echo "DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e"
+      [ ! -x "$dgv_verified_dir/dispatch-iap-e2e" ] || echo "DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e"
       echo "DISPATCH_E2E_ISSUER_BIN=$dgv_verified_dir/dev-oidc-issuer"
       echo "DISPATCH_E2E_LISTENER_BIN=$dgv_listener_bin"
       if [ "$1" = cache ]; then echo DISPATCH_E2E_GITHUB_EVENTS=1; fi

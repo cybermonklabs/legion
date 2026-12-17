@@ -27,15 +27,11 @@ export interface VerifiedPerson {
 }
 
 /** The people of the verified rows. `aliceReassigned` is another account the provider gave
- *  Alice's address: the same email, another subject. `iapTwin` is a person whose email and
- *  subject are, character for character, those the signed-IAP pair's Alice carries (e2e
- *  github-account-link.multiprocess.e2e.ts, `iapPeople.alice`), signed in here under the dev OIDC
- *  issuer: the same email and subject from another issuer. */
+ *  Alice's address: the same email, another subject. */
 export const verifiedPeople = {
   alice: { email: "alice@example.com", subject: "e2e-subject-alice-1" },
   aliceReassigned: { email: "alice@example.com", subject: "e2e-subject-alice-2" },
   bob: { email: "bob@example.com", subject: "e2e-subject-bob-1" },
-  iapTwin: { email: "a.person@example.com", subject: "accounts.google.com:118000000000000000001" },
 } as const satisfies Record<string, VerifiedPerson>;
 
 /** The verified person a row's login names: `alice`, `bob`, or a verified person's email. */
@@ -80,8 +76,9 @@ function queuedClaimsOf(fixture: unknown): Readonly<Record<string, unknown>> {
   throw new Error("the identity fixture holds no queued_sign_in.body claims");
 }
 
-/** The ID token claims the dev issuer signs `person` in with: a federated sign-in pool user of
- *  the group the servers admit, named by their email, with their own subject. */
+/** The ID token claims the dev issuer signs `person` in with, named by their email, with their own
+ *  subject: a Workspace account of their address's domain, which the servers admit when it is
+ *  `oidcSignIn.domain`, and a federated sign-in pool user of `oidcSignIn.group`. */
 export function verifiedClaims(person: VerifiedPerson): Record<string, unknown> {
   const domain = person.email.split("@")[1] ?? "";
   return {

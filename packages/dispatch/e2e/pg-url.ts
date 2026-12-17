@@ -4,9 +4,9 @@
 // packages/envoy/scripts/lib/pg-url.sh and the Python scripts/search-measure/pg.py.
 //
 // The same reading also answers where a URL reaches Postgres (`databaseAddress`, which
-// e2e/pg-notify-relay.ts connects to) and writes the URL with another database (`withDatabase`,
-// e2e/iap-pair.ts) or another TCP address (`withTcpAddress`, e2e/run-server.sh). Those three have
-// no shell or Python twin. Each refuses every URL the split refuses, with the split's own fault.
+// e2e/pg-notify-relay.ts connects to) and writes the URL with another TCP address
+// (`withTcpAddress`, e2e/run-server.sh). Those two have no shell or Python twin. Each refuses every
+// URL the split refuses, with the split's own fault.
 
 /** A URL this module will not read. Its message names the fault and nothing of the URL. */
 export class DatabaseUrlRefused extends Error {}
@@ -146,19 +146,6 @@ export function databaseAddress(url: string): DatabaseAddress {
   const number = port === "" ? 5432 : /^[0-9]+$/.test(port) ? Number(port) : 0;
   if (number < 1 || number > 65535) refuse("its port is no number from 1 to 65535");
   return host.startsWith("/") ? { path: `${host}/.s.PGSQL.${number}` } : { host, port: number };
-}
-
-/** `url` naming the database `name`, percent-encoded so libpq and pgx read exactly `name`, with
- *  everything else as written: the credentials, the hosts, and every query parameter but a
- *  `dbname=`, which libpq and pgx both read in place of the path, and which goes. It refuses what
- *  the split refuses, and throws for an empty `name`, which libpq reads as the user's own
- *  database. */
-export function withDatabase(url: string, name: string): string {
-  if (name === "") {
-    throw new Error("withDatabase needs a database name: libpq reads an empty one as the user's");
-  }
-  const parts = partsOf(url);
-  return written({ ...parts, database: encodeURIComponent(name) }, without(parts.params, "dbname"));
 }
 
 /** `url` reaching Postgres over TCP at `host`, an IP address or a host name, and `port`: both in
