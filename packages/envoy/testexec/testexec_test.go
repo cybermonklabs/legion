@@ -28,12 +28,10 @@ func writeUnder(t *testing.T, root, path, body string) {
 // TestAnExecutableWrittenWhileTheProcessForksRuns is c-exec's guarantee: a program WriteFile writes,
 // and a test then runs, is not refused as busy (ETXTBSY) while the process forks, because WriteFile
 // takes the fork lock through programfile.Write. RunsBeside forks true beside 400 writes-and-runs and
-// fails on any ETXTBSY. Where even the probe run is not refused, as under gVisor, no run can meet
-// the fault, so it skips there and fails under GITHUB_ACTIONS: the test needs a native Linux
-// kernel. If WriteFile ever wrote with os.WriteFile again, every fake command a test writes with it
-// would be back in the flake this pull request exists to remove, and nothing else would catch it:
-// the lock's other holder, programfile.Write, has its own guard, but WriteFile's use of it is
-// guarded only here. This is the test c-exec names.
+// fails on any ETXTBSY, on a kernel busyRunVerdict lets it run on. If WriteFile ever wrote with
+// os.WriteFile again, every fake command a test writes with it could be refused as busy again, and
+// nothing else would catch it: the lock's other holder, programfile.Write, has its own guard, but
+// WriteFile's use of it is guarded only here. This is the test c-exec names.
 func TestAnExecutableWrittenWhileTheProcessForksRuns(t *testing.T) {
 	dir := t.TempDir()
 	RunsBeside(t, 400, func(i int) error {
@@ -457,10 +455,8 @@ func TestUnguardedReadsTheModulePathAsGoDoes(t *testing.T) {
 	}
 }
 
-// RunsBeside runs its test only where a run of a busy program was refused with ETXTBSY. Where the
-// program ran it skips the test outside CI and fails it under GITHUB_ACTIONS, and it fails the test
-// on any other answer: each row is an answer such a run can give, and the verdict busyRunVerdict's
-// doc gives it.
+// Each row is an answer a run of a busy program can give, with and without CI, and the verdict
+// busyRunVerdict's doc gives it.
 func TestRunsBesideRunsOnlyWhereABusyRunIsRefused(t *testing.T) {
 	t.Parallel()
 	refused := &os.PathError{Op: "fork/exec", Path: "/tmp/held-open", Err: syscall.ETXTBSY}
@@ -478,7 +474,7 @@ func TestRunsBesideRunsOnlyWhereABusyRunIsRefused(t *testing.T) {
 		{"ran", nil, false, ran, ""},
 		{"ran under CI", nil, true, "", ran},
 		{"noexec", noexec, false, "", "answered fork/exec /tmp/held-open: permission denied, neither ETXTBSY nor a run"},
-		{"no shell", noShell, true, "", "answered fork/exec /tmp/held-open: no such file or directory, neither ETXTBSY nor a run"},
+		{"no shell under CI", noShell, true, "", "answered fork/exec /tmp/held-open: no such file or directory, neither ETXTBSY nor a run"},
 	} {
 		skip, fail := busyRunVerdict(row.answer, row.ci)
 		if (skip == "") != (row.skip == "") || !strings.Contains(skip, row.skip) {

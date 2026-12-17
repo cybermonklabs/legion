@@ -36,8 +36,7 @@ func WriteFile(name string, data []byte, perm os.FileMode) error {
 // the run's error. A run refused as busy, whose error is ETXTBSY, is counted and the trials go on;
 // any other error fails the test at once, naming the run. At the end the test fails if any run was
 // refused, naming how many and the first refusal's error. Nothing is run again. A machine with no
-// true command fails the test. One whose kernel runs a program held open for writing skips it, and
-// fails it under GITHUB_ACTIONS, as busyRunVerdict says, since no run there can meet the fault.
+// true command fails the test; busyRunVerdict says when the kernel makes it skip or fail.
 func RunsBeside(t testing.TB, runs int, run func(i int) error) {
 	t.Helper()
 	forkBeside(t)
@@ -99,11 +98,11 @@ func forkBeside(t testing.TB) {
 // a run of a program the process held open for writing, and ci, whether it runs under
 // GITHUB_ACTIONS. It answers both empty to run the test, or the reason to skip or to fail it,
 // saying what the run answered. ETXTBSY runs the test: the kernel refuses such a run, as Linux does
-// every time. A run (nil) means no run of the test can meet the fault, as under gVisor, where the
-// five daemon fork tests passed with the fault present in a build pod on 2026-11-23: the test
-// skips, naming the native kernel it needs, and fails under GITHUB_ACTIONS, whose runners run
-// Linux, so CI never goes green with the proof gone from it. Any other answer, such as EACCES from
-// a TMPDIR mounted noexec or ENOENT from a machine with no /bin/sh, fails the test.
+// every time. A run (nil) means no run of the test can meet the fault, as under gVisor, where a
+// fork test passes with the fault present: the test skips, naming the native kernel it needs, and
+// fails under GITHUB_ACTIONS, whose runners run Linux, so CI never goes green with the proof gone
+// from it. Any other answer, such as EACCES from a TMPDIR mounted noexec or ENOENT from a machine
+// with no /bin/sh, fails the test.
 func busyRunVerdict(answer error, ci bool) (skip, fail string) {
 	const blind = "so no run of this test can meet the fault it looks for"
 	switch {
