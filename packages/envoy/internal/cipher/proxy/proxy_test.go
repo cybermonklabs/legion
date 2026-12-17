@@ -1494,14 +1494,17 @@ func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 // come, the values are read again before the signed call or the swapped token leaves. An AWS key
 // or a Slack token whose grant the release checks refused while the body was held is refused
 // there, and the service is sent nothing: an IAM query call carries its action in the body, so the
-// command would otherwise choose the action after the refusal. A Limited post is held to the
-// channels that second read lists, so a channel the project's owner took off while the body was
-// held is refused. A key whose grant is still live is read again and its call leaves signed. The
-// rows move the clock by a literal ten minutes while the body is held.
+// command would otherwise choose the action after the refusal. A grant whose own end passes while
+// the body is held is refused there too, though its values are still within their hold. A Limited
+// post is held to the channels that second read lists, so a channel the project's owner took off
+// while the body was held is refused. A key whose grant is still live is read again and its call
+// leaves signed. The rows move the clock by a literal ten minutes while the body is held; the
+// grant-end row moves it to the grant's end, five minutes in.
 //
 // The named reverts: proxy-held-body-not-read-again, which signs and swaps with the values the
-// call started with, and proxy-held-post-old-channels, which holds a post to the channels the
-// call started with.
+// call started with, proxy-held-body-past-grant-end, which reads no end of the grant after the
+// body, and proxy-held-post-old-channels, which holds a post to the channels the call started
+// with.
 func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) {
 	const (
 		tenMinutes = 10 * time.Minute
@@ -1586,6 +1589,28 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 		}
 		if reads := r.grants.valueReads(grantID); reads != 2 {
 			t.Fatalf("AirlockValues ran %d times; want twice: once as the post started and once after its body came", reads)
+		}
+	})
+
+	t.Run("an AWS call whose grant ends while the body is held", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRuledRig(t, awsRules(), Options{Clock: fake})
+		awsGrant(r, false)
+		verifyingStandIn(r, false)
+		read := fake.Now()
+		// The grant ends five minutes in, well inside the ten minutes its stored key is held, so
+		// no read of the values would see the end.
+		ends := read.Add(5 * time.Minute)
+		connection := r.grants.connections[awsKeyPlaceholder]
+		connection.Expires = &ends
+		r.grants.setConnection(awsKeyPlaceholder, connection)
+		finish, done := awsHeld(t, r)
+		awaitValueReads(t, r, testGrantID, 1)
+		fake.Set(ends)
+		finish()
+		refusedAndUnsent(t, r, testwait.Receive(t, "the held AWS call to be answered", done))
+		if reads := r.grants.valueReads(testGrantID); reads != 1 {
+			t.Fatalf("AirlockValues ran %d times; want once: the grant's own end refuses the call, with no read", reads)
 		}
 	})
 

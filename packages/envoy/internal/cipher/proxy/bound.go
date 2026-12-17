@@ -1040,15 +1040,21 @@ func upgrading(r *http.Request) bool {
 
 // valuesAfterBody reads the values of the grant a request is handled for again once the proxy has
 // read the request's body and before anything of the request leaves, and refuses the request when
-// that read refuses or no longer releases its name's slot, in the answers the first read gives.
-// The AWS sign path, for a call that carries no payload-hash header, and a Limited post read the
-// whole body before they send, for as long as the command holds it open, and no watcher runs
-// until they have: so the values the request started with can have passed their hold
-// (storedRecheck, mintAgainBefore) by then, and a grant the release checks refused meanwhile would
-// otherwise sign an action the command chose after the refusal. A read whose values are still
-// held reads nothing. It answers the name's value as this read holds it, which a Limited post's
-// channel is held to, and whether the request may go on.
+// the grant's own end has passed, when that read refuses, or when it no longer releases its
+// name's slot, in the answers a new request of the grant gets. The AWS sign path, for a call that
+// carries no payload-hash header, and a Limited post read the whole body before they send, for
+// as long as the command holds it open, and no watcher runs until they have: so the grant can have
+// ended, and the values the request started with can have passed their hold (storedRecheck,
+// mintAgainBefore), by then, and a grant the release checks refused meanwhile would otherwise sign
+// an action the command chose after the refusal. The end is the connection's Expires, read off the
+// clock as carryRefusal reads it, since values held within their hold read nothing that would see
+// it. A read whose values are still held reads nothing. It answers the name's value as this read
+// holds it, which a Limited post's channel is held to, and whether the request may go on.
 func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info connInfo, chosen pair) (requests.AirlockSecret, bool) {
+	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
+		s.refuse(w, r, info.callFor(chosen), http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
+		return requests.AirlockSecret{}, false
+	}
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	values, err := s.valuesFor(reads, info.grant)
