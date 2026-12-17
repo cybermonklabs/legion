@@ -19,4 +19,4 @@
 -- No .down.sql: no copy of the rows is kept, so nothing could put them back, and no build needs
 -- them.
 -- squawk-ignore ban-drop-table
-drop table if exists public.user_threads_readthrough_bak_20261105;
+drop table public.user_threads_readthrough_bak_20261105 cascade;
