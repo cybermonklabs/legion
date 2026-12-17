@@ -3,10 +3,10 @@
  *  whose pod's CPU request was 2.75 CPU (2750m), two whose Jobs held one node in overlapping
  *  windows, one whose pod carried no timing label, one whose pod carried another issue's, and an
  *  untimed record: only the good one passes, and the untimed one is never of record. The rows
- *  beside them hold the commit each side builds, the machine type and processor model of a timed
- *  record, the node of a neighbour that carried no label, another label value, no end at all or
- *  only the manager's end, a node a Job used again after the other Job ended, two records of one
- *  run, the posted start, and untimed records beside timed ones. */
+ *  beside them hold the commit each side builds, the machine type, processor model and CPU
+ *  calibrations of a timed record, the node of a neighbour that carried no label, another label
+ *  value, no end at all or only the manager's end, a node a Job used again after the other Job
+ *  ended, two records of one run, the posted start, and untimed records beside timed ones. */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -103,10 +103,19 @@ test(
         `untimed ${files[6]}`,
       ],
     });
+    const bounded = await check(["--head", head, "--calibration-bound", "50,75", files[0] ?? ""]);
+    expect(bounded.code, said(bounded)).toBe(0);
+    const outside = await check(["--head", head, "--calibration-bound", "70,90", files[0] ?? ""]);
+    expect(
+      { code: outside.code, outside: outside.lines[0]?.includes("outside the posted bound") },
+      said(outside)
+    ).toEqual({ code: 1, outside: true });
     for (const [args, says] of [
       [["--head", head.slice(0, 12), files[0] ?? ""], "usage:"],
       [["--head", head], "usage:"],
       [["--head", head, "--after", "2026-12-15T19:42:41Z", files[0] ?? ""], "usage:"],
+      [["--head", head, "--calibration-bound", "75,50", files[0] ?? ""], "usage:"],
+      [["--head", head, "--calibration-bound", "fast", files[0] ?? ""], "usage:"],
       [
         ["--label", "linux-3826-typo", "--head", head, files[0] ?? ""],
         "every Job of the issue carries the committed label value of timing-label, linux-3826-onepass",
@@ -119,7 +128,7 @@ test(
       });
     }
   },
-  rowLimit("short", "short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short")
 );
 
 test("a node that one timing Job used after another Job had left it is not shared", () => {
@@ -195,6 +204,42 @@ test("a timed record holds the pinned machine type and one processor model with 
   expect(problemsOf([stored("good.json"), untimedIntel])).toEqual({
     "good.json": [],
     "untimed-intel.json": [],
+  });
+});
+
+test("a timed record holds both CPU calibrations, each inside the posted bound where one is posted, and an untimed record takes no calibration rule", () => {
+  const bound: RunTerms = { ...terms, calibration: { high: 75, low: 50 } };
+  const unit = (ms: number) => ({ check: 105824335, ms, runs: [ms, ms, ms, ms, ms] });
+  const outside = (words: string, ms: number) =>
+    `its CPU calibration ${words} took ${ms} ms, outside the posted bound of 50 to 75 ms: the run is never judged, and its Job is launched once more at the same head and terms`;
+  const records = [
+    stored("good.json"),
+    variant("no-before.json", {
+      calibration: { after: unit(62), before: null },
+      node: "node-1",
+      runId: "r-1",
+    }),
+    variant("slow-after.json", {
+      calibration: { after: unit(76), before: unit(61) },
+      node: "node-2",
+      runId: "r-2",
+    }),
+    variant("fast-before.json", {
+      calibration: { after: unit(62), before: unit(49.9) },
+      node: "node-3",
+      runId: "r-3",
+    }),
+  ];
+  expect(problemsOf(records, bound)).toEqual({
+    "fast-before.json": [outside("before its browser started", 49.9)],
+    "good.json": [],
+    "no-before.json": ["it names no CPU calibration before its browser started"],
+    "slow-after.json": [outside("after its last press", 76)],
+  });
+  expect(problemsOf(records.slice(2))).toEqual({ "fast-before.json": [], "slow-after.json": [] });
+  expect(problemsOf([stored("good.json"), stored("untimed.json")], bound)).toEqual({
+    "good.json": [],
+    "untimed.json": [],
   });
 });
 

@@ -14,8 +14,13 @@
 #    "cpuModel": <the "model name" of /proc/cpuinfo's first processor, or null>,
 #    "builtCommit": <the checkout's HEAD>, "side": "candidate" | "base",
 #    "timed": <whether the Job was launched timed>,
+#    "calibration": {"before": <unit>, "after": <unit, or null until the command ends>}, or null
+#      for an untimed Job,
 #    "startedAt": <RFC 3339>, "endedAt": <RFC 3339, or null until the command ends>,
 #    "pressure": {"start": <reading>, "end": <reading>}}
+# A unit is timing-calibration.mjs's answer ({"ms", "runs", "check"}), or null where node gave
+# none: the fixed CPU work run before the command, so before the browser starts, and again when
+# the placement ends, so after the last press of a record that ends it with `end`.
 # A reading is run.json's (e2e/inbox-open-press-record.ts, PressureReading): the node's and the
 # container's processor and disk stall files at one moment.
 #
@@ -38,6 +43,14 @@ set -uo pipefail
 # The stall files and /proc/cpuinfo are read under TIMING_PRESSURE_ROOT, unset in a Job, so a test
 # can hand it files.
 root=${TIMING_PRESSURE_ROOT:-}
+
+# The fixed CPU work unit, as one JSON object, or null where node does not answer one.
+calibrate() {
+  local unit
+  unit=$(node "${RT_ROOT:-.}/packages/dispatch/e2e/acceptance/timing-calibration.mjs" 2>/dev/null) &&
+    jq -e 'type == "object" and (.ms | type == "number")' <<<"$unit" >/dev/null 2>&1 &&
+    printf '%s' "$unit" || printf 'null'
+}
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -62,10 +75,15 @@ reading() {
 # Ends the placement in TIMING_PLACEMENT_STATE, or takes the one ended there already, writes it
 # into the record $1 and prints the line.
 end_placement() {
-  local record=$1 placement
-  placement=$(jq -c --arg at "$(now)" --argjson end "$(reading)" --slurpfile record "$record" '
+  local record=$1 placement after=null
+  if jq -e '.endedAt == null and .timed == true' "$TIMING_PLACEMENT_STATE" >/dev/null 2>&1; then
+    after=$(calibrate)
+  fi
+  placement=$(jq -c --arg at "$(now)" --argjson end "$(reading)" --argjson after "$after" \
+    --slurpfile record "$record" '
     if .endedAt != null then . else
       .endedAt = $at
+      | (if .calibration != null then .calibration.after = $after else . end)
       | ($record[0].pressure // null) as $own
       | .pressure = (if $own.start? != null then $own else {start: .pressure.start, end: $end} end)
     end' "$TIMING_PLACEMENT_STATE") || return 1
@@ -82,18 +100,21 @@ case ${1:-} in
     export TIMING_PLACEMENT_STATE
     commit=$(git -C "${RT_ROOT:-.}" rev-parse HEAD 2>/dev/null)
     model=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' "$root/proc/cpuinfo" 2>/dev/null | head -n 1)
+    before=null
+    [[ ${TIMING_TIMED:-} == 1 ]] && before=$(calibrate)
     jq -cn --arg job "${PROOF_JOB_NAME:-}" --arg run "${TIMING_RUN_ID:-}" \
       --arg key "${TIMING_LABEL_KEY:-}" --arg value "${TIMING_LABEL_VALUE:-}" \
       --arg node "${NODE_NAME:-}" --arg cpu "${TIMING_CPU_REQUEST_MILLIS:-}" \
-      --arg type "${TIMING_INSTANCE_TYPE:-}" --arg model "$model" \
+      --arg type "${TIMING_INSTANCE_TYPE:-}" --arg model "$model" --argjson before "$before" \
       --arg commit "$commit" --arg side "${TIMING_SIDE:-}" --arg timed "${TIMING_TIMED:-}" \
       --arg at "$(now)" --argjson start "$(reading)" '
       def text_or_null: if . == "" then null else . end;
       {job: $job, runId: $run, label: {key: $key, value: $value}, node: $node,
         cpuRequestMillis: ($cpu | tonumber? // null), instanceType: ($type | text_or_null),
         cpuModel: ($model | text_or_null), builtCommit: $commit, side: $side,
-        timed: ({"1": true, "0": false}[$timed]), startedAt: $at, endedAt: null,
-        pressure: {start: $start, end: null}}' \
+        timed: ({"1": true, "0": false}[$timed]),
+        calibration: (if $timed == "1" then {before: $before, after: null} else null end),
+        startedAt: $at, endedAt: null, pressure: {start: $start, end: null}}' \
       >"$TIMING_PLACEMENT_STATE" || exit 3
     file=${TIMING_PLACEMENT_FILE:-}
     if [[ -z $file ]]; then
