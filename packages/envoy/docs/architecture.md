@@ -57,7 +57,7 @@ Agent messages  --/       |
   A name whose record the bucket's leader holds again, or whose consumer is already gone, is dropped after its try, so an observed delete costs each such listener one try, and more only where that try fails as a delete.
   A delete refused for want of a grant keeps no name, no observed delete keeps one on a listener that has not held the grant or while the grant-refusal backoff stands, and no retry runs while it stands, so a listener whose NATS user may not manage session consumers, which observes every record delete of the fleet, keeps none of them.
   An edge listener runs the retry by name and no sweep pass, and keeps no name for an observed delete, since shared listeners' passes and retries judge its sessions too.
-  Before deleting a consumer the listener records its ack floor on `notifications.envoy.resume.<session id>`, a lane of the stream no consumer filter takes, so a session that comes back with no resume point of its own is created again there.
+  Before deleting a consumer the listener records its ack floor on `notifications.envoy.resume.<session id>`, a lane of the stream no session consumer's filter takes and whose records the listener's durable acknowledges undelivered, so a session that comes back with no resume point of its own is created again there.
   The inactive threshold, which each listener derives at start as the record's life, one reap interval and one sweep interval, plus a 15-minute margin for the passes and retries a delete can take past its first interval (`bus.InactiveThresholdFor`; 1h floor), is the server's backstop for a consumer no delete of the listener's removed; the server's removal records no resume floor, which only the listener's own delete records.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
 - Session replies: each relay frame's reply subject is the listener's reply inbox, then the session's id, then a token of 128 random bits (`bus.SessionReplySubject`, `crypto/rand.Text`), so no session can work out the token of a frame sent to another from its own. The relay moves a frame only on a reply whose subject names the session the frame was sent to: a reply that names another session, on the frame's token, moves nothing (`sessionRelays.onReply`). The first such reply is logged at WARN, then at most one a minute, each line counting in `held` the replies held back before it (`relayRefusedReplyLogEvery`). The send route's connection probe and Dispatch's agent stream replay (`agentstream.NATS.Replay`), the other two requests a session answers, ask on such a subject too, each on a reply inbox of its own, so neither reaches the relay's reply handler.
@@ -932,7 +932,7 @@ copies end in, a walk with no holder stops at the first copy inside its keep, an
 ended waits behind a longer one. The default lane (`bus.KeptRoleSubject`) is the role with no keep
 time, and keeps each copy with none, a session's, an outbox copy and a `dispatch_post` copy, with
 its hour, walk, cursor, claims and stale rule. The stream carries the keep-time lanes too
-(`notifications.envoy.kept.>`), no consumer filter takes them, and a listener of an earlier build
+(`notifications.envoy.kept.>`), no session consumer's filter takes them, the listener's durable acknowledges them undelivered, and a listener of an earlier build
 walks and ends only the default lanes. One send has one copy across all of a role's lanes: a copy
 on a keep-time lane takes the message id the same send's copy on the default lane would take
 (`bus.KeptMsgID`), the stream's duplicate window holds across subjects, and the read at the
@@ -1036,7 +1036,7 @@ stored on the holder's own subject (`notifications.agent.<holder>`), where only 
 reads it. Before each try of a claim's write, when the claim record that try read names another
 session, the claim route publishes a takeover record on a lane of the listener's own,
 `notifications.envoy.takeover.<role>.<previous holder>.<attempt>`, with the claim's time. The
-stream carries that lane, no consumer filter takes it and no session may register it, as the
+stream carries that lane, no session consumer's filter takes it, the listener's durable acknowledges its records undelivered and no session may register it, as the
 resume lane. Every claim writes with the revision of the claim record it read, the delete marker of
 the release that ended the last claim included and never through a create, and an outright
 claim reads again and writes again on a conflict until its request's budget ends, then answers
@@ -1413,7 +1413,7 @@ lane. So only a NATS user whose grant publishes every notification topic writes 
 `Host` sets built on the listener's (`natsgrant/natsgrant.go`). Dispatch reads it with the
 stream's stored-message read its grant holds; `ListenerHost` and `Host` also subscribe every
 notification topic, so they receive it. No session's own set (`Session`, `SessionPattern`) can
-read it: no consumer filter takes it, no session may register an interest reaching it, those sets
+read it: no session consumer's filter takes it, no session may register an interest reaching it, those sets
 hold no stream read, and the publish route refuses it. A legacy host's sessions that share its
 `Host` user share that user's reach. Dispatch's outbox reads the notices from the stream every
 30 seconds, and after every scan, with the stored-message read it already holds

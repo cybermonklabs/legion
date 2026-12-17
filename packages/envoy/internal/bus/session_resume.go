@@ -5,10 +5,12 @@
 //
 // The lane is the listener's own, which is why it lives beside the session consumers rather than
 // among the notification subjects (stream.go): the stream carries the prefix
-// (listenerOwnStreamLanes, streamCarriedSubjects) where no consumer filter takes it
-// (StreamSubjects), no session may register a topic reaching it (ReachesPrivateStreamSubject,
-// privateStreamSubjects) and no replay hands one out, and a record is no envelope at all, so a
-// consumer handed one would have nothing to deliver. The listener alone writes it and reads it.
+// (listenerOwnStreamLanes, streamCarriedSubjects) where no filter built from the stream's subjects
+// takes it (StreamSubjects), the listener's durable, whose filter takes every subject, acknowledges
+// a record under it undelivered (cmd/listener's durableNeedsDelivery), no session may register a
+// topic reaching it (ReachesPrivateStreamSubject, privateStreamSubjects) and no replay hands one
+// out, and a record is no envelope at all, so a consumer that delivered one would have nothing to
+// deliver. The listener alone writes it and reads it.
 
 package bus
 
@@ -45,8 +47,9 @@ const SessionResumeSubjectPrefix = NotificationTopicPrefix + "envoy.resume."
 //
 // The listener alone publishes under the prefix and reads it, no session may register a topic
 // reaching it (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers
-// one: the stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// one: the stream carries the prefix (streamCarriedSubjects) where no filter built from the
+// stream's subjects does (StreamSubjects), and the listener's durable acknowledges a record under
+// it undelivered (cmd/listener's durableNeedsDelivery).
 func SessionResumeSubject(sessionID string) string {
 	return SessionResumeSubjectPrefix + sessionID
 }
