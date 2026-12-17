@@ -1080,7 +1080,7 @@ var identifierRelatedCheckRefreshStarters = []string{"timeout", "cancelled", "se
 // check started it (ensureSearchTermStats, :434-450), so a check an earlier process recorded
 // started a refresh that process's stop lost, and nothing running commits it.
 var identifierTermStatsOwedSQL = `(c.search is not null or c.reason = any('{` + strings.Join(identifierRelatedCheckRefreshStarters, ",") + `}'::text[]))
-	and c.created_at >= $1
+	and $1::timestamptz is not null
 	and not exists (select from public.search_term_totals t where t.project_key = c.project_key)`
 
 // identifierTermStatsRefreshesOwedQuery is each project a related check owes a refresh of
