@@ -1,0 +1,48 @@
+name: Name the entries behind each failed target
+description: >-
+  ci.yaml's job group-entries, after a job of a merge group's first attempt failed
+  (.github/scripts/group-entries.sh, which runs `merge-bot-check entries` through Bazel): for each
+  failed target, the entries of the group whose change reaches it and the earliest group ahead on
+  the queue's chain whose run failed it, in the step summary. It decides nothing. The reading is
+  kept as the artifact group-entries
+  (.github/ci-notes/ci-job-targets.md#the-entries-behind-a-failed-group).
+
+inputs:
+  check-run-id:
+    description: "`job.check_run_id` of group-entries, left out of the run's jobs it reads."
+    required: true
+  cache-r2-endpoint:
+    description: The secret LEGION_CACHE_R2_ENDPOINT, for setup-bazel.
+    required: true
+  cache-r2-bucket:
+    description: The secret LEGION_CACHE_R2_BUCKET, for setup-bazel.
+    required: true
+  cache-r2-access-key-id:
+    description: The secret LEGION_CACHE_R2_ACCESS_KEY_ID, for setup-bazel.
+    required: true
+  cache-r2-secret-access-key:
+    description: The secret LEGION_CACHE_R2_SECRET_ACCESS_KEY, for setup-bazel.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-bazel
+      with:
+        cache-r2-endpoint: ${{ inputs.cache-r2-endpoint }}
+        cache-r2-bucket: ${{ inputs.cache-r2-bucket }}
+        cache-r2-access-key-id: ${{ inputs.cache-r2-access-key-id }}
+        cache-r2-secret-access-key: ${{ inputs.cache-r2-secret-access-key }}
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CHECK_RUN_ID: ${{ inputs.check-run-id }}
+      run: .github/scripts/group-entries.sh
+    - name: Keep the reading
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: group-entries
+        path: ${{ runner.temp }}/group-entries/record.json
+        if-no-files-found: warn
+        retention-days: 7
