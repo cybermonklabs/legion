@@ -695,17 +695,20 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 }
 
 // RetryLockTimeouts runs attempt, which applies the migration named migration, until it succeeds,
-// fails with anything but a *LockTimeoutError, or has timed out with what its budget has spent,
-// plus the next pause, past l's RetryBudget (LockTimeoutRetryBudget in production), or with a
-// pause that woke past it, whatever the attempt's number. The budget is l's run's (ForRun), or one
+// fails with anything but a *LockTimeoutError or a *DeadlockWithMaintenanceError (retriable), or
+// has timed out with what its budget has spent, plus the next pause, past l's RetryBudget
+// (LockTimeoutRetryBudget in production), or with a pause that woke past it, whatever the attempt's
+// number. A deadlock with a maintenance backend is tried again as a timed-out attempt is, and spends
+// the budget as one does. The budget is l's run's (ForRun), or one
 // of this call's own where ForRun was not called, and only the attempts that time out, with their
 // diagnoses, and the pauses spend it, on l's Clock. It makes the first attempt whatever the budget:
 // a run whose budget is spent past its end has already ended at the step that spent it. Once each
 // attempt returns, it runs the diagnosis of the holders that the attempt's *LockTimeoutError holds
 // (DiagnoseLockTimeout). Dispatch has released its attempt's connection and session key by then;
 // the broker keeps its acquired connection and, on a mixed run, its session key until the run ends.
-// It logs each timed-out attempt at WARN with its number, what the
-// budget has spent, the budget and its error, which names the lock, the sessions holding it and
+// It logs each timed-out attempt, and each deadlock with a maintenance backend, at WARN with its
+// number, what the budget has spent, the budget and its error, which names the lock, the sessions
+// holding it and
 // their diagnoses (LockTimeoutError), and pauses on l's Clock before the next, doubling from
 // LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s). The last
 // attempt's error comes back, wrapped with the number of attempts, so errors.As still finds the
@@ -714,10 +717,7 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 // there would roll back the earlier migrations too, and retrying inside it would hold their locks
 // across the pause.
 func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
-	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, func(err error) bool {
-		var lockTimeout *LockTimeoutError
-		return errors.As(err, &lockTimeout)
-	}, attempt)
+	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, retriable, attempt)
 }
 
 // RetryVersionTableLockTimeouts is the zero Locking's RetryVersionTableLockTimeouts,
@@ -1098,9 +1098,11 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 // diagnosis read on a connection from WatchConn, or one dialed using conn's configuration and
 // signIn. SQLSTATE 55P03, or 57014 other than statement_timeout after the watch sent a cancel,
 // returns a *LockTimeoutError with the last wait, watch error and Postgres error; RunDeadline is
-// set for the latter. The diagnosis is deferred until the attempt returns and its failed transaction
-// has ended (DiagnoseLockTimeout); a caller may retain a session lock. Where outlives is true, its
-// diagnosis can run after ctx ends.
+// set for the latter. Where l's GiveWay is set, SQLSTATE 40P01 in a cycle with a maintenance backend
+// of its, read on a connection from the same dial once the statement has ended (maintenanceParty),
+// returns a *DeadlockWithMaintenanceError. The diagnosis is deferred until the attempt returns and
+// its failed transaction has ended (DiagnoseLockTimeout); a caller may retain a session lock. Where
+// outlives is true, its diagnosis and the deadlock's read can run after ctx ends.
 func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, outlives bool, fn func(context.Context) error) error {
 	dial := l.WatchConn
 	if dial == nil {
@@ -1128,6 +1130,18 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
+	}
+	if pgErr.Code == deadlockDetected && l.GiveWay != nil {
+		readCtx := ctx
+		if outlives {
+			readCtx = context.WithoutCancel(ctx)
+		}
+		readCtx, cancel := l.Deadline.WithTimeout(l.clock(), readCtx, LockTimeout)
+		pid, application, found := maintenanceParty(readCtx, dial, l.GiveWay, conn.PgConn().PID(), deadlockPIDs(pgErr.Detail))
+		cancel()
+		if found {
+			return &DeadlockWithMaintenanceError{Migration: bound.Migration, PID: pid, Application: application, Err: err}
+		}
 	}
 	deadlineCut := cancelled && pgErr.Code == queryCanceled && !isStatementTimeout(pgErr)
 	if pgErr.Code != lockNotAvailable && !deadlineCut {

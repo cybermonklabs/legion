@@ -336,10 +336,15 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
-		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(sent func()) error {
-			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
-			return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+		migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
+		// A build that meets a maintenance rebuild in a deadlock is tried again, so its watch gives way
+		// (pgmigrate.DeadlockWithMaintenanceError); a build left to outlive ctx ends the retries.
+		buildErr := locking.RetryMaintenanceDeadlocks(ctx, migration.Name, func(ctx context.Context) error {
+			var err error
+			outlived, err = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(sent func()) error {
+				return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+			})
+			return err
 		})
 		if buildErr != nil {
 			if outlived {
