@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // checkStatesSerial is issue's check states serial, check_state_serials' row of it, 0 where it has
@@ -82,7 +83,7 @@ var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 // quick to answer; the retry and its ceiling are production's, which the test of a failed read
 // reads back.
 var checkStatesTestSchedule = checkStatesSchedule{
-	minGap: 50 * time.Millisecond, sweep: time.Minute, retry: 30 * time.Second, retryMax: 10 * time.Minute,
+	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
 	batch: 20, rounds: 5,
 }
 
@@ -417,7 +418,7 @@ func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 // they stored.
 func settleOwedBy(t *testing.T, database *store.Store, stored *storedChanges, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	after := stored.mark()
 	for pass := 0; dueCheckStateMarks(t, database) > 0; pass++ {
 		if pass == 20 {
@@ -434,7 +435,7 @@ func settleOwedBy(t *testing.T, database *store.Store, stored *storedChanges, se
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	after := rig.stored.mark()
-	ran, failed, owed := settler.settle(store.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
 	}
@@ -569,7 +570,7 @@ func publishedHeads(t *testing.T, database *store.Store, issue string) []string 
 // and false where the compute holds none there.
 func computedState(t *testing.T, settler *checkStatesSettler, issue, repo, head, check string) (checkStateAt, bool) {
 	t.Helper()
-	computed, err := settler.compute(store.WithTransactionTracking(t.Context()), issue)
+	computed, err := settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
@@ -719,26 +720,6 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	})
 	testcleanup.Add(t, stop)
 	return stop
-}
-
-// awaitEvents polls for up to within until the changes stored holds after the mark after hold one
-// that matches, and answers them; a read begun at or past within fails the test with what it read.
-func awaitEvents(t *testing.T, stored *storedChanges, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		late := !time.Now().Before(deadline)
-		events := stored.after(after)
-		if late {
-			t.Fatalf("no matching stored change arrived within %s: %v", within, eventLines(events))
-		}
-		if matches(events) {
-			return events
-		}
-		<-tick.C
-	}
 }
 
 // revision is the revision of the key of pull request number of owner/repo at sha in the CI

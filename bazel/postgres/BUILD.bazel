@@ -135,6 +135,15 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# The server of a Bun target's services (bazel/go/services.bzl's postgres_bun): the postgres
+# service's settings, with postgres's password verifier stored at 4,096 SCRAM iterations, since Bun
+# 1.4.4's SQL client refuses fewer. Every other target keeps the one-iteration server.
+postgres_server(
+    name = "server_bun",
+    scram_iterations = 4096,
+    visibility = ["//visibility:public"],
+)
+
 # The server's password authentication: SCRAM over TCP with the verifier stored at one iteration,
 # a wrong password refused and the right one taken (server-auth.test.sh), on //bazel/postgres:server
 # (the postgres service).
