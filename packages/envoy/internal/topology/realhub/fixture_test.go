@@ -318,7 +318,7 @@ func (h *hub) routed(i int) (map[string]bool, error) {
 // also forgets both when the first route connection to a peer registers (server/route.go:2368-2389),
 // as each reconnect after a duplicate route does in a cluster's first seconds; until the peer's
 // next STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
-// (internal/testnats's AwaitStatistics).
+// (internal/testnats's statisticsHeld, required by Cluster.AwaitReady).
 func (h *hub) awaitCluster(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {

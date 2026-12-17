@@ -79,9 +79,9 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 //     it, and its documents the close's final sweep below;
 //   - an open issue holding withdrawn asks gets them restored exactly as a reopen restores them,
 //     attributed to the actor of the event that reopened it last: the first issue.updated after its
-//     latest issue.closed whose status is not done; a withdrawn ask of a deleted document, which a
-//     close by a release before this one can leave, is no such ask (restorableAsk) and stays
-//     closed: the document's restore opens what its delete withdrew;
+//     latest issue.closed whose status is not done; a withdrawn ask of a document an earlier
+//     build marked deleted, which a close by a release before this one can leave, is no such ask
+//     (restorableAsk) and stays closed: no route of this build restores that document;
 //   - a closed issue one of whose live documents owes a settlement marked after markedSince (any,
 //     when it is nil) - a write a room stored after the close's sweep, before its process heard of
 //     the close, or a room of a process of an older build, which never hears of it, leaves one -
@@ -317,7 +317,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 			return repair, fmt.Errorf("read the issue's closer: %w", err)
 		}
 		if !found {
-			slog.Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
+			s.log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
@@ -358,7 +358,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 			return repair, fmt.Errorf("read the issue's reopener: %w", err)
 		}
 		if !found {
-			slog.Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
+			s.log().Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
 				"issue", issueKey, "withdrawn_asks", withdrawn)
 			return repair, nil
 		}
@@ -387,7 +387,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		*opened = restored
 	}
 	if repair.Changed() {
-		slog.Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
+		s.log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}
 	return repair, nil
 }

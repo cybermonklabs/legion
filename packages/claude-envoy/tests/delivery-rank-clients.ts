@@ -12,20 +12,16 @@
  *   stdio, with this process as its `codex` process, in a plugin root of this run's own whose
  *   `dist/` `buildBundles` builds from this checkout, so the tool runs the real bundled
  *   `dist/dispatch.js`. Each call names its thread in `_meta.threadId`, as Codex names it.
- * - a session whose AskGate runs in block mode: this process keeps the session's live record
- *   (`writeAskgateRecord`), so it runs `bun packages/envoy-client/bin/dispatch.ts` as that session
- *   itself, while it is the record's live owner. It also sends one gated write there, a comment,
- *   which a block-mode gate refuses when no marker was minted for it: that refusal shows that the
- *   record is live.
+ * - a session's own `dispatch` command: it runs `bun packages/envoy-client/bin/dispatch.ts` as
+ *   an Oh My Pi session, with a state directory of its own.
  *
  * It prints one JSON report on stdout: for each send, its client, form, words, exit code and what
- * it printed; and the gated write's. It judges nothing: the step does. Every home, state and
- * configuration directory of each process it starts is its own.
+ * it printed. It judges nothing: the step does. Every home, state and configuration directory of
+ * each process it starts is its own.
  */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { selfOwner, writeAskgateRecord } from "@legion/envoy-client/askgate-marker"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { buildBundles } from "../scripts/build"
@@ -40,13 +36,13 @@ const SESSION = "delivery-rank-clients-session"
 const CONNECT_MS = 120_000
 /** The bound of one tool call: past the tool's own 120 s bound on the command it runs. */
 const CALL_MS = 150_000
-/** The bound of one command the AskGate session runs. */
+/** The bound of one command the session runs. */
 const COMMAND_MS = 120_000
 
 /** One send: what it printed is the tool's text before its `[exit N]` line for the Codex tool,
- *  and the command's standard output for the AskGate session. */
+ *  and the command's standard output for the session's command. */
 interface Send {
-  readonly client: "codex" | "askgate"
+  readonly client: "codex" | "cli"
   readonly form: string
   readonly args: readonly string[]
   readonly exit: number | null
@@ -65,7 +61,6 @@ if (project === undefined || keys[0] === undefined || url === "" || token === ""
   )
   process.exit(2)
 }
-const firstKey = keys[0]
 
 /** The three reads, each the words after `dispatch`. */
 const FORMS: readonly { readonly form: string; readonly args: readonly string[] }[] = [
@@ -185,8 +180,8 @@ async function codexSends(root: string): Promise<Send[]> {
   }
 }
 
-/** `bun packages/envoy-client/bin/dispatch.ts args...` as the AskGate session, whose state
- *  directory is `home`. */
+/** `bun packages/envoy-client/bin/dispatch.ts args...` as the session, whose state directory is
+ *  `home`. */
 async function sessionSend(
   root: string,
   home: string,
@@ -220,39 +215,27 @@ async function sessionSend(
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ])
-  const send: Send = { args, client: "askgate", exit, form, is_error: false, output, stderr }
+  const send: Send = { args, client: "cli", exit, form, is_error: false, output, stderr }
   return child.signalCode === "SIGKILL"
     ? { ...send, failure: `killed after ${COMMAND_MS} ms` }
     : send
 }
 
-/** The three reads and the gated write in a session whose AskGate runs in block mode, with this
- *  process the live owner of its record, as packages/envoy-client's
- *  `dispatch-delivery-rank.test.ts` makes one. */
-async function askgateSends(root: string): Promise<{ sends: Send[]; probe: Send }> {
-  const home = join(root, "askgate-session")
-  writeAskgateRecord(join(home, "sessions", SESSION), selfOwner(home), "block")
+/** The three reads through the session's own `dispatch` command. */
+async function cliSends(root: string): Promise<Send[]> {
+  const home = join(root, "cli-session")
+  await mkdir(home, { recursive: true })
   const sends: Send[] = []
   for (const { form, args } of FORMS) sends.push(await sessionSend(root, home, form, args))
-  const probe = await sessionSend(root, home, "comment", [
-    "comment",
-    "--issue",
-    firstKey,
-    "--body",
-    "probe",
-  ])
-  return { probe, sends }
+  return sends
 }
 
-// Absolute, so buildBundles' process.chdir, while the Codex sends build, moves none of the AskGate
+// Absolute, so buildBundles' process.chdir, while the Codex sends build, moves none of the
 // session's paths: the two groups share nothing but Dispatch.
 const root = resolve(await mkdtemp(join(tmpdir(), "delivery-rank-clients-")))
 try {
-  const [codex, session] = await Promise.all([codexSends(root), askgateSends(root)])
-  await Bun.write(
-    Bun.stdout,
-    `${JSON.stringify({ probe: session.probe, sends: [...codex, ...session.sends] })}\n`,
-  )
+  const [codex, session] = await Promise.all([codexSends(root), cliSends(root)])
+  await Bun.write(Bun.stdout, `${JSON.stringify({ sends: [...codex, ...session] })}\n`)
 } finally {
   await rm(root, { force: true, recursive: true })
 }

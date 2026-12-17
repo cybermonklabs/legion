@@ -121,7 +121,14 @@ describe("consumer delivery", () => {
           expect(warnings).toContain(
             "envoy: a card was not shown here; the session it names is closed"
           );
-          expect(session.replies(inbox)).toEqual(["received", "nak"]);
+          // The switch closed the relay before the claim went back: the close naks the frame,
+          // its refusal summary and its class just before.
+          expect(session.replies(inbox)).toEqual([
+            "received",
+            "refusal:closed:0:0:1:switch",
+            "refused:switch",
+            "nak",
+          ]);
         });
       } finally {
         stopSink();
@@ -190,7 +197,14 @@ describe("consumer delivery", () => {
               { ...sessionContext(moved), hasPendingMessages: () => false, isIdle: () => true }
             );
           };
-          expect(await givenUp(10, "notice-moved")).toEqual(["received", "nak"]);
+          // The switch closed the relay while the notice was in flight: the close naks the frame,
+          // and its summary counts every failure of both frames since the last frame the host took.
+          expect(await givenUp(10, "notice-moved")).toEqual([
+            "received",
+            "refusal:closed:0:0:7:busy+switch",
+            "refused:switch",
+            "nak",
+          ]);
 
           // The conversation the host moved to was shown nothing of that frame: no card of it,
           // and no notice naming it.

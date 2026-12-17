@@ -58,12 +58,13 @@ func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor) (de
 }
 
 type deliveryRankDecision struct {
-	Project string                     `json:"project"`
-	Setting deliveryrank.Setting       `json:"rank_order" enum:"board_rank_alone"`
-	Bands   []deliveryrank.BandEntries `json:"bands" nullable:"false"`
-	First   *string                    `json:"first"`
-	Holders []deliveryrank.Holder      `json:"holders" nullable:"false"`
-	ReadSet deliveryrank.ReadSet       `json:"read_set"`
+	Project   string                     `json:"project"`
+	Setting   deliveryrank.Setting       `json:"rank_order" enum:"board_rank_alone"`
+	Bands     []deliveryrank.BandEntries `json:"bands" nullable:"false"`
+	First     *string                    `json:"first"`
+	Holders   []deliveryrank.Holder      `json:"holders" nullable:"false"`
+	ReadSet   deliveryrank.ReadSet       `json:"read_set"`
+	Revisions *deliveryrank.ReadSet      `json:"rank_revisions,omitempty"`
 	// HiddenInputs is always false, because the read takes no input that the caller may not see.
 	// The field stays because the clients that are deployed read it.
 	HiddenInputs bool      `json:"hidden_inputs"`
@@ -154,7 +155,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	decision := deliveryRankDecision{
 		Project: answer.Project, Setting: deliveryrank.BoardRankAlone, Bands: answer.Bands, Holders: answer.Holders,
-		ReadSet: answer.ReadSet, ReadAt: readAt.UTC(),
+		ReadSet: answer.ReadSet, Revisions: answer.Revisions, ReadAt: readAt.UTC(),
 	}
 	if answer.First != "" {
 		decision.First = &answer.First

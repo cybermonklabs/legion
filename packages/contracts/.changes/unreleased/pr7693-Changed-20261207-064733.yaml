@@ -11,7 +11,7 @@ body: |-
   board order across projects, or why it could not be read.
 
   The shared tool contract adds `dispatch next-issue --project <KEY>`, which reads the project's
-  eligible todo issues in Dispatch's delivery-rank order without an AskGate write review.
+  eligible todo issues in Dispatch's delivery-rank order.
 
   Numeric-level descriptions distinguish board-based delivery rank from the P0 admission
   exception, separate bound and holder accounting that remain in this release.

@@ -7,6 +7,8 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // MaxCandidates is the number of keys a caller may ask for: the combined returned, starting and
@@ -43,6 +45,7 @@ type Loaded struct {
 
 	ranked       map[string]Ranked
 	readSet      ReadSet
+	revisions    ReadSet
 	explanation  *rankExplanation // Only LoadAcross retains its graph for the answer.
 	stackLending []StackLending   // Only LoadAcross reads the stack lending to its keys.
 }
@@ -73,13 +76,13 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		}
 	}
 	var found int
-	var seq int64
+	var seq, revision int64
 	err := tx.QueryRow(ctx, `
 		with `+readableProjects+`
-		select p.last_seq,
+		select p.last_seq, `+store.ProjectRankRevisionOf("p.key")+`,
 		       (select count(*) from issues i where i.project_key = p.key and i.key = any($4))
 		from readable_projects p where p.key = $3
-	`, readable.args(project, keys)...).Scan(&seq, &found)
+	`, readable.args(project, keys)...).Scan(&seq, &revision, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
@@ -90,7 +93,7 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
 	data := newLoaded()
-	data.readSet.Projects[project] = seq
+	data.readProject(project, seq, revision)
 	return data.rank(ctx, tx, keys, readable, closureLimit)
 }
 
@@ -230,7 +233,10 @@ func (each Each) add(keys []string, ranked map[string]Ranked) {
 }
 
 func newLoaded() Loaded {
-	return Loaded{readSet: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}}}
+	return Loaded{
+		readSet:   ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+		revisions: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+	}
 }
 
 func unread(code, reason string) Loaded {
@@ -317,12 +323,14 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 }
 
 // rankInputs reads each subject of a project readable covers: its own rank, whether its project is
-// private, its sequences and its project's, and, for an unfinished subject, the subjects it is
-// blocked by. Its arguments are Readable's (Readable.args), then the subjects' keys.
-const rankInputs = `
+// private, its sequences, rank revisions and its project's, and, for an unfinished subject, the
+// subjects it is blocked by. Its arguments are Readable's (Readable.args), then the subjects' keys.
+var rankInputs = `
 	with ` + readableProjects + `,
 	subjects as (
-		select i.key, i.project_key, p.private, p.last_seq as project_seq, i.rank, i.created_at, i.status, i.last_seq
+		select i.key, i.project_key, p.private, p.last_seq as project_seq,
+		       ` + store.ProjectRankRevisionOf("p.key") + ` as project_revision,
+		       i.rank, i.created_at, i.status, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + ` as revision
 		from issues i join readable_projects p on p.key = i.project_key
 		where i.key = any($3::text[])
 	),
@@ -332,8 +340,8 @@ const rankInputs = `
 		join subjects t on t.key = l.target_key
 		group by l.issue_key
 	)
-	select s.key, s.project_key, s.private, s.project_seq, s.rank, s.created_at, s.status, s.last_seq,
-	       coalesce(prerequisites.keys, '{}')
+	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at, s.status,
+	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}')
 	from subjects s left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
 func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (map[string]*rankInput, error) {
@@ -346,10 +354,10 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	links := make(map[string][]string)
 	for rows.Next() {
 		var input rankInput
-		var projectSeq, issueSeq int64
+		var projectSeq, projectRevision, issueSeq, issueRevision int64
 		var prerequisites []string
-		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq,
-			&input.base.Board, &input.base.CreatedAt, &input.status, &issueSeq, &prerequisites); err != nil {
+		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
+			&input.base.Board, &input.base.CreatedAt, &input.status, &issueSeq, &issueRevision, &prerequisites); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input
@@ -358,8 +366,8 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		}
 		// A load that answers no read set (loadEach) holds no maps to record one in.
 		if data.readSet.Issues != nil {
-			data.readSet.Issues[input.base.Issue] = issueSeq
-			data.readSet.Projects[input.base.Project] = projectSeq
+			data.readIssue(input.base.Issue, issueSeq, issueRevision)
+			data.readProject(input.base.Project, projectSeq, projectRevision)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -373,6 +381,17 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		}
 	}
 	return inputs, nil
+}
+
+// readIssue records an issue the decision read: its whole-issue sequence in the read set, which a
+// daemon compares, and its rank revision beside it.
+func (data *Loaded) readIssue(key string, seq, revision int64) {
+	data.readSet.Issues[key], data.revisions.Issues[key] = seq, revision
+}
+
+// readProject records a project the decision read, as readIssue records an issue.
+func (data *Loaded) readProject(key string, seq, revision int64) {
+	data.readSet.Projects[key], data.revisions.Projects[key] = seq, revision
 }
 
 // covers is the visibility rule of LoadEach for a requested key: a nil rule covers only public

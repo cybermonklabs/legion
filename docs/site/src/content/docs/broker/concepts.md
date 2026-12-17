@@ -1087,6 +1087,29 @@ The proxy reads a grant again when a token is within five minutes of expiry. Wit
 profile in the grant, continued use causes another read about every four minutes and the broker
 mints the grant's other GitHub tokens again too. Request an `app` profile in a grant of its own.
 
+### A GitHub profile held to its project's repositories
+
+A profile of a `github-app` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
+Such a profile names no repository of its own: each request names the repositories it wants with `--target ACCOUNT/REPOSITORY`, once for each repository of one of the profile's accounts.
+Each repository must be one the issues of a project the requesting credential names resolve to, as Dispatch answers it (`BROKER_PROJECT_REPOSITORIES_URL`, [Operate](/legion/broker/operate/#what-it-depends-on)), compared without regard to case.
+The credential's projects are the ones a session's enrollment names, the one a pod's or a machine's exchange entry maps it to, or a job entry's list.
+
+The broker asks Dispatch afresh, and keeps no answer, at each request, before anybody is asked and before the check mint; at each approval, before it grants; and at each release, before it mints.
+It refuses, `400 TARGET_REFUSED`, before anybody is asked and with nothing written:
+
+- a request with no target, or with the account form `--target ACCOUNT`, which would reach every repository the installation does;
+- a request of a credential that names no project;
+- a target naming a repository no issue of those projects resolves to, which the refusal names.
+
+An approval given once Dispatch has stopped listing a repository of the request's target is refused the same way and grants nothing.
+A release of a grant whose target names such a repository answers `400 TARGET_REFUSED` (`403 TARGET_REFUSED` at the airlock's proxy) and mints nothing; the grant stays live and releases again once Dispatch lists the repository.
+While Dispatch cannot answer, and on a broker with no `BROKER_PROJECT_REPOSITORIES_URL`, each request, approval and release of such a profile is refused `503 PROJECT_ACCESS_UNAVAILABLE`, deciding and releasing nothing.
+The token the release asks GitHub for names exactly the target's repositories, and one GitHub answers wider than that is revoked and released to nobody (`502 MINT_FAILED`).
+
+Any other string in `github.repositories` is refused, by the boot and by `profiles check` alike.
+The form is refused beside `"value": "app"`, and on a profile of a `github-installations` source (`profile-block-mismatch`), whose tokens were minted ahead of any request and cannot be cut to the repositories one names.
+Adding or removing the form changes the profile's fingerprint, which ends the grants made under the other entry; a profile of a list, or of no repositories, keeps the fingerprint it had.
+
 ### A private project's secrets
 
 A Dispatch project can be private: only its own people, and the agents working for them on it, see
@@ -1578,11 +1601,41 @@ The broker evaluates every name
   To end a grant, revoke it. A type secret the broker stops serving, such as one whose
   `github-owners` is removed or malformed, stops releasing until the secret is served again.
 - A secret with `max-grant` needs a lifetime no longer than that duration. A request whose `--ttl`
-  (or, with none, the default of 15 minutes for a human-tier secret and 12 hours otherwise, or session length under `default-grant=session`) is longer is refused `GRANT_REQUIRES_LIFETIME` before the broker writes a request. A
-  `max-grant` set or lowered later holds what came before it to the new bound: a release that finds
-  a live grant lasting longer ends it for good (`GRANT_NOT_LIVE`), and a pending request that asked
-  for longer is no one's to approve (`NOT_APPROVER`), so its session cancels it and asks again
-  within the bound.
+  (or, with none, the default of 15 minutes for a human-tier secret and 12 hours otherwise, or
+  session length under `default-grant=session`) is longer is refused `GRANT_REQUIRES_LIFETIME`
+  before the broker writes a request. The create refusal also carries `max_lifetime_seconds`:
+  the limit in whole seconds, or the smallest limit when several bounded secrets are requested.
+  A refusal at the model judge's lifetime check carries the same field. The existing `code`
+  and `error` fields and the command's refusal text do not change.
+  A Go consumer can read the number with `cipherclient.LifetimeBound`. A broker that omits the
+  field supplies no bound; a consumer must stay refused, not parse its prose or guess a duration.
+  The command still requires the caller to choose `--ttl`; it does not retry automatically.
+  A granted lifetime is not a promise of an end time: read `expires_at` from the grant release.
+  A `max-grant` set or lowered later holds what came before it to the new bound: a release that
+  finds a live grant lasting longer ends it for good (`GRANT_NOT_LIVE`), and a pending request
+  that asked for longer is no one's to approve (`NOT_APPROVER`), so its session cancels it and
+  asks again within the bound. Neither of these non-create refusals carries the new field.
+- A service that needs an overlapping successor sends `replaces: "<grant id>"` beside its signed
+  request in `POST /v1/requests`, with the same names, target and lifetime as that grant.
+  A different lifetime is refused `400 REQUEST_INVALID`, whether shorter or longer, before
+  either a judge-bound or max-grant lifetime refusal is returned.
+  Cipher decides the new request under current policy; `replaces` grants no extra authority.
+  Reuse takes only a matching live grant whose actual end is later than the replaced grant's,
+  under all the ordinary approval-chain, policy, profile and proxy-kind checks. Concurrent
+  replacements share one successor. A retry may get a later live successor, not necessarily
+  the first one. Cipher records ordinary request and grant rows, with no predecessor link.
+  Unknown, foreign, revoked and expired grant IDs all get the same `404 NOT_FOUND` answer.
+  A grant of your own that lasts until its session ends (`default-grant=session`) needs no
+  successor, and no grant can end later than it: replacing one is refused `400 GRANT_NEVER_ENDS`
+  before anything is reused or written, and `cipherclient.GrantNeverEnds` reads that refusal.
+  Keep using that grant. An ordinary request for its names still gets it back.
+  A finite grant whose successor would end no later is refused `409 SUCCESSOR_NOT_LATER`.
+  Its `replaced_expires_at` gives the replaced grant's end; `cipherclient.SuccessorNotLater`
+  reads that refusal. No request, grant or audit row is written. Keep the replaced grant and
+  retry before that end. Both refusals come before the request's policy decision.
+  Acquiring a successor does not revoke the old grant: keep it for in-flight calls, then revoke
+  it when those calls finish. An ordinary request without `replaces` keeps ordinary reuse.
+  Deploy and pin a broker release that supports both fields before a service uses this protocol.
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to
@@ -1627,6 +1680,10 @@ lifetime and bounds it. The approver sees the lifetime the request asked for bef
 While a grant lives, a new request from the same session for exactly the same names and the same
 lifetime gets the same grant back, without asking anyone again, as long as the current policy still
 allows it.
+`GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
+lease-outage rule as a release. One statement judges both, and checks each grant's expiry
+against the clock after the statement's snapshot, so an expired grant is not listed beside
+a successor committed after its end.
 
 A grant binds to a session name under one principal.
 The box is still there: the grant hangs off one enrollment at a time, and a session reads it only by
@@ -2234,9 +2291,12 @@ broker logs one line for each call to a bound host, never with a value. A call i
 could not carry, writes
 `airlock proxy: a call to a bound host` with the enrollment, the grant, the secret, the host, the
 method, the path and the answer's status. A call it refused writes its refusal record,
-`broker: answer refused`, with the grant and enrollment as its caller, the secret, the host, the
+`broker: answer refused`, with the grant and enrollment as its caller and the session and the
+runtime behind them, the address the call's connection came from, the secret, the host, the
 method, the path, the reason and the answer id
-([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). A tunnel is
+([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). A refusal
+before the proxy password proved a grant names no caller, and its connection's address is what
+names the client. A tunnel is
 read by nobody, and a plain-HTTP request is forwarded with nothing decided, so each socket the
 proxy opens for one writes a line of its own instead: `airlock proxy: a tunnel`, with the
 grant, its enrollment, the session and the runtime behind it, the host and port asked for and

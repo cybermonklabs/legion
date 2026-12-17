@@ -3,16 +3,10 @@
 package daemon
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -27,12 +21,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -56,10 +53,17 @@ func rankWriteFile(t *testing.T, name, body string) string {
 	return path
 }
 
+// buildBase builds the base of the proof: DELIVERY_RANK_BASE_COMMIT, else main's first commit
+// before the delivery-rank reader (buildBaseAt).
 func (p *deliveryRankProof) buildBase() {
+	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
+}
+
+// buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
+// beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
+func (p *deliveryRankProof) buildBaseAt(rev string) {
 	t := p.t
 	started := time.Now()
-	rev := os.Getenv("DELIVERY_RANK_BASE_COMMIT")
 	if rev == "" {
 		main := "refs/remotes/origin/main"
 		shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"
@@ -147,6 +151,7 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 // and configuration. An isolated tmux server runs the repository's OMP stand-in, not a model.
 func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) func() {
 	t := p.t
+	archivedDatabase(r)
 	home := shortTempDir(t)
 	wrapper, standinLog := standinOMP(t, home, build.contract, build.standin)
 
@@ -160,7 +165,7 @@ func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) f
 	git.Run(home, fixturegit.InitBare(local, "main")...)
 	git.Run(local, "git", "fetch", "--depth=1", build.seedRepo, "refs/heads/main:refs/heads/main")
 	proxy, ca := loopbackGitHub(t, gitRoot, build.seedSHA, nil)
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +256,28 @@ github_apps:
 	return stop
 }
 
+// archivedDatabase moves r's daemon onto an empty database of its own, once, before an archived
+// release's daemon first opens it, so that release migrates it with its own migrations. A clone of
+// the branch's template holds the branch's later migrations, and a later migration can drop what
+// the archived release still reads (20261207052831_step_runs drops plan_tasks.part_of, which the
+// reader release's state read selects). The branch's daemon that replaces the archived one on that
+// database migrates it forward, as an upgrade does.
+func archivedDatabase(r *rankProject) {
+	t := r.t
+	if r.ownMigrations {
+		return
+	}
+	r.cfg.PostgresDSN = testdb.PlainDatabase(t, "legion_rank_archived")
+	raw, err := pgxpool.New(t.Context(), r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.pool.Close()
+	r.pool = store.NewPool(raw)
+	t.Cleanup(r.pool.Close)
+	r.ownMigrations = true
+}
+
 // archivedDaemonEnv is the environment an archived `legion` runs in under home: the configured
 // state's launcher directory first on PATH, then the binary's directory and the existing tool
 // path, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of home's own,
@@ -329,16 +356,8 @@ exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(standinLog)+`
 // additional API records. It answers the CONNECT proxy's URL and the certificate's file.
 func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.ResponseWriter, *http.Request) bool) (string, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"api.github.com", "github.com"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca := rankWriteFile(t, "github-fixture.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	cert, pem := githubFixtureCert(t)
+	ca := rankWriteFile(t, "github-fixture.pem", string(pem))
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -396,7 +415,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "fixture does not serve "+r.URL.Path, http.StatusNotFound)
 		}
 	}))
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -404,25 +423,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "only the fixture GitHub address is available", http.StatusBadGateway)
 			return
 		}
-		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-		if err != nil {
-			http.Error(w, "fixture GitHub did not answer", http.StatusBadGateway)
-			return
-		}
-		defer upstream.Close()
-		downstream, rw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			return
-		}
-		defer downstream.Close()
-		if _, err = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || rw.Flush() != nil {
-			return
-		}
-		done := make(chan struct{})
-		go func() { _, _ = io.Copy(upstream, rw); _ = upstream.Close(); close(done) }()
-		_, _ = io.Copy(downstream, upstream)
-		_ = downstream.Close()
-		<-done
+		relayConnect(w, server.Listener.Addr().String(), "fixture GitHub did not answer")
 	}))
 	t.Cleanup(proxy.Close)
 	return proxy.URL, ca
@@ -463,7 +464,7 @@ func (p *deliveryRankProof) upgrade() {
 }
 
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {
-	out := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--json")
+	out := rankRun(p.t, p.root, p.stateCommand(p.legion, r, "--json")...)
 	var s struct {
 		Admission struct {
 			Rank json.RawMessage `json:"rank"`

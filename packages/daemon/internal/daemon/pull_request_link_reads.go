@@ -81,6 +81,13 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	if err != nil {
 		return linkRead{}, err
 	}
+	// The stream's position just before the read is the point at which the read records the pull
+	// request (intake.PullRequestLinkReadDone.StreamAt), so the facts intake kept for it apply in
+	// stream order; a position that cannot be read fails the read, which its caller makes again.
+	at, err := w.streamAt(ctx)
+	if err != nil {
+		return linkRead{}, fmt.Errorf("read the stream's position before the read of the linked pull request %s#%d: %w", repo, number, err)
+	}
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	var pull githubrest.PullRequest
@@ -101,6 +108,7 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 		w.hearGitHubSpelling(ctx, spelled)
 	}
 	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
+	fact.StreamAt = at
 	return linkRead{fact: fact, eventID: eventID}, nil
 }
 

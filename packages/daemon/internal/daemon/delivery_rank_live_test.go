@@ -100,7 +100,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-rank-readers-tie", false, false, (*deliveryRankProof).readersTie},
 		{"c-rank-readers-edit", false, true, (*deliveryRankProof).readersEdit},
 		{"c-rank-readers-chain", false, false, (*deliveryRankProof).readersChain},
-		// c-clients: the Codex plugin's dispatch tool and a block-mode AskGate session read the rank as Dispatch answers it.
+		// c-clients: the Codex plugin's dispatch tool and a session's own dispatch command read the rank as Dispatch answers it.
 		{"c-clients", false, false, (*deliveryRankProof).clients},
 		// c-rank-source: exact dependency explanations, private done boundaries and stored stack lending.
 		{"c-rank-source-chain", false, false, (*deliveryRankProof).sourceChain},
@@ -128,6 +128,9 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-no-setting-two-builds", false, false, (*deliveryRankProof).noSettingTwoBuilds},
 		// The reader release's own checks, on the one order.
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
+		{"c-event-unrelated-during-read", false, false, (*deliveryRankProof).unrelatedDuringRead},
+		{"c-event-legacy-during-read", false, false, (*deliveryRankProof).legacyDuringRead},
+		{"c-event-ancestor-during-read", false, false, (*deliveryRankProof).ancestorDuringRead},
 		{"c-unread-refusal", false, true, (*deliveryRankProof).refusal},
 		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
 		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
@@ -205,6 +208,9 @@ type rankProject struct {
 	*personHandoverRig
 	board   *rankBoardRig
 	spacers int
+	// ownMigrations is true once r's daemon database is one an archived release migrated itself
+	// (archivedDatabase).
+	ownMigrations bool
 }
 
 // project creates project letter followed by a random suffix on the step's Dispatch, with its own
@@ -494,7 +500,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	records := record.NewStore()
 	ctx := t.Context()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}, at); err != nil {
 			return err
 		}
 		if at == phase.Admitted {
@@ -594,7 +600,7 @@ func (p *deliveryRankProof) cliState(r *rankProject) api.State {
 func (p *deliveryRankProof) cliStateOf(legion string, r *rankProject) api.State {
 	p.t.Helper()
 	var state api.State
-	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, legion, "state", "--json")), &state); err != nil {
+	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, p.stateCommand(legion, r, "--json")...)), &state); err != nil {
 		p.t.Fatalf("legion state --json: %v", err)
 	}
 	return state
@@ -609,7 +615,19 @@ func (p *deliveryRankProof) cliText(r *rankProject) string {
 // cliTextOf is `legion state` of r's daemon, read with the executable legion.
 func (p *deliveryRankProof) cliTextOf(legion string, r *rankProject) string {
 	p.t.Helper()
-	return rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, legion, "state")
+	return rankRun(p.t, p.root, p.stateCommand(legion, r)...)
+}
+
+// stateCommand is the command that runs `legion state` of r's daemon with legion. The branch's
+// `legion` presents the daemon's operator bearer (--operator-token-file), which every state read
+// of a daemon of this release needs (api's stateReader); a `legion` of an earlier release reads
+// that release's daemon, which takes a state read with no credential, and knows no such flag.
+func (p *deliveryRankProof) stateCommand(legion string, r *rankProject, flags ...string) []string {
+	command := []string{"env", "LEGION_DAEMON_URL=" + r.d.base, legion, "state"}
+	if legion == p.legion {
+		command = append(command, "--operator-token-file", r.cfg.OperatorTokenFile)
+	}
+	return append(command, flags...)
 }
 
 // cliActive holds that `legion state --json` lists exactly want under admission.active.

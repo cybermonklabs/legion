@@ -17,11 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// c-clients: the Codex plugin's dispatch tool and a session whose AskGate runs in block mode each
-// send dispatch next-issue and both forms of dispatch delivery-rank to the branch's Dispatch, and
-// each prints the order of Dispatch's answer across projects. Each command only reads, so neither
-// gate refuses or holds it. The driver (rankClientsDriver) makes the six sends and one gated write
-// in the AskGate session, and reports what each printed; this step judges them.
+// c-clients: the Codex plugin's dispatch tool and a session's own dispatch command (this
+// checkout's `bun packages/envoy-client/bin/dispatch.ts`) each send dispatch next-issue and both
+// forms of dispatch delivery-rank to the branch's Dispatch, and each prints the order of
+// Dispatch's answer across projects. The driver (rankClientsDriver) makes the six sends and
+// reports what each printed; this step judges them.
 
 // rankClientsDriver is the driver, from the repository root.
 const rankClientsDriver = "packages/claude-envoy/tests/delivery-rank-clients.ts"
@@ -32,12 +32,12 @@ var rankClientForms = []string{"next-issue", "delivery-rank-project", "delivery-
 
 // rankClientNames names each client of the driver's report.
 var rankClientNames = map[string]string{
-	"codex":   "the Codex plugin's dispatch tool",
-	"askgate": "the session whose AskGate runs in block mode",
+	"codex": "the Codex plugin's dispatch tool",
+	"cli":   "the session's own dispatch command",
 }
 
 // rankClientSend is one send of the driver's report: Output is the tool's text before its
-// `[exit N]` line for the Codex tool, and the command's standard output for the AskGate session.
+// `[exit N]` line for the Codex tool, and the command's standard output for the session's command.
 // Exit is null where the send never ended, as Failure then says.
 type rankClientSend struct {
 	Client  string   `json:"client"`
@@ -52,12 +52,7 @@ type rankClientSend struct {
 
 type rankClientsReport struct {
 	Sends []rankClientSend `json:"sends"`
-	Probe rankClientSend   `json:"probe"`
 }
-
-// rankAskgateRefusal is what the CLI prints where a block-mode AskGate refuses a gated write that
-// no marker was minted for (dispatch-cli.ts).
-const rankAskgateRefusal = "was not called: AskGate is on for this session"
 
 // clients is c-clients: three todo issues of A at three places, filed against the board order
 // and each priority against it too, read through both clients and compared with Dispatch's answer
@@ -89,7 +84,7 @@ func (p *deliveryRankProof) clients() {
 	for i, send := range report.Sends {
 		client, form := "codex", rankClientForms[i%len(rankClientForms)]
 		if i >= len(rankClientForms) {
-			client = "askgate"
+			client = "cli"
 		}
 		if send.Client != client || send.Form != form {
 			p.t.Fatalf("send %d of %s is %s %s, want %s %s", i+1, rankClientsDriver, send.Client, send.Form, client, form)
@@ -101,12 +96,6 @@ func (p *deliveryRankProof) clients() {
 		}
 		p.note("%s: dispatch %s exits 0 and prints %v, Dispatch's order: %s", rankClientNames[client], strings.Join(send.Args, " "), got, rankClientPrinted(send.Output))
 	}
-	probe := report.Probe
-	if probe.Client != "askgate" || probe.Exit == nil || *probe.Exit != 1 || !strings.Contains(probe.Output, rankAskgateRefusal) {
-		p.t.Fatalf("%s: dispatch %s: exit %s, failure %q, stdout %q, stderr %q; want exit 1 and the refusal %q, which shows the record is live",
-			rankClientNames["askgate"], strings.Join(probe.Args, " "), rankClientExit(probe.Exit), probe.Failure, probe.Output, probe.Stderr, rankAskgateRefusal)
-	}
-	p.note("%s refuses the gated write dispatch %s with no marker, exit 1: %s", rankClientNames["askgate"], strings.Join(probe.Args, " "), strings.TrimSpace(probe.Output))
 	p.codexToolTest()
 }
 

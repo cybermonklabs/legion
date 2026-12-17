@@ -10,10 +10,11 @@
  *  proves nothing, and these are the failures it is seen to report: each part below fails one of
  *  these rows when it is broken. */
 import { readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 import { expect, type Page, type Route } from "@playwright/test";
 
+import { webDistOf } from "./harness-processes";
 import {
   expectDrawnInPinnedFaces,
   judgeReading,
@@ -65,10 +66,16 @@ function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
   );
 }
 
+/** The viewport the controls draw in: a phone's width. */
+const PHONE_SIZE = { height: 900, width: 360 } as const;
+
 /** Draws `body` as a page's own region at a phone's width, and reads it as a layout row reads a
- *  page. */
+ *  page. The viewport is written only when it is another size: a row's later cases find it set. */
 async function measure(page: Page, body: string): Promise<LayoutReading> {
-  await page.setViewportSize({ height: 900, width: 360 });
+  const size = page.viewportSize();
+  if (size === null || size.width !== PHONE_SIZE.width || size.height !== PHONE_SIZE.height) {
+    await page.setViewportSize(PHONE_SIZE);
+  }
   await page.setContent(
     `<!doctype html><html><body style="margin: 0"><main data-testid="main-content">${body}</main></body></html>`
   );
@@ -584,11 +591,11 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
 // pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
 // included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
 // reading's text in a face of its own. The row walks every rule of the sheets the rows load
-// (`web/dist/assets`), reads the computed stack of the root's text, Tailwind's `font-mono` and
-// `font-sans`, the `code` that takes `font-mono`, the editor's code and a document's words, and
-// shows that a sheet that adds an unpinned stack fails it.
+// (this tree's dist's `assets/`), reads the computed stack of the root's text, Tailwind's
+// `font-mono` and `font-sans`, the `code` that takes `font-mono`, the editor's code and a
+// document's words, and shows that a sheet that adds an unpinned stack fails it.
 test("every font stack the app sets opens with a pinned face @pr", async ({ page }) => {
-  const assets = fileURLToPath(new URL("../web/dist/assets/", import.meta.url));
+  const assets = join(webDistOf("a"), "assets");
   const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
   expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
   await page.setContent(
@@ -599,7 +606,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
       '<div class="dispatch-doc"><div class="proof-editor"><p data-font="document">words</p></div></div>' +
       "</body></html>"
   );
-  for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
+  for (const sheet of sheets) await page.addStyleTag({ path: join(assets, sheet) });
   await page.addStyleTag({ content: PINNED_FACE_SHEET });
   const overridden = OVERRIDDEN_STACKS.map(
     ({ selector, property }) => `${selector} { ${property}: `

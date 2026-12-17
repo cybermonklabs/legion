@@ -31,6 +31,9 @@
     "proven_sessions": {
       "type": "boolean"
     },
+    "rank_revision": {
+      "type": "integer"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

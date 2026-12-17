@@ -24,3 +24,10 @@ var (
 func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
 }
+
+// PostSendBy is postSendBy, CreateLands createLands and CreateHeld createHeld, for those tests.
+const (
+	PostSendBy  = postSendBy
+	CreateLands = createLands
+	CreateHeld  = createHeld
+)

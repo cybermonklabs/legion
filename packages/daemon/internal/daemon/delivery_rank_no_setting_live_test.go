@@ -421,10 +421,7 @@ func (p *deliveryRankProof) noSettingEarlyRead() {
 		p.t.Fatalf("the held answer read %s at sequence %d, not before the cutover's %d", a.cfg.Project, read, seq)
 	}
 	a.applied(event)
-	hold.open()
-	if !<-hold.kept {
-		p.t.Fatal("the daemon's rank request ended before the proof let the held answer go")
-	}
+	hold.openLive(p.t)
 	board.note("let the held answer of %s's sequence %d go after the daemon applied the cutover's event at %d", a.cfg.Project, held.ReadSet.Projects[a.cfg.Project], seq)
 	state := a.line(roots.n2, roots.n1)
 	p.stillHeld(state, roots.holder)

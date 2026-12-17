@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -10,7 +9,6 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
-import { selfOwner, writeAskgateRecord } from "../askgate-marker";
 import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
@@ -30,7 +28,6 @@ interface RecordedRequest {
 }
 
 let home: string;
-let markers: string;
 let server: Bun.Server<undefined>;
 let requests: RecordedRequest[];
 let issues: IssueSummary[];
@@ -91,9 +88,6 @@ function ranked(keys: string[]): unknown {
 beforeEach(() => {
   requireHostTools("bun");
   home = makeDirectory();
-  const owner = selfOwner(home);
-  writeAskgateRecord(join(home, "sessions", SESSION), owner, "block");
-  markers = join(owner.store, "markers");
   requests = [];
   issues = [summary("CORE-1")];
   asks = [];
@@ -142,9 +136,9 @@ afterEach(() => server?.stop(true));
 
 async function run(
   flags: readonly string[] = [],
-  options: { command?: string; host?: "omp" | "claude" } = {}
+  options: { host?: "omp" | "claude" } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([bun, ENTRY, options.command ?? "next-issue", ...flags], {
+  const child = Bun.spawn([bun, ENTRY, "next-issue", ...flags], {
     cwd: home,
     env: {
       ...bunCacheOff,
@@ -195,16 +189,8 @@ function expectRankRequest(keys: string[]): void {
   ]);
 }
 
-describe("dispatch next-issue through the real CLI with block-mode AskGate", () => {
-  test("uses the server order, excludes waiting issues, and reads each missing blocker once without a marker", async () => {
-    const gated = await run(["--issue", "CORE-1", "--body", "This needs review."], {
-      command: "message",
-    });
-    expect(gated.code).toBe(1);
-    expect(gated.stdout).toContain("AskGate");
-    expect(requests).toEqual([]);
-    expect(readdirSync(markers)).toEqual([]);
-
+describe("dispatch next-issue through the real CLI", () => {
+  test("uses the server order, excludes waiting issues, and reads each missing blocker once", async () => {
     issues = [
       summary("CORE-1", 3, "a"),
       { ...summary("CORE-2", 0, "b"), open_asks: 9 },
@@ -246,7 +232,6 @@ describe("dispatch next-issue through the real CLI with block-mode AskGate", () 
       { path: "/api/v1/issues/OTHER-2", query: { referenced_by_count: "none" } },
       { path: "/api/v1/issues/CORE-9", query: { referenced_by_count: "none" } },
     ]);
-    expect(readdirSync(markers)).toEqual([]);
   });
 
   test("--json prints the complete answer, including future fields, without host truncation", async () => {
@@ -255,7 +240,6 @@ describe("dispatch next-issue through the real CLI with block-mode AskGate", () 
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual(answer);
     expectRankRequest(["CORE-1"]);
-    expect(readdirSync(markers)).toEqual([]);
   });
 
   test.each([false, true])(
