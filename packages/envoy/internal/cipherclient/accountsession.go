@@ -26,7 +26,8 @@ import (
 
 // AccountSessionConfig is one AccountSession.
 type AccountSessionConfig struct {
-	// Broker is the broker's base URL.
+	// Broker is the broker's base URL, with or without the slashes it ends in, which
+	// NewAccountSession drops as New does.
 	Broker cipheraddr.Address
 	// Account is the Google service account whose identity token each registration trades: the
 	// broker maps it to the service the session serves as.
@@ -54,10 +55,11 @@ type AccountSession struct {
 	http    *http.Client
 	log     *slog.Logger
 	runtime string
-
-	mu      sync.Mutex
 	now     func() time.Time
-	current *accountSession
+
+	mu            sync.Mutex
+	current       *accountSession
+	registrations int
 }
 
 // accountSession is one enrollment of a key.
@@ -69,8 +71,11 @@ type accountSession struct {
 
 // AirlockRelease is a grant of one name released in the airlock's form: the placeholder that
 // stands for the value in a call the airlock proxy carries, the proxy password that admits such a
-// call, and when the grant ends (zero for when its session does). Registered is whether the
-// session that holds it was registered for it, which ends every grant released before.
+// call, and when the grant ends (zero for when its session does).
+//
+// Registered says the call registered a session, or tried to: the broker held no live session of
+// this one's before it, so every grant released earlier has ended. AirlockGrant sets it beside an
+// error too.
 type AirlockRelease struct {
 	Placeholder   string
 	ProxyPassword string
@@ -80,8 +85,9 @@ type AirlockRelease struct {
 
 // NewAccountSession is the session cfg describes, registered on first use.
 func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
+	cfg.Broker = cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
 	switch {
-	case cfg.Broker.Raw() == "":
+	case cfg.Broker.Empty():
 		return nil, errors.New("cipherclient: an account session names no broker")
 	case cfg.Account == "":
 		return nil, errors.New("cipherclient: an account session names no account")
@@ -105,13 +111,6 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	return &AccountSession{cfg: cfg, http: redirects.Refused(httpClient), log: log, runtime: runtime, now: time.Now}, nil
 }
 
-// SetNow replaces the session's clock, which places its proofs and its renewals.
-func (s *AccountSession) SetNow(now func() time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.now = now
-}
-
 // AirlockGrant asks for name alone on the session and releases its grant in the airlock's form. A
 // request the broker denies is an error naming the broker's reason; one it holds for an approver
 // is cancelled, since the caller waits for nobody. A release that hands the value over itself, or
@@ -119,18 +118,24 @@ func (s *AccountSession) SetNow(now func() time.Time) {
 func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	before := s.current
+	registrations := s.registrations
+	release, err := s.airlockGrant(ctx, name)
+	release.Registered = s.registrations != registrations
+	return release, err
+}
+
+// airlockGrant is one request of name and the release of its grant, on a live session. A session
+// the broker says is not live is registered again, once.
+func (s *AccountSession) airlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
 	session, err := s.liveSession(ctx)
 	if err != nil {
 		return AirlockRelease{}, err
 	}
-	registered := session != before
 	answer, err := s.request(ctx, session, name)
 	if notLive(err) {
 		if session, err = s.register(ctx); err != nil {
 			return AirlockRelease{}, err
 		}
-		registered = true
 		answer, err = s.request(ctx, session, name)
 	}
 	if err != nil {
@@ -150,9 +155,7 @@ func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (Airlock
 		}
 		return AirlockRelease{}, fmt.Errorf("the request is %s%s", s.cfg.Broker.Words(answer.State), detail)
 	}
-	release, err := s.release(ctx, session, name, *answer.GrantID)
-	release.Registered = registered
-	return release, err
+	return s.release(ctx, session, name, *answer.GrantID)
 }
 
 // liveSession is the session held, renewed once half its lease has passed, or a new one. A
@@ -170,7 +173,7 @@ func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, erro
 		return s.register(ctx)
 	}
 	if err != nil {
-		s.log.WarnContext(ctx, "cipherclient: account session renewal failed", "broker", s.cfg.Broker, "enrollment", s.current.enrollment, "error", err)
+		s.log.WarnContext(ctx, "cipherclient: account session renewal failed", "broker", s.cfg.Broker, "session", s.cfg.Session, "enrollment", s.current.enrollment, "error", err)
 	}
 	return s.current, nil
 }
@@ -193,9 +196,10 @@ func (a accountIdentity) Describe() string {
 
 // register makes a session of a new key: the account's identity token, minted for the Google
 // exchange audience the broker names, traded for a launcher credential, under which the key is
-// enrolled.
+// enrolled. The session held before goes, whether or not the new one is made.
 func (s *AccountSession) register(ctx context.Context) (*accountSession, error) {
 	s.current = nil
+	s.registrations++
 	audience, err := s.audience(ctx)
 	if err != nil {
 		return nil, err
@@ -242,7 +246,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 		return nil, errors.New("the broker enrolled the session and named no usable enrollment")
 	}
 	s.current = &accountSession{key: key, enrollment: enrolled.EnrollmentID, renewAt: s.renewalAt(enrolled.LeaseExpiresAt)}
-	s.log.InfoContext(ctx, "cipherclient: account session registered", "broker", s.cfg.Broker, "account", s.cfg.Account, "enrollment", enrolled.EnrollmentID)
+	s.log.InfoContext(ctx, "cipherclient: account session registered", "broker", s.cfg.Broker, "account", s.cfg.Account, "session", s.cfg.Session, "enrollment", enrolled.EnrollmentID)
 	return s.current, nil
 }
 
