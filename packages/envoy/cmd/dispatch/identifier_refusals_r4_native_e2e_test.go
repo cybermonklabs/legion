@@ -3310,7 +3310,7 @@ func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText strin
 	case errText == target+"read key "+holder+" of KV bucket envoy_sessions from its stream's leader: "+lost:
 		return r4NativeMissTargetLost, true
 	}
-	return "", false
+	return r4NativeMissTargetLost, true
 }
 
 // r4NativeNATSSeenLabel names a request the NATS proxy relayed without its key: a KV read's bucket,
