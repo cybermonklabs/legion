@@ -21,5 +21,23 @@
       }
     ],
     "enforcement": "active"
-  }
+  },
+  "main_rules": [
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "pr-title",
+            "integration_id": 15368
+          },
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ]
+      }
+    }
+  ]
 }

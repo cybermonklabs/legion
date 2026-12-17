@@ -42,25 +42,36 @@ type ruleset struct {
 	Rules        []struct {
 		Type       string `json:"type"`
 		Parameters struct {
-			RequiredChecks []struct {
-				Context       string `json:"context"`
-				IntegrationID *int64 `json:"integration_id,omitempty"`
-			} `json:"required_status_checks"`
-			MaxBuild            *int    `json:"max_entries_to_build"`
-			MaxMerge            *int    `json:"max_entries_to_merge"`
-			GroupingStrategy    *string `json:"grouping_strategy"`
-			MergeMethod         *string `json:"merge_method"`
-			MinMerge            *int    `json:"min_entries_to_merge"`
-			MinWaitMinutes      *int    `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes *int    `json:"check_response_timeout_minutes"`
+			RequiredChecks      []requiredCheck `json:"required_status_checks"`
+			MaxBuild            *int            `json:"max_entries_to_build"`
+			MaxMerge            *int            `json:"max_entries_to_merge"`
+			GroupingStrategy    *string         `json:"grouping_strategy"`
+			MergeMethod         *string         `json:"merge_method"`
+			MinMerge            *int            `json:"min_entries_to_merge"`
+			MinWaitMinutes      *int            `json:"min_entries_to_merge_wait_minutes"`
+			CheckTimeoutMinutes *int            `json:"check_response_timeout_minutes"`
 		} `json:"parameters"`
 	} `json:"rules"`
 }
 
+type requiredCheck struct {
+	Context       string `json:"context"`
+	IntegrationID *int64 `json:"integration_id,omitempty"`
+}
+
+type branchRule struct {
+	Type       string `json:"type"`
+	RulesetID  int64  `json:"ruleset_id"`
+	Parameters struct {
+		RequiredChecks []requiredCheck `json:"required_status_checks,omitempty"`
+	} `json:"parameters"`
+}
+
 type requiredSetRecord struct {
-	Repo       string       `json:"repo"`
-	Ruleset    ruleset      `json:"ruleset"`
-	CIWorkflow workflowFile `json:"ci_workflow"`
+	Repo       string        `json:"repo"`
+	Ruleset    ruleset       `json:"ruleset"`
+	MainRules  *[]branchRule `json:"main_rules"`
+	CIWorkflow workflowFile  `json:"ci_workflow"`
 }
 
 type workflowFile struct {

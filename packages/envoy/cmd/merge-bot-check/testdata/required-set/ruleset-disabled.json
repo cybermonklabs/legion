@@ -27,5 +27,6 @@
     "ref": "main",
     "sha": "0000000000000000000000000000000000000001",
     "text": "on:\n  pull_request:\n    types: [opened]\njobs: {}"
-  }
+  },
+  "main_rules": []
 }

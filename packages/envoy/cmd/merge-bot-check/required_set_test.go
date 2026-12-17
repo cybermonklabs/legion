@@ -23,6 +23,13 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-disabled", 1, "enforcement is disabled"},
 		{"ruleset-evaluate", 1, "enforcement is evaluate"},
 		{"ruleset-no-enforcement", 3, "records no enforcement"},
+		{"ruleset-empty", 3, "enumerated no rules"},
+		{"ruleset-no-required-checks", 3, "enumerated no required checks"},
+		{"main-unread", 3, "holds no rules for main"},
+		{"main-no-rules", 1, "main lacks required check pr-title"},
+		{"main-other-ruleset", 1, "main has required checks from ruleset 99"},
+		{"main-not-12331919", 1, "main has required checks from ruleset 99"},
+		{"main-extra-check", 1, "main has extra required check ci-ok"},
 		{"cutover-extra-ci-ok", 1, "ci-ok"},
 		{"cutover-extra-other", 1, "unexpected-check"},
 		{"cutover-legion-verdict", 1, "legion-verdict"},
@@ -42,6 +49,9 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ci-alias-on-key", 1, "still has a merge_group trigger"},
 		{"ci-merge-key", 3, "merge key"},
 		{"ci-missing", 3, "holds no text"},
+		{"ci-other-path", 1, "holds .github/workflows/pr-title.yaml at main, not .github/workflows/ci.yaml at main"},
+		{"ci-other-ref", 1, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
+		{"ci-block-scalar", 3, "names an event as a block scalar"},
 		{"ci-no-triggers", 3, "has no on: key"},
 		{"ci-not-yaml", 3, "not YAML"},
 		{"ci-not-mapping", 3, "not a YAML mapping"},
@@ -83,6 +93,8 @@ func TestRequiredSetLiveReadsCIWorkflowOnMain(t *testing.T) {
 				switch r.URL.Path {
 				case "/repos/acme/widgets/rulesets/12331919":
 					_ = json.NewEncoder(w).Encode(fixture.Ruleset)
+				case "/repos/acme/widgets/rules/branches/main":
+					_ = json.NewEncoder(w).Encode(fixture.MainRules)
 				case "/repos/acme/widgets/contents/.github/workflows/ci.yaml":
 					ref = r.URL.Query().Get("ref")
 					_, _ = fmt.Fprint(w, tc.contents)
@@ -111,6 +123,9 @@ func TestRequiredSetLiveReadsCIWorkflowOnMain(t *testing.T) {
 			}
 			if tc.code == 1 && (recorded.CIWorkflow.SHA != "abc123" || recorded.CIWorkflow.Ref != "main" || recorded.CIWorkflow.Text != fixture.CIWorkflow.Text) {
 				t.Fatalf("record lost the ci.yaml it read: %+v", recorded.CIWorkflow)
+			}
+			if tc.code == 1 && (recorded.MainRules == nil || len(*recorded.MainRules) != len(*fixture.MainRules)) {
+				t.Fatalf("record lost main's rules: %+v", recorded.MainRules)
 			}
 			stdout.Reset()
 			stderr.Reset()

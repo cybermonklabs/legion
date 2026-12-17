@@ -29,6 +29,16 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset); err != nil {
 		return err
 	}
+	// Every active rule of every ruleset, at any level, that applies to main: a second ruleset,
+	// or 12331919 not targeting main, shows here and nowhere in the ruleset's own read.
+	rules, err := pageList[branchRule](ctx, c, "/repos/"+o.repo+"/rules/branches/main", "")
+	if err != nil {
+		return err
+	}
+	if rules == nil {
+		rules = []branchRule{}
+	}
+	r.MainRules = &rules
 	var file struct {
 		Path     string `json:"path"`
 		SHA      string `json:"sha"`
@@ -82,28 +92,37 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	case r.Ruleset.Enforcement != "active":
 		out.fail("ruleset %d enforcement is %s, not active, so GitHub requires none of its checks", cutoverRulesetID, r.Ruleset.Enforcement)
 	}
+	var rulesetChecks []requiredCheck
 	for _, rule := range r.Ruleset.Rules {
-		if rule.Type != "required_status_checks" {
-			continue
-		}
-		for _, check := range rule.Parameters.RequiredChecks {
-			app, known := cutoverChecks[check.Context]
-			switch {
-			case !known:
-				out.fail("ruleset has extra required check %s", check.Context)
-			case check.IntegrationID == nil:
-				out.fail("ruleset accepts %s from any App, not only App %d", check.Context, app)
-			case *check.IntegrationID != app:
-				out.fail("ruleset accepts %s from App %d, not App %d", check.Context, *check.IntegrationID, app)
-			}
+		if rule.Type == "required_status_checks" {
+			rulesetChecks = append(rulesetChecks, rule.Parameters.RequiredChecks...)
 		}
 	}
-	for _, want := range []string{"pr-title", "merge-bot"} {
-		if !slices.Contains(contexts, want) {
-			out.fail("ruleset lacks required check %s", want)
+	checkCutoverSet(&out, "ruleset", rulesetChecks)
+	if r.MainRules == nil {
+		out.unread("the record holds no rules for main")
+	} else {
+		var mainChecks []requiredCheck
+		for _, rule := range *r.MainRules {
+			if rule.Type != "required_status_checks" {
+				continue
+			}
+			if rule.RulesetID != cutoverRulesetID {
+				out.fail("main has required checks from ruleset %d, not only from ruleset %d", rule.RulesetID, cutoverRulesetID)
+			}
+			mainChecks = append(mainChecks, rule.Parameters.RequiredChecks...)
 		}
+		checkCutoverSet(&out, "main", mainChecks)
 	}
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
+	switch {
+	case strings.TrimSpace(r.CIWorkflow.Text) == "":
+		out.unread("%s: the record holds no text", ciWorkflowPath)
+		return out
+	case r.CIWorkflow.Path != ciWorkflowPath || r.CIWorkflow.Ref != "main":
+		out.fail("the record holds %s at %s, not %s at main", r.CIWorkflow.Path, r.CIWorkflow.Ref, ciWorkflowPath)
+		return out
+	}
 	triggers, err := workflowTriggers(r.CIWorkflow.Text)
 	if err != nil {
 		out.unread("%s: %v", ciWorkflowPath, err)
@@ -116,10 +135,30 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-func workflowTriggers(text string) ([]string, error) {
-	if strings.TrimSpace(text) == "" {
-		return nil, errors.New("the record holds no text")
+// checkCutoverSet holds checks, one source's required checks, to exactly the cutover's set, each
+// from the App that posts it.
+func checkCutoverSet(out *result, source string, checks []requiredCheck) {
+	var names []string
+	for _, check := range checks {
+		names = append(names, check.Context)
+		app, known := cutoverChecks[check.Context]
+		switch {
+		case !known:
+			out.fail("%s has extra required check %s", source, check.Context)
+		case check.IntegrationID == nil:
+			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, app)
+		case *check.IntegrationID != app:
+			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, app)
+		}
 	}
+	for _, want := range []string{"pr-title", "merge-bot"} {
+		if !slices.Contains(names, want) {
+			out.fail("%s lacks required check %s", source, want)
+		}
+	}
+}
+
+func workflowTriggers(text string) ([]string, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var doc, next yaml.Node
 	if err := decoder.Decode(&doc); err != nil {
@@ -161,6 +200,9 @@ func workflowTriggers(text string) ([]string, error) {
 		event = resolved(event)
 		if event.Kind != yaml.ScalarNode || event.ShortTag() != "!!str" || strings.TrimSpace(event.Value) == "" {
 			return nil, errors.New("its on: key names an event that is not a non-empty string")
+		}
+		if event.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+			return nil, errors.New("its on: key names an event as a block scalar")
 		}
 		triggers = append(triggers, event.Value)
 	}

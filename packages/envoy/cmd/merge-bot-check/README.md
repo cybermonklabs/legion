@@ -35,10 +35,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `Legion verification` from App 5341240 once it is required. Another ruleset,
   any enforcement but `active`, any other required check (`ci-ok` among them), a
   check pinned to another App and a check that names no App fail; a record with
-  no enforcement gives UNKNOWN. It also reads `.github/workflows/ci.yaml` on
-  `main`, aliases resolved, and fails while its `on:` key names `merge_group`.
-  A file it cannot read whole gives UNKNOWN: not one YAML document, a repeated
-  or merge (`<<`) key, no `on:` key, or an event that is not a non-empty string.
+  no enforcement, no rules or no required checks gives UNKNOWN. It holds the
+  rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`, every
+  active ruleset at any level) to the same set, and fails a required check
+  there from any ruleset but 12331919. It also reads `.github/workflows/ci.yaml`
+  on `main`, aliases resolved, and fails while its `on:` key names
+  `merge_group`, or when a record holds another file or ref. A file it cannot
+  read whole gives UNKNOWN: not one YAML document, a repeated or merge (`<<`)
+  key, no `on:` key, or an event that is not a non-empty string or is a block
+  scalar.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset must explicitly list no bypass actor. Missing
