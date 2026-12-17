@@ -132,7 +132,7 @@ binary with its own args, so the six race targets take one compile and link of t
 each built its own before (`daemon_test`'s `shared_inner` keeps the args off that inner).
 
 Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
-shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),
+shards itself: `.github/scripts/ci-targets/packing.py` packs labels onto legs (`partition`, `pack`),
 and a leg runs `bazel test` over its labels, so every shard of a target runs in one leg; and
 `daemon_test` is `exclusive`, so Bazel runs those shards one after another. One sharded target
 would run the whole package's race tests on one runner, about 2,000 s.

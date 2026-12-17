@@ -897,7 +897,7 @@ jobs:
       - *failed-targets
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
-  # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
+  # Its matrix is the legs targets says the selection needs (at most 16, at least one); a leg whose
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: targets
