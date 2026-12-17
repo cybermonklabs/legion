@@ -406,6 +406,22 @@ wait_whole() {
   return 1
 }
 
+# wait_polled_whole waits until the poller writing <run_dir>/<name>-<list>.jsonl has recorded the
+# list's 200 with count rows. poll_stop's kill drops the answer a poller is still reading (runPoll
+# breaks on its context), and on a loaded runner one read of 40,000 rows outlasted the 2 s that
+# followed wait_whole, so the boot window held no whole answer (test-arm64 leg 1 of run 50056369529).
+wait_polled_whole() {
+  local file="${run_dir}/$1-$2.jsonl" count=$3 deadline=$((SECONDS + ${4:-60}))
+  while ((SECONDS < deadline)); do
+    if jq -c --argjson rows "$count" 'select(.status == 200 and .rows == $rows)' "$file" 2>/dev/null | grep -q .; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  say "ERR: the $1 poller of ${2} recorded no 200 of ${count} rows within ${4:-60} seconds"
+  return 1
+}
+
 # align_tick returns 1.5 s after the listener's next self-health tick, so a recreate that follows,
 # and the seconds the listener is stopped for it, end long before the tick after it.
 align_tick() {
@@ -754,6 +770,8 @@ run_refuse() {
   wait_ready
   wait_whole sessions "$boot_count"
   wait_whole interests "$boot_count"
+  wait_polled_whole boot sessions "$boot_count" || true
+  wait_polled_whole boot interests "$boot_count" || true
   sleep 2
   poll_stop
   parts+=("boot: $(judge boot -sessions-obs "${run_dir}/boot-sessions.jsonl" \
