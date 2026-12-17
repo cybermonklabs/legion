@@ -519,10 +519,6 @@ type server struct {
 	// otherViews spaces the warning for a state request whose `view` is other than exactly one
 	// `observed` (otherViewWarnings).
 	otherViews otherViewWarnings
-	// beforeForgetSessionHandle is a seam a test runs code in just before a forget's decision of
-	// the machine on the operator's forget-session route (after its preflight): the concurrency
-	// regression tests change the claim there. Nil outside those tests.
-	beforeForgetSessionHandle func()
 }
 
 // NewServer builds the daemon's HTTP server on bind:port, the configured address: every interface
@@ -760,7 +756,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
-		{"POST /legion/v1/operator/claims/{token}/forget-session", s.operator(s.forgetSession)},
+		{"POST /legion/v1/operator/claims/{token}/forget-session", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/release-names", s.operator(s.releaseNames)},
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},
@@ -945,10 +941,10 @@ func (s *server) stopRefusal(request string) string {
 // start — a compaction, a fresh session or a retry the controller asks for, the operator's retry,
 // compaction, spawn or delivery — waits for the resume, and nothing of the claim changes. The
 // pause flag decides (pause.Service.Paused), as it decides every launch the machines hold; the
-// refusal names the standing pause when the store's read finds it. A stop, a suspension, an
-// issue's status and the daemon's own status are not turns, and no caller of this asks of them. A
-// claim of another project's issue, which the operator's spawn makes under the daemon's own
-// project token, is refused as every other claim is, its spawn included: the daemon runs it.
+// refusal names the standing pause when the store's read finds it. A stop, an end of a session,
+// an issue's status and the daemon's own status are not turns, and no caller of this asks of
+// them. A claim of another project's issue, which the operator's spawn makes under the daemon's
+// own project token, is refused as every other claim is, its spawn included: the daemon runs it.
 func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return false

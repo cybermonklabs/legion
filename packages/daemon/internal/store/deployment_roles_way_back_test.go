@@ -363,7 +363,7 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Generation: 3, Pause: 7}),
 		keeps("a pause's stop of the implementer", issue, record.SuperviseRequest{Op: "pause_stop", Tree: issue, Role: claim.RoleImplementer,
 			Generation: 3, Pause: 7}),
-		deletes("a suspension of a role of the deployment", issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: checker,
+		deletes("a suspension of a role of the deployment", issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: checker,
 			Generation: 1, Reason: "the pod is idle"}),
 		deletes("a tree's close of a role of the deployment", issue, record.SuperviseRequest{Op: "tree_close", Tree: issue, Role: checker,
 			Generation: 1, Linger: 1}),

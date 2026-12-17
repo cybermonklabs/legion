@@ -16,7 +16,7 @@ import (
 // decisions are in idle.go and issue_release.go.
 
 // CancelIssueRelease ends a release that did not finish, in one transaction: the mark goes, and the
-// pod stays. The release suspended no role, so there is nothing to resume.
+// pod stays. The release stopped no role, so nothing is started again.
 //
 // The transaction takes the shared serializer first, as every other writer of the issue's
 // lifecycle does (ReleaseIdleIssue, IssueRelease, IssueSuspension), and reads the mark `for

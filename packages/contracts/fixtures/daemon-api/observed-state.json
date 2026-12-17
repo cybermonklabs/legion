@@ -385,7 +385,7 @@
         },
         "planner": {
           "claim": {
-            "state": "suspended"
+            "state": "queued"
           }
         }
       }
@@ -417,7 +417,7 @@
       "workers": {
         "implementer": {
           "claim": {
-            "state": "suspended"
+            "state": "queued"
           }
         }
       }
@@ -467,7 +467,7 @@
         "index": 3
       },
       "architect": {
-        "state": "suspended"
+        "state": "queued"
       },
       "workers": {
         "implementer": {

@@ -14,8 +14,8 @@
 // because its launches ran out, the architect above it is told, and the child's notices go there too.
 // The child's next phase start retries the claim in the same session with fresh budgets after the
 // driver advances the daemon's clock by one hour.
-// A child's architect is suspended with the child when the root's architect writes icebox on it,
-// and the child's rerun resumes that session.
+// A child's architect has its session ended with the child when the root's architect writes
+// icebox on it, and the child's rerun resumes that session.
 // scripts/e2e/sub-architect.sh builds this driver with `-tags e2e` and owns the nats-server and
 // the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
 // whole-daemon live proof.
@@ -493,8 +493,8 @@ func (r *subArchitectLive) failureStep() {
 	r.catchUpOnItsOwnTopicAlone(c)
 }
 
-// rerun: T's architect writes icebox on D in Dispatch, and D's architect is suspended by the
-// daemon with its session kept; T's architect then reruns D, whose next run resumes that
+// rerun: T's architect writes icebox on D in Dispatch, and the daemon ends the session of D's
+// architect, keeping it; T's architect then reruns D, whose next run resumes that
 // architect's session rather than spawning a fresh one, and its ready is told D at its new
 // generation.
 func (r *subArchitectLive) rerunStep() {
@@ -509,25 +509,25 @@ func (r *subArchitectLive) rerunStep() {
 	r.waitFor(d+" out of the workflow in icebox", d, func(got api.Issue) bool {
 		return got.Phase == phase.Done && got.Status == "icebox" && got.Slot == nil
 	})
-	r.waitClaim(architect, "suspended by the daemon", func(held api.OperatorClaim) bool {
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+	r.waitClaim(architect, "its session ended by the daemon", func(held api.OperatorClaim) bool {
+		return held.State == string(supervise.StateQueued)
 	})
-	// The suspension stopped the agent's process, and its shim's connection went with it.
+	// The end stopped the agent's process, and its shim's connection went with it.
 	r.todoArchitect.end()
-	suspended := r.d.claim(architect)
-	if suspended.Session != before.Session || suspended.SessionFile != before.SessionFile {
-		t.Fatalf("%s after the icebox = %+v, want its session %s kept", architect, suspended, before.Session)
+	ended := r.d.claim(architect)
+	if ended.Session != before.Session || ended.SessionFile != before.SessionFile {
+		t.Fatalf("%s after the icebox = %+v, want its session %s kept", architect, ended, before.Session)
 	}
-	suspends := 0
+	stops := 0
 	for _, call := range r.rt.Calls()[mark:] {
 		if call.Method == "Suspend" && call.Locator.Claim == architect {
-			suspends++
+			stops++
 		}
 	}
-	if suspends != 1 {
-		t.Fatalf("the icebox suspended %s's process %d times, want once", architect, suspends)
+	if stops != 1 {
+		t.Fatalf("the icebox stopped %s's process %d times, want once", architect, stops)
 	}
-	r.note("read back: %s is done; %s is %s by %s with its session %s kept, its process suspended once", d, architect, suspended.State, suspended.SuspendedBy, suspended.Session)
+	r.note("read back: %s is done; %s is %s with its session %s kept, its process stopped once", d, architect, ended.State, ended.Session)
 
 	mark = len(r.rt.Calls())
 	if status, failure := r.rerun(r.root, d); status != http.StatusOK {

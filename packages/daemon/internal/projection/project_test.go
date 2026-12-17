@@ -1719,9 +1719,9 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	claims := []supervise.Claim{
 		{Token: realToken("LEGION-70", claim.RoleImplementer), Issue: "LEGION-70", Role: claim.RoleImplementer, State: supervise.StateIdle,
 			Session: "ses_implementer_70", GivenEntry: 2},
-		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_70", GivenEntry: 1},
-		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_71", GivenEntry: 1},
 		{Token: realToken("LEGION-72", claim.RoleTester), Issue: "LEGION-72", Role: claim.RoleTester, State: supervise.StateWorking,
 			Session: "ses_tester_72", GivenEntry: 2},

@@ -41,7 +41,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	r.boot()
 
 	r.pauseProject()
-	r.awaitState(worker, supervise.StateSuspended, "the pause stops the idle implementer")
+	r.awaitState(worker, supervise.StateQueued, "the pause stops the idle implementer")
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	time.Sleep(time.Second)
@@ -104,7 +104,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	r.boot()
 
 	r.pauseProject()
-	r.awaitState(worker, supervise.StateSuspended, "the pause stops the idle implementer")
+	r.awaitState(worker, supervise.StateQueued, "the pause stops the idle implementer")
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	attempts := heldRowAttempts(t, r, message)
@@ -154,7 +154,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	r.boot()
 
 	r.pauseProject()
-	r.awaitState(worker, supervise.StateSuspended, "the first pause stops the idle implementer")
+	r.awaitState(worker, supervise.StateQueued, "the first pause stops the idle implementer")
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	attempts := heldRowAttempts(t, r, message)
@@ -209,15 +209,14 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 // The held role message's debt at its one statement, heldMessageOwed (R4 of
 // dispatch://INFRA-3759), over claim views of a role a pause stopped, the store answering which
 // pause stopped it. The row is owed under the pause of the claim's newest stop that ended
-// `stopped`, whichever pause held the row, while the claim is not gone or is suspended by the
-// daemon with an issue that stands in the workflow. The rows of the claim's states are every state
-// supervise declares (supervise.States), each owed unless it is gone (supervise.IsGone),
-// launch_uncertain among the owed; the rows of its suspensions are every source of a suspension
-// supervise declares, owed for the daemon's alone, a root's own exit among the rest. A later stop
+// `stopped`, whichever pause held the row, while the claim is not gone and, where it runs nothing,
+// its issue stands in the workflow. The rows of the claim's states are every state supervise
+// declares (supervise.States), each owed unless it is gone (supervise.IsGone),
+// launch_uncertain among the owed. A later stop
 // of the claim that ended `cancelled`, `taken_over` or `failed`, or is still open, is passed over,
 // and the row stays owed under the first pause's stop; a later stop that ended `stopped` carries
-// the debt under its own pause. It is not owed for a claim suspended by the daemon whose issue has
-// left the workflow, or for a row no pause held.
+// the debt under its own pause. It is not owed for a queued claim whose issue has left the
+// workflow, or for a row no pause held.
 //
 // The negative controls are heldMessageOwed's hand list of the states a role comes back from, put
 // back without launch_uncertain, where the launch_uncertain case answers 0; and
@@ -283,9 +282,9 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	stop(second, failedSince, store.PauseStopFailed, base.Add(25*time.Minute))
 	stop(second, stoppedAgain, store.PauseStopStopped, base.Add(25*time.Minute))
 
-	view := func(of role, state supervise.ClaimState, by supervise.SuspendSource) supervise.ClaimView {
+	view := func(of role, state supervise.ClaimState) supervise.ClaimView {
 		return supervise.ClaimView{Claim: supervise.Claim{Token: of.token, Project: "legion", Tree: of.issue, Issue: of.issue,
-			Role: claim.RoleImplementer, State: state, SuspendedBy: by}}
+			Role: claim.RoleImplementer, State: state}}
 	}
 	type owedCase struct {
 		name string
@@ -294,32 +293,23 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 		want int64
 	}
 	var cases []owedCase
-	// Every state a claim can be in, owed under the first pause unless the claim is gone. The
-	// suspended claim of this walk names no source, so it is no stop of the daemon's.
+	// Every state a claim can be in, owed under the first pause unless the claim is gone; a queued
+	// claim's issue here stands in the workflow.
 	for _, state := range supervise.States() {
 		want := first
 		if supervise.IsGone(state) {
 			want = 0
 		}
-		cases = append(cases, owedCase{string(state), second, view(stopped, state, ""), want})
-	}
-	// Every source of a suspension supervise declares: owed for the daemon's alone, whose issue
-	// here stands in the workflow.
-	for _, by := range supervise.SuspendSources() {
-		want := int64(0)
-		if by == supervise.SuspendedByDaemon {
-			want = first
-		}
-		cases = append(cases, owedCase{"suspended by " + string(by), second, view(stopped, supervise.StateSuspended, by), want})
+		cases = append(cases, owedCase{string(state), second, view(stopped, state), want})
 	}
 	cases = append(cases,
-		owedCase{"launching, a later stop of it cancelled", second, view(cancelled, supervise.StateLaunching, ""), first},
-		owedCase{"launching, a later stop of it taken over", second, view(takenOver, supervise.StateLaunching, ""), first},
-		owedCase{"launching, a later stop of it still open", second, view(open, supervise.StateLaunching, ""), first},
-		owedCase{"idle again, a later stop of it failed", second, view(failedSince, supervise.StateIdle, ""), first},
-		owedCase{"launching, stopped again by a later pause", second, view(stoppedAgain, supervise.StateLaunching, ""), second},
-		owedCase{"suspended by the daemon, its issue out of the workflow", second, view(left, supervise.StateSuspended, supervise.SuspendedByDaemon), 0},
-		owedCase{"suspended by the daemon, its row held by no pause", 0, view(stopped, supervise.StateSuspended, supervise.SuspendedByDaemon), 0},
+		owedCase{"launching, a later stop of it cancelled", second, view(cancelled, supervise.StateLaunching), first},
+		owedCase{"launching, a later stop of it taken over", second, view(takenOver, supervise.StateLaunching), first},
+		owedCase{"launching, a later stop of it still open", second, view(open, supervise.StateLaunching), first},
+		owedCase{"idle again, a later stop of it failed", second, view(failedSince, supervise.StateIdle), first},
+		owedCase{"launching, stopped again by a later pause", second, view(stoppedAgain, supervise.StateLaunching), second},
+		owedCase{"queued, its issue out of the workflow", second, view(left, supervise.StateQueued), 0},
+		owedCase{"queued, its row held by no pause", 0, view(stopped, supervise.StateQueued), 0},
 	)
 	for _, c := range cases {
 		if got, err := runner.heldMessageOwed(ctx, record.OutboxRow{Issue: c.view.Issue, HeldByPause: c.held}, c.view); err != nil || got != c.want {

@@ -546,7 +546,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 // root's architect at the first run, where it finishes.
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
-	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
+	c := newEndCase(t, endAtChild, supervise.StateQueued, 1)
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 	superviseRoot := func(sup *supervisor) {
 		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",

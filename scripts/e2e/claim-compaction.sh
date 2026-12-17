@@ -23,8 +23,8 @@
 # and a `fresh_session` asked for while it runs is refused; a refused handoff and an already
 # compacted session are reported to the caller with the owed task sent again all the same; six
 # turns in a row in a provider error tell the project's controller, and a compaction that ran puts
-# that count back to zero so six more tell it a second time; a suspended, a stopped, a failed and
-# a Claude Code worker, a worker in a turn and role `controller` are each refused in their own
+# that count back to zero so six more tell it a second time; a stopped, a failed and a Claude
+# Code worker, a worker in a turn and role `controller` are each refused in their own
 # words through both doors; a fresh session starts the phase worker on its issue's current
 # phase task and the root architect on its catch-up; and a fresh session asked for a claim whose
 # pane's process group was killed out from under a daemon that took no report of that death

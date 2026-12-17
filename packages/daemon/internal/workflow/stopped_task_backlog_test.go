@@ -125,14 +125,14 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 		if result := applyFacts(t, pool, engine)("backlog-echo", echo); result.Refusal != nil {
 			t.Fatalf("Dispatch's event of the backlog was refused: %+v", result.Refusal)
 		}
-		if issue := storedIssue(t, pool, key); issue.Backlog == nil || !issue.Backlog.At.Equal(paused.Backlog.At) || issue.Backlog.SavedAt != nil {
+		if issue := storedIssue(t, pool, key); issue.Backlog == nil || !issue.Backlog.At.Equal(paused.Backlog.At) {
 			t.Fatalf("%s after Dispatch's event holds the pause %+v, want the conversion's pause %+v kept", key, issue.Backlog, paused.Backlog)
 		}
 		if starts := oneStartRowsOf(t, pool, key, now); len(starts) != 0 {
 			t.Fatalf("the start rows of %s after Dispatch's event = %+v, want none", key, starts)
 		}
-		if saves := outboxStrings(t, pool, `select id::text from outbox where kind = 'issue_bundle' and issue = $1 and (payload->>'save')::boolean`, key); len(saves) != 1 {
-			t.Fatalf("the saves queued for %s after Dispatch's event = %q, want the conversion's one: the event pauses it no second time", key, saves)
+		if closes := outboxStrings(t, pool, `select id::text from outbox where kind = 'issue_suspend' and issue = $1`, key); len(closes) != 1 {
+			t.Fatalf("the pod closes queued for %s after Dispatch's event = %q, want the conversion's one: the event pauses it no second time", key, closes)
 		}
 		if left := outboxStrings(t, pool, `select issue from stopped_task_backlogs where issue = $1`, key); len(left) != 0 {
 			t.Fatalf("stopped_task_backlogs after the conversion holds %q, want nothing of %s", left, key)

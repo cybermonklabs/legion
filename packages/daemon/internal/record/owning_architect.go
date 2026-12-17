@@ -51,8 +51,8 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 // Any of these notices on a child with no parent goes to the tree root, never to the child's own
 // architect: a failed claim is passed over by the walk anyway, but a stalled one still holds its
 // role and would be told of its own stall, and the outbox can publish a child's close or status
-// change while the child's own architect still holds its role, before its suspension or close
-// lands. On a root each walk ends at the root, as every walk from the root does.
+// change while the child's own architect still holds its role, before the end of its session or
+// its close lands. On a root each walk ends at the root, as every walk from the root does.
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
 		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
@@ -138,11 +138,11 @@ func TreeByKey(members []Issue) map[string]Issue {
 // ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
 // supervise it (""), or it failed or retired. A child's own architect that failed does start again,
 // at its child's next phase start (workflow's reviveArchitect); a notice for an ended claim waits
-// while a start that brings it work is queued (internal/daemon's architectComing). A suspended
-// claim has not ended: the workflow's next start of its role resumes it, which for a child's own
-// architect is
-// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
-// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
+// while a start that brings it work is queued (internal/daemon's architectComing). A queued claim
+// has not ended: the workflow's next start of its role starts it again on its recorded session,
+// which for a child's own architect is the child's next first phase start (workflow's
+// StartFirstPhase), or, after its tree's linger, the re-admission's start of a child past admitted
+// (admit's startMidPhaseMembers).
 func ClaimEnded(state supervise.ClaimState) bool {
 	return state == "" || supervise.FailedOrRetired(state)
 }

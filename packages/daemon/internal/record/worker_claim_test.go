@@ -259,7 +259,7 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			named:     `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2,"claim":"` + string(keyed) + `"}`,
 			unnamed:   `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2}`,
 			claimOf:   func(p OutboxPayload) claim.Token { return p.(SuperviseRequest).Claim },
-			roundTrip: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
+			roundTrip: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
 		},
 		{
 			name:      "a release's workspace check",
@@ -335,7 +335,7 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		naming func(claim.Token) OutboxPayload
 	}{
 		{"a supervise request", func(named claim.Token) OutboxPayload {
-			return SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
+			return SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
 		}},
 		{"a release's workspace check", func(named claim.Token) OutboxPayload {
 			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: named}

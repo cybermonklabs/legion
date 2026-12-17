@@ -190,11 +190,7 @@ func TestRerunChildOnAPausedChildNamesThePause(t *testing.T) {
 		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = "backlog", "backlog", 5
 	})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records, at := record.NewStore(), time.Now()
-		if err := records.PauseForBacklog(ctx, tx, statusChild, at); err != nil {
-			return err
-		}
-		return records.BacklogSaved(ctx, tx, statusChild, 1, []string{"c1"}, at)
+		return record.NewStore().PauseForBacklog(ctx, tx, statusChild, time.Now())
 	}); err != nil {
 		t.Fatalf("pause %s for backlog: %v", statusChild, err)
 	}
@@ -202,8 +198,8 @@ func TestRerunChildOnAPausedChildNamesThePause(t *testing.T) {
 	shown.Status, shown.LastSeq = "backlog", 5
 	statuses.issues[statusChild] = shown
 	before := recordedChild(t, h, statusChild)
-	if before == nil || before.Backlog == nil || before.Backlog.SavedAt == nil || before.Phase != phase.Planning {
-		t.Fatalf("the child = %#v, want it paused for backlog and saved, in planning: this case proves nothing", before)
+	if before == nil || before.Backlog == nil || before.Phase != phase.Planning {
+		t.Fatalf("the child = %#v, want it paused for backlog, in planning: this case proves nothing", before)
 	}
 	statuses.reads = nil
 

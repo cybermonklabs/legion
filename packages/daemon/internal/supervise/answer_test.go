@@ -84,8 +84,8 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 	h.reach(StateIdle)
 	before, generation := h.claim().Session, h.generation()
 	h.must(StreamAnswered{Claim: h.token, Model: "earlier/1", Generation: generation})
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
-	h.must(RequestResume{Claim: h.token, By: AskedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if before == "" || h.claim().Session != before || h.generation() == generation {

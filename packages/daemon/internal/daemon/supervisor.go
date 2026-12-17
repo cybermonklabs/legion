@@ -207,10 +207,9 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // restore builds the machine of every claim the store held at boot, and reports the claims whose
 // launch the last daemon began and never finished: live with no locator — launching, its process,
 // if one opened at all, never recorded, or in any later live state a daemon wrote with no process
-// recorded — or a launch it released at boot and stopped before the relaunch wrote its next
-// generation (supervise.Claim.ReleasedLaunch); supervise.Claim.UnfinishedLaunch reads both. Each
-// is put back to launch_uncertain, which is what it is: the daemon cannot yet say whether a
-// process runs for it. Every boot claim is normalized before the store and NewMachine see it, so
+// recorded (supervise.Claim.UnfinishedLaunch). Each is put back to launch_uncertain, which is what
+// it is: the daemon cannot yet say whether a process runs for it. Every boot claim is normalized
+// before the store and NewMachine see it, so
 // state a claim holds only with a recorded process cannot survive a repair. Each repair is logged
 // with the state it was stored in, and written back into claims, so the boot's later passes over
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with

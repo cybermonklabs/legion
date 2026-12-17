@@ -44,9 +44,8 @@ const (
 	podUpdateRepositoryReason = runtime.BreakingDrift + "repository " + podUpdateRepo + ", now " + podUpdateCorrectedRepo
 )
 
-// recordSpecs is the rig's launch spec: the repository the issue's record names now, that
-// repository's default branch, and whether the launch restores the work a save pushed
-// (restoresSavedWork), which is what the daemon's own specs carries into every launch
+// recordSpecs is the rig's launch spec: the repository the issue's record names now and that
+// repository's default branch, which is what the daemon's own specs carries into every launch
 // (specs.workerSpawnSpec, over workflowRuntime.issueRepository) and what a pod is built from —
 // the clone, the branch it checks out and the gh owner directories of that repository's owner.
 // Everything else a launch carries is another test's business, so nothing else is built here.
@@ -66,7 +65,7 @@ func (s recordSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	return runtime.SpawnSpec{Repository: repo, DefaultBranch: recorded.DefaultBranch, RestoreSavedWork: restoresSavedWork(*recorded)}, nil
+	return runtime.SpawnSpec{Repository: repo, DefaultBranch: recorded.DefaultBranch}, nil
 }
 
 // corrects moves the issue's record onto repo at branch, as the workflow's own pass does when
@@ -576,7 +575,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			ofThePods + " is lost.", pushedMovedTo(podUpdateCorrectedRepo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 			read := "Before the replacement, the daemon read the issue workspace. " +
 				"The read found work that " + tc.held + ". " +
 				"The workspace held one commit that " + tc.held + ": " + passedOverCommit + "."
@@ -603,11 +602,11 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			rig.settleAll()
 			rig.awaitReplacement(1, "once the implementer answered")
 
-			notice := wantToldTaken(t, rig, "planner (suspended)")
+			notice := wantToldTaken(t, rig, "planner (queued)")
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
 				"The round was over a drift that breaks the pod, so no role could keep working in the pod. " + tc.gone + " " +
-				toldTakenRoles + "planner (suspended). " +
+				toldTakenRoles + "planner (queued). " +
 				read + " " + tc.work + " " + tc.pushed + " You are told this once for this replacement."
 			if notice != want {
 				t.Fatalf("the architect's notice =\n%s\nwant\n%s", notice, want)
@@ -691,7 +690,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
 	const held = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
 
@@ -705,11 +704,11 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
-	notice := wantToldTaken(t, rig, "planner (suspended)")
+	notice := wantToldTaken(t, rig, "planner (queued)")
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +
 		"The round was over a drift that breaks the pod, so no role could keep working in the pod. The pod and its disk are gone. " +
-		toldTakenRoles + "planner (suspended). " +
+		toldTakenRoles + "planner (queued). " +
 		"Before the replacement, the daemon read the issue workspace. " +
 		"The read found work that " + held + ". " +
 		"The workspace held one commit that " + held + ": " + passedOverCommit + ". " +

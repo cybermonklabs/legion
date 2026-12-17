@@ -57,8 +57,8 @@ func TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWo
 	t.Parallel()
 	// The round is over a drift the roles can keep working under, unasked, with no process in the
 	// pod, and its read finds nothing origin lacks, so it replaces the pod by issue.
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-		contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: podUpdateDrift, unasked: true})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift, unasked: true})
 	rig.drifts(podUpdateDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)

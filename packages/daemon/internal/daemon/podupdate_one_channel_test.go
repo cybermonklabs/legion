@@ -88,8 +88,8 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 		readyWorker(claim.RoleArchitect),
 		podUpdateRole{role: claim.RolePlanner, state: supervise.StateFailed, session: true, contract: api.DaemonAPIVersion(),
 			round: podUpdateRound, reasons: podUpdateDrift, unasked: true},
-		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(),
-			suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: podUpdateDrift, left: podUpdateRound, unasked: true},
+		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
+			round: podUpdateRound, reasons: podUpdateDrift, left: podUpdateRound, unasked: true},
 	)
 	rig.drifts(podUpdateDrift)
 	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}

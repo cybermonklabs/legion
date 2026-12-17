@@ -38,7 +38,7 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 	checker := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
 	if err := rig.st.PutClaim(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: rig.issue.Tree,
 		Issue: rig.issue.Key, Role: claim.RoleTester, TreeEpoch: 1, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-checker"}); err != nil {
+		State: supervise.StateQueued, Session: "ses-checker"}); err != nil {
 		t.Fatalf("store the waiting checker: %v", err)
 	}
 	check := openCheck(rig.issue, "a-merged-commit")
@@ -359,10 +359,10 @@ func checkerSafetySuspend(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
 	t.Helper()
 	token := rig.token(issue)
 	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key,
-		record.SuperviseRequest{Op: "suspend", Tree: issue.tree, Role: issue.role, Generation: 1, Reason: "the proof stops this role"}, time.Now()))
+		record.SuperviseRequest{Op: "end_session", Tree: issue.tree, Role: issue.role, Generation: 1, Reason: "the proof stops this role"}, time.Now()))
 	idleRigEventually(t, "the daemon to stop "+string(token), func() bool {
 		c := rig.api.claim(token)
-		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByDaemon) && c.Locator == nil
+		return c.State == string(supervise.StateQueued) && c.Locator == nil
 	})
 }
 

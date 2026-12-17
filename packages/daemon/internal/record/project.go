@@ -831,13 +831,13 @@ type LineEntry struct {
 	// release for a wait. It is zero in the starting part.
 	Since time.Time
 	// Holds says the issue held a slot row when the line was built, which the grant reads
-	// (admit's slotFor): such a candidate is promoted without taking a second row. Four kinds
+	// (admit's slotFor): such a candidate is promoted without taking a second row. Three kinds
 	// of entry can hold one: an answered root (LineAnswered); a root that arrived from another
-	// tree with the row it held there (LineQueuedRoot), in whatever phase it carries; a first
+	// tree with the row it held there (LineQueuedRoot), in whatever phase it carries; and a first
 	// phase at admitted (LineFirstPhase) of an issue the daemon has started — a tree's own root
-	// whose gate has opened, or a child a person set back to todo; and a paused issue a todo
-	// brought back while its pause still held its row (LineReturnedFromBacklog,
-	// Issue.PauseHoldsSlot). This is the one list of them in the daemon's code: its other comments
+	// whose gate has opened, or a child a person set back to todo. A paused issue a todo brought
+	// back (LineReturnedFromBacklog) holds none: its pause gave its row back. This is the one list
+	// of them in the daemon's code: its other comments
 	// on a holder in the line point here, and the line carries the fact rather than making each
 	// reader read the slots again.
 	Holds bool
@@ -2304,10 +2304,10 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
 //
 // It is the one statement of "the tree runs", and the two readers that must agree both call it:
-// the boot's resume of a suspended phase worker (workflow's booted) and the question whether a
+// the boot's start of a queued phase worker (workflow's booted) and the question whether a
 // session's status write lands on a running tree (workflow's sessionStatusWrite). Each of them
 // acts on the tree as it stands now, and a root waiting in the line runs nothing yet: its
-// architect's first task comes with its promotion, so a suspended worker of it is not resumed,
+// architect's first task comes with its promotion, so a queued worker of it is not started,
 // and a status write on it is a person's move. The last clause is what a re-admission inside a
 // linger needs: readmit clears the linger while the lifecycle of the run that ended still
 // stands open, so the lifecycle alone would call such a root running.

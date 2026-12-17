@@ -187,7 +187,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
-	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` + string(ancestorStoppedColumn) + `, ` +
+	`backlog_paused_at, ` + string(ancestorStoppedColumn) + `, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation"))
 
@@ -1072,10 +1072,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
-	var backlogAt, backlogSavedAt, backlogReleasedAt *time.Time
-	var backlogFailure string
-	var backlogHeads []string
-	var savedWorkGeneration int64
+	var backlogAt *time.Time
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -1091,7 +1088,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &issue.AncestorStopped, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &issue.AncestorStopped, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1143,8 +1140,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		utc := releasedForWaitAt.UTC()
 		issue.ReleasedForWaitAt = &utc
 	}
-	issue.Backlog = backlogPauseOf(backlogAt, backlogSavedAt, backlogReleasedAt, backlogFailure, backlogHeads)
-	issue.SavedWorkGeneration = uint64(savedWorkGeneration)
+	issue.Backlog = backlogPauseOf(backlogAt)
 	// The all-or-none check makes the tree's presence sufficient.
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
@@ -5982,8 +5978,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // roleHoldingStates are the claim states whose session holds its role: each state
 // supervise.HoldsRole answers true for, derived from that one rule over every state the supervise
 // package declares, which are every value the claims table's check allows, so no statement spells
-// the rule again and a state added there is read here with nothing added. A failed, retired or
-// suspended claim holds none.
+// the rule again and a state added there is read here with nothing added. A failed or retired
+// claim holds none.
 var roleHoldingStates = roleHoldingStatesOf()
 
 func roleHoldingStatesOf() []string {
@@ -6015,9 +6011,8 @@ type RoleHolder struct {
 // HoldSessions, plan E's t-e-54), and none of those names is one no hold can cover
 // (supervise.UnholdableNames). Every session a registration records is held first, and the boot
 // holds every recorded name no row held before any machine exists. So a claim that holds its role
-// is left out only where it records a session it does not hold, which the boot suspends: a
-// name two claims recorded under a daemon from before the hold, or one past the bound, while that
-// claim's suspension waits for the end of its turn, or after a suspension the runtime refused.
+// is left out only where it records a session it does not hold, which the boot fails: a
+// name two claims recorded under a daemon from before the hold, or one past the bound.
 // Published, such a session would name the claim's role as the holder of another claim's session,
 // or of one no claim holds. The names are the supervise package's one rule, read here rather than
 // spelled again in SQL, and the holds of an issue's few claims are read in one statement.
@@ -7783,7 +7778,7 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
-		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
+		c.tree, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
@@ -7826,7 +7821,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
-		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
+		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,

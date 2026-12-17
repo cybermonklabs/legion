@@ -127,7 +127,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
 	})
-	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
+	putClaimRow(t, pool, root, key, "", role, 1, "queued")
 	return token
 }
 
@@ -220,7 +220,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 		}
 	}
 	for token, state := range claimStates(t, pool) {
-		if state != string(supervise.StateSuspended) {
+		if state != string(supervise.StateQueued) {
 			t.Fatalf("the claim %s is %s, want it as the tree's close left it: the promotion resumes nothing itself, its start rows do", token, state)
 		}
 	}

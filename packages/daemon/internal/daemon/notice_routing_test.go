@@ -201,7 +201,7 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 
 // Every notice but a catch-up goes to the architect that owns its issue, by the TypeScript daemon's
 // rule (record.OwningArchitect): the nearest issue at or above it whose architect claim holds its
-// role (not failed or retired, and not suspended except by the idle release), else the tree root;
+// role (not failed or retired; a claim the daemon left queued holds its role), else the tree root;
 // a child's close or status change, and a worker-died or worker-stalled about a child's architect,
 // start at its parent. A child's start is told with a child-status, whose walk starts at its
 // parent, so the architect above the child hears it even while the child's own architect is
@@ -236,7 +236,7 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "a grandchild under the sub-architect's child", issue: "LEGION-3", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
 		{name: "a child whose sub-architect retired", issue: "LEGION-2", subArchitect: supervise.StateRetired, owner: "LEGION-1"},
 		{name: "a child whose sub-architect failed", issue: "LEGION-2", subArchitect: supervise.StateFailed, owner: "LEGION-1"},
-		{name: "a child whose sub-architect was suspended", issue: "LEGION-2", subArchitect: supervise.StateSuspended, owner: "LEGION-1"},
+		{name: "a child whose sub-architect's session the daemon ended", issue: "LEGION-2", subArchitect: supervise.StateQueued, owner: "LEGION-2"},
 		{name: "a child's close under its running sub-architect", issue: "LEGION-2", kind: "child-closed", subArchitect: supervise.StateWorking, owner: "LEGION-1"},
 		{name: "a child's status change under its running sub-architect", issue: "LEGION-2", kind: "child-status", subArchitect: supervise.StateWorking, owner: "LEGION-1"},
 		{name: "a child's start under its launching sub-architect", issue: "LEGION-2", kind: "child-status", subArchitect: supervise.StateLaunching, owner: "LEGION-1"},
@@ -350,13 +350,12 @@ func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	}
 }
 
-// A sub-architect whose suspension by the daemon is in the runtime holds its role no longer: a
-// notice that would reach it (here a notice of its issue's child, which has no architect of its
-// own) goes up to the architect above it, here the tree root's, as it would once the suspension
-// returned, never to the session being stopped. The routing reads the claim without waiting on
-// the suspension, so it reads the stop in flight from the machine's View
-// (supervise.ClaimView.Stopping) (LEGION-650).
-func TestANoticeIsNotRoutedToASubArchitectBeingSuspended(t *testing.T) {
+// A sub-architect whose session end is in the runtime holds its role no longer while the stop runs:
+// a notice that would reach it (here a notice of its issue's child, which has no architect of its
+// own) goes up to the architect above it, here the tree root's, never to the session being stopped.
+// The routing reads the claim without waiting on the end, so it reads the stop in flight from the
+// machine's View (supervise.ClaimView.Stopping) (LEGION-650).
+func TestANoticeIsNotRoutedToASubArchitectWhoseSessionIsEnding(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -384,7 +383,7 @@ func TestANoticeIsNotRoutedToASubArchitectBeingSuspended(t *testing.T) {
 	}
 	rt.stallsSuspend.Store(true)
 	go func() {
-		_ = machine.Handle(ctx, supervise.RequestSuspend{Claim: sub, Reason: "its issue left its phase", By: supervise.SuspendedByDaemon})
+		_ = machine.Handle(ctx, supervise.RequestEnd{Claim: sub, Reason: "its issue left its phase"})
 	}()
 	select {
 	case <-rt.entered:
@@ -493,20 +492,19 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	}
 }
 
-// A sub-architect the workflow suspended (a person moved its child out of the workflow) is not
-// coming back for a notice: only its child's next first phase start, after a todo (a person's, or
-// the rerun_child of the architect above), or an operator's task or fresh session starts it again. A
-// notice that would reach it goes to the architect above instead, and so does the child's close,
-// which starts at the parent; neither waits on the suspended claim, and neither holds up the
-// tree's later notices.
-func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
+// A sub-architect whose session the daemon ended (a person moved its child out of the workflow)
+// still holds its role, so a notice that reaches it waits for its next start: the child's return
+// to the workflow, a todo or an operator's task. The child's close, which starts at the parent,
+// and the root's own notice reach the architect above at once: the fence is per architect, so the
+// held notice holds no other architect's.
+func TestANoticeForASubArchitectWhoseSessionEndedWaitsForItsNextStart(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	architectClaim(t, sup, "LEGION-2", supervise.StateSuspended)
+	architectClaim(t, sup, "LEGION-2", supervise.StateQueued)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}, time.Now()))
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}, time.Now()))
@@ -523,17 +521,18 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 		clock = clock.Add(2 * time.Minute)
 	}
 	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[phase-finished to LEGION-1 child-closed to LEGION-1 phase-finished to LEGION-1]" || outboxRows(t, pool) != 0 {
-		t.Fatalf("after 20 ticks over 40 minutes: delivered %v with %d rows left, want all three at the root architect and none left", got, outboxRows(t, pool))
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[child-closed to LEGION-1 phase-finished to LEGION-1]" || outboxRows(t, pool) != 1 {
+		t.Fatalf("after 20 ticks over 40 minutes: delivered %v with %d rows left, want the close and the root's notice at the root architect and the sub-architect's notice held", got, outboxRows(t, pool))
 	}
 }
 
 // A notice whose owning architect has ended waits on nobody: a claim that retired or failed comes
 // back only through a new start (an operator's retry, a re-admission, or for a child's architect
 // its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
-// architect is suspended until re-admission, which starts it with the tree's record rather than
-// the notices of its close. Such a row finishes without delivery, with one log line naming the
-// notice kind and the issue. A resting-root notice (dispatch://INFRA-3320, R8) is keyed by the
+// architect has its session ended until re-admission, which starts it with the tree's record
+// rather than the notices of its close (stoppedWithTree). Such a row finishes without delivery,
+// with one log line naming the notice kind and the issue. A resting-root notice
+// (dispatch://INFRA-3320, R8) is keyed by the
 // ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
 // tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
 // next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
@@ -553,8 +552,8 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	}{
 		{name: "the architect's claim retired", state: supervise.StateRetired, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
-		// The linger's suspend of the architect is an outbox row of its own, which may not have run.
-		{name: "the tree lingers before its architect's suspend ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
+		// The linger's end_session of the architect is an outbox row of its own, which may not have run.
+		{name: "the tree lingers before its architect's end_session ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
 		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
 		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateRetired, issue: "LEGION-1", notice: restingRoot},
 		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
@@ -589,17 +588,17 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	}
 }
 
-// A root architect suspended outside a linger comes back when a start of it or the operator's task
-// (`legion claims deliver`) resumes it, so its notices are held for it, not finished: the row
-// waits, logged once, and is delivered once the architect holds its role again. The fence is per
-// architect, so the held rows hold no other architect's notices.
-func TestANoticeForASuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
+// A root architect whose session the daemon ended outside a linger comes back when a start of it or
+// the operator's task (`legion claims deliver`) launches it, so its notices are held for it, not
+// finished: the row waits, logged once, and is delivered once the architect holds its role again.
+// The fence is per architect, so the held rows hold no other architect's notices.
+func TestANoticeForARootWhoseSessionEndedIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
 	var logged bytes.Buffer
 	clock := time.Now()
@@ -615,7 +614,7 @@ func TestANoticeForASuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
 		clock = clock.Add(2 * time.Minute)
 	}
 	if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != 1 || strings.Count(logged.String(), "msg=\"outbox row waits\" row=1 kind=notice ") != 1 {
-		t.Fatalf("while the suspended root holds no role: delivered %+v, %d rows, log %q; want the row held, logged once", delivered, outboxRows(t, pool), logged.String())
+		t.Fatalf("while the root's topic has no holder: delivered %+v, %d rows, log %q; want the row held, logged once", delivered, outboxRows(t, pool), logged.String())
 	}
 	publisher.setAbsent()
 	if err := runner.RunOnce(context.Background()); err != nil {

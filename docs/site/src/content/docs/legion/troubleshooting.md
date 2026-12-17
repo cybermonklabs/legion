@@ -676,38 +676,18 @@ A confirmed miss closes its give-up record as `no fact`, with `replay` on the wa
 A failed read drops nothing: the delivery fails with `read the Dispatch event back` and comes again
 ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
-## Find the work a pause saved
+## What a pause keeps
 
 A move to `backlog` pauses an issue whose run started ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
-Under Kubernetes the pause first pushes each working copy's unpushed commits and edits to origin, one branch for each working copy that holds any: `legion-saved/<KEY>/<copy>`, where `<copy>` is the name of the working copy's directory, the issue's key in lower case for the issue's own working copy.
-Under tmux the pause pushes nothing, since the working copies stay on the daemon's disk.
-List the saved branches from any clone of the issue's repository:
+The pause cuts each agent off in the turn it is in, ends its session and keeps it, releases the issue's pod and gives its slot back at once.
+Nothing is saved to origin first: every turn's end pushes, so only what the cut turn had not pushed yet is lost, and under Kubernetes it goes with the pod.
+`legion state --json` shows the pause as `issues.<KEY>.backlog`, whose `pausedAt` is the move.
 
-```sh
-git ls-remote origin 'refs/heads/legion-saved/<KEY>/*'
-```
-
-`legion state --json` shows the pause as `issues.<KEY>.backlog`: `pausedAt` is the move, `savedAt` is when the save succeeded, after which the issue's agents stop, and `saveFailure` is why its work is not yet safe on origin.
-While the save fails, the issue keeps its slot, its pod and its running agents, Legion tries the save again, and the issue's architect is told at the first failure.
-The issue keeps its slot until its work is safe: until the close of its pod, after every agent has stopped, reads nothing that origin does not hold.
-The save fails, for example, when the pod holds work and no role process runs there to push it with its credential, when origin lacks work that no working copy reaches, such as a commit under a local bookmark alone, or when a saved branch from an earlier pause holds work that was never put back, which the save does not push over.
-Once every agent has stopped, the pod's launcher reads the workspace a last time; work an agent made after the save keeps the pod, with `saveFailure` naming it, until a read finds nothing that origin does not hold.
-Push the work the failure names, or set the issue to `todo` so its roles run, then to `backlog` again.
-
-A `todo` before the save succeeded ends the pause at once, and a `todo` after it brings the issue back at the same generation: at once, on the slot it still holds while its pod stays, or, once its pod is gone, on the slot admission gives it.
-Once admission gives it a slot, each launch of its roles puts the working copies back on their saved branches before the role starts, and then deletes those branches from origin.
-A launch that cannot put the issue's own working copy back fails, and the daemon counts and retries it as any failed launch; the branch stays on origin.
-A task's working copy that the launch's restore budget does not reach, or whose restore fails, is put back by the role's own `legion working-copy` of that task, which a role runs before it changes a file there; a copy that holds work of its own is refused with a message naming the branch and how to merge the saved work by hand.
-A close of the issue while it is paused leaves its branches on origin.
-Delete each one once nobody needs its work:
-
-```sh
-git push origin --delete legion-saved/<KEY>/<copy>
-```
+A `todo` brings the issue back at the same generation once admission gives it a slot: each claim resumes on its session where it stopped.
 
 ## A parked tree did not come back after a decision
 
-A root paused in `backlog` is not parked: a `todo` from a person or the controller, or a person's approval of its spec as below, brings it back where it stopped ([Find the work a pause saved](#find-the-work-a-pause-saved)).
+A root paused in `backlog` is not parked: a `todo` from a person or the controller, or a person's approval of its spec as below, brings it back where it stopped ([What a pause keeps](#what-a-pause-keeps)).
 A root in `icebox` runs again when a person sets it to `todo` with its `legion` label
 on, when a person asks the controller to start it, when a person approves its spec and it keeps its
 `legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
@@ -917,11 +897,14 @@ nothing is sent again for it, the reminders keep their pace, and a notice whose 
 a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
 turn of that claim that ends with no provider error, at a compaction of its session that ran
 (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
-nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
+nothing, since the session is as it was), and when the claim's recorded session is left behind, by
 `legion claims retry --fresh-session` or the controller's `fresh_session`.
-Only after one of those can another notice go. The notice is the claim's own — the issue and the
-role that names it — so two claims of one issue each get a notice of their own, and in a provider
-outage every claim that reaches six is told.
+Only after one of those can another notice go. The architect's notice is the claim's own, so two
+claims of one issue each tell their architect. The controller is told once for each outage: a run
+that reaches six while another claim of the project stands at six or more is the same outage, so
+it tells the architect alone, and in a provider outage the controller gets one notice, not one per
+agent. Once no claim of the project stands at six, the next run that reaches six is a new outage,
+and the controller is told again.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the

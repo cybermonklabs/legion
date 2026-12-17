@@ -245,14 +245,14 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 	}
 }
 
-// R1: a suspended worker runs again at once, in a new session, and only its phase's task waits
-// for the slot; the sentence says both.
-func TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *testing.T) {
+// R1: a worker whose session the daemon ended runs again at once, in a new session, and only its
+// phase's task waits for the slot; the sentence says both.
+func TestAFreshSessionOfAnEndedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
 			waitingTree(t, h)
-			token := daemonSuspendedImplementer(t, h)
+			token := endedImplementer(t, h)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
@@ -416,16 +416,16 @@ func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	}
 }
 
-// R2: a claim suspended before the request is not stopped by the fresh session, only left without
-// its session, and then its resume is the start: once the forget ran, the machine's refusal of that
-// resume is answered as the other refusals after the forget are, 200 at both doors with the refusal
-// in the sentence, and the claim stays suspended with no session.
-func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testing.T) {
+// A fresh session of a claim whose session the daemon ended is the machine's one decision, which
+// leaves the session behind with the admission that starts the agent: where the store refuses that
+// admission, nothing of the claim changed, so both doors answer the refusal, and the claim stays
+// queued on the session it had.
+func TestAFreshSessionRefusedForAnEndedClaimLeavesTheClaimAsItWas(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
-			token := daemonSuspendedImplementer(t, h)
-			// The tree's cleanup is reserved, so the resume's admission of the claim is refused
+			token := endedImplementer(t, h)
+			// The tree's cleanup is reserved, so the admission of the new agent is refused
 			// (supervise's revive, store.AdmitClaim).
 			if _, err := h.store.Pool().Exec(h.ctx, "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'"); err != nil {
 				t.Fatalf("reserve the tree's cleanup: %v", err)
@@ -433,17 +433,11 @@ func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testi
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
+			if recorder.Code < 400 {
+				t.Fatalf("the fresh session = %d, want the refusal: nothing of the claim changed; body %s", recorder.Code, recorder.Body)
 			}
-			note := freshSessionNote(t, recorder)
-			prefix := string(token) + " left its recorded session ses_implementer behind for a fresh session, and its start was refused: "
-			suffix := ". It is suspended now, with no session recorded; `read_state` (`legion claims list`) shows its state"
-			if !strings.HasPrefix(note, prefix) || !strings.HasSuffix(note, suffix) || len(note) == len(prefix)+len(suffix) {
-				t.Errorf("the answer says %q, want %q, the machine's refusal, then %q", note, prefix, suffix)
-			}
-			if after := h.stored(token); after.State != supervise.StateSuspended || after.Session != "" {
-				t.Errorf("the claim is %s recording session %q, want it suspended with no session", after.State, after.Session)
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "ses_implementer" {
+				t.Errorf("the claim is %s recording session %q, want it queued on ses_implementer as before", after.State, after.Session)
 			}
 		})
 	}
@@ -624,33 +618,30 @@ func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	}
 }
 
-// R4: an operator's task for a suspended claim revives it (supervise's deliverResuming), and the
-// deliver is answered once the claim is written launching, 202, as the retry is, while the start
-// hangs; the claim reaches ready once the start ends, holding the task. At main the route waited
-// in Machine.Handle for the whole start.
-func TestAnOperatorsDeliverToASuspendedClaimAnswersWhileItsStartRuns(t *testing.T) {
+// An operator's task for a claim whose session the daemon ended queues the task and starts
+// nothing: no stored state keeps an agent stopped, and what the desired state wants is what starts
+// it. The deliver is answered 200 at once with the claim queued and holding the task, and the
+// runtime is asked to launch nothing.
+func TestAnOperatorsDeliverToAnEndedClaimQueuesTheTaskAndStartsNothing(t *testing.T) {
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	suspendedBy(t, h, architectToken, supervise.SuspendedByDaemon)
-	before := h.stored(architectToken).Generation
-	hung := hangStarts(t, h, nil)
+	ended(t, h, architectToken)
+	launches := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume"))
 
-	recorder := answerWithin(t, "the deliver to the suspended architect", func() *httptest.ResponseRecorder {
-		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{Task: "Look at the tree again."})
-	})
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{Task: "Look at the tree again."})
 
-	got := operatorLaunching(t, recorder, before)
-	if got.Pending == nil || got.Pending.Task != "Look at the tree again." {
-		t.Errorf("the deliver answered the pending task %+v, want the operator's task", got.Pending)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the deliver = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	hung.release()
-	startEnded(h, architectToken)
-	h.ready(architectToken, "ses_architect", got.Generation)
-	if after := h.stored(architectToken); after.State != supervise.StateReady && after.State != supervise.StateWorking {
-		t.Errorf("the architect is %s once its start ended, want it ready or at work on the task", after.State)
+	after := h.stored(architectToken)
+	if after.State != supervise.StateQueued || after.Pending == nil || after.Pending.Task != "Look at the tree again." {
+		t.Errorf("the architect is %s holding %+v, want it queued holding the operator's task", after.State, after.Pending)
+	}
+	if got := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume")); got != launches {
+		t.Errorf("the deliver asked the runtime for %d launches, want none", got-launches)
 	}
 }
 

@@ -1365,11 +1365,12 @@ type ArchitectStall struct {
 // rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
 //
 // Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
-// provider error, and in an outage every claim of the project has a notice of its own to send.
-// It is told at exactly the sixth turn in a row and once for each run (supervise.Claim's
-// ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
-// claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
-// architect and its workers can fail in the same outage. Each stored run's claim has its own key.
+// provider error. It is told at exactly the sixth turn in a row and once for each run
+// (supervise.Claim's ProviderErrorRun says what ends a run), and the daemon tells the controller
+// once for each outage, not once for each claim the outage reaches (internal/daemon's
+// outageTold). A notice told for a new outage while an earlier outage's notice of another claim
+// still waits unsent is a notice of its own, so the claim is part of the key; two claims of one
+// issue — an issue's architect and its worker — are two such claims.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an
@@ -1390,7 +1391,8 @@ func NoticePerClaim(kind NoticeKind) bool {
 }
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "tree_close" is the tree's
+// claim; "end_session" ends its session, keeping it, and leaves the claim queued
+// (supervise.RequestEnd); "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -1600,8 +1602,8 @@ type SuperviseRequest struct {
 	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
 	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
-	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
-	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
+	// re-admission to the decision that brings the claim back (supervise's RequestSpawn and
+	// RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
 	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
 	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).
@@ -2045,10 +2047,6 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // checkIssueWorkspace and checkLeftPodWorkspace), and the teardown and the suspension that a clean
 // read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
 // IssueSuspend.PodUID).
-//
-// Save makes the row the save a move to backlog owes instead: it asks a live role's shim to push
-// each working copy's unsaved work (internal/daemon's saveIssueWorkspace); it declines nothing, and
-// a failed save runs again.
 type IssueWorkspaceCheck struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
@@ -2065,8 +2063,6 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// Save asks a live role's shim to push each working copy's unsaved work before backlog.
-	Save bool `json:"save,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -4041,11 +4037,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
 	case IssueWorkspaceCheck:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != (value.Launcher || value.Save) {
-			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it or where it is a backlog's save")
-		}
-		if value.Save && (value.Launcher || value.LeftPodClose()) {
-			return fmt.Errorf("a backlog's save is read by a live role's shim alone, and is no release's or close's check")
+		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
+			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
 		}
 		if value.Launcher && len(value.CloseRoles) > 0 {
 			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
@@ -4259,15 +4252,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return err
 			}
 		}
-		if value.Op == "pause_stop" && (value.Pause <= 0 || !claim.IsRole(value.Role)) {
+		// The controller's role is one an operator's pause stops (store.Pause.HoldsController).
+		if value.Op == "pause_stop" && (value.Pause <= 0 || !(claim.IsRole(value.Role) || value.Role == claim.RoleController)) {
 			return fmt.Errorf("a pause's stop names its pause and the role it stops; it names pause %d and role %q", value.Pause, value.Role)
 		}
 		if value.Issue != "" && (value.Op != "pause_stop" || !claim.IsIssueKey(value.Issue) || claim.IsIssueKey(issue)) {
 			return fmt.Errorf("a supervise %s names the issue %q on a row keyed by %q; only a pause's stop keyed by its project names its claim's issue, and that is an issue key",
 				value.Op, value.Issue, issue)
 		}
-		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) {
-			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops", issue)
+		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) && value.Role != claim.RoleController {
+			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops, unless it stops the controller, whose claim has none", issue)
 		}
 		if value.Pause < 0 || (value.Pause != 0 && value.Op != "pause_stop" && value.Op != "start") {
 			return fmt.Errorf("a supervise %s names pause %d; only a pause's stop and a start name one", value.Op, value.Pause)
@@ -4281,8 +4275,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
-		if value.TurnStart != nil && value.Op != "suspend" {
-			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)
+		if value.TurnStart != nil && value.Op != "end_session" {
+			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
@@ -4904,12 +4898,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
-	BacklogSaveFailedNotice,
 }
-
-// BacklogSaveFailedNotice tells the owner of an issue a move to backlog paused that its work could
-// not be saved to origin, so its pod and its slot stay (workflow's backlogSaveFailed).
-const BacklogSaveFailedNotice NoticeKind = "backlog-save-failed"
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
 // recorded as the head of another issue's pull request in the same project and repository
@@ -5180,7 +5169,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "end_session", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

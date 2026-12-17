@@ -370,10 +370,12 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 }
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
-// rule holds (supervise.HoldsRole: it has not ended and it is not suspended), and that decision is
-// not stopping its process for good (supervise.ClaimView's Stopping) — a suspension, a failure, a
-// release. The owner walk reads it, so no notice but a catch-up is routed to a sub-architect whose
-// session is being stopped: such a notice goes on up the tree while the stop runs, and after it. A
+// rule holds (supervise.HoldsRole: it has not failed or retired), and that decision is not
+// stopping its process (supervise.ClaimView's Stopping) — an end, a failure, a release. The owner
+// walk reads it, so no notice but a catch-up is routed to a sub-architect whose session is being
+// stopped: such a notice goes on up the tree while the stop runs, since a notice published to the
+// role topic of a session being stopped is lost with that session (LEGION-650). Once an end has
+// left the claim queued it holds its role again, and its notices wait for its next start. A
 // catch-up waits for the architect of its own issue (noticeArchitect).
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State) && !held.Stopping
@@ -473,11 +475,11 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 }
 
 // stoppedWithTree says whether the owning architect of a notice, its claim held, has stopped with
-// its finished tree: the tree lingers or has closed (lingers), and the claim holds its role no
-// longer (holdsRole), as the close suspended it, or is suspending it now, or it failed or retired.
-// Nothing more is sent to such an architect, not even through the Envoy registration its stopped
-// session left behind: re-admission starts it with the tree's record rather than the notices of its
-// close.
+// its finished tree: the tree lingers or has closed (lingers), and the claim runs nothing — the
+// close ended its session, leaving it queued, or is stopping it now, or it failed — so no start of
+// it is coming. Nothing more is sent to such an architect, not even through the Envoy registration
+// its stopped session left behind: re-admission starts it with the tree's record rather than the
+// notices of its close.
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && !holdsRole(held)
+	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State))
 }

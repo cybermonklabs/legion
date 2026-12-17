@@ -2,20 +2,15 @@ package api
 
 // 20261214094821 backlog-pause: a person's or the project controller's move of an issue in the
 // workflow to backlog pauses it (R36 of the agent controller's requirements): the issue keeps its
-// generation, plan, tasks, steps and claims; a role's shim pushes each working copy's unpushed
-// commits and edits to origin, on the branch `legion-saved/<KEY>/<working copy>`; then its agents
-// stop with their sessions kept, its pod goes and its slot is given back. A todo brings it back at
-// the same place once admission gives it a slot, and its launches put each working copy back on
-// its saved branch. Each issue of `GET /legion/v1/state` and of `GET /legion/v1/issues/{key}/record`
-// gains `backlog`, `{pausedAt, savedAt?, saveFailure?}` (`api.BacklogView`, projected from the
-// record's `issues.backlog_paused_at`, `backlog_saved_at` and `backlog_save_failure`,
-// record.Issue.Backlog): absent where no pause stands; `savedAt` absent while the save has still
-// to succeed; `saveFailure` says why the pause's work is not yet safe on origin, a failed save or
-// work its pod holds from after the save, which keeps the pod and the slot. The issue keeps its
-// slot until the close of its pod finds nothing unsaved. The migration 20261214120200_backlog_pause
-// adds the columns. Why: a paused issue runs no agent and, until its work is safe, holds a slot,
-// and without the key a reader of the state cannot
-// tell either from a fault. The owning architect's backlog
+// generation, plan, tasks, steps and claims; its running turns are cut off, its agents' sessions
+// end with their sessions kept, its pod goes and its slot is given back at once. Nothing is saved:
+// every turn's end pushes, so what a cut turn had not pushed is the most a pause loses. A todo
+// brings it back at the same place once admission gives it a slot. Each issue of
+// `GET /legion/v1/state` and of `GET /legion/v1/issues/{key}/record` gains `backlog`,
+// `{pausedAt}` (`api.BacklogView`, projected from the record's `issues.backlog_paused_at`,
+// record.Issue.Backlog): absent where no pause stands. The migration 20261214120200_backlog_pause
+// adds the column. Why: a paused issue runs no agent, and without the key a reader of the state
+// cannot tell it from a fault. The owning architect's backlog
 // write on its child is set back like any other session's status write, with a notice that only a
 // person or the project controller pauses work. A caller whose contract (the one it states, else
 // its pod's) is below this entry is served each issue without `backlog` on both routes (the

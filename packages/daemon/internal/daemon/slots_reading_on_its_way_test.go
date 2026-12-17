@@ -254,14 +254,13 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", moved
 		}},
-		// A resume by rule of a root architect its own exit suspended (supervise's resumeByRule,
-		// SuspendedByExit), whose launch the wake pacing parks: the park writes the claim, which
-		// records no process, launching at its generation (waitOnMachine). Its pod was never
-		// released, so no wake of it is open, and the resume is no start row and gives no task.
-		{name: "a claim its root's exit suspended, a paced wake moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
-			moved := r.moved(claim.RoleArchitect, supervise.StateSuspended, func(c *supervise.Claim) {
+		// A start of a root architect whose own exit ended its session (supervise.RequestSpawn),
+		// whose launch the wake pacing parks: the park writes the claim, which records no process,
+		// launching at its generation (waitOnMachine). Its pod was never released, so no wake of it
+		// is open, and the start is no start row and gives no task.
+		{name: "a claim its root's exit left queued, a paced start moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
+			moved := r.moved(claim.RoleArchitect, supervise.StateQueued, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByExit
 			}, supervise.StateLaunching, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
 				c.Locator = nil

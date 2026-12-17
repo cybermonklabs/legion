@@ -91,15 +91,15 @@ func runTreeGeneration(t *testing.T, st *Store, key string) uint64 {
 	return uint64(generation)
 }
 
-// putRunClaim records key's architect claim at generation one, suspended by by.
-func putRunClaim(t *testing.T, st *Store, key string, by supervise.SuspendSource) {
+// putRunClaim records key's architect claim at generation one, queued: its session ended.
+func putRunClaim(t *testing.T, st *Store, key string) {
 	t.Helper()
 	token, err := claim.NewToken("acme", key, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: key, Role: claim.RoleArchitect,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: by}); err != nil {
+		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}
 }
@@ -158,9 +158,9 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', now())`, runMember); err != nil {
 		t.Fatalf("mark the release of %s: %v", runMember, err)
 	}
-	putRunClaim(t, st, runMember, supervise.SuspendedByDaemon)
-	// The member that left done: its close stopped its role, and its suspension is queued at row 10.
-	putRunClaim(t, st, runLeftDone, supervise.SuspendedByDaemon)
+	putRunClaim(t, st, runMember)
+	// The member that left done: its close ended its role's session, queued at row 10.
+	putRunClaim(t, st, runLeftDone)
 
 	fences := func(when string) {
 		t.Helper()

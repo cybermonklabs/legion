@@ -127,7 +127,7 @@ func unownedReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutc
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
-// leftPodCloseRig is the parked child whose planner RequestResume brought back, live in a pod built
+// leftPodCloseRig is the parked child whose planner an operator's start brought back, live in a pod built
 // again (TestALeftPodWithALiveRoleIsReadBeforeItsClose), the runtime holding readerPod,
 // before any pass decides its close.
 func leftPodCloseRig(t *testing.T) *idleRig {
@@ -219,7 +219,7 @@ func launchRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	const launching = claim.RoleTester
 	rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(answeredThenSuspended(claim.RoleImplementer)),
-		controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false)))
+		controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	read(rig.rt, podUpdateIssue, podUpdatePod)
 	rig.intoRoundPod(launching)
@@ -349,7 +349,7 @@ func TestLeftPodCloseDeletesAfterCompatibleFallback(t *testing.T) {
 	if !out.acted || out.reason != "" {
 		t.Fatalf("the close suspended the pod %t and the decline reads %q, want the pod closed over the clean fallback read", out.acted, out.reason)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the planner = %s, want it stopped by the close", got.State)
 	}
 }

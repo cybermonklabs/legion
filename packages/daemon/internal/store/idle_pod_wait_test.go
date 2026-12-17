@@ -53,12 +53,12 @@ func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, n
 	}
 }
 
-// suspendedImplementer stores the root issue's implementer claim suspended by suspendedBy.
-func suspendedImplementer(t *testing.T, st *Store, suspendedBy supervise.SuspendSource) {
+// endedImplementer stores the root issue's implementer claim queued: its session ended.
+func endedImplementer(t *testing.T, st *Store) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{Token: claim.Token("legion-legion-legion-208-implementer"),
 		Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: suspendedBy}); err != nil {
+		State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -73,7 +73,7 @@ func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	openRunningTree(t, st)
-	suspendedImplementer(t, st, supervise.SuspendedByDaemon)
+	endedImplementer(t, st)
 	queueTriedStart(t, st, 31, "checker", waitText("checker"), true)
 
 	if view := idleViewOf(t, st, rootIssue); view.Waiting {

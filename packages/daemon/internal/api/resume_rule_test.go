@@ -12,33 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// suspendedBy is who the store records suspended token's claim: the column the daemon's resume by
-// rule reads after a restart.
-func (h *harness) suspendedBy(token claim.Token) string {
-	h.t.Helper()
-	var by string
-	if err := h.store.Pool().QueryRow(h.ctx, "select suspended_by from claims where token = $1", string(token)).Scan(&by); err != nil {
-		h.t.Fatalf("read who suspended %s: %v", token, err)
-	}
-	return by
-}
-
-// Who suspended a claim is stored with it: a tree root's own exit, which suspends the root,
-// records the exit, which the daemon's resume by rule reads after a restart as before one.
-func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
-	h := newHarness(t)
-	exited, boot := h.launch("LEGION-300", claim.RoleArchitect)
-	registered := h.registered(boot, "ses_exited")
-	if recorder := h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
-		ClaimToken: exited, SessionID: "ses_exited", Secret: registered.Secret, Generation: 1, Reason: "the tree waits on its workers",
-	}, nil); recorder.Code != http.StatusNoContent {
-		t.Fatalf("exit = %d; body %s", recorder.Code, recorder.Body)
-	}
-	if got := h.suspendedBy(exited); got != "exit" {
-		t.Fatalf("the root's own exit recorded %q, want exit", got)
-	}
-}
-
 // Each operator request that changes a claim and succeeds says so in one Info line naming its
 // route, the claim and the caller, so a day's operator requests can be counted from the log alone.
 // A request the claim refuses logs no such line.
@@ -82,14 +55,13 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 
 	run(step{method: http.MethodPost, target: route(architectToken, "stop")}, http.StatusNotFound)
 	run(step{method: http.MethodPost, target: "/legion/v1/operator/claims", body: spawnBody()}, http.StatusCreated)
-	run(step{method: http.MethodPost, target: route(architectToken, "forget-session"), body: ForgetSessionRequest{Session: "ses_architect"}}, http.StatusConflict)
+	run(step{method: http.MethodPost, target: route(architectToken, "retry")}, http.StatusConflict)
 	h.registered(h.bootToken(architectToken), "ses_architect")
 	workerSpawn := spawnBody()
 	workerSpawn.Issue, workerSpawn.Role = "LEGION-209", claim.RoleImplementer
 	succeeded := []step{
 		{method: http.MethodPost, target: "/legion/v1/operator/claims", body: workerSpawn, pattern: "POST /legion/v1/operator/claims", claim: worker},
 		{method: http.MethodPost, target: route(worker, "stop"), pattern: "POST /legion/v1/operator/claims/{token}/stop", claim: worker},
-		{method: http.MethodPost, target: route(worker, "forget-session"), body: ForgetSessionRequest{Session: "ses_worker"}, pattern: "POST /legion/v1/operator/claims/{token}/forget-session", claim: worker},
 		{method: http.MethodPost, target: route(architectToken, "deliver"), body: DeliverRequest{Task: "look at the tree"}, pattern: "POST /legion/v1/operator/claims/{token}/deliver", claim: architectToken},
 		{method: http.MethodPost, target: route(architectToken, "close"), pattern: "POST /legion/v1/operator/claims/{token}/close", claim: architectToken},
 	}
@@ -106,7 +78,7 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 	run(step{method: http.MethodGet, target: "/legion/v1/operator/claims"}, http.StatusOK)
 
 	lines := operatorLines()
-	// The first spawn succeeded too, before the refused forget.
+	// The first spawn succeeded too, before the refused retry.
 	if len(lines) != len(succeeded)+1 {
 		t.Fatalf("logged %d operator request lines, want one per successful request (%d):\n%s", len(lines), len(succeeded)+1, logged.String())
 	}
@@ -115,16 +87,6 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 			if !strings.Contains(lines[i], want) {
 				t.Errorf("operator request line %d is %q, want it to carry %s", i, lines[i], want)
 			}
-		}
-	}
-	for _, want := range []string{
-		`msg="api: operator forgot session"`,
-		"claim=" + string(worker),
-		"session=ses_worker",
-		"sessionFile=/sessions/ses_worker.jsonl",
-	} {
-		if !strings.Contains(logged.String(), want) {
-			t.Errorf("operator forget-session log %q does not contain %q", logged.String(), want)
 		}
 	}
 }

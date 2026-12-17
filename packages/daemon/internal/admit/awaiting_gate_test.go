@@ -216,7 +216,7 @@ func mirrorAsk(t *testing.T, pool *pgxpool.Pool, ask record.RootAsk) {
 func assertNoArchitectSuspension(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	for _, op := range architectOps(t, pool, root) {
-		if op == "suspend" {
+		if op == "end_session" {
 			t.Fatalf("architect operations = %v, want no suspension while %s remains in the workflow", architectOps(t, pool, root), root)
 		}
 	}
@@ -374,7 +374,7 @@ func assertNoAwaitingEffects(t *testing.T, pool *pgxpool.Pool, key string) {
 		}
 		switch payload := effect.payload.(type) {
 		case record.SuperviseRequest:
-			if payload.Op == "suspend" {
+			if payload.Op == "end_session" {
 				t.Fatalf("outbox effects = %#v, want no suspend of %s", effects(t, pool), key)
 			}
 		case record.ControllerNotice:

@@ -118,7 +118,7 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	if !f.claimed {
 		return
 	}
-	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state, "")
+	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state)
 	if f.given != 0 {
 		markGivenEntry(t, pool, token, f.given)
 	}

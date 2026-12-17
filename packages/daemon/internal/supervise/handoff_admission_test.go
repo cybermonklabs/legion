@@ -69,8 +69,8 @@ func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedUntilSuspension(t *tes
 		t.Fatalf("compact: %v", err)
 	}
 	h.m.Wait()
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
 
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("after the daemon's suspension the claim holds %+v, want the phase task retired", p)

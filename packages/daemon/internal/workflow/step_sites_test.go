@@ -773,14 +773,13 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	agent := func(token claim.Token) StepAgent { return reads[string(token)] }
 	for _, tc := range []struct {
 		name string
-		// state is the child architect's claim, "" for none, suspended by by.
+		// state is the child architect's claim, "" for none.
 		state supervise.ClaimState
-		by    supervise.SuspendSource
 	}{
 		{name: "the child's own architect holds its role", state: supervise.StateIdle},
 		{name: "the child's own architect failed", state: supervise.StateFailed},
 		{name: "the child's own architect has no claim"},
-		{name: "the daemon suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
+		{name: "the daemon ended the child's own architect's session", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -791,7 +790,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				stepChild(t, pool, "LEGION-209", at, nil)
 				seedChildPR(t, pool, record.PullRequestOpen)
 				if tc.state != "" {
-					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state, tc.by)
+					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state)
 				}
 				return pool, stepEngine(agent)
 			}

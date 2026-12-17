@@ -368,7 +368,7 @@ func (p *liveProof) admitSuspended(token claim.Token, issue string, role claim.R
 	p.t.Helper()
 	if _, err := p.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: token, Project: p.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Generation: 1, State: supervise.StateQueued,
 		Session: session, SessionFile: p.t.TempDir() + "/" + session + ".jsonl",
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(p.t)), ServingGeneration: 1,
 	}); err != nil {

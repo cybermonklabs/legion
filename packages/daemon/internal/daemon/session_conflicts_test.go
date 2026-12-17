@@ -139,9 +139,9 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	named := map[string]bool{"session name not its own: session " + twice: true, "session name not its own: file-name shared.jsonl": true}
 	for _, tok := range []claim.Token{first, second, busy} {
 		got := d.claim(tok)
-		if got.State != string(supervise.StateFailed) || got.SuspendedBy != "" || got.Failure == nil || got.Failure.Cause != supervise.CauseLaunchRefused {
-			t.Errorf("%s, whose session is held for no claim, is %s suspended by %q with the failure %+v after the boot; want it failed, launch_refused",
-				tok, got.State, got.SuspendedBy, got.Failure)
+		if got.State != string(supervise.StateFailed) || got.Failure == nil || got.Failure.Cause != supervise.CauseLaunchRefused {
+			t.Errorf("%s, whose session is held for no claim, is %s with the failure %+v after the boot; want it failed, launch_refused",
+				tok, got.State, got.Failure)
 			continue
 		}
 		if !named[got.Failure.Detail] {
@@ -291,8 +291,8 @@ func TestABootFailsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 
 	for _, tok := range []claim.Token{longID, unclean} {
 		if got := d.claim(tok); !failedForItsName(got) {
-			t.Errorf("%s, which records a name no row can hold, is %s suspended by %q with the failure %+v after the boot; want it failed, launch_refused, naming its name",
-				tok, got.State, got.SuspendedBy, got.Failure)
+			t.Errorf("%s, which records a name no row can hold, is %s suspended with the failure %+v after the boot; want it failed, launch_refused, naming its name",
+				tok, got.State, got.Failure)
 		}
 	}
 	if got := d.claim(own); got.State != string(supervise.StateIdle) {
@@ -481,8 +481,8 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 	}
 	for _, tok := range []claim.Token{registered, idle} {
 		if got := d.claim(tok); !failedForItsName(got) {
-			t.Errorf("%s, whose session %s two claims record, is %s suspended by %q with the failure %+v after the boot; want it failed, launch_refused, naming its name",
-				tok, shared, got.State, got.SuspendedBy, got.Failure)
+			t.Errorf("%s, whose session %s two claims record, is %s suspended with the failure %+v after the boot; want it failed, launch_refused, naming its name",
+				tok, shared, got.State, got.Failure)
 		}
 	}
 }
@@ -490,7 +490,7 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 // failedForItsName says whether c is a claim the boot failed for a session name it records but
 // does not hold: failed, its cause a refused launch whose sentence names the name.
 func failedForItsName(c api.OperatorClaim) bool {
-	return c.State == string(supervise.StateFailed) && c.SuspendedBy == "" && c.Failure != nil &&
+	return c.State == string(supervise.StateFailed) && c.Failure != nil &&
 		c.Failure.Cause == supervise.CauseLaunchRefused && strings.HasPrefix(c.Failure.Detail, "session name not its own: ")
 }
 
@@ -546,7 +546,7 @@ func TestABootHoldsWhatARolledBackDaemonRecorded(t *testing.T) {
 		t.Errorf("ses_taken is held for %q after the boot; want it still %s's", got, holder)
 	}
 	if got := d.claim(taker); !failedForItsName(got) {
-		t.Errorf("%s, which records %s's session, is %s suspended by %q with the failure %+v after the boot; want it failed, launch_refused, naming its name", taker, holder, got.State, got.SuspendedBy, got.Failure)
+		t.Errorf("%s, which records %s's session, is %s suspended with the failure %+v after the boot; want it failed, launch_refused, naming its name", taker, holder, got.State, got.Failure)
 	}
 	for _, tok := range []claim.Token{window, holder, loser} {
 		if got := d.claim(tok); got.State != string(supervise.StateIdle) {

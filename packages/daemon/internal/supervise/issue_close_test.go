@@ -41,10 +41,14 @@ func closingHarness(t *testing.T) *harness {
 // The claim is released as a tree close releases it — with its process where one runs, with no
 // locator where none does — and retires with the session it recorded, in memory and in the store.
 func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
-	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended} {
+	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle, StateQueued} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
-			h.reach(state)
+			if state == StateQueued {
+				h.ended()
+			} else {
+				h.reach(state)
+			}
 			before := h.claim()
 			if before.Session != session || before.SessionFile != sessionFile {
 				t.Fatalf("claim %+v before the close, want its session recorded", before)

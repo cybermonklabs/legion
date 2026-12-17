@@ -715,7 +715,7 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 }
 
 // Release ends the claim. A pane holds nothing of a claim but its process, so a claim with no
-// locator — suspended, failed, never launched — has no process to stop, and one with a locator is
+// locator — its session ended, failed, never launched — has no process to stop, and one with a locator is
 // released by stopping that process within the stop grace. What the runtime holds for the claim
 // is its watch, and Release lets go of all of it whether or not the stop succeeds: a pane Release
 // could not stop, or one a failed Suspend left running before the claim's Release with no locator,

@@ -160,49 +160,6 @@ func TestAPluginAtOrAboveTheFloorIsServedAndOneBelowItIsStale(t *testing.T) {
 	})
 }
 
-// A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
-// for its turn to end before it acts — no longer sends a stale process to its relaunch where it
-// stands. The relaunch waits for the turn as every other worker's does (holdStaleRelaunch), and
-// the turn's end runs the suspension rather than the relaunch (turnEnded): the process the
-// relaunch would have replaced is stopped there anyway, and the claim's next resume launches on
-// the current plugin. So the hold costs the suspension nothing and keeps the turn the relaunch
-// would have cut, which is the one thing this lane waits for a turn to protect. Nothing is
-// charged either way.
-func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNothing(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: testToken})
-	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
-
-	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
-		t.Fatalf("StalePlugin while held = %v, want nil", err)
-	}
-
-	h.wantState(StateWorking)
-	h.wantCalls("Suspend", 0)
-	h.wantCalls("Resume", 0)
-	if h.m.staleRelaunch == nil {
-		t.Fatal("no relaunch waits for the turn: the stale process was decided where it stood")
-	}
-
-	h.must(StreamTurnEnd{Claim: testToken})
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, loc)
-	}
-	h.wantCalls("Resume", 0)
-	if claim := h.claim(); claim.SuspensionHeld {
-		t.Fatalf("claim %+v after the turn's end, want the held suspension ended", claim)
-	}
-}
-
 // refusableCheckLaunchStore wraps memStore's CheckLaunch so a test can make the launch path's
 // lifecycle recheck refuse on demand, the same way a reserved tree cleanup refuses a live launch.
 type refusableCheckLaunchStore struct {
@@ -287,7 +244,7 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	for _, state := range []ClaimState{
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected,
-		StateSuspended, StateFailed, StateRetired,
+		StateQueued, StateFailed, StateRetired,
 	} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, fixture(state))

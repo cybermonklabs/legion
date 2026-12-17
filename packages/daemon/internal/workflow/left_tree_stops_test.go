@@ -38,7 +38,7 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 		tree, state string
 	}{
 		{claim.RoleTester, closedRoot, "working"},
-		{claim.RoleArchitect, closedRoot, "suspended"},
+		{claim.RoleArchitect, closedRoot, "queued"},
 		{claim.RoleImplementer, closedRoot, "retired"},
 		{claim.RoleReviewer, "LEGION-999", "ready"},
 	} {
@@ -69,12 +69,12 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	}
 	reason := member + " left tree " + closedRoot
 	want := []record.SuperviseRequest{
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the adoption queued supervise rows %+v for %s; want the old tree's suspend of every stored claim, the reviewer already in another tree included, and of each other role: %+v",

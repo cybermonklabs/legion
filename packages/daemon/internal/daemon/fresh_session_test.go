@@ -442,7 +442,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) {
 		t.Fatalf("the new session was prompted %+v, want it to end with its phase's task", prompts)
 	}
-	wantsAbandonment(t, prompts[1].Message, "`legion claims forget-session`")
+	wantsAbandonment(t, prompts[1].Message, "retried it in a new session")
 }
 
 // wantsAbandonment is the check both retries make of the fresh session's first prompt: it names

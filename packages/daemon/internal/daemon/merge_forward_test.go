@@ -281,14 +281,14 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 			}); err != nil {
 				t.Fatalf("seed the pull request: %v", err)
 			}
-			machine := recordedSuspendedClaim(t, runner, deploymentChecker)
+			machine := recordedQueuedClaim(t, runner, deploymentChecker)
 			publisher.setAbsent(notify.RoleTopicPrefix + string(machine.Claim().Token))
 			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", tc.message, time.Now().Add(-time.Minute)))
 
 			drainAt(t, runner, 0, "the row's attempt")
 			attempts, _ := publisher.snapshot()
 			still := machine.Claim()
-			if still.State != supervise.StateSuspended {
+			if still.State != supervise.StateQueued {
 				t.Fatalf("the row left the checker %s, want it still suspended: a message starts no role", still.State)
 			}
 			if !tc.waits {

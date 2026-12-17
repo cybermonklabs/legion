@@ -350,11 +350,9 @@ type Issue struct {
 	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
 	ReleasedForWaitAt *time.Time
 	// Backlog is the pause a move to backlog made of the issue at its generation, nil where none
-	// stands (BacklogPause), and SavedWorkGeneration the generation whose working copies the last
-	// save pushed to origin, 0 for none. Only the pause's own writes set them (Store.PauseForBacklog,
-	// BacklogSaved, BacklogSaveFailed, EndBacklogPause): PutStanding keeps the stored values.
-	Backlog             *BacklogPause
-	SavedWorkGeneration uint64
+	// stands (BacklogPause). Only the pause's own writes set it (Store.PauseForBacklog,
+	// EndBacklogPause): PutStanding keeps the stored value.
+	Backlog *BacklogPause
 	// AncestorStopped is whether an issue above the issue in its parent chain stops it
 	// (Issue.StopsBelow): a move to backlog, icebox or triage, or the legion label taken off a
 	// root, stops every issue below it as well, and a closed ancestor stops nothing (rule 2 of
@@ -423,7 +421,7 @@ type Issue struct {
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
 	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
-	// release, its suspension and its design-news credits, and the run of the tree's architect.
+	// release, the end of its sessions and its design-news credits, and the run of the tree's architect.
 	// A root's next change raises the root's Generation and leaves it, so the members and the
 	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
 	// record starts at its own generation where it gives none, and it is read through TreeRun,
@@ -4165,7 +4163,7 @@ type Store interface {
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
 	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
+	// does: a queued architect's session is still the session of its claim, and a write in
 	// Dispatch names that session.
 	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
@@ -4935,23 +4933,10 @@ type Store interface {
 	// ClearReleasedForWait sets Issue.ReleasedForWaitAt back to null: the issue holds a slot
 	// again, or holds none for a reason that is not a wait.
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
-	// PauseForBacklog records the move to backlog of issue at at as its pause (Issue.Backlog),
-	// with nothing saved yet.
+	// PauseForBacklog records the move to backlog of issue at at as its pause (Issue.Backlog).
 	PauseForBacklog(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
-	// BacklogSaved records that every working copy of issue holds nothing origin does not hold,
-	// at at, and clears the last failure; heads are the working-copy commits the save pushed, and
-	// where it pushed any, Issue.SavedWorkGeneration then names generation. A pause that is no
-	// longer there records nothing.
-	BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
-	// BacklogSaveFailed records why issue's pause could not make its work safe — its save failed,
-	// or its pod holds work made after the save — and answers whether the pause held no failure
-	// before, which is the failure its owner is told of.
-	BacklogSaveFailed(ctx context.Context, tx pgx.Tx, issue, failure string) (bool, error)
-	// BacklogReleased records that the close of issue's pod found nothing unsaved, at at: the
-	// pause gives its slot back (Issue.PauseHoldsSlot) and shows no failure. A pause not saved, or
-	// already released, records nothing.
-	BacklogReleased(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
-	// EndBacklogPause clears issue's pause: a todo returned it, or took it back before its save.
+	// EndBacklogPause clears issue's pause: a todo returned it, or another move took it out of the
+	// workflow.
 	EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error
 	// PutChainStopped writes issue's verdict of rule 2 over the chain Dispatch shows above it
 	// (issues.chain_stopped, record.ChainStops), which Issue.AncestorStopped reads.
@@ -5406,7 +5391,7 @@ type QueuedSupervise struct {
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
+// last failed it (failure_cause), the tree it is in, the
 // newest start the outbox ran against it (last_start_row), the update round it is in
 // (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
@@ -5434,7 +5419,6 @@ type RoleClaim struct {
 	Session        string
 	CompletedPhase supervise.PhaseCompletion
 	WorkRevision   supervise.WorkRevision
-	SuspendedBy    supervise.SuspendSource
 	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
@@ -5531,6 +5515,10 @@ type RoleClaim struct {
 	ServingCheckLook supervise.CheckLook
 	Pending          *supervise.Delivery
 }
+
+// RunsNothing is whether the claim has no process of its own, running or coming up: queued,
+// failed or retired (supervise.Claim.RunsNothing, read off the state alone).
+func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
 // GivenEntry for the claim's own role, and what RoleEntries records of any other, 0 for a role

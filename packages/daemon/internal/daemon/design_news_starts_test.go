@@ -26,7 +26,7 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -37,7 +37,7 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 		t.Fatalf("the news-only starts = %+v, want one %+v on %s", starts, want, reconcileRoot)
 	}
 
-	machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the news-only start: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			root := r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
-			r.holder(reconcileRoot, claim.RoleReviewer, tc.state, "", tc.given)
+			r.holder(reconcileRoot, claim.RoleReviewer, tc.state, tc.given)
 			if tc.lingers {
 				lingers := time.Now().Add(time.Hour)
 				root.LingerUntil = &lingers
@@ -101,7 +101,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			}
 
 			// The start as it would meet the claim when it runs, queued or not.
-			machine := r.machine(reconcileRoot, claim.RoleReviewer, tc.state, "", tc.given)
+			machine := r.machine(reconcileRoot, claim.RoleReviewer, tc.state, tc.given)
 			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 				Generation: 1, Phase: phase.Reviewing, News: true}, time.Now())
 			if tc.held {
@@ -148,7 +148,7 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
-			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, "", 1)
+			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, 1)
 			// The phase's task names its phase and run; the relaunch's delivery names neither, and
 			// its text is the record's sentence alone (supervise's queueRelaunch).
 			id, task, generation, worked := "outbox:7", "Review the change.", 1, string(phase.Reviewing)
@@ -202,7 +202,7 @@ func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	for run := range 2 {
 		if err := r.reconcile(0); err != nil {
@@ -214,7 +214,7 @@ func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {
 		t.Fatalf("the news-only starts after two reconciles = %v, want the root architect's one", got)
 	}
 
-	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
+	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the root architect's news-only start: %v", err)
 	}
@@ -245,8 +245,8 @@ func TestASubArchitectsStartIsQueuedForItsAcceptingChild(t *testing.T) {
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 5)
 	r.told(reconcileGrandchild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
-	r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
+	r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -256,7 +256,7 @@ func TestASubArchitectsStartIsQueuedForItsAcceptingChild(t *testing.T) {
 		t.Fatalf("the news-only starts = %v, want the sub-architect's of %s alone", got, reconcileChild)
 	}
 
-	machine := r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, "", 0)
+	machine := r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, 0)
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the sub-architect's news-only start: %v", err)
 	}
@@ -286,8 +286,8 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
-	r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
+	r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -299,8 +299,8 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 
 	// Both architects run when either start does, so each start reads the other's claim as the
 	// outbox holds it. The root's goes first, while the child's architect holds no task yet.
-	root := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
-	own := r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, "", 0)
+	root := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+	own := r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, 0)
 	for _, start := range starts {
 		if err := r.runner.execute(r.ctx, start.row); err != nil {
 			t.Fatalf("run the news-only start of %s's architect: %v", start.row.Issue, err)

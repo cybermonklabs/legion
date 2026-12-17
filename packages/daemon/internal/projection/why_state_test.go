@@ -195,7 +195,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		{Token: token("LEGION-702", claim.RoleMerger), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-702",
 			Role: claim.RoleMerger, State: supervise.StateIdle, Session: "ses_merger_702"},
 		{Token: token("LEGION-711", claim.RoleImplementer), Project: "legion", Tree: "LEGION-710", Issue: "LEGION-711",
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses_implementer_711"},
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Session: "ses_implementer_711"},
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})

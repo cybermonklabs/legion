@@ -15,8 +15,8 @@ import (
 
 // wakeClaimSelect reads a claim of this daemon's project as a listener's report reads it. It is
 // deliberately not claimSelect: a report reads no delivery and no launch state, only who the claim
-// is, the session it kept, the run it was serving, and its state with the source of a suspension.
-const wakeClaimSelect = `select token, project, tree, issue, role, session, serving_generation, state, suspended_by
+// is, the session it kept, the run it was serving, and its state.
+const wakeClaimSelect = `select token, project, tree, issue, role, session, serving_generation, state
 	from claims where project = $1`
 
 func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
@@ -25,7 +25,7 @@ func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
 	for rows.Next() {
 		var c supervise.Claim
 		var generation int64
-		if err := rows.Scan(&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State, &c.SuspendedBy); err != nil {
+		if err := rows.Scan(&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State); err != nil {
 			return nil, err
 		}
 		if generation > 0 {
@@ -189,7 +189,7 @@ type ClaimRoleState struct {
 // ClaimStates is every claim of one issue, in role order, in the one shape a log line renders:
 // `architect=retired implementer=failed`. The release of a pod no role can use logs it beside
 // the issue and the Sandbox it deleted (outbox.releaseIssue), since the whole case for that
-// release is that every one of those claims is failed, retired or suspended, and the line is
+// release is that every one of those claims is queued, failed or retired, and the line is
 // what lets a reader of the daemon's log check that for themselves.
 type ClaimStates []ClaimRoleState
 

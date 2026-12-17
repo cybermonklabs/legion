@@ -53,7 +53,7 @@ func TestOnlyTheMergersStartInMergingCarriesTheSignOffMark(t *testing.T) {
 			Generation: 3, Phase: phase.Merging}},
 		{name: "the merger's start in merging with no entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleMerger,
 			Generation: 3, Phase: phase.Merging, Task: "Merge LEGION-208."}},
-		{name: "the merger's suspend in merging", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleMerger, Generation: 3,
+		{name: "the merger's suspend in merging", payload: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleMerger, Generation: 3,
 			Phase: phase.Merging, Reason: "its pod was released"}},
 		{name: "a pause's start of the tester", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3,
 			WakeKind: pods.WakePause, Pause: 7}},

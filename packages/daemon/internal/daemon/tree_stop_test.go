@@ -12,8 +12,8 @@ import (
 
 // A person's move of a root to backlog, or the removal of its legion label, stops every issue
 // below it as well as the root (design row 31 of dispatch://INFRA-3570/artifact/design-2026-12-15-md,
-// row 35): the daemon reads the child's ancestors, finds one stopped, and pauses the child through
-// the backlog's own save, so its work is saved and its agents stop with their sessions kept. No
+// row 35): the daemon reads the child's ancestors, finds one stopped, and pauses the child as the
+// backlog pauses it, so its turns are cut off and its agents' sessions end with their sessions kept. No
 // status is written to Dispatch for the child, which keeps the status it shows. The root's todo, or
 // the label put back, brings the child back to the same work: its pause ends at the same
 // generation and phase, and its architect resumes on its session (R36).
@@ -42,9 +42,9 @@ func TestAStoppedRootStopsTheChildBelowItAndItsReturnRestoresTheChild(t *testing
 			rig.drain()
 
 			child := readIssue(t, rig.pool, doorChild)
-			if child.Backlog == nil || child.Backlog.SavedAt == nil || child.Backlog.ReleasedAt == nil || child.Status != before.Status ||
+			if child.Backlog == nil || child.Status != before.Status ||
 				child.Phase != before.Phase || child.Generation != before.Generation || slotHeld(t, rig.pool, doorChild) {
-				t.Fatalf("the child after its root stopped = %s at generation %d, status %s, pause %+v, slot held %t; want a saved pause that gave its slot back at %s and %d, its status %s kept",
+				t.Fatalf("the child after its root stopped = %s at generation %d, status %s, pause %+v, slot held %t; want a pause that gave its slot back at %s and %d, its status %s kept",
 					child.Phase, child.Generation, child.Status, child.Backlog, slotHeld(t, rig.pool, doorChild), before.Phase, before.Generation, before.Status)
 			}
 			if stopped := rig.machine(doorChild, claim.RoleArchitect).Claim(); stopped.State == childArchitect.State || stopped.Session != childArchitect.Session {
@@ -203,7 +203,7 @@ func TestAHeldAncestorOfAnotherProjectStopsTheChildAndItsReturnRestoresIt(t *tes
 	}
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
-	if child.Backlog == nil || child.Backlog.SavedAt == nil || child.Status != before.Status || !child.AncestorStopped {
+	if child.Backlog == nil || child.Status != before.Status || !child.AncestorStopped {
 		t.Fatalf("the child under a held foreign epic = status %s, pause %+v, stopped %t; want it paused at %s", child.Status, child.Backlog, child.AncestorStopped, before.Status)
 	}
 	if got := rig.dispatch.statuses[wrote:]; len(got) != 0 {

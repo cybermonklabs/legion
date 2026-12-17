@@ -64,7 +64,7 @@ func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t
 		known []runtime.Known
 		want  string
 	}{
-		{supervise.StateSuspended, []runtime.Known{{Claim: controller}}, "Running"},
+		{supervise.StateQueued, []runtime.Known{{Claim: controller}}, "Running"},
 		{supervise.StateRetired, nil, "deleted"},
 	} {
 		t.Run(string(tc.state), func(t *testing.T) {

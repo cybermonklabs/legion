@@ -2660,7 +2660,7 @@ func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 // each by issue and role with the call its stream named and when that call started, read from
 // each claim view's `step`. A call whose end the daemon received is over, so the claim that made
 // it is in none; with no agent in a call the line says so. Only a working claim's agent is in a
-// turn: a retired or suspended claim keeps the step it was last in on its record, on purpose, so
+// turn: a retired or queued claim keeps the step it was last in on its record, on purpose, so
 // a call open there is no agent in a call, and the line names only the working claims.
 func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
@@ -2695,7 +2695,7 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 	openArchitect := `"step":{"at":"2026-09-22T18:40:00Z","turnStartedAt":"2026-09-22T18:30:00Z","tool":"edit",` +
 		`"callId":"toolu_arch_7","argsBytes":96,"argsHash":"5d0e8a1c7b3f2946","startedAt":"2026-09-22T18:40:00Z"}`
 	retiredBeside := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "working", open))
-	noneWorking := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "suspended", open))
+	noneWorking := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "queued", open))
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2710,7 +2710,7 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 			want:   "agents in a tool call: 1 — LEGION-208 implementer \"bash toolu_impl_3 since 2026-09-23T01:14:00Z\"\n",
 		},
 		{
-			name:   "open calls only on retired and suspended claims",
+			name:   "open calls only on retired and queued claims",
 			issues: noneWorking,
 			want:   "agents in a tool call: none\n",
 		},

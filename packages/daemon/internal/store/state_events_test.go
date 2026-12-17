@@ -284,7 +284,7 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 		// writes every claim (TestEveryClaimWriteOpensOneTransaction); a worker's claim on the same
 		// store takes one too, with the row it queues.
 		before := begun.begun.Load()
-		if err := traced.PutClaim(ctx, controllerClaim(supervise.StateSuspended)); err != nil {
+		if err := traced.PutClaim(ctx, controllerClaim(supervise.StateQueued)); err != nil {
 			t.Fatalf("the controller's suspension: %v", err)
 		}
 		if got := begun.begun.Load() - before; got != 1 {

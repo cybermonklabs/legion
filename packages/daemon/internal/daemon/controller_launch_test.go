@@ -226,59 +226,6 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 	return spawns
 }
 
-// A daemon-launched controller can fail forever when its stored session is lost with a reaped
-// volume. An operator can clear that stopped claim's recorded session; the keeper's next retry then
-// starts a fresh controller instead of resuming the abandoned session. The refused resumes fill
-// the controller's hour of failed launches, which the keeper's retry does not clear,
-// so the machines' clock moves an hour on when the keeper first finds
-// the claim failed, before its retry (keeperSawFailure.failed).
-func TestForgetSessionLetsTheControllerKeeperSpawnFresh(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	rt := fake.NewRuntime()
-	var record built
-	o := fakeRuntime(rt, &record)
-	clock := &hourClock{}
-	o.orphanSweep, o.controllerRetry, o.clock = 2*time.Second, 100*time.Millisecond, clock
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := claim.ControllerToken(project)
-	failedAt := &atomic.Int64{}
-	failedAt.Store(-1)
-	d := startDaemonLogging(t, cfg, o, slog.New(keeperSawFailure{Handler: quietLogger().Handler(), token: token,
-		spawns: func() int { return controllerSpawns(rt, token) }, failedAt: failedAt, failed: func() { clock.pass(time.Hour) }}))
-	launch := controllerLaunched(t, rt, token)
-	registeredLaunch(t, d, &record, launch, "ses_controller")
-	refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
-	rt.ScriptResume(refused, refused, refused)
-	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone})
-	testwait.Eventually(t, "the controller's missing-session launches to fail", func() bool {
-		return d.claim(token).State == string(supervise.StateFailed)
-	})
-
-	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/forget-session",
-		api.ForgetSessionRequest{Session: "ses_controller"}, true)
-	if status != http.StatusOK {
-		t.Fatalf("forget-session = %d %s, want 200", status, body)
-	}
-	var forgotten api.OperatorClaim
-	if err := json.Unmarshal(body, &forgotten); err != nil {
-		t.Fatalf("decode forget-session response %s: %v", body, err)
-	}
-	if forgotten.Session != "" || forgotten.SessionFile != "" || forgotten.State != string(supervise.StateFailed) {
-		t.Fatalf("forget-session answered %+v, want a failed controller with no session", forgotten)
-	}
-	testwait.Eventually(t, "the controller keeper to start a fresh controller", func() bool {
-		return controllerSpawns(rt, token) == 2 && d.claim(token).State == string(supervise.StateLaunching)
-	})
-	if spawn := lastLaunch(t, rt, token); spawn.ResumeSessionFile != "" {
-		t.Fatalf("the keeper's controller launch resumed %q, want a fresh spawn", spawn.ResumeSessionFile)
-	}
-}
-
 // keeperStoppedLine is what the controller keeper logs (controller.go, keep) the first time it
 // finds the controller's claim failed or retired, before it sends any retry.
 const keeperStoppedLine = "controller: the daemon's controller stopped; retrying it with fresh budgets"

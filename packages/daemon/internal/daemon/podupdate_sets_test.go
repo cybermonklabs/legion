@@ -34,9 +34,9 @@ type roundShape struct {
 // One predicate gives the claims a pod update round asks and the claims it waits for
 // (waitingClaims), so a claim is in both sets or in neither (dispatch://INFRA-4109 R2). A claim
 // in the wait set and not in the ask set holds the pod until the round's bound for an answer
-// nobody asked for: that is how a claim the daemon suspended held BET-1182's, OSSV-300's and
-// OSSV-313's pods to their bounds. A claim the daemon suspended (daemon, exit, unknown) is in
-// neither set, because it runs no process and no turn in the pod (R1).
+// nobody asked for: that is how a claim whose session the daemon ended held BET-1182's, OSSV-300's
+// and OSSV-313's pods to their bounds. A queued claim that launched, whose session the daemon
+// ended, is in neither set, because it runs no process and no turn in the pod (R1).
 //
 // Each row is one shape of claim, with the membership the rule gives it, read at the round's
 // clock. The ask side is roundAsks: a claim the round asks, or asks once its agent is ready.
@@ -44,8 +44,8 @@ type roundShape struct {
 // alone and beside an answered worker in the round's pod. An answered claim is also read with its
 // answer cleared.
 //
-// The last check walks supervise.States() and supervise.SuspendSources(). A state or a source
-// added to supervise without a row here fails it.
+// The last check walks supervise.States(). A state added to supervise without a row here fails
+// it.
 func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	t.Parallel()
 	const round = podUpdateRound
@@ -64,9 +64,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		}
 		return c
 	}
-	suspendedBy := func(source supervise.SuspendSource) supervise.Claim {
-		return member(supervise.StateSuspended, func(c *supervise.Claim) { c.SuspendedBy = source })
-	}
 	rows := []roundShape{
 		{name: "queued", claim: member(supervise.StateQueued), want: inBoth},
 		{name: "launch_uncertain", claim: member(supervise.StateLaunchUncertain), want: inBoth},
@@ -78,12 +75,9 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "idle", claim: member(supervise.StateIdle), want: inBoth},
 		{name: "failed", claim: member(supervise.StateFailed), want: inNeither},
 		{name: "retired", claim: member(supervise.StateRetired), want: inNeither},
-		{name: "suspended by daemon", claim: suspendedBy(supervise.SuspendedByDaemon), want: inNeither},
-		{name: "suspended by exit", claim: suspendedBy(supervise.SuspendedByExit), want: inNeither},
-		{name: "suspended by unknown", claim: suspendedBy(supervise.SuspendedByUnknown), want: inNeither},
-		{name: "a daemon suspension held over a running turn", claim: member(supervise.StateWorking, func(c *supervise.Claim) {
-			c.SuspensionHeld, c.SuspensionHeldBy = true, supervise.SuspendedByDaemon
-		}), want: inBoth},
+		{name: "queued after a launch, its session ended", claim: member(supervise.StateQueued, func(c *supervise.Claim) {
+			c.Generation = 1
+		}), want: inNeither},
 		{name: "no session", claim: member(supervise.StateQueued, func(c *supervise.Claim) { c.Session = "" }), want: inNeither},
 		{name: "left the round's pod", claim: member(supervise.StateReady, func(c *supervise.Claim) { c.UpdateLeftRound = round }), want: inNeither},
 		{name: "answered", claim: member(supervise.StateReady, func(c *supervise.Claim) {
@@ -159,13 +153,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	for _, state := range supervise.States() {
 		if !slices.ContainsFunc(rows, func(row roundShape) bool { return row.claim.State == state && row.claim.Session != "" }) {
 			t.Errorf("no row holds a claim with a session in state %s: add a row for the state", state)
-		}
-	}
-	for _, source := range supervise.SuspendSources() {
-		if !slices.ContainsFunc(rows, func(row roundShape) bool {
-			return row.claim.State == supervise.StateSuspended && row.claim.SuspendedBy == source
-		}) {
-			t.Errorf("no row holds a claim suspended by %s: add a row for the source", source)
 		}
 	}
 }

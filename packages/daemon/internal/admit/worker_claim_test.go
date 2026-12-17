@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -36,18 +35,17 @@ func agentToken(t *testing.T, issue string, name claim.Agent) claim.Token {
 	return token
 }
 
-// seedStoredClaim records token, a claim of issue in tree whose stored role is role, in state,
-// suspended by suspendedBy ("" for none).
-func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token claim.Token, role claim.Role, state, suspendedBy string) {
+// seedStoredClaim records token, a claim of issue in tree whose stored role is role, in state.
+func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token claim.Token, role claim.Role, state string) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $4, $5, 1, 'ses', '/sessions/ses.jsonl', $6, 0, 0, 0, 0, $7)`,
-		string(token), project, tree, issue, string(role), state, suspendedBy); err != nil {
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, $5, 1, 'ses', '/sessions/ses.jsonl', $6, 0, 0, 0, 0)`,
+		string(token), project, tree, issue, string(role), state); err != nil {
 		t.Fatalf("seed the claim %s: %v", token, err)
 	}
 }
@@ -122,7 +120,7 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 		}
 	})
 	startRoleStep(t, pool, key, claim.RoleTester, keyed, 2)
-	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "ready", "")
+	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "ready")
 	admission := newAdmission(t, 1, nil)
 
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -169,7 +167,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 		}
 	})
 	startRoleStep(t, pool, key, claim.RoleTester, keyed, 2)
-	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "retired", "")
+	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "retired")
 	if _, err := pool.Exec(context.Background(), `update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
 		string(keyed)); err != nil {
 		t.Fatalf("mark the stop after the held start: %v", err)
@@ -380,8 +378,8 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 					t.Fatalf("read task b's held start: %v", err)
 				}
 			})
-			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, tc.aState, "")
-			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, tc.bState, "")
+			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, tc.aState)
+			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, tc.bState)
 			// Keep the live claim caught up on its own entry so the entry repair does not
 			// replace the start row this test is checking.
 			markGivenEntry(t, pool, implA, 2)
@@ -479,8 +477,8 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 					t.Fatalf("read task a's held start: %v", err)
 				}
 			})
-			seedStoredClaim(t, pool, key, key, named, claim.RoleImplementer, tc.namedState, "")
-			seedStoredClaim(t, pool, key, key, row, claim.RoleImplementer, tc.rowState, "")
+			seedStoredClaim(t, pool, key, key, named, claim.RoleImplementer, tc.namedState)
+			seedStoredClaim(t, pool, key, key, row, claim.RoleImplementer, tc.rowState)
 			markGivenEntry(t, pool, named, 1)
 			for _, retired := range []struct {
 				token claim.Token
@@ -624,8 +622,8 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 						row.Claim, record.RunEntry{Entry: row.Entry, Task: row.EntryTask}, fixedNow)
 				}
 			})
-			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, "ready", "")
-			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, "ready", "")
+			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, "ready")
+			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, "ready")
 			markGivenEntry(t, pool, implA, 3)
 			markGivenEntry(t, pool, implB, tc.givenB)
 			if starts := agentStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
@@ -673,10 +671,10 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B7", LastDispatchSeq: 1})
 	// A ready role-level claim must not prevent either suspended task agent from starting.
-	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, claim.Agent(claim.RoleImplementer)), claim.RoleImplementer, "ready", "")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, claim.Agent(claim.RoleImplementer)), claim.RoleImplementer, "ready")
 	implA, implB := putTwoImplementerTasks(t, pool, member)
 	for _, token := range []claim.Token{implA, implB} {
-		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
+		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "queued")
 	}
 	root := issue(t, pool, rmRoot)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -760,7 +758,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		}
 	})
 	for _, token := range []claim.Token{implA, own} {
-		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
+		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "queued")
 	}
 	root := issue(t, pool, rmRoot)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -133,9 +133,9 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	}
 	h.clock.Advance(2 * wakeInterval)
 	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst after the old turn.
-	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	younger := h.machineFor(endedClaim(secondToken))
 	h.mustPostTo(younger, MessageMarked{Claim: secondToken, At: h.clock.Now()})
-	h.mustPostTo(younger, RequestRuleResume{Claim: secondToken, Reason: "a waiting message"})
+	h.mustPostTo(younger, RequestSpawn{Claim: secondToken})
 	other := h.machineFor(wakeClaim(thirdToken, StateQueued))
 	h.mustPostTo(other, RequestSpawn{Claim: thirdToken})
 
@@ -200,8 +200,8 @@ func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
 }
 
 // A returned launch whose turn comes while its wake event still waits for the machine has had its
-// turn: a stop or a daemon's suspension that then reaches the machine keeps nothing, and the
-// launch a later retry or resume raises joins behind a place that joined after that end.
+// turn: a stop or the daemon's end that then reaches the machine keeps nothing, and the launch a
+// later retry or start raises joins behind a place that joined after that end.
 //
 // The negative control is the end keeping the position of the place already let out: the next
 // launch then goes ahead of the younger place on a turn spent twice.
@@ -211,8 +211,8 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 		end, next Event
 	}{
 		{"a stop", RequestStop{Claim: testToken, By: AskedByController}, RequestRetry{Claim: testToken}},
-		{"a daemon's suspension", RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "suspend after the let-out"},
-			RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"}},
+		{"the daemon's end", RequestEnd{Claim: testToken, Reason: "end after the let-out"},
+			RequestSpawn{Claim: testToken}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
@@ -260,16 +260,16 @@ func TestAKeptPlaceReturnedToAnIdlePacerKeepsItsOldJoinTime(t *testing.T) {
 	h.wantWakeLine(h.token, "paced=true", "keptPlace=true", "waited=true", "waitedFor="+waited.String(), "turnsWaited=1")
 }
 
-// Only the controller's or the operator's stop keeps a waiting launch's position, and that
-// position lasts until the claim's next let-out or ready agent. A returned launch that the
-// daemon's own suspension then ends — its issue closed while it waited — gives up the place it
-// waited at, and the position stays the claim's: the launch a later rule resume raises takes it
-// again, ahead of a place that joined after the daemon's suspension, and runs before that place.
+// Only the controller's or the operator's stop, and a fresh session, keep a waiting launch's
+// position, and that position lasts until the claim's next let-out or ready agent. A returned
+// launch that the daemon's own end then ends — its issue closed while it waited — gives up the
+// place it waited at, and the position stays the claim's: the launch a later start raises takes it
+// again, ahead of a place that joined after the daemon's end, and runs before that place.
 //
 // The negative control is letGo ending the kept position wherever its cause keeps none: the
-// machine then holds no position after the daemon's suspension, and the next launch joins the back
-// of its queue, behind the later place.
-func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(t *testing.T) {
+// machine then holds no position after the daemon's end, and the next launch joins the back of
+// its queue, behind the later place.
+func TestTheDaemonsEndOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second, wakepace.Rank{})
@@ -278,19 +278,19 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 	h.must(RequestRetry{Claim: h.token})
 	returned := waitingPlace(t, h.m)
 
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the issue closed"})
+	h.must(RequestEnd{Claim: h.token, Reason: "the issue closed"})
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	h.m.mu.Lock()
 	kept := h.m.keptPlace
 	h.m.mu.Unlock()
 	if kept.IsZero() || !returned.Estimate().IsZero() {
-		t.Fatalf("after the daemon's suspension the machine keeps %+v and the returned place estimates %s; want the position kept and the place given up",
+		t.Fatalf("after the daemon's end the machine keeps %+v and the returned place estimates %s; want the position kept and the place given up",
 			kept, returned.Estimate())
 	}
 
 	later := pacer.Join(wakepace.Second, wakepace.Rank{})
-	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
+	h.must(RequestSpawn{Claim: h.token})
 	next := waitingPlace(t, h.m)
 	if !next.JoinedAt().Equal(returned.JoinedAt()) || !next.Before(later) {
 		t.Fatalf("the next launch joined %s and waits until %s, the later place until %s; want the kept join %s, ahead of the later place",
@@ -299,25 +299,27 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 	h.advanceToTurn(h.m)
 	h.wantStarts(h.token, 1)
 	if _, out := later.Let(); out {
-		t.Fatal("the place that joined after the daemon's suspension was let out with the claim's launch")
+		t.Fatal("the place that joined after the daemon's end was let out with the claim's launch")
 	}
 	h.wantWakeLine(h.token, "paced=true", "keptPlace=true")
 }
 
-// A fresh session's suspension of a claim whose launch waits in the pacing keeps that launch's
-// position, as the controller's or the operator's stop does (RequestSuspend.KeepsWakePlace): the
-// resume's launch takes it back, with its original join, ahead of a place that joined after the
-// suspension, and runs before that place, its line naming the kept position.
+// A fresh session of a claim whose launch waits in the pacing keeps that launch's position for the
+// new agent's launch, as the controller's or the operator's stop does (freshSessionOf,
+// keepWakePlace, b6ebcec4): that launch, raised in the same decision, takes the position back with
+// its original join, ahead of a place that joined after the old launch but before the fresh
+// session, and runs before that place, its line naming the kept position. The controller's fresh
+// session is paced, so the launch waits its turn at the kept position.
 //
-// The negative control is the same suspension without the field, the daemon's own: the machine
-// keeps no position, and the resume's launch joins its queue behind the later place.
-func TestAFreshSessionsSuspensionKeepsTheWaitingLaunchsPosition(t *testing.T) {
+// The negative control is the daemon's end of the same claim (RequestEnd), which keeps no
+// position: the start that follows it joins its queue behind the later place.
+func TestAFreshSessionKeepsTheWaitingLaunchsPosition(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		keeps bool
+		fresh bool
 	}{
-		{name: "a fresh session's suspension", keeps: true},
-		{name: "the daemon's own suspension", keeps: false},
+		{name: "a fresh session", fresh: true},
+		{name: "the daemon's end, then a start", fresh: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
@@ -325,35 +327,38 @@ func TestAFreshSessionsSuspensionKeepsTheWaitingLaunchsPosition(t *testing.T) {
 			pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the burst.
 			h.must(RequestSpawn{Claim: h.token})
 			waiting := waitingPlace(t, h.m)
-
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "a fresh session", KeepsWakePlace: tc.keeps})
-
-			h.wantState(StateSuspended)
-			h.m.mu.Lock()
-			kept := h.m.keptPlace
-			h.m.mu.Unlock()
-			if kept.IsZero() == tc.keeps || !waiting.Estimate().IsZero() {
-				t.Fatalf("after the suspension the machine keeps %+v and the waiting place estimates %s; want a position kept %t and the place given up",
-					kept, waiting.Estimate(), tc.keeps)
-			}
-
 			later := pacer.Join(wakepace.Second, wakepace.Rank{})
-			h.must(RequestResume{Claim: h.token, By: AskedByController})
-			next := waitingPlace(t, h.m)
-			if next.Before(later) != tc.keeps {
-				t.Fatalf("the resume's launch waits until %s and the later place until %s; want the launch ahead of the later place %t",
-					next.Estimate(), later.Estimate(), tc.keeps)
+
+			if tc.fresh {
+				h.must(RequestFreshSession{Claim: h.token, By: AskedByController})
+			} else {
+				h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
+				h.wantState(StateQueued)
+				h.m.mu.Lock()
+				kept := h.m.keptPlace
+				h.m.mu.Unlock()
+				if !kept.IsZero() || !waiting.Estimate().IsZero() {
+					t.Fatalf("after the daemon's end the machine keeps %+v and the waiting place estimates %s; want no position kept and the place given up",
+						kept, waiting.Estimate())
+				}
+				h.must(RequestSpawn{Claim: h.token})
 			}
-			if !tc.keeps {
+
+			next := waitingPlace(t, h.m)
+			if next.Before(later) != tc.fresh {
+				t.Fatalf("the next launch waits until %s and the later place until %s; want the launch ahead of the later place %t",
+					next.Estimate(), later.Estimate(), tc.fresh)
+			}
+			if !tc.fresh {
 				return
 			}
 			if !next.JoinedAt().Equal(waiting.JoinedAt()) {
-				t.Fatalf("the resume's launch joined %s, want the kept join %s", next.JoinedAt(), waiting.JoinedAt())
+				t.Fatalf("the fresh session's launch joined %s, want the kept join %s", next.JoinedAt(), waiting.JoinedAt())
 			}
 			h.advanceToTurn(h.m)
 			h.wantStarts(h.token, 1)
 			if _, out := later.Let(); out {
-				t.Fatal("the place that joined after the suspension was let out with the claim's launch")
+				t.Fatal("the place that joined before the fresh session was let out with the claim's launch")
 			}
 			h.wantWakeLine(h.token, "paced=true", "keptPlace=true")
 		})
@@ -485,10 +490,10 @@ func wantFreshPlaceBehind(t *testing.T, h *harness, younger *wakepace.Place, joi
 
 // An operator's request reaches the machine past the API's pause check (refusedWhilePaused), but
 // the pause opens before the machine decides it. The request drops the released wake (dropWakeFor)
-// and the pause gate holds the new launch with no place (reserveWake, pauseGate). The gate's stop
-// suspends the claim, and the rule's resume must join afresh behind a younger place.
+// and the pause gate holds the new launch with no place (reserveWake, pauseGate). The gate's end
+// leaves the claim queued, and the start after the resume must join afresh behind a younger place.
 //
-// The negative control is the resume reusing the spent position ahead of the younger place.
+// The negative control is the start reusing the spent position ahead of the younger place.
 func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -505,7 +510,7 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
+			h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 			pacer := h.deps.WakePace.Pacer
 			joined := releasedKeptPlace(t, h, func() { tc.restore(h) })
 
@@ -514,7 +519,7 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 
 			// The pause's gate, not the request's own run, decided the request's launch.
 			h.wantStarts(h.token, 0)
-			const heldLine = "supervise: the project is paused; its gate holds this claim's launch, and the claim is stopped for the pause"
+			const heldLine = "supervise: the project is paused; its gate holds this claim's launch, and the claim's session is ended for the pause"
 			if lines := h.logs.lines(heldLine, "claim="+string(h.token), "pause=7"); len(lines) != 1 {
 				t.Fatalf("held lines = %v, want the pause's gate to have held the request's launch once", lines)
 			}
@@ -527,10 +532,9 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 					held, h.armed(TimerPause))
 			}
 
-			// The gate's own stop meets the place-less wake.
+			// The gate's own end meets the place-less wake.
 			h.advance(0)
-			h.wantState(StateSuspended)
-			stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+			h.wantSessionEnded("")
 			h.m.mu.Lock()
 			keptAfter := !h.m.keptPlace.IsZero()
 			h.m.mu.Unlock()
@@ -541,9 +545,9 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 			}
 			flag.set(0)
 			h.must(ResumePause{Claim: h.token, Pause: 7})
-			h.must(RequestRuleResume{Claim: h.token, Reason: "the pause that stopped it ended, owing it a launch"})
+			h.must(RequestSpawn{Claim: h.token})
 
-			wantFreshPlaceBehind(t, h, younger, joined, "the pause's stop and resume", keptAfter)
+			wantFreshPlaceBehind(t, h, younger, joined, "the pause's end and resume", keptAfter)
 		})
 	}
 }

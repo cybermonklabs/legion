@@ -208,20 +208,17 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// A claim's step-suspension mark (claims.step_suspended) and the agent its pending task carries
-// (pending_task_deliveries.agent) round-trip as a restart reads them: a claim rebuilt without the
-// mark would have a start that names no agent resume it where it must wait for its step's own agent
-// (the daemon's outbox), and a delivery rebuilt without the agent would record none at the
-// acknowledgement of its task (supervise's acked). The claim and the delivery are compared whole (sameClaim), so a column
-// written under another's name is read back as the wrong field and fails by its field.
-func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
+// A queued claim's recorded session agent and the agent its pending task carries
+// (pending_task_deliveries.agent) round-trip as a restart reads them: a delivery rebuilt without
+// the agent would record none at the acknowledgement of its task (supervise's acked). The claim
+// and the delivery are compared whole (sameClaim), so a column written under another's name is
+// read back as the wrong field and fails by its field.
+func TestAQueuedClaimRoundTripsItsSessionAgentAndItsDeliverysAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	want.State = supervise.StateSuspended
-	want.SuspendedBy = supervise.SuspendedByDaemon
-	want.StepSuspended = true
+	want.State = supervise.StateQueued
 	want.SessionAgent = "step:2:b"
 	want.Pending = &supervise.Delivery{
 		ID:         "delivery-1",
@@ -636,7 +633,7 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 
 	second := first
 	second.Generation = 5
-	second.State = supervise.StateSuspended
+	second.State = supervise.StateQueued
 	second.Locator = nil
 	second.Budgets = supervise.Budgets{}
 	second.UncertainStreak = 0
@@ -1230,12 +1227,12 @@ func TestClaimsReadTheRepositoryAProcessWorksForTheIncarnationItWasRecordedForAl
 			got.Locator, got.WorkingRepository, relaunched)
 	}
 
-	if _, err := store.pool.Exec(ctx, `update claims set locator = null, state = 'suspended' where token = $1`,
+	if _, err := store.pool.Exec(ctx, `update claims set locator = null, state = 'queued' where token = $1`,
 		string(stored.Token)); err != nil {
-		t.Fatalf("write the suspension as the earlier release writes it: %v", err)
+		t.Fatalf("write the end of the session as the earlier release writes it: %v", err)
 	}
 	if got := onlyClaim(t, store); got.Locator != nil || got.WorkingRepository != nil {
-		t.Fatalf("the suspended claim reads the process %+v working %v, want neither", got.Locator, got.WorkingRepository)
+		t.Fatalf("the queued claim reads the process %+v working %v, want neither", got.Locator, got.WorkingRepository)
 	}
 }
 
@@ -1593,37 +1590,6 @@ func TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema(t *testing.T) {
 	}
 }
 
-// Who suspended a claim round-trips with it, and the schema refuses a source it does not know,
-// the operator's and the controller's among them, which no daemon writes any more: the daemon's
-// resume by rule reads the column after a restart, and a value it cannot read would be a claim
-// nobody can say whether to resume.
-func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *testing.T) {
-	t.Parallel()
-	s := migratedStore(t)
-	ctx := context.Background()
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByUnknown, ""} {
-		c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-			Role: claim.RoleTester, Generation: 2, State: supervise.StateSuspended, Session: "ses_tester", SuspendedBy: by}
-		if err := s.PutClaim(ctx, c); err != nil {
-			t.Fatalf("put a claim suspended by %q: %v", by, err)
-		}
-		claims, err := everyStoredClaim(ctx, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(claims) != 1 || claims[0].SuspendedBy != by {
-			t.Fatalf("a claim suspended by %q read back as %+v", by, claims)
-		}
-	}
-	for _, by := range []supervise.SuspendSource{"someone", "operator", "controller", "released"} {
-		c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-			Role: claim.RoleTester, State: supervise.StateSuspended, SuspendedBy: by}
-		if err := s.PutClaim(ctx, c); err == nil {
-			t.Fatalf("a claim suspended by %q was stored", by)
-		}
-	}
-}
-
 // The project controller's claim, which the daemon launches under `controller: daemon`, is a row
 // like any claim's: on the role `controller`, with no issue and no tree, so its boot token resolves
 // a shim's hello and a registration as any launch's does.
@@ -1668,7 +1634,7 @@ func TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone(t *tes
 // IssueRunsElsewhere names a claim of the issue in another tree that may hold a process: one in a
 // state supervise's RunsNothing does not hold, or one that still records a locator. Every claim
 // state is walked against RunsNothing, so the query and the machine read one set; a launch whose
-// outcome is uncertain and a suspended claim that still records a locator are named. A claim of the
+// outcome is uncertain and a queued claim that still records a locator are named. A claim of the
 // asking tree or of another issue is not.
 func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *testing.T) {
 	t.Parallel()
@@ -1707,7 +1673,7 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		withLocator bool
 	}{
 		{"a launch whose outcome is uncertain", supervise.StateLaunchUncertain, false},
-		{"a suspended claim that still records a locator", supervise.StateSuspended, true},
+		{"a queued claim that still records a locator", supervise.StateQueued, true},
 		{"an idle claim with its locator", supervise.StateIdle, true},
 	} {
 		put(tc.state, tc.withLocator)
@@ -1720,7 +1686,7 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	}
 	other := tmuxClaim("legion-LEGION-210-implementer")
 	other.Issue = "LEGION-210"
-	put(supervise.StateSuspended, false)
+	put(supervise.StateQueued, false)
 	if err := store.PutClaim(ctx, other); err != nil {
 		t.Fatalf("put %s: %v", other.Token, err)
 	}
@@ -2484,11 +2450,12 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 
 // The claim store keeps when a claim's start began (claims.starting_since), and the slots
 // reading's own read reads it (record.Store.HolderClaims, record.HolderClaim.StartingSince). The
-// write that moves the claim into a state of a start that has not reached its agent's ready
-// (queued, launch_uncertain, launching, shim_connected or registered) from a state that is none of
+// write that moves the claim into a state of a launch under way that has not reached its agent's
+// ready (launch_uncertain, launching, shim_connected or registered) from a state that is none of
 // them stamps its own time; a move between two of them keeps the first, so a launch tried again
 // before ready is the one start it was; and a write in any other state clears it, so a claim
-// ready, in a turn, stopped or failed reads none. Each step writes the claim as a machine writes
+// queued (its session ended, or a launch stopped before it ran), ready, in a turn, stopped or
+// failed reads none. Each step writes the claim as a machine writes
 // it, in a transaction of its own, and reads it back through that read, which reads the claims of
 // slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
 // updated_at, which the same statement stamps with Postgres's now(). The read gives the start
@@ -2508,16 +2475,16 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		want  string
 	}{
 		{supervise.StateIdle, "none"},
-		{supervise.StateQueued, "this write"},
-		{supervise.StateLaunching, "the first start"},
+		{supervise.StateQueued, "none"},
+		{supervise.StateLaunching, "this write"},
 		{supervise.StateLaunchUncertain, "the first start"},
 		{supervise.StateShimConnected, "the first start"},
 		{supervise.StateRegistered, "the first start"},
 		{supervise.StateReady, "none"},
 		{supervise.StateWorking, "none"},
-		{supervise.StateSuspended, "none"},
+		{supervise.StateQueued, "none"},
 		{supervise.StateLaunching, "this write"},
-		{supervise.StateQueued, "the first start"},
+		{supervise.StateQueued, "none"},
 		{supervise.StateFailed, "none"},
 		{supervise.StateShimConnected, "this write"},
 		{supervise.StateRetired, "none"},

@@ -39,7 +39,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 		// works is the one task the worker is left with once the slot has come.
 		works string
 	}{
-		{"suspended by the linger", supervise.StateSuspended, owedTask},
+		{"suspended by the linger", supervise.StateQueued, owedTask},
 		{"retired by the tree's close", supervise.StateRetired, kept},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,8 +60,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			// was working.
 			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: tc.state, Generation: 1, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
-				SuspendedBy: supervise.SuspendedByDaemon,
-				Pending:     &supervise.Delivery{ID: "outbox:17", Task: kept, Phase: issue.Phase, Generation: issue.Generation},
+				Pending: &supervise.Delivery{ID: "outbox:17", Task: kept, Phase: issue.Phase, Generation: issue.Generation},
 			}, "")
 			if err != nil {
 				t.Fatalf("create the implementer claim: %v", err)

@@ -111,7 +111,7 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	read("a write of the end of the older mark after a newer one", 46, fifth, true)
 
 	c.SignOffMarkRow, c.SignOffMarkAt = 46, fifth
-	c.State = supervise.StateRetired
+	c.State = supervise.ClaimState("retired")
 	put()
 	read("the retirement", 46, time.Time{}, false)
 	var ended bool

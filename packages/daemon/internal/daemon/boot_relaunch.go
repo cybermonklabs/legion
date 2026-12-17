@@ -200,8 +200,8 @@ func recordedDeaths(claims []supervise.Claim) []claim.Token {
 // recordedDeath is token's relaunch for the end its record decided, as the boot's pass takes it
 // (launchUnfinished), and false for a claim that no longer stands over that death as the machine
 // holds it now: a report of the death that came first and raised its relaunch already (a wake
-// waiting), a launch since, a report that found the process running, or a suspension held for the
-// claim, whose end the death's own report decides. The replay decides each of those nothing
+// waiting), a launch since, or a report that found the process running. The replay decides each
+// of those nothing
 // (supervise's relaunchRecordedDeath), so the pass takes such a claim no place, which the replay
 // would only give up again. A report of the death decided before this read keeps the place it
 // joined itself, in the queue the pass would have placed it in. One decided after this read and
@@ -216,7 +216,7 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 	}
 	v := m.View()
 	c := v.Claim
-	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || c.SuspensionHeld || v.WakeWaiting != nil {
+	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || v.WakeWaiting != nil {
 		return nil, false
 	}
 	return &bootRelaunch{token: token, m: m, release: releaseQueued, death: true, generation: c.Generation}, true

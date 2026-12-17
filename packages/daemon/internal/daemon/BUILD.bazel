@@ -711,6 +711,7 @@ go_test(
         "parent_waits_testing_echo_live_test.go",
         "parked_decision_test.go",
         "pause_checks_test.go",
+        "pause_end_session_test.go",
         "pause_foreign_test.go",
         "pause_held_role_message_test.go",
         "pause_keyed_test.go",
