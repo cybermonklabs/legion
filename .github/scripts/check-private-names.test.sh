@@ -5,17 +5,15 @@
 # commits (each one's message), issue comments, reviews and review comments; and
 # `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
 # beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
-# rule, has a harness of its own,
-# check-private-names-terms.test.sh, and so does the issue-key rule,
-# check-private-names-keys.test.sh; the fixtures, the name pieces and the stand-in GitHub API they
-# read are check-private-names-test-lib.sh's.
+# rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
+# and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
 #
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
 # over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_private_names_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print the placeholder terms the library sets.
@@ -311,6 +309,34 @@ run_check "$root" dist
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$out" 'dist does not exist')"
 
+echo "case: a repository git cannot list, or a search grep cannot finish, exits 2"
+root=$(fixture ls-files-fails)
+# The stand-in lives outside the fixture: the search case below runs the script from inside the
+# same fixture, and Bazel's test wrapper puts `.` first on PATH, so a `git` there would answer it.
+failing_git "$work/ls-files-fails-bin" ls-files
+PATH="$work/ls-files-fails-bin:$PATH" run_check "$root"
+said=$(contains "$out" "^check-private-names: git ls-files failed, so the repository's files are unknown$")
+check "a repository git ls-files cannot list exits 2" "$(is "$status" 2)"
+check "says its files are unknown" "$said"
+# A failed check prints what the script printed, so a CI log shows which refusal it met.
+[ "$status" = 2 ] && [ "$said" = true ] || printf '    the ls-files run printed:\n%s\n' "$out"
+# A grep that fails as a broken search does (exit 2) whenever it is handed -H, which only the
+# search's own grep is.
+mkdir -p "$work/search-fails"
+{
+  printf '#!/usr/bin/env bash\nREAL_GREP=%q\n' "$(command -v grep)"
+  cat <<'GREP'
+for a in "$@"; do [ "$a" != -H ] || { echo "grep: the case refuses this search" >&2; exit 2; }; done
+exec "$REAL_GREP" "$@"
+GREP
+} > "$work/search-fails/grep"
+chmod +x "$work/search-fails/grep"
+PATH="$work/search-fails:$PATH" run_check "$root"
+said=$(contains "$out" '^check-private-names: the search with xargs failed (exit 124)$')
+check "a search grep cannot finish exits 2" "$(is "$status" 2)"
+check "names the search that failed" "$said"
+[ "$status" = 2 ] && [ "$said" = true ] || printf '    the search run printed:\n%s\n' "$out"
+
 echo "case: a relative path from a subdirectory is read from that subdirectory"
 root=$(fixture relative-subdir)
 mkdir -p "$root/work"
@@ -506,10 +532,10 @@ write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep t
 jq -c '.total_commits = 300' "$work/compare" > "$work/compare.next"
 mv "$work/compare.next" "$work/compare"
 run_pr_text
-check "a list shorter than the route's own total fails loudly" "$(is "$status" 1)"
-check "names both counts" "$(contains "$out" 'reports 300 commits .* but listed 1')"
-check "says the compare route read it once GitHub's GraphQL comparison came back short" \
-  "$(contains "$out" 'listed 1 of its 300 commits, so the compare route reads them instead')"
+check "a list shorter than its total, which git cannot read either, fails loudly" "$(is "$status" 2)"
+check "says git reads it once GitHub's GraphQL comparison came back short" \
+  "$(contains "$out" 'listed 1 of its 300 commits, so git reads them instead')"
+check "and refuses it as UNKNOWN when git cannot" "$(contains "$out" "^::error::UNKNOWN: git could not read main's history (")"
 
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 second_commit=$(pr_commit "$(printf 'fix: keep the order\n\nCo-authored-by: A <a@%s%s.example>\n' "$company" "$labs")")
@@ -524,22 +550,27 @@ check "reads the comparison's second page by its cursor" \
   "$(contains "$(< "$work/calls")" '^graphql PrText .*"commitsAfter":"1"')"
 check "and from GraphQL alone" "$(is "$(contains "$(< "$work/calls")" '^api ')" false)"
 
-echo "case: a comparison GitHub's GraphQL API lists short of its total, as it does past 1000 commits"
+echo "case: a comparison GitHub's GraphQL API lists short of its total is read from git, as past 1000 commits"
 # GitHub's GraphQL comparison stops at 1000 commits and says no more follow while its total counts
-# them all (pull request 4259 of this repository on 2026-11-22: 1000 listed of its 1872). The
-# compare route serves them all.
+# them all (pull request 4259 of this repository on 2026-11-22: 1000 listed of its 1872). git, over
+# a clone of the base branch and the pull request's head, lists them all, with no REST read.
+co_authored=$(printf 'fix: keep the order\n\nCo-authored-by: A <a@%s%s.example>\n' "$company" "$labs")
+check "a run of 1000 commits or fewer clones nothing: no remote exists yet for git to read" \
+  "$(is "$([ -e "$work/remote" ] && echo yes || echo no)" no)"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-jq -c '.total_commits = 2' "$work/compare" > "$work/compare.next"
-jq -nc --argjson second "$second_commit" '{total_commits: 2, commits: [$second]}' >> "$work/compare.next"
+pr_start
+pr_git_commit "fix: keep the order"
+pr_git_commit "$co_authored"
+pr_push
+jq -c '.commits[] | {total_commits: 2, commits: [.]}' "$work/compare" > "$work/compare.next"
 mv "$work/compare.next" "$work/compare"
 echo 1 > "$work/cut.commits"
 run_pr_text
 check "a commit past GraphQL's cut naming the company still fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" 'commits:4: names the company')"
-check "says the compare route read them instead" \
-  "$(contains "$out" '^check-pr-text: GitHub.s GraphQL comparison of main with event-head-sha listed 1 of its 2 commits, so the compare route reads them instead')"
-check "reads the compare route from the event's base to its head" \
-  "$(contains "$(< "$work/calls")" '^api repos/example/repo/compare/base-sha...event-head-sha?per_page=100 --paginate$')"
+check "says git reads them instead" \
+  "$(contains "$out" '^check-pr-text: GitHub.s GraphQL comparison of main with [0-9a-f]\{40\} listed 1 of its 2 commits, so git reads them instead')"
+check "and makes no REST call" "$(is "$(grep -c -v '^graphql ' "$work/calls" || true)" 0)"
 # GitHub answers a comparison it cannot make with an error, null at its path, on which gh fails: the
 # run is refused by name, never passed on no commits.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -551,49 +582,60 @@ check "names the read and gh's message" \
 # gh-read.sh reads the rate_limit route after a read that fails with no answer it can read, so the
 # row looks for the compare route itself.
 check "reads no compare route" "$(is "$(contains "$(< "$work/calls")" '^api repos/example/repo/compare/')" false)"
-# A total above 1000 goes to the compare route after the first page: the pages GraphQL would serve
-# after it cannot make the list whole.
+# A total above 1000 goes to git after the first page: the pages GraphQL would serve after it
+# cannot make the list whole.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-jq -c --argjson second "$second_commit" '[range(1000) as $i | .commits[0]] + [$second]
-  | [range(0; length; 100) as $i | .[$i:$i + 100]][] | {total_commits: 1001, commits: .}' \
-  "$work/compare" > "$work/compare.next"
-mv "$work/compare.next" "$work/compare"
+pr_start
+pr_many 1000 "fix: keep the order"
+pr_git_commit "$co_authored"
+pr_push
 run_pr_text
 check "a 1001st commit naming the company fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" 'commits:1003: names the company')"
-check "reads one page of the comparison, then the compare route" \
-  "$(is "$(grep -c '^graphql PrText ' "$work/calls") $(grep -c '^api repos/example/repo/compare/' "$work/calls")" '1 1')"
-check "says why" "$(contains "$out" 'listed 100 of its 1001 commits, so the compare route reads them instead')"
+check "reads one page of the comparison, then git, in one call" "$(is "$(grep -c '' "$work/calls") $(grep -c '^graphql PrText ' "$work/calls")" '1 1')"
+check "says git lists them all, past the 1000 GitHub's comparison lists" \
+  "$(contains "$out" '^check-pr-text: git lists 1001 commits from main to [0-9a-f]\{40\}, past the 1000 that GitHub.s comparison lists; every one is read$')"
 
-echo "case: a compare answer the script cannot check against a total"
-short_comparison() {
-  write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-  cp "$work/compare" "$work/compare-rest"
-  jq -c '.total_commits = 1001' "$work/compare-rest" > "$work/compare"
-}
-short_comparison
-jq -nc '{commits: []}' > "$work/compare-rest"
+echo "case: a commit list git cannot read whole is UNKNOWN, refused, never passed"
+mv "$work/remote" "$work/remote.held"
 run_pr_text
-check "an answer carrying no total_commits fails" "$(is "$status" 1)"
-check "names the cause" "$(contains "$out" 'total_commits, so the commit list cannot be checked')"
-
-short_comparison
-: > "$work/compare-rest"
+mv "$work/remote.held" "$work/remote"
+check "a base branch git cannot clone exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the branch" "$(contains "$out" "^::error::UNKNOWN: git could not read main's history (")"
+short_git "$work/short-git"
+PATH="$work/short-git:$PATH" run_pr_text
+check "a git log that exits 0 with one record of the 1001 exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming both counts" \
+  "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} whole (git lists 1001 commits and 1 of its records parse)")"
+failing_git "$work/git-log-fails" log -z
+PATH="$work/git-log-fails:$PATH" run_pr_text
+check "a git log that fails exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the commits" \
+  "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} (fatal: the case refuses this read)")"
+check "and scans nothing" "$(is "$(contains "$out" '^check-private-names:')" false)"
+# A jq that fails whenever it is handed -R and -s, which only the reading of git's records is.
+mkdir -p "$work/records-jq"
+{
+  printf '#!/usr/bin/env bash\nREAL_JQ=%q\n' "$(command -v jq)"
+  cat <<'JQ'
+raw=no slurp=no
+for a in "$@"; do case $a in -R) raw=yes ;; -s) slurp=yes ;; esac; done
+[ "$raw" = yes ] && [ "$slurp" = yes ] || exec "$REAL_JQ" "$@"
+echo "jq: the case refuses this read" >&2
+exit 5
+JQ
+} > "$work/records-jq/jq"
+chmod +x "$work/records-jq/jq"
+PATH="$work/records-jq:$PATH" run_pr_text
+check "git's records that jq cannot read exit 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the records" \
+  "$(contains "$out" "^::error::UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} as records (jq: the case refuses this read)")"
+jq '.pull_request.head.sha = "0000000000000000000000000000000000000001"' "$work/event.json" > "$work/event.next"
+mv "$work/event.next" "$work/event.json"
 run_pr_text
-check "an empty answer fails the same way" "$(is "$status" 1)"
-check "names the cause" "$(contains "$out" 'total_commits, so the commit list cannot be checked')"
-
-# A total of the wrong type, with fewer commits listed than it claims: `[`'s integer test would
-# fail inside the guard's `if`, where set -e does not apply, and skip the guard.
-for total in '"300"' 300.5; do
-  short_comparison
-  jq -c --argjson total "$total" '.total_commits = $total' "$work/compare-rest" > "$work/compare.next"
-  mv "$work/compare.next" "$work/compare-rest"
-  run_pr_text
-  check "a total_commits of $total fails" "$(is "$status" 1)"
-  check "names the cause" "$(contains "$out" 'total_commits, so the commit list cannot be checked')"
-done
-
+check "a head the remote does not hold exits 2" "$(is "$status" 2)"
+check "says UNKNOWN, naming the head" \
+  "$(contains "$out" "^::error::UNKNOWN: git could not read #7's head 0000000000000000000000000000000000000001 (")"
 for answer in '{"commits": []}' '{"total_commits": "300", "commits": []}' '{"total_commits": 300.5, "commits": []}'; do
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
   printf '%s\n' "$answer" > "$work/compare"
@@ -607,6 +649,35 @@ done
 long_body=$(printf '%.0s–' {1..50000})
 run_pr_text "fix(dispatch): keep the inbox order" "$long_body" "fix: keep the order"
 check "a body larger than one environment variable may hold is read" "$(is "$status" 0)"
+
+echo "case: a head in neither the base branch nor the pull request's ref is fetched by its id, and git fetches nothing by itself"
+# A push after the event moves refs/pull/7/head to a commit that does not hold the event's head,
+# which the remote still holds (here under refs/keep/event-head). The clone is partial, so a read
+# that met the missing head would fetch it by itself, with every tree of its history, and the
+# script's fetch by id would never run. GIT_TRACE writes each git command and fetch to a file.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+pr_start
+pr_git_commit "fix: keep the order"
+pr_git_commit "$co_authored"
+pr_push
+event_head=$(pr_git rev-parse HEAD)
+pr_git push -q --force "$pr_remote" HEAD:refs/keep/event-head
+pr_git commit -q --amend --allow-empty -m "fix: a later push"
+pr_git push -q --force "$pr_remote" HEAD:refs/pull/7/head
+jq -c '.commits[] | {total_commits: 2, commits: [.]}' "$work/compare" > "$work/compare.next"
+mv "$work/compare.next" "$work/compare"
+echo 1 > "$work/cut.commits"
+: > "$work/git-trace"
+GIT_TRACE="$work/git-trace" run_pr_text
+trace=$(< "$work/git-trace")
+check "the event's head, past its pull request's ref, is read: a commit naming the company fails" \
+  "$(is "$status" 1)"
+check "names its line" "$(contains "$out" 'commits:4: names the company')"
+check "the trace holds the script's clone, so it saw the run" \
+  "$(contains "$trace" 'built-in: git clone -q --bare --filter=tree:0 ')"
+check "git fetched no missing object by itself" "$(is "$(contains "$trace" 'fetch.*--stdin')" false)"
+check "the script fetched the event's head by its id, with no tree" \
+  "$(contains "$trace" "built-in: git fetch -q --filter=tree:0 --no-tags origin $event_head\$")"
 
 echo "case: a pull request's issue comments, reviews and review comments, public on its page"
 clean_pr
@@ -733,7 +804,7 @@ check "reads the second page by its cursor" \
   "$(contains "$(< "$work/calls")" '^graphql PrText .*"comments":true.*"commentsAfter":"1"')"
 check "stops at the second page, which says none follow" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 2)"
 check "asks the second round for the comments alone" \
-  "$(contains "$(sed -n 2p "$work/calls")" '"commits":false,"history":false,"comments":true,"reviews":false,"threads":false')"
+  "$(contains "$(sed -n 2p "$work/calls")" '"commits":false,"comments":true,"reviews":false,"threads":false')"
 
 clean_pr
 jq -nc --argjson author "$app" '[range(1; 101) | {id: (2000 + .), body: "fine"} + $author]' > "$work/reviews.1"
@@ -832,7 +903,7 @@ for list in comments reviews threads; do
     threads) pages=review-comments name="review threads" ;;
   esac
   alone=$(jq -nc --arg list "$list" \
-    '{full: false, commits: false, history: false, comments: false, reviews: false, threads: false}
+    '{full: false, commits: false, comments: false, reviews: false, threads: false}
       | .[$list] = true')
   clean_pr
   items 9001 "fine" 9002 "fine" > "$work/$pages.1"
@@ -1003,6 +1074,21 @@ check "an answer that is no page of review threads fails" "$(is "$status" 1)"
 check "names the list" "$(contains "$out" "^::error::GitHub's GraphQL API answered no page 1 of the review threads of #7")"
 
 clean_pr
+items 4001 "fine" > "$work/review-comments.1"
+echo 1 > "$work/null.thread"
+run_pr_text
+check "a review thread GitHub answers no page of comments for fails" "$(is "$status" 1)"
+check "names the thread's comments" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered a review thread of #7 with no page of its comments, so they cannot all be checked$")"
+clean_pr
+jq -nc --argjson author "$app" '[[range(1; 102) | {id: (4000 + .), body: "fine"} + $author]]' > "$work/review-comments.1"
+echo 2 > "$work/null.thread"
+run_pr_text
+check "a review thread whose comments past its first page GitHub answers no page for fails" "$(is "$status" 1)"
+check "names the thread and how many came before" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered no page of the comments of review thread 1 of #7 past its first 20, so they cannot all be checked$")"
+
+clean_pr
 items 101 "fine" > "$work/comments.1"
 jq -c '.[0].id = "IC_kwDOexample"' "$work/comments.1" > "$work/comments.next" && mv "$work/comments.next" "$work/comments.1"
 run_pr_text
@@ -1016,6 +1102,14 @@ mv "$work/event.next" "$work/event.json"
 run_pr_text
 check "a payload with no pull_request is refused" "$(is "$status" 1)"
 check "names the cause" "$(contains "$out" 'carries no pull request')"
+
+clean_pr
+jq '.title = null' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "a pull request GitHub answers no title for is refused" "$(is "$status" 1)"
+check "says what the answer lacks" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered no title and head branch for #7$")"
 
 echo "case: only the comments of an App installed here or of the repository's own people count"
 # On a public repository anyone signed in can comment or review, and every run reports the required

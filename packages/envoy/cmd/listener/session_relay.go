@@ -566,13 +566,14 @@ type relayRun struct {
 	// restartedAt is the mark (sessionDelivery.mark) the run's last successful restart at the ack
 	// floor took before it read the session's topics and consumer, 0 before the first one. The
 	// restart records it before it releases the session's lock, so the loop reads it for every
-	// registration that takes that lock after the restart (relayRun.restartedBefore).
+	// registration that takes that lock after the restart (relayRun.restartedBefore), and the run's
+	// retry wait reads it for every wake it takes (relayRun.waitRetry).
 	restartedAt atomic.Uint64
 	// resume carries, at most one at a time, the wakes the loop sent for the session's registrations
 	// and edge role claims, as the highest of their marks (sessionDelivery.mark) not taken yet
-	// (relayRun.wake): a run waiting to retry takes any instead of waiting its backoff out, and a
-	// paused run one above the mark of the frame it paused on (sessionRelays.apply,
-	// relayRun.waitRetry, relayRun.waitPause).
+	// (relayRun.wake): a run waiting to retry takes one above the mark of its last restart instead
+	// of waiting its backoff out, and a paused run one above the mark of the frame it paused on
+	// (sessionRelays.apply, relayRun.waitRetry, relayRun.waitPause).
 	resume chan uint64
 	// pausedOn is the mark (relayFrame.sentMark) of the frame the run last paused on: the oldest
 	// one the session had not answered when its receipt wait passed (relayNATS). Only the run's own
@@ -627,8 +628,9 @@ type relayRun struct {
 // paused on went out (waitPause), so a wake sent while the run relays ends the next pause only
 // when the frame that pause is about went out before it. A wake sent before a restart that starts
 // the run's pull is dropped (dropWake); one sent after that restart is kept, and ends the retry
-// wait of a failure after it at once (waitRetry). It reports false, sending nothing, once the run
-// is returning: the caller then starts a run in its place.
+// wait of a failure after it at once when its registration came after that restart (waitRetry).
+// It reports false, sending nothing, once the run is returning: the caller then starts a run in
+// its place.
 func (r *relayRun) wake(heard uint64) bool {
 	r.exitMu.Lock()
 	defer r.exitMu.Unlock()
@@ -646,19 +648,34 @@ func (r *relayRun) wake(heard uint64) bool {
 	return true
 }
 
-// exit marks the run as returning, and reports the wake waiting for it, by its mark, if one is: a
-// registration, or at the edge a role claim, the loop heard since the run last took a wake or its
-// last restart started its pull (dropWake), for which no run would start otherwise.
+// exit marks the run as returning, and reports the wake waiting for it, by its mark, if one is and
+// the run owes it a restart (relayRun.owes): a registration, or at the edge a role claim, the loop
+// heard since the run last took a wake or its last restart started its pull (dropWake), for which
+// no run would start otherwise. A wake its last restart already read is dropped here, as the retry
+// wait drops it (waitRetry): a run in its place would restart the consumer for nothing new.
 func (r *relayRun) exit() (uint64, bool) {
 	r.exitMu.Lock()
 	defer r.exitMu.Unlock()
 	r.exiting = true
 	select {
 	case heard := <-r.resume:
-		return heard, true
+		if r.owes(heard) {
+			return heard, true
+		}
 	default:
-		return 0, false
 	}
+	return 0, false
+}
+
+// owes reports whether a wake of mark heard (sessionDelivery.mark) is owed a restart: the
+// registration, or at the edge the role claim, it is for came after the run's last restart took
+// its mark (relayRun.restartedAt), so that restart did not read it. One at or below that mark took
+// the session's lock before that restart did, which then read its row, so it is owed nothing. The
+// loop sends such a wake whenever it takes a registration's own entry write alone, starts the run
+// on it, and hears the registration only after that run restarted
+// (TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing).
+func (r *relayRun) owes(heard uint64) bool {
+	return heard > r.restartedAt.Load()
 }
 
 // restartedBefore reports whether the run's last restart at the ack floor took its mark before
@@ -715,22 +732,31 @@ func (r *relayRun) waitPause(ctx context.Context, c clock.Clock, d time.Duration
 	}
 }
 
-// waitRetry waits out a run's retry backoff after a failed call or pull, d, a wake, or the end of
-// the run, and reports whether the run goes on. It takes any wake sent since the run's last restart
-// started its pull, one sent before the wait began included: a registration, or at the edge a role
-// claim, heard while the failed call or pull ran restarts the run at once. A wake from before that
-// restart is gone (dropWake), so it costs the run no step of its backoff. A pause takes only a wake
-// heard after the frame it paused on (waitPause).
+// waitRetry waits out a run's retry backoff after a failed call or pull, d, a wake the run owes a
+// restart (relayRun.owes), or the end of the run, and reports whether the run goes on. It takes
+// every wake sent since the run's last restart started its pull, one sent before the wait began
+// included: a registration, or at the edge a role claim, heard while the failed call or pull ran
+// restarts the run at once. A wake for one that restart already read is dropped, and the wait goes
+// on: such a wake can come after the restart started its pull, past dropWake. Taken, it ended the
+// retry wait of the run's next failure at once, so a run whose pull a next owner's restart ended
+// (409 Consumer Deleted) restarted beside that next owner rather than after its backoff, and
+// pulled the consumer the next owner had just created again. A pause takes only a wake heard
+// after the frame it paused on (waitPause).
 func (r *relayRun) waitRetry(ctx context.Context, c clock.Clock, d time.Duration) bool {
 	timer := c.NewTimer(d)
 	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-r.resume:
-	case <-timer.C():
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case heard := <-r.resume:
+			if r.owes(heard) {
+				return true
+			}
+		case <-timer.C():
+			return true
+		}
 	}
-	return true
 }
 
 // ended reports whether the run's goroutine has returned: it was stopped, or it may start again
@@ -997,7 +1023,9 @@ func (m *sessionRelays) loop() {
 // here and the run ended or is returning on its own (relayRun.wake), restarted at the ack floor on
 // a new epoch registered after the run's last restart (relayRun.restartedBefore), and otherwise
 // woken with the mark of that registration or claim (relayNotice.woke), which restarts at once a
-// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause).
+// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause). A run
+// that ended or is returning is started again only for a registration or claim its last restart
+// did not read (relayRun.owes).
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
@@ -1017,14 +1045,14 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	case run == nil:
 		m.start(sessionID, nil)
 	case run.ended():
-		if event&relayResume != 0 {
+		if event&relayResume != 0 && run.owes(notice.woke) {
 			m.start(sessionID, run.done)
 		}
 	case event&relayRestart != 0 && run.restartedBefore(notice.heard):
 		run.cancel(relayCancelNewEpoch)
 		m.start(sessionID, run.done)
 	case event&relayResume != 0:
-		if !run.wake(notice.woke) {
+		if !run.wake(notice.woke) && run.owes(notice.woke) {
 			// The run is returning on its own: a run in its place takes the registration.
 			m.start(sessionID, run.done)
 		}
@@ -1311,7 +1339,12 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 // the run's first restart that registration's new epoch would then only wake the run, and the
 // restart's pull would drop the wake (relayRun.dropWake).
 // Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
-// the session's lock.
+// the session's lock. The pull it starts is not one of those calls: it lasts as long as the run, so
+// it is started under the run's context, ctx, which only the run's end ends. A pull of a run that
+// has ended sends nothing (bus.SessionConsumers.Pull), and the restart returns relayEnded
+// (restartFailed); a pull started after the budget ran out, which a settle whose read of the
+// interest row outlived the budget lets the restart reach (fenceFilterWrite leaves that filter
+// unjudged), still pulls, rather than waiting out a retry backoff on a hub that is only slow.
 //
 // The first restart of a run the burst of gaining the durable binding started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
@@ -1346,7 +1379,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		unlock()
 		if err == nil && kept {
 			var pull *bus.SessionPull
-			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
+			if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
 				m.recordLastFloor(callCtx, sessionID, start)
 				// Once the pull has started, an earlier registration is already reflected: it
 				// wrote its row before this restart read the session's stored topics under the
@@ -1451,7 +1484,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	if err == nil {
 		var pull *bus.SessionPull
-		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
+		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
 			m.recordLastFloor(callCtx, sessionID, start)
 			// Once the pull has started, an earlier registration is already reflected, as after
 			// the keep above, so its wake is dropped.

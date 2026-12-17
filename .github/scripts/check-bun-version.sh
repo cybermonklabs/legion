@@ -70,7 +70,8 @@
 # is printed with its file and line; the only non-zero exit is a named problem.
 #
 # Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_version, and its tests as
+# //.github/scripts:check_bun_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

@@ -17,9 +17,9 @@ go_test(
     name = "testpg_test",
     srcs = ["textsearch_test.go"],
     embed = [":testpg"],
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
     # Its tests start Postgres containers through testcontainers (testpg.go).
     tags = [
-        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

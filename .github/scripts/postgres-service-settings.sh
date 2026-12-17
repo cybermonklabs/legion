@@ -138,8 +138,8 @@
 # checkout's commit, and it reads the revision's own copy of this file from the checkout wherever
 # the checkout holds that commit, as it does in a job that ran .github/scripts/fetch-main-history.sh
 # after its checkout. A job whose checkout stays one commit deep, as actions/checkout leaves it
-# (ci-job-envoy-go.yaml and ci-job-envoy-go-race-docs.yaml read no history, so they run no history
-# step), holds its own commit alone: the script then fetches that one commit by its sha from
+# (a job that reads no history runs no history step), holds its own commit alone: the script then
+# fetches that one commit by its sha from
 # ${GITHUB_SERVER_URL:-https://github.com}/<repository>, without its files, into a scratch
 # repository of its own that it deletes after the read, and reads the file from there. It fetches
 # into no checkout and no clone: a fetch with a depth would make a developer's whole clone shallow,

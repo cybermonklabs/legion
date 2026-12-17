@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The lint job's step "Dispatch reaches Envoy through public packages", as a script its Bazel
-# target runs (//.github/scripts:dispatch_boundary), in packages/envoy as the step ran.
+# The check "Dispatch reaches Envoy through public packages", as a script its Bazel target runs
+# (//.github/scripts:dispatch_boundary, in a test leg of ci.yaml), in packages/envoy.
 #
 # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
 # package imports only what its module note allows: golangci-lint, at the version
@@ -18,8 +18,8 @@
 # the first parent of the commit the run checked out from the checkout, which the leg's step
 # "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
 # golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint,
-# whose go.mod and go.sum hold its version and its modules, as the step built it into the job's
-# $RUNNER_TEMP; the check refuses that module where its release is not GolangciVersion.
+# whose go.mod and go.sum hold its version and its modules; the check refuses that module where
+# its release is not GolangciVersion.
 #
 # Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
 set -euo pipefail

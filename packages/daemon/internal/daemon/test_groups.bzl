@@ -632,7 +632,7 @@ GROUPS = [
         "TestTheStateListsARepositoryOnlyALiveRecordNamesAfterARestart",
         "TestTheStateListsNoRepositoryOfAnIssueLegionNeverRecords",
         "TestTheStateNamesAPodsStandingHold",
-        "TestTheStateReadsEveryClaimOfTheProjectInOneStatement",
+        "TestTheStateReadsShownClaimsInOneStatement",
         "TestTheStateRoutesStatementBoundEndsWithItsTransaction",
         "TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw",
         "TestTheStrandedReportReadsTheProjectsClaimsInOneStatement",

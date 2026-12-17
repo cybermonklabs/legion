@@ -38,18 +38,26 @@ That exclusion does not remove the ask-card rows that the full browser suite its
 The parallel projects' rows run as spec groups. Each group is one Bazel test target of each lane,
 `e2e_full_shard_<n>` and `e2e_pull_request_shard_<n>` (packages/dispatch/BUILD.bazel), that
 declares its specs, their import closure and the fixtures they open, so a change to one spec
-reaches its group's two targets and no other. The real-stack groups are the lists of
+reaches its group's two targets and no other. A build action computes each group's closure from
+the harness's modules in the tree being built (`:e2e_<id>_closure` over `:e2e_closure_srcs`,
+`packages/dispatch/e2e/import-closure.bzl`), so no checked-in file lists it. A file that is no
+module and that `e2e/browser-reads.bzl` does not list (an acceptance inventory, a shell script, a
+helper under `e2e/__tests__/`) is no input of any closure. A file that `e2e/browser-reads.bzl`
+lists is an input of every group's closure action, except `e2e/shard-weights.json`, which only the
+split groups take; a group whose modules do not read the file writes the same directory and keeps
+its key. A change to a module runs every group's action again, since a pull request's
+selection (bazel-diff) hashes inputs and not outputs; a group whose directory comes out the same
+keeps its key, so its result comes from the cache wherever an earlier run stored one for those
+inputs. The real-stack groups are the lists of
 `packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
 runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
-to, so a pull request that adds a spec changes one group and edits no list of them. Until the
-import manifest (`e2e/browser-imports.bzl`) is generated again, that group takes the whole
-harness as its inputs, and the manifest's drift test fails. The files no group holds are
-`e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
+to, so a pull request that adds a spec changes one group and edits no list of them. The files no
+group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
 holds the groups' union to the files each lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
 real-stack group starts its own file store, database and servers. The concurrent-edit witness,
-the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target carries
-`daily-compare` and may be served from the cache.
+the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target may be
+served from the cache.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -1514,7 +1522,7 @@ The target lists each selection with `--list` before it executes that selection.
 
 Where the target runs.
 In ci.yaml it is a `test-x86_64` test the graph selects, with the tags of //packages/dispatch:e2e_multiprocess: `x86_64`, `exclusive`, `leg-prepare:dispatch-host`, `no-sandbox` and `requires-network`.
-It carries neither `slow` nor `merge-group-placement`, so a pull request whose change reaches it runs it, and so do the merge-group and full routes: its runs are under the 600 s above which `targets` requires `slow` ([its budget](#verified-github-budget) reads them).
+It carries neither `slow` nor `merge-group-placement`, so a pull request whose change reaches it runs it, and so do the merge-group and full routes: its runs are under the 600 s above which a suite is tagged `slow` ([its budget](#verified-github-budget) reads them).
 Its data are :e2e_data, the run identity script, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
 Only this target names those binaries, so a change to cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests reaches it and none of the shard, alone, multiprocess, embedder or visual targets.
 In this file's nightly run the verified-github job runs it by name, and the merge job's verdict reads that job's result ([Verdict](#verdict)).
@@ -1651,7 +1659,7 @@ exactly one - and the only thing that can read a count back is the fake embedder
 no project of another lane can carry it and e2e/search-tiers.e2e.ts skips everywhere else.
 This job is where it runs.
 
-The pull-request caller runs these rows on a pull request; the full caller runs them on merge groups and direct runs.
+The nightly's dispatch-browser job, this file's one caller, runs these rows; ci.yaml's test-x86_64 legs run the embedder target wherever a change reaches it.
 
 Its rows upload no blob report, as the multiprocess job's do not: the merge job joins the
 shard and alone legs, and this job's own conclusion is what the calling job (the nightly's

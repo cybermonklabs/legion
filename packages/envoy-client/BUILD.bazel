@@ -67,17 +67,17 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the test script's second run (`bun run test:long`), as bun_test, with the API
-# document assembled as for bun_test (GEN_API).
+# Job test-arm64: the test script's second run (`bun run test:long`), with the API document
+# assembled as for bun_test (GEN_API). Its two files answer each request from a server they start
+# on loopback or from a fetch they pass the client, and start no Docker, so it runs in the
+# sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA,
-    env = {"LEGION_E2E": "1"},
     script = "test:long",
-    tags = ["requires-network"],
     tmpdir_left_empty = True,
 )
 

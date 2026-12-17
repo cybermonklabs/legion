@@ -53,7 +53,7 @@
 # is a commit on A on a branch of its own, its copy of the script deleted or replaced by one that
 # exits 3 or prints the line its case names. checkout is a `git clone --depth=1` of main, at B
 # and without A or any commit of another branch, as actions/checkout leaves the checkout of a job
-# that reads no history (ci-job-envoy-go.yaml, ci-job-envoy-go-race-docs.yaml); history is that
+# that reads no history; history is that
 # clone after .github/scripts/fetch-main-history.sh, the step a job that reads history runs, so
 # it holds A too and no file older than B; full is a full clone of main alone, without C, as a
 # developer's clone is; and each revision case runs B's copy from one of them. loose holds the
@@ -61,7 +61,7 @@
 # a fixture is not so.
 #
 # Run from anywhere: .github/scripts/postgres-service-settings.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:postgres_service_settings_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

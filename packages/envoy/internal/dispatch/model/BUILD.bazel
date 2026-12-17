@@ -38,8 +38,8 @@ go_test(
         "issue_relations_test.go",
         "reference_changes_test.go",
     ],
-    # The native envoy-go legs run every test but model_check_states_test's; this target skips
-    # those too, so a local `bazel test //packages/envoy/...` runs each once.
+    # It skips model_check_states_test's tests, which that target runs, so a run of the package
+    # runs each once.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
@@ -49,14 +49,12 @@ go_test(
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
     ],
     embed = [":model"],
-    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/contracts"],
 )
 
-# The payload tests a check names, under one name at every head, and their one run in a CI run: the
-# native envoy-go legs skip them (.github/workflows/ci-job-envoy-go.yaml). Its data is the
-# check.state_changed contract, the two files model_test names, so a change to the contract selects
-# it. Its empty tags replace model_test's native-envoy-go, so the graph selects it.
+# The payload tests a check names, under one name at every head, and their one run in a CI run:
+# model_test skips them. Its data is the check.state_changed contract, the two files model_test
+# names, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "model_check_states_test",
@@ -66,5 +64,4 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = ["//packages/contracts:check_state_contract"],
-    tags = [],
 )

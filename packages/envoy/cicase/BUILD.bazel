@@ -22,9 +22,8 @@ go_test(
         "cicase_test.go",
         "ended_test.go",
     ],
-    # The native envoy-go legs run the package's every test except cicase_check_states_test's
-    # (.github/go-legs.yaml, ci-job-envoy-go.yaml's skip list), so no graph run selects this target;
-    # it skips that test too, so a local `bazel test //packages/envoy/...` runs it once.
+    # It skips cicase_check_states_test's test, which that target runs, so a run of the package
+    # runs it once.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
@@ -36,18 +35,15 @@ go_test(
         "//packages/envoy/cievidence:testdata/github-conclusions.json",  # keep
     ],
     embed = [":cicase"],
-    tags = ["native-envoy-go"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/contracts",
     ],
 )
 
-# The case test a check names, under one name at every head, and its one run in a CI run: the native
-# envoy-go legs skip it (.github/workflows/ci-job-envoy-go.yaml). Its data is the
-# check.state_changed contract, which holds the schema file cicase_test reads, and GitHub's
-# conclusions, so a change to the contract selects it. Its empty tags replace cicase_test's
-# native-envoy-go, so the graph selects it.
+# The case test a check names, under one name at every head, and its one run in a CI run:
+# cicase_test skips it. Its data is the check.state_changed contract, which holds the schema file
+# cicase_test reads, and GitHub's conclusions, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "cicase_check_states_test",
@@ -60,5 +56,4 @@ go_test_part(
         "//packages/contracts:check_state_contract",
         "//packages/envoy/cievidence:testdata/github-conclusions.json",
     ],
-    tags = [],
 )

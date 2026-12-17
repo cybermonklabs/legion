@@ -16,9 +16,9 @@
 # `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The pr-title
 # job runs it for the quality report's base. On a merge group, .github/scripts/merge-group-entries.sh
 # runs it to list the pull requests from the base to the group's head for find-pr-payload.sh,
-# through which the pr-title job checks each one's text.
-# dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts) reads the base's clone
-# baseline.
+# through which the pr-title job checks each one's text. The clone gate
+# (//packages/dispatch:check_clones, which runs packages/dispatch/web/scripts/clone-gate.ts) reads
+# the base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run

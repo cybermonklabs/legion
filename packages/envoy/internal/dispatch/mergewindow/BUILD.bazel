@@ -82,21 +82,16 @@ go_test(
         "window_caller_test.go",
         "window_test.go",
     ],
-    # The native envoy-go legs run every test but mergewindow_check_states_test's; this target
-    # skips that one too, so a local `bazel test //packages/envoy/...` runs it once.
+    # It skips mergewindow_check_states_test's test, which that target runs, so a run of the
+    # package runs it once.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock/clocktest",
@@ -117,10 +112,10 @@ go_test(
 )
 
 # The forward-merge test a check names, under one name at every head, and its one run in a CI run:
-# the native envoy-go legs skip it (.github/workflows/ci-job-envoy-go.yaml). Its tests link
-# storetest, so it requires the transaction-id gap judgment (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its
-# data is mergewindow_test's and the check.state_changed contract, so a change to the contract
-# selects it. These tags are mergewindow_test's without native-envoy-go, so the graph selects it.
+# mergewindow_test skips it. Its tests link storetest, so it requires the transaction-id gap
+# judgment (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its data is mergewindow_test's and the
+# check.state_changed contract, so a change to the contract selects it. It starts
+# mergewindow_test's Postgres service.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
@@ -131,8 +126,4 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = [
-        "external",
-        "requires-network",
-    ],
 )
