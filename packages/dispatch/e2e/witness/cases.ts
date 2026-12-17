@@ -1882,7 +1882,7 @@ function deliberateScenarios(
     listScenario({
       alone: { [move.writer]: itemTwo(shape, untouchedTarget), B: withoutItemTwo() },
       id: `${id}-delete-item`,
-      placement: withoutItemTwo(),
+      placement: withoutItemTwo(shape("KTARGET").type),
       steps: [move, deleteTargetItem],
     }),
     listScenario({
@@ -1904,11 +1904,12 @@ function deliberateScenarios(
 /** The list variants: KEPT inside a strong run, and a checked and an unchecked task item, beside a
  *  Tab, a Shift-Tab and the API's retype and retype back that changes only the list's markers; the
  *  marker-only retype on the plain list; replaces that delete or rewrite the typed item; a word,
- *  the item or its box changed by the other page while a Tab, the API's move or its retype and
- *  retype back replaces the item; the typist's Undo and Redo of a carry; a deliberate delete
- *  undone, and redone, beside a Tab, a drag or a retype; the outliner's drag, Alt-Shift-Up and
- *  Alt-Shift-Down and the API's move of an item; the list-order plugin's retype; and a deliberate
- *  delete of the last item, by a page and by the API, beside a page typing in item 2. */
+ *  the item or its box changed by the other page while a Tab, the API's move, its retype and
+ *  retype back or the list-order plugin's retype replaces the item; the typist's Undo and Redo of
+ *  a carry; a deliberate delete undone, and redone, beside a Tab, a drag or a retype; the
+ *  outliner's drag, Alt-Shift-Up and Alt-Shift-Down and the API's move of an item; the list-order
+ *  plugin's retype; and a deliberate delete of the last item, by a page and by the API, beside a
+ *  page typing in item 2. */
 const listScenarios: readonly Scenario[] = [
   listScenario({
     alone: {
@@ -1993,6 +1994,7 @@ const listScenarios: readonly Scenario[] = [
   ...deliberateScenarios("K-tab", tabTarget, nestedList),
   ...deliberateScenarios("K-api-move", apiMoveTarget, movedDown),
   ...deliberateScenarios("K-markdown-markers", markersRetypeAndBack, bulletList),
+  ...deliberateScenarios("K-list-order", listOrderRetype, orderedList),
   listScenario({
     after: [undoTyping],
     alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, untouchedTarget) },
