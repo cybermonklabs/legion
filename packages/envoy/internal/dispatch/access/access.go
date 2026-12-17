@@ -64,9 +64,10 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows.
-func VisibleProjectsSQL() string {
-	return fragment("VisibleProjectsSQL", `
+// present projects. Resolve's other access tables have no shadows. It is a variable, not a
+// function, so the keyed-write guard (api's keyed_write_guard_test.go) reads its text where
+// Resolve sends it.
+var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
 		with deployment as (
 			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
@@ -85,7 +86,7 @@ func VisibleProjectsSQL() string {
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
-				(viewer.person is null or `+store.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p")+`)
+				(viewer.person is null or ` + store.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
 				and ((viewer.person is not null and not $3::boolean)
 					or case when viewer.restricted and viewer.listed
 						then p.key = any($4::text[])
@@ -96,8 +97,7 @@ func VisibleProjectsSQL() string {
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
 		left join public.projects p on true
-		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
-}
+		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
@@ -548,7 +548,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Session = actor.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, broker, agent, listed).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
@@ -600,7 +600,7 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 		viewer.Session = recorded.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, false, false, []string(nil)).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil)).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
