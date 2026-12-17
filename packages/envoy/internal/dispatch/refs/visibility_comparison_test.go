@@ -187,9 +187,9 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	aliceCookie := model.Actor{Kind: "user", ID: "alice"}
 	aliceToken := model.Actor{Kind: "session", Owner: name("alice")}
 	aliceSession := model.Actor{Kind: "session", ID: "session-the-broker-bound-to-alice", Owner: name("alice")}
-	// A login whose capital is outside ASCII: model.CanonicalLogin folds ASCII letters alone, and
-	// user_threads_login lowers every letter, so a comparison that put one side through each would
-	// hide her own nodes from her.
+	// A login whose capital is outside ASCII, which the canonical form keeps (model.CanonicalLogin,
+	// and user_threads_login in SQL): a comparison that folded it on one side alone would hide her
+	// own nodes from her.
 	angstromCookie := model.Actor{Kind: "user", ID: "Ångström"}
 	bobCookie := model.Actor{Kind: "user", ID: "bob"}
 	bobToken := model.Actor{Kind: "session", Owner: name("bob")}
