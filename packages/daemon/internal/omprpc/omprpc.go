@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -384,10 +385,11 @@ func (c *Client) end() {
 }
 
 // signal sends sig to the process's group, which holds the started process and every child it
-// started that left no group of its own.
+// started that left no group of its own. A group already gone (fault.ProcKillError's Gone) holds
+// no process left to end, so its ESRCH is not logged.
 func (c *Client) signal(sig syscall.Signal) {
-	if err := syscall.Kill(-c.cmd.Process.Pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
-		c.log.Warn("omprpc: signal Oh My Pi's process group", "pid", c.cmd.Process.Pid, "signal", sig.String(), "err", err)
+	if f := fault.ProcKillError(syscall.Kill(-c.cmd.Process.Pid, sig)); f != nil && f.Class != fault.Gone {
+		c.log.Warn("omprpc: signal Oh My Pi's process group", "pid", c.cmd.Process.Pid, "signal", sig.String(), "err", f.Err)
 	}
 }
 

@@ -11,7 +11,8 @@ import (
 // The migration rebuilds outbox_pause_due under its name with agent_message in its predicate, on
 // a database that 20261213032308 last gave the index. Its way back restores the predicate
 // 20261213032308 wrote and deletes only its own version row, so a roll-forward runs it again.
-// Neither direction changes a queued row.
+// Neither direction changes a queued row. The upgrade and the roll forward each migrate through
+// this version alone (migrateThrough), so neither counts a migration stamped above it.
 func TestThePauseDueAgentMessageMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -49,8 +50,8 @@ func TestThePauseDueAgentMessageMigrationAndItsWayBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	queued := rows()
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the upgrade applied %d migrations, err %v; want 1", applied, err)
+	if applied := migrateThrough(t, st, version); applied != 1 {
+		t.Fatalf("the upgrade applied %d migrations; want this one", applied)
 	}
 	after := predicate()
 	if !strings.Contains(after, "'agent_message'::text") || strings.Replace(after, "'agent_message'::text, ", "", 1) != before {
@@ -77,8 +78,8 @@ func TestThePauseDueAgentMessageMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("way back run %d changed queued rows", run)
 		}
 	}
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll-forward applied %d migrations, err %v; want 1", applied, err)
+	if applied := migrateThrough(t, st, version); applied != 1 {
+		t.Fatalf("the roll-forward applied %d migrations; want this one again", applied)
 	}
 	if got := predicate(); got != after {
 		t.Fatalf("the predicate after the roll-forward = %s, want %s", got, after)
