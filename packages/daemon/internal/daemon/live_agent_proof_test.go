@@ -235,7 +235,9 @@ const (
 // directory names the checkout. A driver run on another machine is told its checkout through
 // proofCheckoutEnv. Under Bazel the compiled path is relative to the workspace
 // (rules_go trims it), so it names no directory, and the root is four directories above the
-// checkout's directory of this package (testcheckout), which the test's runfiles link to.
+// checkout's directory of this package (testcheckout): the tree of the target's declared files
+// where it names source_tree. The root holds .bazelversion, which every checkout holds and every
+// Bazel test declares (//:bazel_pins).
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -250,7 +252,7 @@ func proofCheckoutRoot(t *testing.T) string {
 			root = testcheckout.In(t, up)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".bazelversion")); err != nil {
 		t.Fatalf("%s is not the checkout root: %v", root, err)
 	}
 	return root
