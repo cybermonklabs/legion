@@ -1069,8 +1069,20 @@ func (r *loadRig) seedRecords() {
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
 				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
 			}
-			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
-				return err
+			// WriteIssue writes a new issue at admitted. An issue the seed stands at a working phase
+			// (planning, implementing, testing, reviewing) is seeded there with its default plan and
+			// the open run of its place, as the workflow's entry into the phase writes them: the
+			// engine reads a planner or reviewer of an issue at admitted as having no open step, and
+			// gives it no phase task.
+			switch i.phase {
+			case phase.Admitted, phase.AwaitingChildren:
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+					return err
+				}
+			default:
+				if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
+					return err
+				}
 			}
 			if i.phase == phase.AwaitingChildren {
 				// A wait on children holds the start of one task of the issue's own plan at its
@@ -1105,15 +1117,8 @@ func (r *loadRig) seedRecords() {
 			}
 			if i.role != "" {
 				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
-				// A seeded reviewer and a completion root's planner each stand on the open entry
-				// of their phase, which the engine's loader reads as the role's open step: a
-				// planner on none is read at admitted and given no phase task, so its completion
-				// is refused (HANDOFF_REPORT_UNEXPECTED) and its task is never confirmed.
-				switch {
-				case i.role == claim.RoleReviewer:
+				if i.role == claim.RoleReviewer {
 					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Review "+i.key, time.Now().Add(-time.Hour)
-				case i.completion:
-					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Plan "+i.key, time.Now().Add(-time.Hour)
 				}
 				if err := records.PutPhase(ctx, tx, row); err != nil {
 					return err
