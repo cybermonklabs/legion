@@ -5,6 +5,7 @@ import (
 	"time"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -60,4 +61,17 @@ func (s *server) sideQuestionSession(ctx context.Context, writer string, live bo
 		return false
 	}
 	return hasCapability(session.Capabilities, "btw")
+}
+
+// modelAidRecord is the run record (modelrun.Record) of the run run of aid, naming the build this
+// process serves and the tokens its model calls used; the caller sets its outcome and its times.
+func (s *server) modelAidRecord(aid, run string, calls []reviewer.Call) modelrun.Record {
+	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit}
+	for _, call := range calls {
+		record.InputTokens += call.Usage.Input
+		record.OutputTokens += call.Usage.Output
+		record.CacheWriteTokens += call.Usage.CacheWrite
+		record.CacheReadTokens += call.Usage.CacheRead
+	}
+	return record
 }

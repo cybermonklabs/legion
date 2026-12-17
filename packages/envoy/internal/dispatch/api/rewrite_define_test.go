@@ -13,7 +13,9 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -235,8 +237,9 @@ func keptRewrite(t *testing.T) string {
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
 // model group's deployment, its model id ("" is standInModel's reviewer), the share of the
 // deployment's pacer the model group calls through (nil paces nothing) with its call bound, the
-// stand-in's rules before its defaults, and the model the provider says served each reply (""
-// is the deployment the request names, as the stand-in answers; else servedAs).
+// stand-in's rules before its defaults, the model the provider says served each reply (""
+// is the deployment the request names, as the stand-in answers; else servedAs), and where the
+// server writes its lines (nil is the default logger) with the commit it says it was built from.
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -246,6 +249,8 @@ type rewriteRigOptions struct {
 	rules       []modeltest.Rule
 	served      string
 	defineBound time.Duration
+	logger      *slog.Logger
+	buildCommit string
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -277,7 +282,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
-		defineBound: options.defineBound,
+		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -2435,6 +2440,68 @@ func TestADefineUseIsRecordedOnItsDay(t *testing.T) {
 		answered != "ask:"+askID || served == "" {
 		t.Fatalf("the Define use is written %s on %s, project %q, answering %q, served by %q; want %s on %s, RWD, ask:%s and a model",
 			writtenAt, day, project, answered, served, lastTenthOfADay, lastTenthOfADay.Format(time.DateOnly), askID)
+	}
+}
+
+// runRecordPattern is one key=value pair of a line slog's text handler wrote: a bare value, or a
+// quoted one with its quotes escaped inside.
+var runRecordPattern = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
+
+// runRecords are the run records (modelrun.Log) of aid among the lines logged holds, each as its
+// key=value pairs, quoted values unquoted.
+func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string {
+	t.Helper()
+	var records []map[string]string
+	for line := range strings.Lines(logged.String()) {
+		if !strings.Contains(line, `msg="dispatch: model aid run"`) {
+			continue
+		}
+		pairs := map[string]string{}
+		for _, match := range runRecordPattern.FindAllStringSubmatch(line, -1) {
+			value := match[2]
+			if unquoted, err := strconv.Unquote(value); err == nil {
+				value = unquoted
+			}
+			pairs[match[1]] = value
+		}
+		if pairs["aid"] == aid {
+			records = append(records, pairs)
+		}
+	}
+	return records
+}
+
+// A Define records when it started and when it finished on the server's clock: started_at is the
+// POST's first instant, finished_at the moment its row is written once the model answered, and the
+// one run record it logs names the start and the time between the two. The stand-in moves the
+// server's fake clock 2 s forward as it answers.
+func TestADefinitionRecordsWhenItStartedAndFinished(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 17, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake, logger: logger, buildCommit: "3482759d", rules: []modeltest.Rule{{
+		Contains: defineMarker,
+		Match:    func(modeltest.Request) bool { fake.Advance(2 * time.Second); return true },
+		Reply:    modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":[]}]}`},
+	}}})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	defined := rig.define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
+	var startedAt, finishedAt *time.Time
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select started_at, finished_at from definitions where id = $1::uuid`, defined.ID).Scan(&startedAt, &finishedAt); err != nil {
+		t.Fatalf("read the definition's times: %v", err)
+	}
+	if startedAt == nil || finishedAt == nil || !startedAt.Equal(start) || finishedAt.Sub(*startedAt) != 2*time.Second {
+		t.Fatalf("the definition started at %v and finished at %v, want %s and 2 s later", startedAt, finishedAt, start)
+	}
+	records := runRecords(t, logged, "define")
+	if len(records) != 1 {
+		t.Fatalf("the Define logged %d run records, want one: %v", len(records), records)
+	}
+	if got := records[0]; got["run"] != defined.ID || got["outcome"] != "defined" || got["build"] != "3482759d" ||
+		got["started"] != "2026-12-17T09:00:00Z" || got["whole_ms"] != "2000" || got["first_text_ms"] != "2000" {
+		t.Fatalf("the Define's run record is %v, want run %s defined on build 3482759d, started at 09:00:00Z, its words at 2000 ms", got, defined.ID)
 	}
 }
 
