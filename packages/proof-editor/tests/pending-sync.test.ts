@@ -623,21 +623,93 @@ test("a restore of a row of v36.7.0's form that applies sends it under the new c
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
-test("a restore the server already holds fires no update and drops its rows", async () => {
+// A row the document already holds adds nothing, so its replay records no new row, and the
+// page's own copy of the document is no receipt: the page sends the row's bytes as an Update
+// frame and deletes the row only on that frame's SyncStatus of 1, which the server gives only once
+// it stores what the frame carries.
+test("a restored row the document already holds is sent as an Update and kept until that frame's 1", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const saved = await savedEdit(artifact, server, " saved");
   // The server applied the edit; the tab reloaded before its acknowledgement cleared the row.
   Y.applyUpdate(server, saved);
-  const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const { doc, sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const [row] = await rowsOf(artifact);
   const updates: Uint8Array[] = [];
   doc.on("update", (update: Uint8Array) => updates.push(update));
+  sync.socketOpened();
 
   await admit(sync, false);
 
   expect(updates).toEqual([]);
   expect(paragraphText(doc).toString()).toBe("shared saved");
+  expect(sent).toEqual([saved]);
+  expect(await rowsOf(artifact)).toEqual([row]);
+
+  sync.frameWritten(updateFrame(saved));
+  await sync.frameReceived(syncStatusFrame(true));
+
   expect(await rowsOf(artifact)).toEqual([]);
+});
+
+// An answer of 0 to the resent row's frame is no receipt, and a socket that closes before any
+// answer leaves the next socket's answers to that socket's frames: neither deletes the row.
+test("a resent row stays on a 0, and on a close before its answer", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const saved = await savedEdit(artifact, server, " saved");
+  Y.applyUpdate(server, saved);
+  const { sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const [row] = await rowsOf(artifact);
+  sync.socketOpened();
+  await admit(sync, false);
+  expect(sent).toEqual([saved]);
+
+  sync.frameWritten(updateFrame(saved));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual([row]);
+
+  sync.frameWritten(updateFrame(saved));
+  sync.socketOpened();
+  const logged = quietConsoleError();
+  try {
+    await sync.frameReceived(syncStatusFrame(true));
+  } finally {
+    logged.mockRestore();
+  }
+  expect(await rowsOf(artifact)).toEqual([row]);
+});
+
+// The SyncStatus messages a read-only document socket of envoy-dispatch received for an Update it
+// sent while the room held an unstored edit and then for a SyncStep2 (the Go row "a read-only
+// socket receives the 0 for its Update before the 1 for its SyncStep2" in
+// packages/envoy/internal/dispatch/docs/receipt_test.go writes them). The page pairs each answer
+// with its own frame, so the 1 for the SyncStep2 deletes nothing the 0 kept: the resent row stays.
+test("the answers envoy-dispatch sends an Update and then a SyncStep2 keep the Update's row", async () => {
+  const fixture = (await Bun.file(
+    new URL("./fixtures/receipt-pairing.json", import.meta.url)
+  ).json()) as {
+    received: string[];
+  };
+  const received = fixture.received.map((hex) => Uint8Array.from(Buffer.from(hex, "hex")));
+  expect(received).toHaveLength(2);
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const saved = await savedEdit(artifact, server, " saved");
+  Y.applyUpdate(server, saved);
+  const { sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const [row] = await rowsOf(artifact);
+  sync.socketOpened();
+  await admit(sync, false);
+  expect(sent).toEqual([saved]);
+
+  sync.frameWritten(updateFrame(saved));
+  sync.frameWritten(syncStep2Frame(new Uint8Array([0, 0])));
+  for (const answer of received) {
+    await sync.frameReceived(answer);
+  }
+
+  expect(await rowsOf(artifact)).toEqual([row]);
 });
 
 // A writable restore records each row it applies under this tab's client, and drops the old row
@@ -785,6 +857,7 @@ test("a first sync deletes every row it applied in one IndexedDB write, and none
     doc,
     onChange() {},
     remoteOrigin: SERVER,
+    send() {},
     store: Promise.resolve(store),
   });
   cleanups.push(() => sync.destroy());
@@ -964,6 +1037,7 @@ test("a later SyncStep2 acknowledgement retries an earlier row whose individual 
     doc,
     onChange() {},
     remoteOrigin: SERVER,
+    send() {},
     store: Promise.resolve(store),
   });
   cleanups.push(() => sync.destroy());
@@ -1176,6 +1250,7 @@ test("with no store, saved names each edit the server has not acknowledged as un
     doc,
     onChange() {},
     remoteOrigin: SERVER,
+    send() {},
     store: Promise.resolve(undefined),
   });
   cleanups.push(() => sync.destroy());

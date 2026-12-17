@@ -205,7 +205,7 @@ export function createDocumentConnection({
   // The server decides admission from these when it accepts the socket. A server that predates
   // `schema_creatable` ignores that parameter, and one that predates `delete_count` ignores
   // that one. The count is left out, not sent as a word, when the read that opened this
-  // connection answered none: the server then admits the socket as it did before the parameter.
+  // connection answered none: a server that checks the count then holds the socket to 0.
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
@@ -312,6 +312,10 @@ export function createDocumentConnection({
     doc,
     onChange: callbacks.onPending,
     remoteOrigin: provider,
+    // The provider's own path for a local update, which sends it as an Update frame through this
+    // socket's `send`, so the frame is counted like any other: an origin other than the provider
+    // is what it sends for.
+    send: (update) => provider.documentUpdateHandler(update, null),
     // The store holds every row it restores to the count of deletes the read that opened this
     // connection answered: a row stamped below it is kept and never sent (`restoreRows`). Each
     // row this page writes names the signed-in login and the document (`writer`).

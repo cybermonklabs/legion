@@ -376,6 +376,7 @@ func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, caller Soc
 	}}
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
+		s.hooks.endAnswers(room, connection.admission)
 		s.releaseRoom(room)
 		if connection.added {
 			s.removeConnection(connection.room, connection.id)

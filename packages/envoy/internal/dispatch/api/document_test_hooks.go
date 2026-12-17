@@ -23,6 +23,7 @@ type documentTestHooks interface {
 	ResidentRooms() []string
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
+	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -146,6 +147,27 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, counters)
+}
+
+// holdVerdicts is the body GET /api/v1/artifacts/{id}/_test/hold-verdicts answers.
+type holdVerdicts struct {
+	Verdicts []docs.HoldVerdict `json:"verdicts"`
+}
+
+// getHoldVerdicts answers {"verdicts": [{"socket": n, "offer": n, "verdict": "held" | "released" |
+// "dropped by close"}, ...]}: what the store hold of this process decided for each SyncStatus it
+// was offered for a socket of the document, in the order offered (docs.Service.HoldVerdicts).
+func (s *server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	verdicts, err := hooks.HoldVerdicts(r.PathValue("id"))
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
 }
 
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.

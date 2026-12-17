@@ -170,6 +170,9 @@ type testHooks struct {
 	socketPauses map[socketPauseKey]*livePause
 	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
 	taskProgress *taskProgressWorker
+	// answers is, per document, the hold's record of each SyncStatus it decided
+	// (testhooks_hold_verdicts.go).
+	answers map[string]*answerLog
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -266,6 +269,7 @@ func newTestHooks() *testHooks {
 		pauses:        make(map[livePauseKey]*livePause),
 		socketPauses:  make(map[socketPauseKey]*livePause),
 		taskProgress:  newTaskProgressWorker(),
+		answers:       make(map[string]*answerLog),
 	}
 }
 

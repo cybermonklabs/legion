@@ -42,14 +42,25 @@ import (
 //
 // An instance fails once the store will never hold, or has not held within the delivery limit, an
 // edit it took (failDelivery). From then on it sends no document message: the ones it holds are
-// dropped and every later one is held for good, so no socket receives that edit, while the 0
-// answering the dropped edit, awareness and Pongs still go out. Every failure starts the close of
-// the instance's room in the same call (failInstance, failRoomLocked, the refusals' closes), and
-// that close first closes every socket of the instance with 4412 and waits, bounded, for their
-// close frames (awaitCloseFrames), then evicts or closes the room, which ends every socket of the
-// room with no close frame. A socket that joins the failed instance is closed with 4412 as it
-// joins, and one that comes to it is refused at its upgrade (authorize). On 4412 the page
-// reconnects and reads what the store holds.
+// dropped and every later one is held for good, so no socket receives that edit, while awareness
+// and Pongs still go out. Every failure starts the close of the instance's room in the same call
+// (failInstance, failRoomLocked, the refusals' closes), and that close first closes every socket
+// of the instance with 4412 and waits, bounded, for their close frames (awaitCloseFrames), then
+// evicts or closes the room, which ends every socket of the room with no close frame. A socket
+// that joins the failed instance is closed with 4412 as it joins, and one that comes to it is
+// refused at its upgrade (authorize). On 4412 the page reconnects and reads what the store holds.
+//
+// The receipt. A page deletes a saved row on the SyncStatus of 1 that answers the frame which
+// carried it, so a SyncStatus waits too (holdAnswerLocked), whatever its flag, since the hook
+// cannot tell a 0 from a 1: until every commit through the instance's commit position as it is
+// offered is classified and every update the instance listed through it is stored, as a document
+// message does, and until every entry of parked bytes the instance had queued by then is stored
+// (parked_appender.go). The frame's own edits are among them: ygo offers its SyncStatus only once
+// the frame's apply and its hook have run. ygo's own wait (Server.AnswerOnceStored) covers only
+// the commits it numbered, and never the bytes a frame parks, which no commit carries. ygo keeps a
+// SyncStatus behind the socket's held messages, so the answers stay in the order of the frames. A
+// SyncStatus of a failed instance is held for good and dropped unsent by the 4412 close, so the
+// page gets no 1 for an edit the store dropped and keeps its row.
 
 // documentStoreDeliveryLimit is how long a document message may wait for the store to hold the
 // edits it carries: two of the 5 s bounds one server transaction may take, since a settlement can
@@ -100,6 +111,14 @@ type roomDelivery struct {
 	// they were offered, and releasing whether a releaser runs for them (releaseHeld).
 	waiting   []*heldPosition
 	releasing bool
+	// parkedQueued is how many entries of parked bytes the instance has queued for the room's
+	// appender (queueParked), each numbered in turn from 1, and parkedStored the last of them up to
+	// which every one is stored (storedParked).
+	parkedQueued, parkedStored uint64
+	// answers is the instance's held SyncStatus messages, in the order they were offered, and
+	// answering whether a releaser runs for them (releaseAnswers).
+	answers   []*heldAnswer
+	answering bool
 }
 
 // heldPosition is the wait the messages offered at one commit position share: release is closed
@@ -109,6 +128,18 @@ type heldPosition struct {
 	position uint64
 	offered  time.Time
 	release  chan struct{}
+}
+
+// heldAnswer is one SyncStatus the instance holds: it may go once the store holds every edit of
+// the instance through position and the instance's parked entries through parked, both as they
+// stood when it was offered, which its delivery limit counts from. verdict is the test hooks'
+// record of it, nil without them.
+type heldAnswer struct {
+	position uint64
+	parked   uint64
+	offered  time.Time
+	release  chan struct{}
+	verdict  *answerVerdict
 }
 
 // openRepair is a repair the room took at commit position seq, whose writer holds slot until its
@@ -206,12 +237,12 @@ func (instance *roomInstance) unbindSocket(admission *schemaAdmission) {
 }
 
 // failDelivery records cause as the instance's failure, unless it failed already: every document
-// message it holds is dropped and every later one is held for good, so none of what the store does
-// not hold goes out, while every other message - the 0 answering the edit the store dropped, an
-// awareness update, a Pong - still does. Its sockets stay open until the close of its room, which
-// every failure starts (failInstance, the refusals' closes), closes them with the store hold's code
-// before it ends them (awaitCloseFrames). It reports whether this call failed the instance. A nil
-// instance is one no load made.
+// message and every SyncStatus it holds is dropped and every later one is held for good, so none
+// of what the store does not hold goes out, and no answer of it either, while awareness and Pongs
+// still do. Its sockets stay open until the close of its room, which every failure starts
+// (failInstance, the refusals' closes), closes them with the store hold's code before it ends them
+// (awaitCloseFrames). It reports whether this call failed the instance. A nil instance is one no
+// load made.
 func (instance *roomInstance) failDelivery(cause error) bool {
 	if instance == nil {
 		return false
@@ -230,6 +261,8 @@ func (instance *roomInstance) failDeliveryLocked(cause error) bool {
 	delivery.failure = cause
 	clear(delivery.waiting)
 	delivery.waiting = nil
+	clear(delivery.answers)
+	delivery.answers = nil
 	delivery.stored.wake()
 	return true
 }
@@ -294,12 +327,14 @@ func (s *Service) joinDelivery(ctx context.Context, room string) {
 
 // onPeerSend is ygo's OnPeerSend. It runs with the socket's write lock held, so it only reads the
 // room instance and takes locks no call into the server is made under, and returns at once: the
-// socket that sent an edit is never held up by the relay of that edit. The socket is one of the
-// instance's from its first message on, as from its join (joinDelivery). A document message to
-// any socket, with the document-delete capability or without it, gets the wait of its commit
-// position (holdMessageLocked), nil once the store holds everything it may carry; every other
-// message gets nil, which ygo still keeps behind the socket's held messages, but for awareness, a
-// Pong and an Auth answer. hold_off_artifact gives one document's document messages nil.
+// socket that sent an edit is never held up by the relay of that edit, nor by the store of it. The
+// socket is one of the instance's from its first message on, as from its join (joinDelivery). A
+// document message to any socket, with the document-delete capability or without it, gets the
+// wait of its commit position (holdMessageLocked), nil once the store holds everything it may
+// carry, and a SyncStatus the wait of the receipt (holdAnswerLocked); every other message gets
+// nil, which ygo still keeps behind the socket's held messages, but for awareness, a Pong and an
+// Auth answer. hold_off_artifact gives one document's document messages nil, and leaves its
+// SyncStatus messages held.
 func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 	instance := s.instanceOf(info.Doc)
 	if instance == nil {
@@ -315,6 +350,8 @@ func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 	defer instance.unstoredMu.Unlock()
 	instance.bindSocketLocked(admission)
 	switch {
+	case info.Kind == websocket.PeerSendSyncStatus:
+		return s.holdAnswerLocked(info.Room, instance, admission)
 	case !document:
 		return nil
 	case instance.delivery.failure != nil:
@@ -323,6 +360,40 @@ func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 		return nil
 	}
 	return s.holdMessageLocked(info.Room, instance)
+}
+
+// holdAnswerLocked is the wait of a SyncStatus room's instance offers now to admission's socket:
+// nil where the store holds every edit of the instance through its commit position and every
+// entry of parked bytes it has queued, else a wait of its own that a releaser of the instance's
+// answers closes (releaseAnswers), started here where none runs; for a failed instance it never
+// closes. Positions are taken under the instance's lock, so the waits stand in the order offered.
+// The instance's unstoredMu is held.
+func (s *Service) holdAnswerLocked(room string, instance *roomInstance, admission *schemaAdmission) <-chan struct{} {
+	delivery := &instance.delivery
+	verdict := s.hooks.offerAnswer(room, admission)
+	if delivery.failure != nil {
+		return heldForGood
+	}
+	position, parked := delivery.committed.Load(), delivery.parkedQueued
+	if instance.answerableLocked(position, parked) {
+		verdict.release()
+		return nil
+	}
+	held := &heldAnswer{position: position, parked: parked, offered: s.clock.Now(), release: make(chan struct{}), verdict: verdict}
+	delivery.answers = append(delivery.answers, held)
+	if !delivery.answering {
+		delivery.answering = true
+		go s.releaseAnswers(room, instance)
+	}
+	return held.release
+}
+
+// answerableLocked reports whether a SyncStatus the instance offered at commit position and
+// parked entry parked may go now: a document message offered at position may
+// (deliverableLocked), and every entry of parked bytes through parked is stored. The instance's
+// unstoredMu is held.
+func (instance *roomInstance) answerableLocked(position, parked uint64) bool {
+	return instance.deliverableLocked(position) && instance.delivery.parkedStored >= parked
 }
 
 // holdMessageLocked is the wait of a document message room's instance offers now: nil where it may
@@ -374,14 +445,7 @@ func (s *Service) releaseHeld(room string, instance *roomInstance) {
 		err := s.awaitDeliverable(ctx, instance, oldest.position)
 		cancel()
 		if err != nil {
-			if errors.Is(err, errStoreLate) {
-				err = fmt.Errorf("%w (%s)", err, s.storeDelivery)
-			}
-			if instance.failDelivery(err) {
-				s.log().Warn("dispatch: closed a document room's sockets: an edit they were to receive is not stored",
-					"room", room, "error", err)
-				s.failInstance(room, instance, err)
-			}
+			s.failOnWait(room, instance, err, "dispatch: closed a document room's sockets: an edit they were to receive is not stored")
 			continue
 		}
 		instance.unstoredMu.Lock()
@@ -411,12 +475,122 @@ func (instance *roomInstance) releaseThroughLocked(oldest uint64, now time.Time,
 }
 
 // awaitDeliverable waits until the store holds everything a document message instance offered at
-// position may carry: every commit through position classified, every repair the room took through
-// it committed by its writer, and every update it listed through it stored. It answers
-// errStoreDropped where one of them never will be or the instance failed, and errStoreLate once
-// ctx ends first, or ends before the wait returns: a store that ends past the limit releases
-// nothing.
+// position may carry (awaitStored), and counts the hold's own part of that wait in its timings.
 func (s *Service) awaitDeliverable(ctx context.Context, instance *roomInstance, position uint64) error {
+	classes, err := s.awaitStored(ctx, instance, position)
+	if err != nil {
+		return err
+	}
+	var lastCommit int64
+	for _, class := range classes {
+		lastCommit = max(lastCommit, class.committedAt.Load())
+	}
+	if lastCommit > 0 {
+		s.holdTimings.record(holdReleased, time.Since(time.Unix(0, lastCommit)))
+	}
+	return nil
+}
+
+// failOnWait answers err, the end of a releaser's wait for instance's stores: a wait past the
+// delivery limit, or on a store that never will be, is a failure the releaser alone finds, so it
+// fails the instance, and the room with it (failInstance), logging message. A wait that ends
+// because the instance has failed already leaves the room to the code that failed it.
+func (s *Service) failOnWait(room string, instance *roomInstance, err error, message string) {
+	if errors.Is(err, errStoreLate) {
+		err = fmt.Errorf("%w (%s)", err, s.storeDelivery)
+	}
+	if instance.failDelivery(err) {
+		s.log().Warn(message, "room", room, "error", err)
+		s.failInstance(room, instance, err)
+	}
+}
+
+// releaseAnswers lets room's instance's held SyncStatus messages go, the oldest first, as
+// releaseHeld lets its document messages go: it waits until the store holds everything the oldest
+// answers for (awaitStored, awaitParked), then closes its wait and that of every later one that may
+// go too, until none is held. A wait past the oldest's delivery limit, or on a store that never
+// will be, fails the instance and its room (failOnWait), whose close drops the held answers.
+func (s *Service) releaseAnswers(room string, instance *roomInstance) {
+	delivery := &instance.delivery
+	for {
+		instance.unstoredMu.Lock()
+		if delivery.failure != nil || len(delivery.answers) == 0 {
+			delivery.answering = false
+			instance.unstoredMu.Unlock()
+			return
+		}
+		oldest := delivery.answers[0]
+		instance.unstoredMu.Unlock()
+		ctx, cancel := s.clock.WithDeadline(context.Background(), oldest.offered.Add(s.storeDelivery))
+		_, err := s.awaitStored(ctx, instance, oldest.position)
+		if err == nil {
+			err = awaitParked(ctx, instance, oldest.parked)
+		}
+		cancel()
+		if err != nil {
+			s.failOnWait(room, instance, err, "dispatch: closed a document room's sockets: an edit their answer waits for is not stored")
+			continue
+		}
+		instance.unstoredMu.Lock()
+		instance.releaseAnswersLocked(oldest, s.clock.Now(), s.storeDelivery)
+		instance.unstoredMu.Unlock()
+	}
+}
+
+// releaseAnswersLocked lets go the oldest held SyncStatus, whose wait the store has met, and with
+// it each later one that may go now and whose own limit has not passed by now. The instance's
+// unstoredMu is held.
+func (instance *roomInstance) releaseAnswersLocked(oldest *heldAnswer, now time.Time, limit time.Duration) {
+	delivery := &instance.delivery
+	released := 0
+	for _, held := range delivery.answers {
+		if held != oldest && (now.After(held.offered.Add(limit)) || !instance.answerableLocked(held.position, held.parked)) {
+			break
+		}
+		close(held.release)
+		held.verdict.release()
+		released++
+	}
+	clear(delivery.answers[:released])
+	delivery.answers = delivery.answers[released:]
+}
+
+// awaitParked waits until every entry of parked bytes instance queued through parked is stored
+// (storedParked). It answers errStoreDropped once the instance fails, and errStoreLate once ctx
+// ends first, or ends before the wait returns.
+func awaitParked(ctx context.Context, instance *roomInstance, parked uint64) error {
+	delivery := &instance.delivery
+	for {
+		instance.unstoredMu.Lock()
+		failed, stored := delivery.failure != nil, delivery.parkedStored >= parked
+		var wake <-chan struct{}
+		if !failed && !stored {
+			wake = delivery.stored.wait()
+		}
+		instance.unstoredMu.Unlock()
+		switch {
+		case failed:
+			return errStoreDropped
+		case stored && ctx.Err() != nil:
+			return errStoreLate
+		case stored:
+			return nil
+		}
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return errStoreLate
+		}
+	}
+}
+
+// awaitStored waits until the store holds everything a message instance offered at position may
+// carry, and answers the updates it waited for: every commit through position classified, every
+// repair the room took through it committed by its writer, and every update it listed through it
+// stored. It answers errStoreDropped where one of them never will be or the instance failed, and
+// errStoreLate once ctx ends first, or ends before the wait returns: a store that ends past the
+// limit releases nothing.
+func (s *Service) awaitStored(ctx context.Context, instance *roomInstance, position uint64) ([]*queuedClass, error) {
 	delivery := &instance.delivery
 	var classes []*queuedClass
 	var repairs []openRepair
@@ -444,7 +618,7 @@ func (s *Service) awaitDeliverable(ctx context.Context, instance *roomInstance, 
 		}
 		instance.unstoredMu.Unlock()
 		if failed {
-			return errStoreDropped
+			return nil, errStoreDropped
 		}
 		if classified {
 			break
@@ -452,35 +626,28 @@ func (s *Service) awaitDeliverable(ctx context.Context, instance *roomInstance, 
 		select {
 		case <-wake:
 		case <-ctx.Done():
-			return errStoreLate
+			return nil, errStoreLate
 		}
 	}
 	for _, repair := range repairs {
 		select {
 		case <-repair.slot.ready:
 		case <-ctx.Done():
-			return errStoreLate
+			return nil, errStoreLate
 		}
 		if !s.repairStored(repair.slot) {
-			return errStoreDropped
+			return nil, errStoreDropped
 		}
 		instance.unlistRepair(repair.slot)
 	}
 	appended, err := awaitAppended(ctx, instance, classes)
 	switch {
 	case err != nil, ctx.Err() != nil:
-		return errStoreLate
+		return nil, errStoreLate
 	case !appended:
-		return errStoreDropped
+		return nil, errStoreDropped
 	}
-	var lastCommit int64
-	for _, class := range classes {
-		lastCommit = max(lastCommit, class.committedAt.Load())
-	}
-	if lastCommit > 0 {
-		s.holdTimings.record(holdReleased, time.Since(time.Unix(0, lastCommit)))
-	}
-	return nil
+	return classes, nil
 }
 
 // repairStored reports whether the writer of the repair slot held stored it: it finished the slot

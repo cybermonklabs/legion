@@ -112,6 +112,9 @@ func newStoreHoldRigWith(t *testing.T, shape func(*Deps), serve ...func(*websock
 	}
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		// A row that failed with a pause still set would leave an appender or a settlement waiting
+		// on it, which Shutdown waits for: every switch turns off first.
+		switches.Set(safedeletehooks.Settings{})
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

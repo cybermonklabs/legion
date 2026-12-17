@@ -227,7 +227,7 @@ type Deps struct {
 // way, from the updates it is handed rather than the room's queue, which is what the room's
 // persistence does with an update no class was recorded for. AppendParkedUpdate stores a room's
 // parked bytes the same way, with no class, no credit and no settlement owed: they change nothing
-// a settlement reads (storeParked). AppendRoomUpdatesTx appends such a run inside a durable
+// a settlement reads (storeParkedEntry). AppendRoomUpdatesTx appends such a run inside a durable
 // writer's transaction, gated on the flush, and answers the first version it stored with how many
 // of the run it stored, since the gate stores a prefix of a browser's run and refuses the rest; a
 // flush left short that way fails, and its transaction stores nothing of the run
@@ -533,11 +533,15 @@ type Service struct {
 	// runs. Nil outside tests; tests use it to count the closes those paths start and to hold one
 	// while they make the room load again or restore its document.
 	beforeRefusedAppendClose func(room string)
-	// beforeParkedAppend runs on the goroutine that stores a commit's parked bytes (storeParked),
-	// after it read the instance's mark clear and before the append that takes the document's
-	// lock. Nil outside tests; tests use it to hold the bytes there while the instance's
-	// persistence takes the mark, which the append then has to read under the lock.
+	// beforeParkedAppend runs on the goroutine of the room's appender of parked bytes
+	// (storeParkedEntry), after it read the instance's mark clear and before the append that takes
+	// the document's lock. Nil outside tests; tests use it to hold the bytes there while the
+	// instance's persistence takes the mark, which the append then has to read under the lock.
 	beforeParkedAppend func(room string)
+	// awaitingParkedAppends runs in Shutdown once ygo's Shutdown has returned, as it begins to wait
+	// for the rooms' appenders of parked bytes. Nil outside tests; a test uses it to tell a
+	// Shutdown that waits for a held appender from one that returned.
+	awaitingParkedAppends func()
 	// betweenCloseSnapshotReads runs in a close for a closed issue between the two readings its
 	// snapshot is made of: the document's pending-settlement row, read first, and the room's
 	// record, read after it (setRoomIssueOpen, closeRefusedAppendRoom, closeSnapshot). Nil
@@ -632,6 +636,10 @@ type Service struct {
 	// closeRoomOnReplacedHistory). They flush the room through the store, so shutdown joins them
 	// before it closes.
 	evictions duty.Work
+	// parkedAppends counts the rooms' appenders of parked bytes (handOffParked), which Shutdown
+	// waits for once ygo's Shutdown has ended the read loops that hand bytes off. It is never
+	// stopped: a read loop that hands bytes off while Shutdown runs is counted before that wait.
+	parkedAppends duty.Work
 	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
 	// settles and evictions under it, and every new admission of either takes its Begin under it,
 	// so an admission comes wholly before that stop, counted, or wholly after it, refused by both
@@ -1324,10 +1332,9 @@ func New(deps Deps) *Service {
 	// persistence has settled every commit the room made by then, and answers 1 only when the
 	// adapter reported each of them stored (StoreUpdateStored; room_appends.go, "The report").
 	// Once one commit of a room instance is reported not stored, each later answer of that
-	// instance is 0. The bytes a frame parks are outside the report (storeParked): their answer
-	// stays with ygo's AnswerParkedNotApplied, which is off, so ygo answers such a frame on the
-	// room's integrated commits alone. Only the answer waits: the room relays an update to its
-	// other peers as soon as it applies it.
+	// instance is 0. The bytes a frame parks are outside the report, and so is a commit ygo had
+	// not numbered when it decided: the store hold keeps each SyncStatus back until those are
+	// stored too (send_hold.go, "The receipt"), and ygo's AnswerParkedNotApplied stays off.
 	srv.AnswerOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
@@ -1722,7 +1729,13 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	if drainErr != nil {
 		return drainErr
 	}
-	return s.srv.Shutdown(ctx)
+	err := s.srv.Shutdown(ctx)
+	// ygo's Shutdown has ended every read loop, so no hand-off starts an appender after this wait
+	// begins, and the appenders store what the read loops handed off before the store goes.
+	if s.awaitingParkedAppends != nil {
+		s.awaitingParkedAppends()
+	}
+	return errors.Join(err, s.parkedAppends.WaitContext(ctx))
 }
 
 // roomsOwingSettlement is which of rooms owe a settlement no settlement has committed.
@@ -3262,7 +3275,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // refuseClosedIssueAppend answers an append the gate refused because the document's issue is
 // closed (ErrIssueClosed): a browser update the room took later than closeMargin after the close
 // (an update the room took before then is stored, observedBeforeClose), or a commit's parked
-// bytes, which carry no observed time (storeParked). It starts the close of the room for its
+// bytes, which carry no observed time (storeParkedEntry). It starts the close of the room for its
 // issue, as the notification would close it (setRoomIssueOpen), once per instance
 // (issueCloseStarted), on a goroutine of its own: the caller can be ygo's persistence worker,
 // which the close waits for. The close runs whatever the room's record holds: that flag is no proof
@@ -3359,8 +3372,8 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 // persistence marked the instance as it dropped the refused update, and nothing of a marked
 // instance is stored, whatever the gate reads (roomCursor.refusalDropped). A commit's parked bytes
 // the gate refused are in no tree, so their refusal closes the instance and marks nothing
-// (storeParked). A close that read the mark (CloseDeletedRoom) would find a restored document live
-// and leave that room serving the edit.
+// (storeParkedEntry). A close that read the mark (CloseDeletedRoom) would find a restored
+// document live and leave that room serving the edit.
 //
 // An update the room's observer recorded no class for carries no instance (unrecordedClass): it
 // takes no mark, and nothing says which room took it, so its close reads the name's residence and

@@ -67,6 +67,7 @@ async function withUnreadInput(
       doc: ydoc,
       onChange() {},
       remoteOrigin: SERVER,
+      send() {},
       store: Promise.resolve(store),
     });
     // The store is open, as it is long before a page tears down.

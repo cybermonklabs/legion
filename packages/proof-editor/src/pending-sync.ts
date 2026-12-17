@@ -111,6 +111,10 @@ export interface PendingSyncOptions {
   onChange(state: PendingState): void;
   /** Updates received from the provider must never be stored as local edits. */
   remoteOrigin: unknown;
+  /** Sends `update` to the server as an Update frame through the socket's own send path, so the
+   *  frame is counted as written (`frameWritten`) and paired with its SyncStatus: a restored row
+   *  the document already holds, which no local update carries. */
+  send(update: Uint8Array): void;
   /** Opening IndexedDB must not delay constructing the provider. */
   store: Promise<PendingEdits | undefined>;
 }
@@ -175,6 +179,7 @@ export function startPendingSync({
   doc,
   onChange,
   remoteOrigin,
+  send,
   store,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
@@ -205,6 +210,9 @@ export function startPendingSync({
   let writesOut = 0;
   let recorded: RecordedUpdate[] = [];
   let sent: SentFrame[] = [];
+  // The restored rows sent again as they stand because they added nothing to this document
+  // (`admit`), until the server answers one of their frames 1.
+  const resent: { key: PendingKey; update: Uint8Array }[] = [];
 
   const ready = store
     .catch((error: unknown) => {
@@ -359,6 +367,23 @@ export function startPendingSync({
   };
   doc.on("update", onUpdate);
 
+  // Deletes the restored row that `update` is the bytes of, sent again because it added nothing
+  // to this document (`admit`), now that the server answered its frame 1.
+  const clearResent = async (update: Uint8Array): Promise<void> => {
+    const index = resent.findIndex((row) => equals(row.update, update));
+    const row = index === -1 ? undefined : resent.splice(index, 1)[0];
+    if (row === undefined) {
+      console.error("The document server acknowledged an update this browser did not store.");
+      return;
+    }
+    const edits = await ready;
+    if (destroyed || edits === undefined) {
+      return;
+    }
+    await edits.drop([row.key]);
+    await report();
+  };
+
   const clearUpdate = async (frame: SentFrame & { kind: "update" }): Promise<void> => {
     const edits = await ready;
     // A provider Update frame carries exactly the Yjs event bytes. Separate local Yjs updates
@@ -370,7 +395,7 @@ export function startPendingSync({
     }
     const index = recorded.findIndex((entry) => equals(entry.update, frame.update));
     if (index === -1) {
-      console.error("The document server acknowledged an update this browser did not store.");
+      await clearResent(frame.update);
       return;
     }
     const [entry] = recorded.splice(index, 1);
@@ -455,7 +480,13 @@ export function startPendingSync({
       // may take updates from its socket meanwhile, so the scratch is copied afresh after it.
       const pause = typeof window === "undefined" ? undefined : window.__dispatchReplayPause;
       let scratch = scratchOf(doc);
-      const applied: { key: PendingKey; copies: Promise<boolean>[]; kept: boolean }[] = [];
+      const applied: {
+        key: PendingKey;
+        update: Uint8Array;
+        copies: Promise<boolean>[];
+        kept: boolean;
+        addsNothing: boolean;
+      }[] = [];
       const parked: PendingKey[] = [];
       let emitted = 0;
       const count = () => {
@@ -486,11 +517,13 @@ export function startPendingSync({
           // is held as this tab's own is.
           Y.applyUpdate(doc, row.update, { restored: true });
           applied.push({
+            addsNothing: emitted === 0,
             copies: recorded.slice(before).map((entry) => entry.written),
             key: row.key,
             // The row changed the document, and this listener kept nothing of the change: the
             // row is its only copy.
             kept: emitted > 0 && nextOrdinal === ordinal,
+            update: row.update,
           });
         }
       } finally {
@@ -500,10 +533,17 @@ export function startPendingSync({
         await edits.park(parked);
       }
       // An applied row goes only once every row it was recorded again as is stored, in one
-      // IndexedDB write; a row whose new copy the store refused stays (`record`).
+      // IndexedDB write; a row whose new copy the store refused stays (`record`). A row that
+      // added nothing was recorded again as no row, and the document's holding it is no receipt:
+      // it is sent again as it stands and goes only on that frame's 1 (`clearResent`).
       const droppable: PendingKey[] = [];
       for (const row of applied) {
-        if (!row.kept && (await Promise.all(row.copies)).every(Boolean)) {
+        if (row.addsNothing) {
+          if (!destroyed && !readOnly) {
+            resent.push({ key: row.key, update: row.update });
+            send(row.update);
+          }
+        } else if (!row.kept && (await Promise.all(row.copies)).every(Boolean)) {
           droppable.push(row.key);
         }
       }
