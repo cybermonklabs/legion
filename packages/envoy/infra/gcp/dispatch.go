@@ -270,6 +270,11 @@ type DispatchArgs struct {
 	// N <= 64, matching the staging worker. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
+	// MergeBotChainDepths sets each repository's chain depth D, how many of its groups may be
+	// unmerged at once, rendered as DISPATCH_MERGE_BOT_CHAIN_DEPTHS in name order. Names must be
+	// unique ignoring case and belong to mergeWindowRepos, and 1 <= D <= 2147483647.
+	// Empty by default, every repository then has depth 1; refused with clusterOnly.
+	MergeBotChainDepths map[string]int `pulumi:"mergeBotChainDepths,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
