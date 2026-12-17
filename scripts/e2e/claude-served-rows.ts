@@ -71,6 +71,8 @@ import {
   rowDirectory,
 } from "./lib/served-rows-stack";
 import {
+  stopBoundDurable,
+  stopBoundDurableIntent,
   stopFrozen,
   stopRestart,
   stopRewrite,
@@ -340,6 +342,24 @@ const ROWS: Row[] = [
     run: stopFrozen,
   },
   {
+    name: "stop-bound-durable",
+    check: "c-legacy-stop-withdrawal",
+    procedure:
+      "Bound-durable-view on S6's set-up: F undecided, G and H queued behind it, a Stop with no result by its bound; a kill once its released record is durable, and a crash before its outcome (the give-back of lines saved behind an undecided input is the bridge's unit rows')",
+    hooks:
+      "no: Claude Code is frozen from before F's handoff to past the Stop's bound, and on to the kill or the crash",
+    run: stopBoundDurable,
+  },
+  {
+    name: "stop-bound-durable-intent",
+    check: "c-legacy-stop-withdrawal",
+    procedure:
+      "Bound-durable-view's intent path: G queued in Claude Code, its intent given back at the Stop's bound across a kill, and withdrawn late after a crash before the Stop's outcome",
+    hooks:
+      "yes, by design: a project Stop hook of 8 s keeps G in Claude Code's own queue, as in stop-writable; Claude Code is then frozen from the press to the kill or the crash",
+    run: stopBoundDurableIntent,
+  },
+  {
     name: "transcript-survives",
     check: "c-output-durability",
     procedure:
@@ -427,6 +447,11 @@ const CONTROLS: Record<string, string[]> = {
   "handoff-delay": ["send-to-handoff"],
   "undecided-unreasoned": ["held-undecided-behind"],
   "stop-keeps-what-it-took": ["stop-frozen"],
+  "stop-targets-nothing": ["stop-bound-durable", "stop-bound-durable-intent"],
+  "not-taken-withdraws-queue": ["stop-bound-durable", "stop-bound-durable-intent"],
+  "not-taken-plugin-withdraws": ["stop-bound-durable", "stop-bound-durable-intent"],
+  "released-ignored-at-restart": ["stop-bound-durable", "stop-bound-durable-intent"],
+  "restart-drops-stop-intent": ["stop-bound-durable", "stop-bound-durable-intent"],
   "behind-line-missing": ["held-undecided-behind", "held-chain"],
   "behind-line-everywhere": ["held-taken-no-line"],
   "relay-counts-unrecorded": ["unrecorded-refused"],

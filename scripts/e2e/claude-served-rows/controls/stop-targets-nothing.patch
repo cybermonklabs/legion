@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -555,7 +555,9 @@
+ 				b.log.Printf("stop %s cancels no frame of %s: another frame the bridge handed over is unstarted too, and Claude Code may have coalesced them into one batch", p.requests[0].id, uuid)
+ 			}
+ 		}
+-		records = append(records, record)
++		if record.DispatchMessageID == "" {
++			records = append(records, record)
++		}
+ 	}
+ 	return append(append(records, b.owedRecords(p)...), b.cardIntents(p)...), cancels
+ }

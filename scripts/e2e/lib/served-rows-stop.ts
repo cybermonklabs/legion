@@ -1,10 +1,13 @@
 // The Stop rows: c-output-durability's, with a person's Send waiting in Claude Code's own queue
-// under each of its variants, and c-held-status-view's S6, with Claude Code frozen.
+// under each of its variants; c-held-status-view's S6, with Claude Code frozen; and
+// c-legacy-stop-withdrawal's Bound-durable-view, a Stop with no result by its bound followed by a
+// kill once it has given back what it took out, and by a crash before its outcome.
 import { join } from "node:path";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, jsonLines, sleep, token, waitFor } from "./served-rows-stack";
 import type { LiveView } from "./served-rows-view";
+import type { OwnedProcess } from "./session-recovery-host";
 
 /** How the Stop meets the journal: writable; the store blocked at the press; a rewrite of the
  *  journal in progress at the press (one the seam bridge starts as the row holds its rewrite
@@ -276,24 +279,30 @@ async function frozenStop(session: Session, view: LiveView, name: string): Promi
   await view.until("the view to offer Stop", () => view.stopOffered(), 30_000);
   const claude = session.freeze();
   try {
-    const stop = await view.stop();
-    const answer = await waitFor(
-      "the bridge's answer to the Stop",
-      () => bridgeAnswer(session, stop.pressedAt),
-      30_000,
-      100
-    ).catch(() => undefined);
-    await sleep(4000);
-    const outcome = await view.stopOutcome();
-    await view.shot(name);
-    const gaveBack = session.lines(
-      /stop \S+ did not take: it gives back the \d+ lines/,
-      stop.pressedAt
-    )[0]?.line;
-    return { stop, answer, gaveBack, outcome };
+    return await pressFrozen(session, view, name);
   } finally {
     session.thaw(claude);
   }
+}
+
+/** Presses Stop with Claude Code frozen by the caller, and gives what the press gave 4 s past the
+ *  bridge's answer. */
+async function pressFrozen(session: Session, view: LiveView, name: string): Promise<FrozenStop> {
+  const stop = await view.stop();
+  const answer = await waitFor(
+    "the bridge's answer to the Stop",
+    () => bridgeAnswer(session, stop.pressedAt),
+    30_000,
+    100
+  ).catch(() => undefined);
+  await sleep(4000);
+  const outcome = await view.stopOutcome();
+  await view.shot(name);
+  const gaveBack = session.lines(
+    /stop \S+ did not take: it gives back the \d+ lines/,
+    stop.pressedAt
+  )[0]?.line;
+  return { stop, answer, gaveBack, outcome };
 }
 
 /** The checks every frozen Stop of S6 shares, with or without Sends held. */
@@ -322,8 +331,8 @@ function checkFrozenStop(part: string, frozen: FrozenStop): void {
  * S6, decision 13(b): Stop while F's answer is held at the stand-in, so F's turn runs, with Claude
  * Code frozen past the Stop's bound (4 s on the current plugin: its stated wait less 0.5 s). With G
  * and H held in the bridge's queue, and again with nothing held, the bridge answers not_taken at
- * that bound, naming nothing, and gives back the lines it took out, so G and H are never
- * withdrawn and, once Claude Code runs again and F's answer ends, run once each, G before H.
+ * that bound, naming nothing, and leaves its queue as it was, so G and H are never withdrawn and,
+ * once Claude Code runs again and F's answer ends, run once each, G before H.
  */
 export async function stopFrozen(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -346,11 +355,7 @@ export async function stopFrozen(ctx: RowContext): Promise<void> {
   ).catch(() => {});
   await sleep(5000);
   const rows = [g, h].map((t) => session.userRows(t).length);
-  const order = [g, h].map((t) =>
-    session
-      .transcript()
-      .findIndex((row) => row.type === "user" && !row.isMeta && JSON.stringify(row).includes(t))
-  );
+  const order = [g, h].map((t) => rowIndex(session, t));
   const ranAttempts = await Promise.all([sentG, sentH].map((s) => ctx.dispatch.latest(s.id)));
 
   const n = token("N");
@@ -386,4 +391,567 @@ export async function stopFrozen(ctx: RowContext): Promise<void> {
     { order }
   );
   checkFrozenStop("with nothing held", alone);
+}
+
+/** A person's Send of a Bound-durable-view row: its stored message and its run token. */
+interface RowSend {
+  name: string;
+  id: string;
+  token: string;
+}
+
+/**
+ * What a Bound-durable-view set-up leaves at the press, Claude Code frozen and the view offering
+ * Stop: `target`, the handed frame the Stop takes out by its intent, with its handover record;
+ * `behind`, the Sends that wait behind it in the bridge's queue, which the pending Stop holds back;
+ * the premise the set-up read; and the call that gives back what the set-up broke.
+ */
+interface HeldAtPress {
+  target: RowSend;
+  handover: Record<string, unknown> | undefined;
+  behind: RowSend[];
+  premise: { holds: boolean; assertion: string; facts: Record<string, unknown> };
+  claude: OwnedProcess;
+  restore: () => void;
+}
+
+/** The bridge's unit rows of a Stop that takes Sends out as lines saved behind an undecided input
+ *  and gives them back, across a kill and a crash. Their Claude Code reports no lifecycle state;
+ *  2.1.310 and 2.1.311 report one for every frame, and no line is saved behind a frame of theirs
+ *  that a frozen process leaves undecided, so no served row reaches that path. */
+const SAVED_LINE_ROWS = [
+  "TestAStopWhileAFrameWithNoStateIsUndecidedGivesBackTheSendSavedBehindIt",
+  "TestABoundDurableStopGivesBackEveryKindOfLineInItsQueue",
+  "TestALineOfASendAStopHoldsWaitsForTheStopsOutcome",
+  "TestARewriteDuringAStopsWaitKeepsTheSendItGivesBack",
+  "TestARestartAfterACrashDuringAStopsWaitConfirmsItsWithdrawals",
+];
+
+/** The live view's words of a Send a Stop withdrew: Dispatch's "Not run", and every withdrawal
+ *  reply, the bridge's late one and the plugin's alike. */
+const WITHDRAWN = /Not run|withdrew/;
+
+/** The error the current plugin posts for a Send whose line the bridge answers withdrawn by a Stop
+ *  that never named it (bridgeWithdrewReply, packages/claude-envoy): a withdrawal made late. */
+const LATE_WITHDRAWAL =
+  /^Claude Code did not run this message: the Legion bridge withdrew it \(withdrawn by a stop of turn \S+\)\. Send it again to run it\.$/;
+
+function names(sends: RowSend[]): string {
+  const all = sends.map((send) => send.name);
+  return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
+}
+
+/** The index in the transcript of the user row of `token`, or -1. */
+function rowIndex(session: Session, token: string): number {
+  return session
+    .transcript()
+    .findIndex((row) => row.type === "user" && !row.isMeta && JSON.stringify(row).includes(token));
+}
+
+/** What `watchWithdrawn` read: how many rounds of reads, and each read that said withdrawn. */
+interface WithdrawnReads {
+  reads: number;
+  withdrawn: { at: number; send: string; text: string }[];
+}
+
+/** Reads the live rows of `sends` every 500 ms until `end`, and keeps each read whose words say
+ *  the Send was withdrawn. */
+function watchWithdrawn(view: LiveView, sends: RowSend[]): { end: () => Promise<WithdrawnReads> } {
+  const withdrawn: WithdrawnReads["withdrawn"] = [];
+  let reads = 0;
+  let open = true;
+  const loop = (async () => {
+    while (open) {
+      for (const send of sends) {
+        const row = await view.rowOf(send.id).catch(() => undefined);
+        if (row && WITHDRAWN.test(row.text))
+          withdrawn.push({ at: Date.now(), send: send.name, text: row.text });
+      }
+      reads++;
+      await sleep(500);
+    }
+  })();
+  return {
+    end: async () => {
+      open = false;
+      await loop;
+      return { reads, withdrawn };
+    },
+  };
+}
+
+/**
+ * S6's set-up, for the gate row: Claude Code frozen (SIGSTOP of its own pid, checked by its start)
+ * with every read of its transcript failing, as in held-undecided-behind, so F, handed over, has no
+ * state and no take; G, sent 1 s after F, and H, 4 s after, reach the bridge on the plugin's
+ * pipelined lines and wait in its queue, neither handed over nor saved. The press comes 3 s after
+ * H's Send, long before F's 30 s bound.
+ */
+async function undecidedAhead(
+  view: LiveView,
+  session: Session,
+  suffix: string
+): Promise<HeldAtPress> {
+  const restore = session.unreadableTranscript();
+  const claude = session.freeze();
+  try {
+    const [f, g, h] = [token(`F${suffix}`), token(`G${suffix}`), token(`H${suffix}`)];
+    const sentF = await view.send(`Stop row bound-durable F${suffix}: reply with ${f}.`);
+    await sleep(Math.max(0, sentF.answeredAt + 1000 - Date.now()));
+    const sentG = await view.send(`Stop row bound-durable G${suffix}: reply with ${g}.`);
+    await sleep(Math.max(0, sentF.answeredAt + 4000 - Date.now()));
+    const sentH = await view.send(`Stop row bound-durable H${suffix}: reply with ${h}.`);
+    await sleep(Math.max(0, sentH.answeredAt + 3000 - Date.now()));
+    await view.until("the view to offer Stop", () => view.stopOffered(), 10_000);
+    const journal = session.journalFile();
+    const handover = journal.find(
+      (record) => record.kind === "handover" && record.message === sentF.id
+    );
+    const behind = [
+      { name: `G${suffix}`, id: sentG.id, token: g },
+      { name: `H${suffix}`, id: sentH.id, token: h },
+    ];
+    const read = new Set(
+      session
+        .lines(/Envoy delivery \S+ waits/, sentG.clickedAt)
+        .map((line) => line.line.match(/Envoy delivery (\S+) waits/)?.[1])
+        .filter((id) => id !== undefined && id !== handover?.id)
+    );
+    const facts = {
+      handover,
+      taken:
+        handover === undefined
+          ? 0
+          : session.lines(new RegExp(`Envoy delivery ${String(handover.id)} is taken`)).length,
+      readBehind: [...read],
+      behindRecords: journal.filter((record) => behind.some((send) => record.message === send.id)),
+    };
+    return {
+      target: { name: `F${suffix}`, id: sentF.id, token: f },
+      handover,
+      behind,
+      premise: {
+        holds:
+          handover !== undefined &&
+          facts.taken === 0 &&
+          read.size >= 2 &&
+          facts.behindRecords.length === 0,
+        assertion: `at the press F${suffix}, handed over to the frozen Claude Code, has no take, and G${suffix} and H${suffix} wait behind it in the bridge's queue, neither handed over nor saved`,
+        facts,
+      },
+      claude,
+      restore,
+    };
+  } catch (error) {
+    session.thaw(claude);
+    restore();
+    throw error;
+  }
+}
+
+/**
+ * stop-writable's set-up, for the intent row: Claude Code runs a Stop hook of 8 s after each turn
+ * and reads no input meanwhile, so G, a person's Send the bridge writes once W's turn ends, waits in
+ * Claude Code's own queue, and H, sent right after G, waits behind it in the bridge's queue. Claude
+ * Code is frozen 500 ms after G's handover record, and G's premise is read as stopQueued reads it.
+ */
+async function queuedInClaude(
+  ctx: RowContext,
+  view: LiveView,
+  session: Session,
+  suffix: string
+): Promise<HeldAtPress> {
+  const [w, g, h] = [token(`W${suffix}`), token(`G${suffix}`), token(`H${suffix}`)];
+  await view.send(`Stop row bound-durable-intent W${suffix}: reply with ${w}.`);
+  await ctx.answeredAndDrawn(view, w);
+  const sentG = await view.send(
+    `Stop row bound-durable-intent G${suffix}, queued in Claude Code: reply with ${g}.`
+  );
+  const sentH = await view.send(
+    `Stop row bound-durable-intent H${suffix}, sent behind G${suffix}: reply with ${h}.`
+  );
+  const handover = await waitFor(
+    `G${suffix}'s handover record`,
+    () =>
+      session
+        .journalFile()
+        .find((record) => record.kind === "handover" && record.message === sentG.id),
+    60_000,
+    100
+  );
+  await sleep(500);
+  const claude = session.freeze();
+  try {
+    const facts = {
+      handover,
+      taken: session.lines(new RegExp(`Envoy delivery ${String(handover.id)} is taken`)).length,
+      userRows: session.userRows(g).length,
+      requests: ctx.provider.carrying(g).length,
+      behindRecords: session.journalFile().filter((record) => record.message === sentH.id),
+    };
+    await view.until("the view to offer Stop", () => view.stopOffered(), 10_000);
+    return {
+      target: { name: `G${suffix}`, id: sentG.id, token: g },
+      handover,
+      behind: [{ name: `H${suffix}`, id: sentH.id, token: h }],
+      premise: {
+        holds:
+          facts.taken === 0 &&
+          facts.userRows === 0 &&
+          facts.requests === 0 &&
+          facts.behindRecords.length === 0,
+        assertion: `at the press G${suffix} waits in Claude Code's own queue, handed over, not taken, with no row and no model request, and H${suffix} waits behind it, not handed over`,
+        facts,
+      },
+      claude,
+      restore: () => {},
+    };
+  } catch (error) {
+    session.thaw(claude);
+    throw error;
+  }
+}
+
+/**
+ * The kill part of a Bound-durable-view row, from the press on `held`'s frozen Claude Code. The Stop
+ * gets no result by its bound and is answered not_taken, naming nothing, which Dispatch and the view
+ * show as a Stop that could not stop (checkFrozenStop). It took its target out by its intent, a
+ * record durable before its press, and gives it back at its bound: its give-back line, and the
+ * released record of the target's attempt. It holds the Sends behind back and never withdraws them,
+ * and no card reads withdrawn. Once the released record is durable in the journal's file and the
+ * store's row, the whole session is killed, Claude Code still frozen so that nothing the Stop held
+ * has run, and resumed: the target and the Sends behind it each run once, in their order, and no
+ * card reads withdrawn.
+ */
+async function killOnceReleased(
+  ctx: RowContext,
+  session: Session,
+  view: LiveView,
+  held: HeldAtPress,
+  name: string
+): Promise<void> {
+  const facts: Record<string, unknown> = { premise: held.premise.facts };
+  ctx.facts.kill = facts;
+  const all = [held.target, ...held.behind];
+  const before = watchWithdrawn(view, all);
+  let frozen: OwnedProcess | undefined = held.claude;
+  let restored = false;
+  try {
+    const pressed = await pressFrozen(session, view, `${name}-not-taken`);
+    const durableAt = session.lines(
+      /stop \S+ holds the records of its turn durable/,
+      pressed.stop.pressedAt
+    )[0]?.at;
+    const isReleased = (record: Record<string, unknown>) =>
+      record.kind === "released" &&
+      record.id === held.handover?.id &&
+      record.uuid === held.handover?.uuid;
+    const intent = session
+      .journalFile()
+      .find((record) => record.kind === "stop_target" && record.message === held.target.id);
+    const released = await waitFor(
+      `the released record of ${held.target.name}'s attempt in the journal's file and the store's row`,
+      async () =>
+        (await session.journalStore()).some(isReleased)
+          ? session.journalFile().find(isReleased)
+          : undefined,
+      15_000,
+      200
+    ).catch(() => undefined);
+    // The plugin acts on the not_taken answer meanwhile: a withdrawal it posts shows by now.
+    await sleep(3_000);
+    const cards = await before.end();
+    const journal = session.journalFile();
+    const heldBack = Object.fromEntries(
+      held.behind.map((send) => [
+        send.name,
+        journal.filter(
+          (record) =>
+            record.message === send.id &&
+            (record.kind === "handover" || record.kind === "withdrawn")
+        ),
+      ])
+    );
+    const attempts = await Promise.all(all.map((send) => ctx.dispatch.latest(send.id)));
+    const gave = pressed.gaveBack?.match(
+      /gives back the (\d+) lines it took out of the queue and drops its (\d+) intents/
+    );
+    Object.assign(facts, { pressed, durableAt, intent, released, heldBack, cards, attempts });
+    check(held.premise.holds, held.premise.assertion, held.premise.facts);
+    checkFrozenStop("the Stop", pressed);
+    check(
+      gave?.[1] === "0" &&
+        gave[2] === "1" &&
+        durableAt !== undefined &&
+        intent !== undefined &&
+        released !== undefined,
+      `the Stop took ${held.target.name} out by its intent, durable before its press, and gave it back at its bound: its give-back line reads 0 lines and 1 intents, and the journal's file and the store's row hold the released record of ${held.target.name}'s attempt`,
+      { gaveBack: pressed.gaveBack, durableAt, intent, released }
+    );
+    check(
+      Object.values(heldBack).every((records) => records.length === 0),
+      `the pending Stop holds ${names(held.behind)} back: the journal holds no handover and no withdrawal of ${names(held.behind)} before the kill`,
+      heldBack
+    );
+    check(
+      cards.withdrawn.length === 0 &&
+        attempts.every((a) => a?.withdrawn_at == null && !WITHDRAWN.test(a?.error ?? "")),
+      `while the Stop waits and after its not_taken answer, no card of ${names(all)} reads withdrawn`,
+      { cards, attempts }
+    );
+    held.restore();
+    restored = true;
+    facts.killedAt = Date.now();
+    await session.relaunch("crash");
+    frozen = undefined;
+  } finally {
+    await before.end();
+    if (frozen) session.thaw(frozen);
+    if (!restored) held.restore();
+  }
+  await view.reload();
+  const after = watchWithdrawn(view, all);
+  let cards: WithdrawnReads;
+  try {
+    await waitFor(
+      `${names(all)} to run after the restart`,
+      () => all.every((send) => session.userRows(send.token).length > 0),
+      180_000,
+      500
+    ).catch(() => {});
+    await sleep(5_000);
+  } finally {
+    cards = await after.end();
+  }
+  await view.shot(`${name}-after-kill`);
+  const rows = all.map((send) => session.userRows(send.token).length);
+  const order = all.map((send) => rowIndex(session, send.token));
+  const attempts = await Promise.all(all.map((send) => ctx.dispatch.latest(send.id)));
+  Object.assign(facts, { rows, order, cardsAfter: cards, attemptsAfter: attempts });
+  check(
+    rows.every((count) => count === 1) &&
+      order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] as number))),
+    `after a kill once the released record is durable, ${names(all)} each run once, in their order`,
+    { rows, order }
+  );
+  check(
+    cards.withdrawn.length === 0 &&
+      attempts.every((a) => a?.withdrawn_at == null && !WITHDRAWN.test(a?.error ?? "")),
+    `after the restart no card of ${names(all)} reads withdrawn`,
+    { cards, attempts }
+  );
+}
+
+/**
+ * The crash part of a Bound-durable-view row, from the press on `held`'s frozen Claude Code: once
+ * the records of the Stop's turn, its intent for the target among them, are durable in the
+ * journal's file and the store's row, and before the Stop's 4 s bound, the whole session is killed
+ * and resumed. The Stop's withdrawal stands: the restart withdraws the target for good, the current
+ * plugin posts the late withdrawal's reply, and the target's card shows "Failed: Claude Code did not
+ * run this message: the Legion bridge withdrew it (…). Send it again to run it." once, never
+ * Delivered; the target never runs, and the Sends behind it each run once, in their order. No view
+ * of the Stop says the turn stopped.
+ */
+async function crashBeforeOutcome(
+  ctx: RowContext,
+  session: Session,
+  view: LiveView,
+  held: HeldAtPress,
+  name: string
+): Promise<void> {
+  const facts: Record<string, unknown> = { premise: held.premise.facts };
+  ctx.facts.crash = facts;
+  const target = held.target;
+  let frozen: OwnedProcess | undefined = held.claude;
+  let restored = false;
+  let stop: unknown;
+  try {
+    const answer = view.stop().then(
+      (given): unknown => given,
+      (error: unknown) => ({ error: String(error) })
+    );
+    const pressedAt = Date.now();
+    const recordedAt = await waitFor(
+      "the Stop's records of its turn durable",
+      () => session.lines(/stop \S+ holds the records of its turn durable/, pressedAt)[0]?.at,
+      3_000,
+      20
+    ).catch(() => undefined);
+    const intentDurable = await waitFor(
+      `the Stop's intent for ${target.name} in the journal's file and the store's row`,
+      async () => {
+        const isIntent = (record: Record<string, unknown>) =>
+          record.kind === "stop_target" && record.message === target.id;
+        return (
+          session.journalFile().some(isIntent) && (await session.journalStore()).some(isIntent)
+        );
+      },
+      1_000,
+      50
+    ).catch(() => false);
+    const crashAt = Date.now();
+    const bridge = {
+      answer: bridgeAnswer(session, pressedAt),
+      gaveBack: session.lines(/stop \S+ did not take: it gives back/, pressedAt)[0]?.line,
+    };
+    Object.assign(facts, { pressedAt, recordedAt, intentDurable, crashAt, bridge });
+    check(held.premise.holds, held.premise.assertion, held.premise.facts);
+    check(
+      recordedAt !== undefined &&
+        intentDurable &&
+        crashAt - pressedAt <= 3_500 &&
+        bridge.answer === undefined &&
+        bridge.gaveBack === undefined,
+      `the crash comes before the Stop's bound, once the records of its turn, its intent for ${target.name} among them, are durable in the journal's file and the store's row, and before any answer of the bridge`,
+      { pressedAt, recordedAt, intentDurable, crashAt, bridge }
+    );
+    held.restore();
+    restored = true;
+    await session.relaunch("crash");
+    frozen = undefined;
+    stop = await answer;
+  } finally {
+    if (frozen) session.thaw(frozen);
+    if (!restored) held.restore();
+  }
+  const outcome = await view.stopOutcome();
+  await view.shot(`${name}-crashed`);
+  await view.reload();
+  const lateAt = await view
+    .until(
+      `${target.name}'s card to show the late withdrawal`,
+      async () =>
+        (await view.rowOf(target.id))?.notices.some((notice) =>
+          notice.includes("the Legion bridge withdrew it")
+        )
+          ? Date.now()
+          : undefined,
+      120_000
+    )
+    .catch(() => undefined);
+  await waitFor(
+    `${names(held.behind)} to run after the restart`,
+    () => held.behind.every((send) => session.userRows(send.token).length > 0),
+    180_000,
+    500
+  ).catch(() => {});
+  await sleep(5_000);
+  await view.shot(`${name}-after-crash`);
+  const withdrawal = session
+    .journalFile()
+    .find(
+      (record) =>
+        record.kind === "withdrawn" && record.message === target.id && record.provisional !== true
+    );
+  const attempt = await ctx.dispatch.latest(target.id);
+  const row = await view.rowOf(target.id);
+  const error = attempt?.error ?? "";
+  const shown = (row?.notices ?? []).filter(
+    (notice) => error !== "" && notice.includes(`Failed: ${error}`)
+  ).length;
+  const ran = {
+    requests: ctx.provider.reaching(target.token).length,
+    userRows: session.userRows(target.token).length,
+  };
+  const rows = held.behind.map((send) => session.userRows(send.token).length);
+  const order = held.behind.map((send) => rowIndex(session, send.token));
+  Object.assign(facts, {
+    stop,
+    outcome,
+    lateAt,
+    withdrawal,
+    restart: session.lines(/the restart (withdraws|hands|leaves|keeps) attempt/).map((l) => l.line),
+    attempt,
+    row,
+    shown,
+    ran,
+    rows,
+    order,
+  });
+  check(
+    field(field(stop, "body"), "outcome") !== "stopped" &&
+      !(outcome ?? "").includes("The turn stopped."),
+    "the view never shows the Stop as one that stopped the turn",
+    { stop, outcome }
+  );
+  check(
+    withdrawal !== undefined,
+    `after the restart the Stop's withdrawal stands: the journal holds the bridge's withdrawal of ${target.name}, made for good`,
+    { withdrawal, restart: facts.restart }
+  );
+  check(
+    attempt?.state === "failed" &&
+      LATE_WITHDRAWAL.test(error) &&
+      shown === 1 &&
+      !(row?.text ?? "").includes("Delivered"),
+    `${target.name}'s card shows "Failed: Claude Code did not run this message: the Legion bridge withdrew it (…). Send it again to run it." once and never Delivered, and Dispatch fails its attempt with those words`,
+    { attempt, row }
+  );
+  check(ran.requests === 0 && ran.userRows === 0, `${target.name} never runs`, ran);
+  check(
+    rows.every((count) => count === 1) &&
+      order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] as number))),
+    `after the restart ${names(held.behind)} each run once, in their order`,
+    { rows, order }
+  );
+}
+
+/**
+ * Bound-durable-view on S6's set-up, decisions 16(a) and 13(b): F handed over to a frozen Claude
+ * Code that reports no state of it, G and H behind it in the bridge's queue (undecidedAhead). The
+ * Stop's object is F, through its intent and its cancel; G and H stay plain queued lines that the
+ * pending Stop holds back (killOnceReleased), and the same again with a crash before the Stop's
+ * outcome (crashBeforeOutcome). A Stop that takes lines saved behind an undecided input out and
+ * gives them back is the bridge's unit rows' (SAVED_LINE_ROWS), which the run record names.
+ */
+export async function stopBoundDurable(ctx: RowContext): Promise<void> {
+  ctx.facts.savedLineRows = SAVED_LINE_ROWS;
+  ctx.record.emit({
+    kind: "row-elsewhere",
+    row: ctx.row,
+    pin: ctx.pin,
+    clause:
+      "a Stop with no result by its bound gives back the lines saved behind an undecided input that it took out, across a kill once its released record is durable and a crash before its outcome",
+    tests: "packages/daemon/internal/claudebridge",
+    rows: SAVED_LINE_ROWS,
+  });
+  const { session, view } = await ctx.anchored();
+  await killOnceReleased(
+    ctx,
+    session,
+    view,
+    await undecidedAhead(view, session, ""),
+    "bound-durable"
+  );
+  await crashBeforeOutcome(
+    ctx,
+    session,
+    view,
+    await undecidedAhead(view, session, "2"),
+    "bound-durable"
+  );
+}
+
+/**
+ * Bound-durable-view on stop-writable's set-up: G queued in Claude Code behind its Stop hook, H
+ * behind G in the bridge's queue, Claude Code frozen at the press (queuedInClaude). The Stop takes G
+ * out by its intent and gives it back at its bound, across a kill (killOnceReleased), and the same
+ * again with a crash before the Stop's outcome, which withdraws G late (crashBeforeOutcome).
+ */
+export async function stopBoundDurableIntent(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored({ stopHookSeconds: STOP_HOOK_SECONDS });
+  await killOnceReleased(
+    ctx,
+    session,
+    view,
+    await queuedInClaude(ctx, view, session, ""),
+    "bound-durable-intent"
+  );
+  await crashBeforeOutcome(
+    ctx,
+    session,
+    view,
+    await queuedInClaude(ctx, view, session, "2"),
+    "bound-durable-intent"
+  );
 }
