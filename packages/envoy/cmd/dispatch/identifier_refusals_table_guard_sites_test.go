@@ -2226,6 +2226,9 @@ var identifierOwnerColumns = map[string][]string{
 // either image, an identifier of the request or its answer or a value one own row holds as a
 // resource name (named).
 func identifierOwnerHeld(row identifierChangedRow, named []map[string]bool, identifiers map[string]bool) bool {
+	if row.table != "" {
+		return false
+	}
 	for _, column := range identifierOwnerColumns[row.table] {
 		for _, image := range []map[string]any{row.before, row.after} {
 			value, ok := identifierLeafText(image[column])
