@@ -95,7 +95,9 @@ type InboxDelivery struct {
 // lasting drop Claude Code showed of it (droppedByHook, droppedAtPromptCheck), after which it never
 // runs the line: claude-envoy posts the Send's error reply that names it where Envoy gives the
 // frame up. It is left out where Claude Code showed none, and a client that predates it reads the
-// answer as a plain refusal.
+// answer as a plain refusal. Taken is, on a transcript_unread answer, the bridge's report of a take
+// that evidence other than its row proves (takenOf); a client that predates it posts the
+// cannot-tell reply.
 type InboxAnswer struct {
 	ID        string    `json:"id"`
 	OK        bool      `json:"ok"`
@@ -105,6 +107,8 @@ type InboxAnswer struct {
 	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
 	RowUUID   string    `json:"row_uuid,omitempty"`
 	Drop      string    `json:"drop,omitempty"`
+
+	Taken *takenReport `json:"taken,omitempty"`
 }
 
 const (

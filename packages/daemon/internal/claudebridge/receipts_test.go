@@ -118,29 +118,34 @@ func (r *rig) takenAlone(inbox *inboxClient, id string) {
 // unreadOnceSynced reads the answer to the marked person's Send id whose row no sync can cover as
 // claude-envoy takes it: transcript_unread, where the bridge knew that by its take, or
 // take_unrecorded and then its transcript_unread line, on a receipts connection of its own that
-// reads such lines, which acknowledges it (recordUnsynced); it returns once that ack is durable.
-func (r *rig) unreadOnceSynced(inbox *inboxClient, id string) {
+// reads such lines, which acknowledges it (recordUnsynced); it returns once that ack is durable,
+// with the report of the take that answer or line carries.
+func (r *rig) unreadOnceSynced(inbox *inboxClient, id string) *takenReport {
 	r.t.Helper()
 	got := inbox.answer()
 	switch {
 	case got.ID == id && !got.OK && got.Code == codeTranscriptUnread:
+		return got.Taken
 	case got.ID == id && !got.OK && got.Code == codeTakeUnrecorded:
-		r.acknowledgedOnce(codeTranscriptUnread, id)
+		return r.acknowledgedOnce(codeTranscriptUnread, id).Taken
 	default:
 		r.t.Fatalf("%s got %+v, want %s, or %s and then its %s line; the bridge logged:\n%s", id, got, codeTranscriptUnread, codeTakeUnrecorded, codeTranscriptUnread, r.log)
 	}
+	return nil
 }
 
 // acknowledgedOnce reads the line of kind of delivery id on a receipts connection of its own that
-// reads every kind, acknowledges it, and waits for the ack to be durable.
-func (r *rig) acknowledgedOnce(kind, id string) {
+// reads every kind, acknowledges it, waits for the ack to be durable, and returns the line.
+func (r *rig) acknowledgedOnce(kind, id string) receiptLine {
 	r.t.Helper()
 	done := fmt.Sprintf("the %s line of Envoy delivery %s is acknowledged", kind, id)
 	before := strings.Count(r.log.String(), done)
-	if _, err := r.receiptsReading("receipts of "+id).readReceipts(kind, []string{id}); err != nil {
+	lines, err := r.receiptsReading("receipts of "+id).readReceipts(kind, []string{id})
+	if err != nil {
 		r.t.Fatalf("%v; the bridge logged:\n%s", err, r.log)
 	}
 	r.waitFor(done, func() bool { return strings.Count(r.log.String(), done) > before })
+	return lines[id]
 }
 
 // failFileSyncs fails each fsync of a file of the transcript, and syncs each directory.
@@ -949,11 +954,12 @@ func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
 
 // A take's settled line goes out only once a sync of the transcript covers the take's row: where
 // the fsync of that row fails, no settled line reaches the client. A receipts connection whose
-// opening line lists transcript_unread gets exactly one transcript_unread line in its place, with
-// which its client posts the not-yet-known reply, and its ack retires that line; an older
-// client's connection gets no line at all. The journal holds the take as unsynced, and a later
-// receipts connection has the transcript read no more for it, since no read can help that row.
-// A bridge with no transcript_unread line sends neither connection anything.
+// opening line lists transcript_unread gets exactly one transcript_unread line in its place, which
+// carries the report row_unsaved since the Send's echo proves the take, and with which its client
+// posts the taken receipt, and its ack retires that line; an older client's connection gets no
+// line at all. The journal holds the take as unsynced, and a later receipts connection has the
+// transcript read no more for it, since no read can help that row. A bridge with no
+// transcript_unread line sends neither connection anything.
 func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
 	files, loss := &journalFiles{}, &powerLoss{failFirst: 1}
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
@@ -968,8 +974,15 @@ func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
 	r.release("late")
 	r.waitFor("the late take", func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil })
 	r.logged("the native transcript could not be synced at")
-	if line := reading.receiptsOf(codeTranscriptUnread, "send")["send"]; line.UUID != dispatchUUID || !strings.Contains(line.Error, "no sync of the transcript can cover its row") {
+	line := reading.receiptsOf(codeTranscriptUnread, "send")["send"]
+	if line.UUID != dispatchUUID || !strings.Contains(line.Error, "no sync of the transcript can cover its row") {
 		t.Fatalf("the transcript_unread line is %+v, want one of the Send's attempt that says why", line)
+	}
+	if take := r.journalHolds(JournalTake, dispatchUUID); take.Evidence != JournalEvidenceEcho && take.Evidence != JournalEvidenceResult {
+		t.Fatalf("the late take rests on %q, want the Send's echo or result: %+v", take.Evidence, take)
+	}
+	if line.Taken == nil || !reflect.DeepEqual(*line.Taken, takenReport{Reason: takenRowUnsaved}) {
+		t.Fatalf("the transcript_unread line of a take its echo proves carries the report %+v, want row_unsaved alone", line.Taken)
 	}
 	r.logged("the transcript_unread line of Envoy delivery send is acknowledged")
 	reading.noAnswer()
@@ -987,21 +1000,30 @@ func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
 // A person's Send whose client takes receipts is answered taken only once a sync of the transcript
 // covers its row: where the bridge's fsync of that row fails, the Send is answered
 // transcript_unread though the journal holds its take, or, where the failure comes after the take,
-// take_unrecorded and then a transcript_unread line, so its client posts the cannot-tell reply.
+// take_unrecorded and then a transcript_unread line. The Send's echo proves the take, so the answer
+// or line carries the report row_unsaved, which its client posts as the taken receipt.
 func TestASendWhoseRowsSyncFailsIsAnsweredTranscriptUnread(t *testing.T) {
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.syncTranscript = failFileSyncs }, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, sendScript))
-	r.unreadOnceSynced(inbox, "send")
-	if r.journalHolds(JournalTake, dispatchUUID) == nil {
+	taken := r.unreadOnceSynced(inbox, "send")
+	take := r.journalHolds(JournalTake, dispatchUUID)
+	if take == nil {
 		t.Fatal("the journal holds no take of the Send")
+	}
+	if take.Evidence != JournalEvidenceEcho && take.Evidence != JournalEvidenceResult {
+		t.Fatalf("the take rests on %q, want the Send's echo or result: %+v", take.Evidence, take)
+	}
+	if taken == nil || !reflect.DeepEqual(*taken, takenReport{Reason: takenRowUnsaved}) {
+		t.Fatalf("the cannot-tell answer of a take its %s proves carries the report %+v, want row_unsaved alone; the bridge logged:\n%s", take.Evidence, taken, r.log)
 	}
 }
 
 // A line marked row_seen of a Send whose take the journal holds and whose row no sync can cover,
-// its fsync having failed, is answered transcript_unread at once and never handed over, so its
-// client posts the not-yet-known reply. A bridge without this rule answers it undecided and owes it
-// a settled line that never goes out.
+// its fsync having failed, is answered transcript_unread at once and never handed over, carrying
+// the report row_unsaved since the Send's echo proves the take, so its client posts that report as
+// the taken receipt. A bridge without this rule answers it undecided and owes it a settled line
+// that never goes out.
 func TestALineWhoseClientSawARowNoSyncCoversIsAnsweredTranscriptUnread(t *testing.T) {
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.syncTranscript = failFileSyncs }, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -1011,7 +1033,11 @@ func TestALineWhoseClientSawARowNoSyncCoversIsAnsweredTranscriptUnread(t *testin
 	r.logged("the native transcript could not be synced at")
 	seen := r.dialInbox()
 	seen.writeLine(seenLine(""))
-	seen.refusedAs("send", codeTranscriptUnread)
+	var answer InboxAnswer
+	seen.readLine(&answer)
+	if answer.ID != "send" || answer.OK || answer.Code != codeTranscriptUnread || answer.Error == "" || answer.Taken == nil || !reflect.DeepEqual(*answer.Taken, takenReport{Reason: takenRowUnsaved}) {
+		t.Fatalf("the row_seen line's answer is %+v (report %+v), want transcript_unread with a reason and the report row_unsaved alone: the Send's echo proves its take", answer, answer.Taken)
+	}
 	r.quiet()
 	if n := r.writes(dispatchUUID); n != 1 {
 		t.Fatalf("Claude Code read %d frames of the Send, want 1:\n%s", n, r.recorded())

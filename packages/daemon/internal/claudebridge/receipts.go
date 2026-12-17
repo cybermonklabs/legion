@@ -79,6 +79,10 @@ type receiptLine struct {
 	Withdrawn bool   `json:"withdrawn,omitempty"`
 	RowUUID   string `json:"row_uuid,omitempty"`
 	Drop      string `json:"drop,omitempty"`
+
+	// Taken is, on a transcript_unread line, the report of a take that evidence other than its row
+	// proves (takenOf).
+	Taken *takenReport `json:"taken,omitempty"`
 }
 
 // receiptAck is a client's acknowledgement of one receipt line.
@@ -225,7 +229,7 @@ func (b *bridge) publishReceipts() {
 			case JournalAckRefused:
 				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "", r.Drop
 			case JournalAckUnsynced:
-				line.Error = r.Reason
+				line.Error, line.Taken = r.Reason, b.takenOf(r.Attempt)
 			}
 			if !b.sendReceipt(w, line) {
 				break
@@ -530,14 +534,17 @@ func (b *bridge) expireSyncWait() {
 // refuseUnsynced answers d, a person's Send whose take is durable and whose row no sync covers
 // (why), codeTranscriptUnread: whether Claude Code's record of it survives a crash is unknown.
 // Where its owed mark has its take owe its client a settled line (owe), the answer says that line
-// follows once a sync covers the row (publishReceipts).
+// follows once a sync covers the row (publishReceipts). The answer carries the report of the take
+// where evidence other than its row proves it (takenOf).
 func (b *bridge) refuseUnsynced(d delivery, why string, owe bool) {
 	b.log.Printf("Envoy delivery %s is taken, but %s: it is answered %s", d.id, why, codeTranscriptUnread)
 	reason := "Claude Code took this Send, but whether its record survives a machine crash is unknown: " + why + "; it is not written again"
 	if owe {
 		reason += ", and a settled line follows once the bridge has synced its row"
 	}
-	d.refuse(codeTranscriptUnread, reason)
+	if d.answer != nil {
+		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: codeTranscriptUnread, Taken: b.takenOf(JournalAttempt{ID: d.id, UUID: d.uuid})}
+	}
 }
 
 // acknowledged journals a client's ack of a receipt line, which retires it once durable. An ack of
