@@ -102,7 +102,7 @@
 #      packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, which bazel/ci_tools.bzl's
 #      ci_tools_archive, their one reader, holds them to when it fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
-#      The pyyaml row is its own pin too.
+#      The pyyaml and pyflakes rows are their own pins too.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
