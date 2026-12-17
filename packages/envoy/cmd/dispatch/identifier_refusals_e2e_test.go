@@ -461,6 +461,9 @@ func init() {
 		{"free-text", allModes},
 		{"logs", allModes},
 		{"main-control", completeOnly},
+		{"main-control-r02-dgh", completeOnly},
+		{"main-control-r02-pp", completeOnly},
+		{"main-control-r02-put-on", completeOnly},
 		{"r4", allModes},
 	} {
 		registerIdentifierFamily(identifierFamilyHook{

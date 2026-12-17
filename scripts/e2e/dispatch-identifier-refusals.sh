@@ -80,7 +80,7 @@ prestage_seed_commit="02efb736c39624d5fc8333c724dfe20a36082655"
 apihost_harness_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt"
 # The proof's fixed shards, in the order of identifierShardRules
 # (packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go, which holds this line to it).
-identifier_shards=(r01-post r01-other r02-head r02-get r02-post r02-put r02-delete-patch r03-on r4-native main-control)
+identifier_shards=(r01-post r01-other r02-head r02-get r02-post r02-put r02-delete-patch r03-on r4-native main-control main-control-r02-dgh main-control-r02-pp main-control-r02-put-on)
 shard_record_name="identifier-refusals-shard-record.json"
 # Seconds from the end of one store of the run's progress to the start of the next (start_progress):
 # the run stores no more often, and a killed run loses at most this, a poll and the store under way.

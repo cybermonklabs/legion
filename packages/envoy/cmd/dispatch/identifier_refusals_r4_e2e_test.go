@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -86,6 +87,32 @@ func r4RegisteredCases() []r4Case {
 	return cases
 }
 
+// identifierMainControlFamily is the family that sends every registered entry's forms to B alone
+// in a whole-schema window. Its entries are split by ID into parts, each a family of its own that
+// runs in a shard of its own (identifierShardRules), since one process cannot run them all inside a
+// build Job's run time; an entry no part's pattern matches stays with this family.
+const identifierMainControlFamily = "main-control"
+
+var identifierMainControlParts = []struct {
+	name    string
+	entries *regexp.Regexp
+}{
+	{"main-control-r02-dgh", regexp.MustCompile(`^r02-(delete|get|head)-`)},
+	{"main-control-r02-pp", regexp.MustCompile(`^r02-(patch|post)-`)},
+	{"main-control-r02-put-on", regexp.MustCompile(`^(r02-put-|r(0[3-9]|[1-9][0-9])-)`)},
+}
+
+// identifierMainControlPartOf is the main-control family that runs entry id: the first part whose
+// pattern matches it, else identifierMainControlFamily.
+func identifierMainControlPartOf(id string) string {
+	for _, part := range identifierMainControlParts {
+		if part.entries.MatchString(id) {
+			return part.name
+		}
+	}
+	return identifierMainControlFamily
+}
+
 func init() {
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:        "r4",
@@ -93,12 +120,20 @@ func init() {
 		Implemented: true,
 		Run:         r4NativeRunR4Family,
 	})
-	registerIdentifierFamily(identifierFamilyHook{
-		Name:        "main-control",
-		Modes:       []string{idRefModeComplete},
-		Implemented: true,
-		Run:         r4NativeRunMainControlFamily,
-	})
+	names := []string{identifierMainControlFamily}
+	for _, part := range identifierMainControlParts {
+		names = append(names, part.name)
+	}
+	for _, name := range names {
+		registerIdentifierFamily(identifierFamilyHook{
+			Name:        name,
+			Modes:       []string{idRefModeComplete},
+			Implemented: true,
+			Run: func(t *testing.T, h *identifierRefusalsHarness) {
+				r4NativeRunMainControlFamily(t, h, name)
+			},
+		})
+	}
 }
 
 func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
@@ -166,7 +201,7 @@ func r4CredentialIdentities(kind identifierCredentialKind) []string {
 	return nil
 }
 
-func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
+func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, family string) {
 	base := h.ensureBaseStack(t)
 
 	idRefRegistryMu.Lock()
@@ -186,7 +221,7 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 	for _, id := range ids {
 		reg := builders[id]
 		entry, ok := h.ByID[id]
-		if !ok {
+		if !ok || identifierMainControlPartOf(id) != family {
 			continue
 		}
 		t.Run(id, func(t *testing.T) {
@@ -279,8 +314,8 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 							t.Errorf("B main-control %s (%s): %s form must emit 0 identifier warnings, got %d", id, form, form, len(logs.Warnings))
 						}
 					}
-					t.Logf("case main-control/%s/%s finished in %s (class=%s status=%d warnings=%d)",
-						id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
+					t.Logf("case %s/%s/%s finished in %s (class=%s status=%d warnings=%d)",
+						family, id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
 				})
 			}
 		})
