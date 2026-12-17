@@ -10,5 +10,6 @@ Take the first row that fits.
 | Only a commit status, or a workflow of another repository, reports the check | Nothing in this repository starts it. | Tell the architect. |
 | A required workflow whose path filter skips each changed file | No push starts it. | Tell the architect, with the filter. |
 | A passed run while another pull request's check suites are on the head commit | Those suites hold the check. | Tell the architect: a new commit of the same tree clears it. |
+| A job of the head's run is named for the check and says it did not test, such as `ci-ok (not tested: needs an approving review at this head)` | The repository's CI tests a head only once an approving review stands; an approval re-runs that run, which then tests the head and posts the check. | Decide your review on your own checks; after an approval, wait for the re-run's check. Never close and reopen, push or re-run for it. |
 | `BLOCKED`, with no fork and nothing `action_required`. Its workflow is `on: pull_request`, with `types` absent or holding `reopened` | The pull-request event started no run. | Close the pull request and reopen it at the same head, once for each head. First wait as long as the repository's docs say, or one minute. |
 | Anything else | | Tell the architect, with each read. |
