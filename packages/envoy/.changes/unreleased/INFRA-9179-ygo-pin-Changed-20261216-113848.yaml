@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.24` in place of `v1.55.1-legion.17`.
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.25` in place of `v1.55.1-legion.17`.
   The new release keeps every member of `v1.55.1-legion.17`, with `rel/v1.55.1-judged-applies` in
   place of its ancestor `rel/v1.55.1-transaction-reads`, and adds `Server.OnPeerSend`, a hook that
   can hold each message the server is about to queue for one peer until a channel closes. With
@@ -9,10 +9,14 @@ body: |-
   resend of what the room holds can wait for one more store than before. A commit that changes
   nothing, one that only parks what the room cannot apply yet, is not counted in that wait, so it
   no longer holds back every later answer of its room. A close from any goroutine drops the
-  messages the hook holds at once. The release also brings lighter transaction bookkeeping, a
-  split-work callback and opt-in judged applies with guarded parking, which Dispatch does not turn
-  on; the fork's RELEASE_NOTES.md lists them. No other module version changes because
-  `v1.55.1-legion.24` requires the same modules as `v1.55.1-legion.17`.
+  messages the hook holds at once. A commit whose observer events cannot be built no longer stops
+  its room's answers: where one type's event cannot be built, only that type's observers are
+  skipped, so the room still stores and relays the commit (a port of reearth/ygo#448); where no
+  event can be built, the room settles the commit at once as not stored, and answers 0, as after a
+  store that failed, until the room is loaded again. The release also brings lighter transaction
+  bookkeeping, a split-work callback and opt-in judged applies with guarded parking, which Dispatch
+  does not turn on; the fork's RELEASE_NOTES.md lists them. No other module version changes
+  because `v1.55.1-legion.25` requires the same modules as `v1.55.1-legion.17`.
 time: 2026-12-16T11:38:48Z
 custom:
     Issue: INFRA-9179
