@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // eventsRead are the session events an answer's Oh My Pi writes (set_event_filter): the start and
@@ -790,11 +790,12 @@ func (r *run) result(result omprpc.PromptResult) ending {
 // tool's bound reads. A call of no offered tool, one made on the last allowed model call, and,
 // while the project is paused, a gh or dispatch call that writes, are answered with their refusal
 // and never handed to their tool. A call the engine runs runs on a goroutine of its own, on a hold
-// mark of its own (store.ForConcurrentWorker): Oh My Pi hands the engine every call of one turn at
-// once (a host tool's concurrency is shared), and each tool records its call in the store through
-// the context it is given (StartAnswerToolCall, FinishAnswerToolCall), so on the answer's one mark
-// a call inside one of those transactions would have the pool refuse the other calls' records
-// (store.ErrNestedAcquire): a start refused is a call not run, a finish refused a call that ran
+// mark of its own (pg.Worker, in the supervise class of the daemon's loops): Oh My Pi hands the
+// engine every call of one turn at once (a host tool's concurrency is shared), and each tool
+// records its call in the store through the context it is given (StartAnswerToolCall,
+// FinishAnswerToolCall), so on the answer's one mark a call inside one of those transactions would
+// have the pool refuse the other calls' records (poolguard.ErrNestedAcquire): a start refused is a
+// call not run, a finish refused a call that ran
 // with no outcome recorded. The engine makes no store call of its own while its calls run, so a
 // fresh mark hides no connection the answer holds.
 func (r *run) startTool(call omprpc.HostToolCall) {
@@ -817,7 +818,7 @@ func (r *run) startTool(call omprpc.HostToolCall) {
 	}
 	r.made[t.name]++
 	n := r.made[t.name]
-	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(r.toolCtx))
+	ctx, cancel := context.WithCancel(pg.Worker(r.toolCtx, pg.ClassSupervise))
 	r.running[call.ID] = &toolRun{cancel: cancel}
 	input := call.Arguments
 	go func() {

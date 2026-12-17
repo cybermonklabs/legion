@@ -24,6 +24,7 @@ go_library(
         "//packages/daemon/internal/omprpc",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",

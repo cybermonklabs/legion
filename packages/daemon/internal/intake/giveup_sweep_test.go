@@ -86,7 +86,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			// message's event of its own.
 			feed := capturedFeed(t)
 			spec.ReadDispatchEvent = feed.read
-			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
@@ -109,7 +109,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 					AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait, DeliverPolicy: jetstream.DeliverNewPolicy}); err != nil {
 					t.Fatalf("make the Dispatch durable again at the next message: %v", err)
 				}
-			} else if consumers, err = OpenConsumers(context.Background(), js, pool, spec); err != nil {
+			} else if consumers, err = OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
 				t.Fatalf("OpenConsumers at the stored position: %v", err)
 			}
 			waitAckFloor(t, stream, dispatch, applied.Sequence-1)
@@ -141,7 +141,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			}
 
 			// Run's own sweep, at a period a test can wait out.
-			again, err := OpenConsumers(context.Background(), js, pool, spec)
+			again, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
@@ -177,7 +177,7 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 		return errors.Is(err, jetstream.ErrMsgNotFound)
 	})
 	waitAckFloor(t, stream, dispatch, sent.Sequence)
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *test
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.NakDelay = time.Second
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

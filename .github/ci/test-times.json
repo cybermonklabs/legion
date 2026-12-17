@@ -2,7 +2,8 @@
   "head": "61b3bdad9f8fbb7a1b7ec275b0651d1fa9c52825",
   "runs": {
     "pack": ["49384048764", "49384059347", "49384068897", "49422519350", "49603570972"],
-    "ordinary": []
+    "ordinary": [],
+    "pair": ["49384048764", "49384059347", "49384068897"]
   },
   "supplemental_heads": {
     "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
@@ -1895,10 +1896,6 @@
       "uncached_seconds": 40.9,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test": {
-      "uncached_seconds": 30.8,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/envoy/scripts:forced_order_linked_test": {
       "uncached_seconds": 274.8,
       "uncached_runs": ["49384048764"]
@@ -1909,10 +1906,6 @@
     },
     "//packages/envoy/scripts:forced_order_v2_10_29_test": {
       "uncached_seconds": 150.2,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/scripts:forced_order_v2_15_3_test": {
-      "uncached_seconds": 318.2,
       "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/scripts:judge_check_test": {
@@ -2395,14 +2388,17 @@
   "limits": {
     "test-arm64": {
       "ordinary_minutes": null,
+      "pair_minutes": 180,
       "setup_minutes": null
     },
     "test-browser": {
       "ordinary_minutes": null,
+      "pair_minutes": 160,
       "setup_minutes": null
     },
     "test-x86_64": {
       "ordinary_minutes": null,
+      "pair_minutes": 145,
       "setup_minutes": null
     }
   }

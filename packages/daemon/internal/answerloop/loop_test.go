@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -252,10 +253,11 @@ func answersAtTheBound(t *testing.T, bound int) {
 }
 
 // Two conversations answered at once each reach the store on a hold mark of their own. The store's
-// pool refuses a second connection to a caller whose mark says it holds one (store.ErrNestedAcquire),
-// so workers sharing the mark of Run's context would refuse each other. Run's context is marked as
-// the daemon marks it (store.ForConcurrentWorker), and each stand-in answer reaches the store, on
-// the context the loop gives it, inside a transaction of its own while the other answer reads the
+// pool refuses a second connection to a caller whose mark says it holds one
+// (poolguard.ErrNestedAcquire), so workers sharing the mark of Run's context would refuse each
+// other. Run's context is marked as the daemon marks it (pg.Worker), and each stand-in answer
+// reaches the store, on the context the loop gives it, inside a transaction of its own while the
+// other answer reads the
 // store: once both answers run, ses_a's holds its transaction until ses_b's has read, and then
 // ses_b's holds its own until ses_a's has read. Every transaction and read succeeds, and both
 // questions are posted.
@@ -325,7 +327,7 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 	r.restart()
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})
-	go func() { r.loop.Run(store.ForConcurrentWorker(ctx)); close(done) }()
+	go func() { r.loop.Run(pg.Worker(ctx, pg.ClassSupervise)); close(done) }()
 	defer func() { cancel(); <-done }()
 	for range 2 {
 		if err := testwait.Receive(t, "an answer's transaction and read of the store", ended); err != nil {
