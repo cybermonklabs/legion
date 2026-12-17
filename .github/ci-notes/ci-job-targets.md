@@ -188,6 +188,11 @@ Main can move between `targets` and a leg, and on a merge group whose group ahea
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
 pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
+A test that compares files at the base can read them from a change-base repository (`bazel/change_base.bzl`) instead of the checkout's history.
+The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, read from the checkout's objects.
+The test then reads the base inside the sandbox, and its key holds those bytes rather than the commit id, so a later base that holds the same bytes leaves its result cached.
+`//packages/dispatch:check_clones` reads the clone baseline that way.
+
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
 A run with a base carries no `CI_COMPARISON_KIND`.
