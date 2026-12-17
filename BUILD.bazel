@@ -569,6 +569,7 @@ filegroup(
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/dispatch-results:all_files",
+        "//.github/actions/host-userland:all_files",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-crane:all_files",
         "//.github/actions/install-docker-plugin:all_files",
