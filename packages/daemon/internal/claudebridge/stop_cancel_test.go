@@ -388,10 +388,8 @@ func TestAStopsCancelOfAClaudeCodeOfUnknownVersionWithdrawsNothingAndEndsTheTurn
 			if row.waits {
 				r.logged("stop stop waits for what Claude Code does with the frames it cancelled")
 				stop.noAnswer()
-				clock.raise(cancelAnswerBound)
-			}
-			if bound := pressBound + cancelAnswerBound; bound > 2*time.Second {
-				t.Fatalf("a stop may wait %v for its records and its cancels' answers, past 2s", bound)
+				// What is left of the 2 s once the press may have waited pressBound for its records.
+				clock.raise(2*time.Second - pressBound)
 			}
 			stop.stopAnswer("stop", "stopped")
 			if got, answered := f.answerWithin(2 * time.Second); answered && got.Code == "withdrawn" {
