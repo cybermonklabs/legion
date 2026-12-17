@@ -968,9 +968,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotGroupSizes = map[string]int{"owner-a/" + lower: 4}
 		}},
-		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
-			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
-		}},
 		{"a seed inside natsAudience", "natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = "example-" + lower }},
 		{"a seed as the sign-in client ID", "signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = seed }},
 		{"a seed inside the sign-in domain", "signInDomain", func(a *gcp.DispatchArgs) { a.SignInDomain = lower + ".example.com" }},
@@ -1018,10 +1015,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the link client secret key", "githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = seed }},
 		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
-		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
-		{"a seed as the cancel app ID", "cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = seed }},
-		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
-		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)

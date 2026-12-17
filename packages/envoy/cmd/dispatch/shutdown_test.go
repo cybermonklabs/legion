@@ -937,7 +937,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1046,7 +1046,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1836,28 +1836,6 @@ type dispatchProcess struct {
 	// budget is the connection budget the start's guard answered (requireConnectionCeiling), for
 	// connectionRefusalCause.
 	budget int
-}
-
-// outputs is the whole output of each of its processes under the label a failure gives it, read
-// when it is printed: a wait that returns it as its reading prints it when it gives up, and no
-// attempt copies it.
-type outputs []labelledProcess
-
-// labelledProcess is one process of outputs and what a failure calls it.
-type labelledProcess struct {
-	label   string
-	process *dispatchProcess
-}
-
-func (o outputs) String() string {
-	var text strings.Builder
-	for i, one := range o {
-		if i > 0 {
-			text.WriteString("\n")
-		}
-		fmt.Fprintf(&text, "%s:\n%s", one.label, one.process.Output.String())
-	}
-	return text.String()
 }
 
 // withOutput is a wait's reading and, after it, the output its failure prints: a process's

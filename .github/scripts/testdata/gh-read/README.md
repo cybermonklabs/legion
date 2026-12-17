@@ -1,14 +1,14 @@
 # GitHub CLI response traces
 
-The 14 tabled SDK `.stderr` traces below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
+The 10 tabled SDK `.stderr` traces below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
 The executable was `/usr/local/bin/gh`, SHA-256 `62885b97de6a0cd85e616cdd94bcda908bf5cf1018094385892b05cea3537163`.
 Its version command was `/usr/local/bin/gh --version`.
 The upstream release is https://github.com/cli/cli/releases/tag/v2.98.0.
 Each refused command exited 1.
-None of those 14 capture commands used a real credential or contacted GitHub.
+None of those 10 capture commands used a real credential or contacted GitHub.
 The token was the dummy string `t`.
 Every proxy and destination host was loopback or a `.localhost` placeholder.
-The fifteenth member, `gh-run-list-404.stderr`, is an imported one-line workflow-resolution diagnostic, described separately below.
+The eleventh member, `gh-run-list-404.stderr`, is an imported one-line workflow-resolution diagnostic, described separately below.
 
 The original capture archive has SHA-256 `d63dfab0f55c6d795ea5aa21b1b9221f8d5ce36e760a7e4f73cbfbb180ff6d2c`.
 Only the stderr members used by these harnesses are imported here.
@@ -41,18 +41,10 @@ env -i GH_CONFIG_DIR="$capture/gh-config" GH_DEBUG=api GH_HOST=github.localhost 
 | check-run-post | 39829 | `api --method POST repos/o/r/check-runs -f name=ci-ok -f head_sha=0000000000000000000000000000000000000000` | Permission 403 |
 | label-post | 39267 | `api --method POST repos/o/r/issues/7/labels -f 'labels[]=fixture'` | Permission 403 |
 | label-delete | 34155 | `api --method DELETE repos/o/r/issues/7/labels/fixture` | Permission 403 |
-| run-list-runs-403 | 40565 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 200, then runs 403 |
-| run-list-runs-404 | 35347 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 200, then runs 404 |
-| run-list-lookup-404 | 37057 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 404, no runs request |
 | pages-json-404-slurp | 35647 | `api --paginate --slurp repos/o/r/pages/1` | Page 1 JSON 200 plus next Link, page 2 JSON 404 |
-| logs-empty302-404 | 37871 | `api -i --allow-escape-sequences repos/o/r/actions/jobs/7/logs` | Empty 302, then blob-target 404 |
 
 The permission responses contain `message`, `documentation_url` and `status`, and no rate headers.
 Their message is `Resource not accessible by integration`.
-The run-list captures limit the refusal to the exact runs or lookup path, not every request.
-The redirected-log capture sends 302 with `Content-Length: 0` from `/repos/o/r/actions/jobs/7/logs` to `http://blob.github.localhost/repos/o/r/raw`.
-Its blank header/body separator is followed immediately by the SDK request trailer and the next request.
-The second response is the actual 404, not metadata inferred from Location.
 
 ## Verbatim member hashes
 
@@ -67,11 +59,7 @@ The second response is the actual 404, not metadata inferred from Location.
 | check-run-post.stderr | 236ccad2376db4ada3c957c3f430556f387baf08d9d9ffaf38a080ec89cfd691 |
 | label-post.stderr | 4e8c1043408e817108c78069276986e33ec75a6f7ab1f8502e88a568c33b6439 |
 | label-delete.stderr | 187bdef7ae3e5c04f786942263bea48363db48504bb5c0cf24eb617f4d533307 |
-| run-list-runs-403.stderr | 2dc5a1738e0a31b81b05d58098c5beaf3ced06983e6ae802f8cc1bd38d494809 |
-| run-list-runs-404.stderr | cfe058da193e835cefcd4c7a11116c79bc4fd1557a7806cd5e1c77c38795a452 |
-| run-list-lookup-404.stderr | 039a45d6fd2842ff797dce7e9ca5ccf2a4e3b6f5d8547b1c1b0e58037b5c9ebf |
 | pages-json-404-slurp.stderr | 46403ecfa741fe3be34b4e153c3193e0c39cf623f5b84b8b4009fbdf402df532 |
-| logs-empty302-404.stderr | 5037c44154c50981c9a1552b335032c7accd3c9630491f3b0e7e6064eeedb175 |
 
 `gh-run-list-404.stderr` is the imported historical diagnostic, SHA-256 `d7b42b873afe03356972b4d647e985a7cfb9f97423855aeb7323d6fe65188074`.
 Its real command was `gh run list --repo cybermonklabs/legion --workflow 999999999999999 --limit 1`, gh 2.98.0, exit 1.
@@ -94,5 +82,5 @@ The silent-secondary case retains both the response message in the actual trace 
 Those generated scenarios and separately retained captures are not additional committed `.stderr` members.
 
 The targets of `//.github/scripts` (`.github/scripts/families/*.bzl`) declare the helper's whole capture family and each reading caller's exact members.
-No separate inventory holds those declarations to the harnesses any more: each target's `data` is the list, and the closed fifteen-member `*.stderr` family is what those lists name.
+No separate inventory holds those declarations to the harnesses: each target's `data` is the list, and the closed eleven-member `*.stderr` family is what those lists name.
 BUILD data declares inputs: a test leg of `.github/workflows/ci.yaml` runs a harness's target wherever a change reaches that data.

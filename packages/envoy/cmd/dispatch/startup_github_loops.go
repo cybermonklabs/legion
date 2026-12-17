@@ -6,16 +6,12 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,7 +26,7 @@ func (startup *startupState) startGitHubLoops() {
 	approvalCheck := startup.approvalCheck
 	leases, wakes := startup.leases, startup.wakes
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
-	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
+	mergeWindowWakes := wakes.mergeWindow
 	redeliverLeases, ciReconcileLeases, ciVerifyLeases := leases.redeliver, leases.ciReconcile, leases.ciVerify
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
@@ -150,45 +146,6 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 
-	// The merge-group cancel's own App client (DISPATCH_MERGE_GROUP_CANCELS, DISPATCH_CANCEL_APP_*),
-	// built only when the list names an entry, on the GitHub rate limits every process shares and
-	// the process's one count of its calls to GitHub. No reader of the API's client is handed it:
-	// the cancel worker is its one reader. The worker is a woken loop with no lease, whose durable
-	// claim on each event is the one exclusion between processes (mergecancel.Worker), so it
-	// reserves nothing of the lease pool. It runs only beside the App's key: without it the
-	// delivery intakes, which record the events it works, are idle (delivery.StartIntakes).
-	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
-	if err != nil {
-		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
-		os.Exit(1)
-	}
-	shownCancels := make([]string, len(boot.MergeGroupCancels))
-	for i, entry := range boot.MergeGroupCancels {
-		shownCancels[i] = entry.Repo + "/" + entry.Workflow
-	}
-	// cancelStopped is closed once the merge-group cancel's worker has stopped: its Run returns
-	// once ctx is cancelled and its last pass has returned, after it has released through the pool
-	// the events it left waiting (mergecancel.ReleaseWaiting). It is closed from the start where no
-	// worker runs, so nothing waits for it. Every way out that waits for the keyword fill waits for
-	// it too (waitCancel), before the pool closes.
-	cancelStopped := make(chan struct{})
-	switch {
-	case mergeGroupCancel != nil && appCtx.GitHub() == nil:
-		slog.Info("dispatch: merge group cancel off: the delivery intake that records its events needs the GitHub App private key", "entries", shownCancels)
-		close(cancelStopped)
-	case mergeGroupCancel != nil:
-		slog.Info("dispatch: merge group cancel on", "entries", shownCancels, "app_id", boot.CancelApp.ID,
-			"commit", buildCommit, "build", buildversion.String())
-		go func() {
-			defer close(cancelStopped)
-			(&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: boot.MergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
-		}()
-	default:
-		close(cancelStopped)
-	}
-	// waitCancel waits for the merge-group cancel's worker to stop; only a cancelled ctx stops it.
-	startup.waitCancel = func() { <-cancelStopped }
-
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides
 	// whether a pass may skip a synced source (architecture.Importer.ListDue).
@@ -210,17 +167,4 @@ func (startup *startupState) startGitHubLoops() {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
-}
-
-// mergeGroupCancelClient is the merge-group cancel's own App client, built through
-// githubapp.NewCancelClient for boot.CancelApp only when boot.MergeGroupCancels names an entry, on
-// limits, the GitHub rate limits every process shares, and counted, the process's one count of its
-// calls to GitHub; nil otherwise, so a process with the cancel off holds no cancel client, starts
-// no cancel worker and makes no call as the cancel App. It is apart from the API's client
-// (appCtx.GitHub()), the cancel worker is its one reader, and building it sends nothing.
-func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter) (*githubapp.CancelClient, error) {
-	if len(boot.MergeGroupCancels) == 0 {
-		return nil, nil
-	}
-	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
 }

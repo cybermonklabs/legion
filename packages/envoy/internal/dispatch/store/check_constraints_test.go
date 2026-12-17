@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
@@ -98,8 +97,8 @@ var checkKinds = map[string]checkClass{
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
 	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
-	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
-	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.Actions", goWords(&cancel.Actions), false),
+	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            unreadTable,
+	"merge_group_cancel_events.merge_group_cancel_events_action_check":         unreadTable,
 	"message_deliveries.message_deliveries_accepted_as_check":                  words("api.MessageDeliveryAcceptances", goWords(&api.MessageDeliveryAcceptances), true),
 	"message_deliveries.message_deliveries_connected_only_check":               words("model.ConnectedOnlyMarks", goWords(&model.ConnectedOnlyMarks), true),
 	"message_deliveries.message_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
@@ -385,6 +384,7 @@ var (
 	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
+	unreadTable      = onlySQL("no code writes or reads the table, which migration 20261206044103 created and which stays until a migration drops it")
 )
 
 func onlySQL(reason string) checkClass {

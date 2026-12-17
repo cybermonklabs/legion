@@ -372,10 +372,6 @@
       "uncached_seconds": 2.1,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:merge_group_cancels_test": {
-      "uncached_seconds": 2.9,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:mirror_ci_images_test": {
       "uncached_seconds": 2,
       "uncached_runs": ["49384048764"]

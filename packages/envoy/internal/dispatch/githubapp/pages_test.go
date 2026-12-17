@@ -106,21 +106,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			})
 			return items, err
 		}},
-		{"cancellation workflow runs", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			app := c.app
-			app.ID = 42
-			cancel, err := NewCancelClient(&app, c.base)
-			if err != nil {
-				return 0, err
-			}
-			var items int
-			err = cancel.ReadListPages(ctx, "acme", "widgets", repoPath+"/actions/workflows/ci.yaml/runs?event=merge_group", 10, nil, func(body []byte, _ int) (bool, error) {
-				count, _, err := actions(body)
-				items += count
-				return false, err
-			})
-			return items, err
-		}},
 		{"run jobs", runPath + "/jobs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return countActionsItems(func(decode ActionsPageDecode) error {
 				return c.ListWorkflowRunJobs(ctx, "acme", "widgets", 7, 40, nil, decode)

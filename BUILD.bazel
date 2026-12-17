@@ -409,18 +409,6 @@ exports_files(
     ],
 )
 
-# The shared contract of the merge-group cancel decision: Dispatch's Go case-table tests and the
-# reference decision's harness (//.github/scripts:merge_group_cancels_test) read it.
-# keep
-exports_files(
-    [".github/merge-group-cancels.cases.json"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
-        "//packages/envoy/mergegroupcancel:__pkg__",
-    ],
-)
-
 # Files the tests of other packages read, each named in the data of that test: among them the image
 # targets' context files (.dockerignore, which shapes the root context, and .omp-pin, which the
 # worker image copies), and actionlint's configuration (//.github/scripts:actionlint).
@@ -967,7 +955,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
@@ -1118,8 +1105,6 @@ filegroup(
         "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
-        "//packages/envoy/mergegroupcancel:all_files",
-        "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",

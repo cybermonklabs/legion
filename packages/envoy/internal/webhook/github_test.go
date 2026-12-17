@@ -852,8 +852,8 @@ func TestGitHubHandlerSubIssuesFixture(t *testing.T) {
 }
 
 // TestGitHubHandlerMergeGroup asserts GitHub's merge-queue event is acknowledged with 200,
-// published once on the repository's merge_group topic for Dispatch's merge window and the merge
-// queue's webhook cancel, with a destroyed group's reason and none for checks asked, and never
+// published once on the repository's merge_group topic for Dispatch's merge window, with a
+// destroyed group's reason and none for checks asked, and never
 // recorded as CI: a merge group names no pull request head. The fixture is production-shaped from
 // GitHub's documented merge_group payload; the signature check still refuses it unsigned.
 func TestGitHubHandlerMergeGroup(t *testing.T) {

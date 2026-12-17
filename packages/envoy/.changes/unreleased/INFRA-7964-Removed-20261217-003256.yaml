@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Dispatch no longer runs the merge-group cancel worker, and no longer reads `DISPATCH_CANCEL_APP_CLIENT_ID`, `DISPATCH_CANCEL_APP_ID`, `DISPATCH_CANCEL_APP_PEM_B64` or the list setting `DISPATCH_MERGE_GROUP_CANCELS`. A server whose environment still sets one starts, parses no cancel App key and logs a warning naming each one set; unset them. The delivery intake no longer records merge group events for the cancel, and takes a repository's merge group events only for a repository of `DISPATCH_MERGE_WINDOW_REPOS`. The tables `merge_group_cancel_events` and `merge_group_cancel_calls` stay, and no code reads or writes them.
+  envoy-infra's `gcp:Dispatch` no longer takes the inputs `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId`, `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey`, and renders none of the four settings: a program that sets them drops them when it moves to this release.
+time: 2026-12-17T00:32:56Z
+custom:
+  Issue: INFRA-7964
