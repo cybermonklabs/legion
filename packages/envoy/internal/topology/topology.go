@@ -60,6 +60,9 @@ const (
 	// unavailable": the answer a member gives while the store it is asked about has no leader, an
 	// answer that a later request can find changed.
 	ErrCodeTemporarilyUnavailable = 10008
+	// ErrCodeNoSuitablePeers is JSClusterNoPeersErrF, "no suitable peers for placement": the answer
+	// to a create of a store of more copies than the hub has servers up, as while one restarts.
+	ErrCodeNoSuitablePeers = 10005
 )
 
 // isAPIError reports whether err is an answer of the JetStream API with the error code code.

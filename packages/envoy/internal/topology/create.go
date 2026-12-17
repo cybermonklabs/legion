@@ -86,7 +86,9 @@ func heldAfterCreate(ctx context.Context, conn Requester, subject string, missin
 		return nil, false, fmt.Errorf("read %s again after its create: %w", what, err)
 	}
 	if !found {
-		return nil, false, refused
+		// Not the server's refusal, so not wrapped as one: the hub holds the store, and a member
+		// that still lags answers a later read.
+		return nil, false, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
 	}
 	return held, true, nil
 }

@@ -66,9 +66,11 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, guard t
 // ciLaneStartRefused reports whether err, a failure of ensureCIEventsStream's CreateOnly, is a
 // refusal that no later attempt changes: a call the grant denies (bus.ErrPublishDenied, which the
 // client's requester returns at once), or an error answer of the JetStream API other than
-// "temporarily unavailable".
+// "temporarily unavailable" and "no suitable peers", which a hub answers while a stream has no
+// leader or one of its servers restarts.
 func ciLaneStartRefused(err error) bool {
 	var answer *reconcile.APIError
 	return errors.Is(err, bus.ErrPublishDenied) ||
-		errors.As(err, &answer) && answer.ErrCode != reconcile.ErrCodeTemporarilyUnavailable
+		errors.As(err, &answer) && answer.ErrCode != reconcile.ErrCodeTemporarilyUnavailable &&
+			answer.ErrCode != reconcile.ErrCodeNoSuitablePeers
 }

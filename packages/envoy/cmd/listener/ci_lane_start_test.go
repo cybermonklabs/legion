@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
@@ -43,8 +43,9 @@ func errorAnswer(code int, errCode uint16, description string) func() (*natsgo.M
 }
 
 // A first read of ENVOY_CI_EVENTS that draws no answer within its bound, as during an election of
-// the stream's leader, or the answer "temporarily unavailable", does not end the listener's start:
-// the start reads again, and creates the stream once the hub answers.
+// the stream's leader, or the answer "temporarily unavailable", or "no suitable peers", as while
+// one of the hub's servers restarts, does not end the listener's start: the start reads again, and
+// creates the stream once the hub answers.
 func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -54,6 +55,7 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 		{"no answer within the read's bound", func() (*natsgo.Msg, error) { return nil, context.DeadlineExceeded }},
 		{"no responders", func() (*natsgo.Msg, error) { return nil, natsgo.ErrNoResponders }},
 		{"temporarily unavailable", errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable")},
+		{"no suitable peers", errorAnswer(400, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -102,14 +104,48 @@ func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 	}
 }
 
-// A hub that never answers a read of ENVOY_CI_EVENTS ends the start at the start's hang guard,
-// naming the last failure.
+// A hub that never answers a read of ENVOY_CI_EVENTS, or answers each "no suitable peers", ends the
+// start at the start's hang guard, naming the last failure.
 func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name, names string
+		answer      func() (*natsgo.Msg, error)
+	}{
+		{"no responders", natsgo.ErrNoResponders.Error(), func() (*natsgo.Msg, error) { return nil, natsgo.ErrNoResponders }},
+		{"no suitable peers", "no suitable peers for placement", errorAnswer(400, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startCILaneHub(t)
+			reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: row.answer}
+			err := ensureCIEventsStream(context.Background(), reads, 3*time.Second, logging.New("test"))
+			if err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), "hang guard") || reads.reads.Load() < 2 {
+				t.Fatalf("the start against a hub that answers %s to every read = %v after %d reads, want the last failure at the hang guard after more than one read", row.name, err, reads.reads.Load())
+			}
+		})
+	}
+}
+
+// A start whose first two reads of ENVOY_CI_EVENTS answer "not found", as a lagging member does,
+// while the hub holds the stream at other settings, is not ended by the create the hub refuses as
+// existing: it reads again within its guard and uses the stream the hub holds.
+func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *testing.T) {
+	t.Parallel()
 	hub := startCILaneHub(t)
-	reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: func() (*natsgo.Msg, error) { return nil, natsgo.ErrNoResponders }}
-	err := ensureCIEventsStream(context.Background(), reads, 3*time.Second, logging.New("test"))
-	if !errors.Is(err, natsgo.ErrNoResponders) || reads.reads.Load() < 2 {
-		t.Fatalf("the start against a hub that never answers = %v after %d reads, want the last failure after more than one read", err, reads.reads.Load())
+	differing := ciEventsRow(t).Config()
+	differing.MaxBytes = 1 << 30
+	testnats.CreateStreamOn(t, hub.conn, differing)
+	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
+	reads := &failingReads{Requester: hub.conn, failures: 2, answer: errorAnswer(404, 10059, "stream not found")}
+	if err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test")); err != nil {
+		t.Fatalf("the start after two \"not found\" reads of a held stream = %v, want it to read again and use the held stream", err)
+	}
+	if got := reads.reads.Load(); got <= reads.failures {
+		t.Fatalf("the start read the stream %d times, want a read after the %d that found nothing", got, reads.failures)
+	}
+	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
+	if err != nil || info.Config.MaxBytes != 1<<30 {
+		t.Fatalf("the stream after the start is %+v (%v), want the held byte limit %d", info, err, 1<<30)
 	}
 }
