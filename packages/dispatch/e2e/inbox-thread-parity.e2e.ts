@@ -12,6 +12,7 @@ import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   anchoredOpenDifferences,
+  isThreadRegistryRead,
   type Json,
   threadRegistryHasTitle,
 } from "./acceptance/inbox-thread-parity-compare";
@@ -452,8 +453,7 @@ async function holdRegistryReads(
   const gate = Promise.withResolvers<void>();
   let seen = 0;
   await page.route(
-    (url) =>
-      url.pathname === "/api/v1/agents/states" && url.searchParams.getAll("id").includes(session),
+    (url) => isThreadRegistryRead(url, session),
     async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       seen += 1;
@@ -561,11 +561,15 @@ test("issue-comment: a session's reply whose byline is named only after its body
         await expect(byline, "cannot decide: the byline never stood unsettled").toHaveAttribute(
           "data-inbox-open-naming"
         );
-        await painted([`${turn} [data-inbox-open-body]`, `${turn} [data-agent-name]`]);
-        // An open that takes no hold for the name ends in its entries' own task or at the sample of
-        // the frame after, so the name settles only once such an open has ended.
-        await nextFrames(page);
+        await painted([
+          `${turn} [data-inbox-open-body]`,
+          `${turn} [data-agent-name="${OTHER_SESSION.session_id}"]`,
+        ]);
       }
+      // The body shown has painted two frames on, on either build; and an open that takes no hold
+      // for the name ends in its entries' own task or at the sample of the frame after, so the name
+      // settles only once such an open has ended.
+      await nextFrames(page);
       registry.release();
     };
     const [opened] = await Promise.all([
