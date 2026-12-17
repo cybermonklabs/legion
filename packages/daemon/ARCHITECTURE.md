@@ -32,6 +32,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
+  It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
+  That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
+  The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
 
 - The rules that decide what an event does to the record are pure functions (`internal/classify`).
 
@@ -117,6 +120,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Claude Code's bridge (`internal/claudebridge`) keeps its own delivery journal, apart from Claude Code's transcript, since the transcript alone cannot decide a delivery: a frame written to Claude Code's stdin proves no take, and once Claude Code has reported a state of an input, a missing transcript row proves no non-take.
   The journal holds each attempt's identity and frame bytes, the evidence of each take and each receipt still owed, so the session's next bridge goes on without handing an uncertain delivery over again.
   Where the session lives in Oh My Pi's session table, a record is durable only once that table holds it too (`internal/ompsessions`), and the launcher restores the journal from it when it resumes the session, so a pod whose disk is lost loses no record.
+  In a pod that keeps no volume the transcript too comes back only from the launcher's committed save, so there the bridge counts a transcript row as durable, and sends the settled line that the plugin posts "Delivered" at, only once the saved length the launcher writes after each commit reaches the row (`LEGION_CLAUDE_SAVE_GATE`, `claudelaunch.SavedLengthSuffix`).
   A compaction keeps every unsettled record, and no sequence number is used twice.
   A failed read of the restored transcript decides nothing: the delivery stays owed.
 
@@ -191,8 +195,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A plugin that asks for take receipts gets a hold where it would get a refusal, and the bridge sends it a settled or refused line of each held line only once the journal holds that decision durable; a Send answered `transcript_unread` gets one too, once later evidence decides it.
   Claude Code never fsyncs its transcript, so where the bridge takes receipts it is the transcript's one syncer and the plugin makes no fsync: Linux reports a writeback error once to each file open when it happened, so a second syncer could see a success where the error went to the other.
   Such a plugin's Send is answered taken only once an fsync covers its row, and is held until then, so no later line waits on the fsync; where no fsync can cover the row, it is answered `transcript_unread`.
+  Where evidence other than the row proves the take, the Send's echo or a result naming it alone, or a restart found the take with its turn incomplete, that answer and the `transcript_unread` line carry the bridge's report of the take (`taken`), which the plugin posts as the attempt's taken receipt in place of the cannot-tell reply; a take by a restored row's words carries none.
   A Send answered taken gets a settled line too, once its owed mark is durable, since its plugin hears of the Send's row only over Claude Code's mod link, which may be down.
   A line marked `row_seen`, a Send whose row its plugin already holds while no take of it reached the plugin, is never handed to Claude Code: the journal or a read of the transcript decides it, and it stays owed until one does.
+  A line marked `handoff_record`, a Send its plugin accepted with Dispatch keeping its handoff record, goes to Claude Code only once that plugin acknowledges the bridge's `handoff` line of it, which it does once Dispatch holds the record, so Dispatch's gone deadline never fails a Send that Claude Code may hold.
+  The queue waits for that acknowledgement with no bound, since no Send may reach Claude Code unrecorded, and the bridge asks only when it would write the line, never while the line waits behind a turn or a read.
 
 - Claude Code skips a stdin line whose uuid it has read, answering with its echo alone, so the bridge never writes one uuid twice to the Claude Code process that read it, on any path that brings a line back.
   It hands a line over again under a row id of its own only once Claude Code can no longer take the line it has, which only Claude Code's report of a lasting drop shows: a cancel Claude Code confirmed, a prompt check's error, or a hook's removal or block of the line.

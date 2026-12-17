@@ -128,7 +128,7 @@ async function stopOpenAcceptRun(
   const seen: { stop?: number; dispatch?: number; session?: number; word?: number } = {};
   await waitFor("the Stop's withdrawal of the Send while its accept's answer is held", async () => {
     sound();
-    seen.stop ??= stopped.reply?.at;
+    if (seen.stop === undefined && stopped.reply !== undefined) seen.stop = stopped.reply.at;
     if (seen.dispatch === undefined && (await latest(id)).withdrawn_at) seen.dispatch = Date.now();
     if (seen.session === undefined && proof.withdrawalRecord(key) !== undefined)
       seen.session = Date.now();

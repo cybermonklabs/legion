@@ -111,6 +111,7 @@ go_test(
         "comment_list_marks_migration_test.go",
         "cursor_fill_test.go",
         "definitions_migration_test.go",
+        "delivery_handoff_migration_test.go",
         "delivery_pull_requests_head_repo_migration_test.go",
         "delivery_rank_migration_test.go",
         "delivery_reply_reason_migration_test.go",

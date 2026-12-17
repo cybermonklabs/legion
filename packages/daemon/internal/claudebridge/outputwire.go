@@ -260,6 +260,7 @@ func (b *bridge) planOutputMetadata(l *heldOutput, data []byte) {
 			Content []struct {
 				Type string `json:"type"`
 				ID   string `json:"id"`
+				Name string `json:"name"`
 			} `json:"content"`
 		} `json:"message"`
 	}
@@ -277,10 +278,13 @@ func (b *bridge) planOutputMetadata(l *heldOutput, data []byte) {
 		records[i].Handovers = naming
 	}
 	if head.Type == "assistant" {
-		var tools []string
+		// names, beside each tool request's id, is its tool's name, which a restart that finds
+		// the take with its turn incomplete tells the person (reportIncomplete).
+		var tools, names []string
 		for _, block := range head.Message.Content {
 			if _, seen := b.recordedTools[block.ID]; block.Type == "tool_use" && block.ID != "" && !seen {
 				tools = append(tools, block.ID)
+				names = append(names, block.Name)
 			}
 		}
 		if fresh || len(tools) > 0 {
@@ -295,7 +299,7 @@ func (b *bridge) planOutputMetadata(l *heldOutput, data []byte) {
 			for _, id := range tools {
 				b.recordedTools[id] = struct{}{}
 			}
-			records = append(records, JournalRecord{Kind: JournalOutput, Handovers: naming, MessageID: head.Message.ID, ToolUseIDs: tools})
+			records = append(records, JournalRecord{Kind: JournalOutput, Handovers: naming, MessageID: head.Message.ID, ToolUseIDs: tools, ToolNames: names})
 		}
 	}
 	if len(records) == 0 {

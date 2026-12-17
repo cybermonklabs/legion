@@ -195,6 +195,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 // Config is one bridge's resolved inputs. Run spawns Argv once and bridges until it exits.
@@ -229,6 +231,10 @@ type Config struct {
 	// JournalSink is the launcher's store of the bridge's journal, beside its local file
 	// (journal.go); nil keeps the journal in the local file alone.
 	JournalSink JournalSink
+	// SaveGate is whether the pod's disk dies with the pod (claudelaunch.SaveGateVariable): a
+	// transcript row then counts as durable only once the launcher's committed save covers it
+	// (transcriptRows), so no settled line goes out for a row a restart would not restore.
+	SaveGate bool
 	// Held reports to Dispatch the person's Sends the bridge holds (heldwire.go); nil reports
 	// nothing. Run closes it once it returns.
 	Held HeldReporter
@@ -258,15 +264,19 @@ type Config struct {
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has
-// passed on the clock.
+// passed on the clock. Now is the clock's time, which the bridge reads only to log how long a wait
+// took.
 type Clock interface {
 	After(d time.Duration) <-chan time.Time
+	Now() time.Time
 }
 
 // wallClock is the Clock of a bridge whose Config names none.
 type wallClock struct{}
 
 func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (wallClock) Now() time.Time { return time.Now() }
 
 // clock is cfg's Clock, the wall clock where it names none.
 func (cfg Config) clock() Clock {
@@ -298,6 +308,7 @@ func Configure(argv, env []string) (Config, error) {
 		DaemonURL:     envValue(env, "LEGION_DAEMON_URL"),
 		BootTokenFile: envValue(env, "LEGION_BOOT_TOKEN_FILE"),
 		Generation:    generationOf(envValue(env, "LEGION_GENERATION")),
+		SaveGate:      envValue(env, claudelaunch.SaveGateVariable) == "1",
 	}
 	if fresh {
 		role, issue := envValue(env, "LEGION_ROLE"), envValue(env, "LEGION_ISSUE")

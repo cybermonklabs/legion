@@ -2,8 +2,10 @@ package claudebridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
@@ -123,6 +125,15 @@ func claudeConfigDir(env []string) (string, error) {
 // appended. aliases is the attempt UUID each row id of the bridge's own stands for (alias): a row
 // found under such an id is kept under its attempt too, so the syncs and the journal's rewrites
 // read the take of a frame handed over again under its row as any other take.
+//
+// Where the pod's disk dies with the pod (saveGate, claudelaunch.SaveGateVariable), a restart in a
+// new pod restores the transcript from the launcher's last committed save alone, so a row counts
+// only once that save covers it too: the saved length the launcher writes beside the file after
+// each commit (claudelaunch.SavedLengthSuffix) names the file's inode and reaches the row's end.
+// syncAll reads it after each fsync, and every saveGatePoll on the bridge's clock while a row its
+// fsync covered waits for it alone. A save that never commits leaves the row pending, never lost:
+// its take's bound (unreadBound) tells the client it cannot be told, and the settled line stays
+// owed.
 type transcriptRows struct {
 	mu         sync.Mutex
 	loaded     bool
@@ -150,7 +161,13 @@ type transcriptRows struct {
 	log       *log.Logger
 	fsync     func(*os.File) error
 	recording func()
+	saveGate  bool
+	clock     Clock
 }
+
+// saveGatePoll is how often syncAll reads the saved length while a row waits for it alone: a
+// fraction of the launcher's 2 s save interval.
+const saveGatePoll = 200 * time.Millisecond
 
 // dirSync is what the fsyncs of one directory above the transcript's files covered: the entry of
 // each file or directory in it, by inode, that it held as an fsync of it that succeeded began;
@@ -190,6 +207,9 @@ type transcriptSync struct {
 	synced             int64
 	directory, gone    bool
 	failure, journaled syncFailure
+	// saved is the launcher's committed save of the inode, where the save gate holds
+	// (transcriptRows.saveGate).
+	saved int64
 }
 
 // unrecorded is whether a failure of s waits for its record in the journal.
@@ -316,7 +336,7 @@ func (t *transcriptRows) settle() {
 		case s.gone || s.failure.bars(p.span.start):
 			t.lose(uuid)
 		case s.unrecorded():
-		case s.directory && p.span.end <= s.synced:
+		case s.directory && p.span.end <= s.synced && (!t.saveGate || p.span.end <= s.saved):
 			if t.rows == nil {
 				t.rows = make(map[string]struct{})
 			}
@@ -399,10 +419,13 @@ func (t *transcriptRows) syncAll() {
 		var inode transcriptInode
 		var s *transcriptSync
 		for _, p := range t.pending {
-			if f := t.files[p.inode]; !f.unrecorded() {
+			if f := t.files[p.inode]; !f.unrecorded() && !f.covers(p.span) {
 				inode, s = p.inode, f
 				break
 			}
+		}
+		if s == nil && t.awaitSaves() {
+			continue
 		}
 		if s == nil {
 			t.syncing = false
@@ -417,7 +440,9 @@ func (t *transcriptRows) syncAll() {
 		file, path, dir, directory := s.file, s.path, s.dir, s.directory
 		t.mu.Unlock()
 		r := t.syncFile(file, inode, path, dir, directory)
+		saved := t.savedLength(path, inode)
 		t.mu.Lock()
+		s.saved = max(s.saved, saved)
 		if r.file != nil {
 			s.file = r.file
 		}
@@ -453,6 +478,59 @@ func (t *transcriptRows) syncAll() {
 		}
 		t.settle()
 	}
+}
+
+// covers is whether an fsync of s, its directories' included, covered span, so another fsync does
+// nothing for its row: one the save gate keeps pending waits for the launcher's save alone.
+func (s *transcriptSync) covers(span rowSpan) bool { return s.directory && span.end <= s.synced }
+
+// awaitSaves waits saveGatePoll outside the lock where a pending row waits for the launcher's save
+// alone, then reads again the saved length of each file such a row lies in and counts what it
+// covers; it answers false, waiting for nothing, where no row does.
+func (t *transcriptRows) awaitSaves() bool {
+	if !t.saveGate {
+		return false
+	}
+	waiting := make(map[transcriptInode]string)
+	for _, p := range t.pending {
+		if s := t.files[p.inode]; !s.gone && !s.unrecorded() && s.covers(p.span) {
+			waiting[p.inode] = s.path
+		}
+	}
+	if len(waiting) == 0 {
+		return false
+	}
+	t.mu.Unlock()
+	<-t.clock.After(saveGatePoll)
+	saved := make(map[transcriptInode]int64, len(waiting))
+	for inode, path := range waiting {
+		saved[inode] = t.savedLength(path, inode)
+	}
+	t.mu.Lock()
+	for inode, n := range saved {
+		t.files[inode].saved = max(t.files[inode].saved, n)
+	}
+	t.settle()
+	return true
+}
+
+// savedLength is how many of the first bytes of the file at path the launcher's committed save
+// holds, where the saved length beside it names inode, and 0 otherwise: no save gate, no save yet,
+// or a save of another file at that path. It waits for no writer (openRegular).
+func (t *transcriptRows) savedLength(path string, inode transcriptInode) int64 {
+	if !t.saveGate || path == "" {
+		return 0
+	}
+	file, err := openRegular(path + claudelaunch.SavedLengthSuffix)
+	if err != nil || file == nil {
+		return 0
+	}
+	defer file.Close()
+	var length claudelaunch.SavedLength
+	if json.NewDecoder(io.LimitReader(file, 4096)).Decode(&length) != nil || length.Dev != inode.dev || length.Ino != inode.ino {
+		return 0
+	}
+	return length.Saved
 }
 
 // record appends the failure of the file inode to the journal, outside the lock, before any later
@@ -861,6 +939,7 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.rows.opened(o.journal)
 	records := o.journal.Records()
 	b.indexJournal(records)
+	b.indexTakes(records)
 	b.standing = b.standingWithdrawals(records)
 	b.pumpJournal()
 	if b.reading == nil && b.native != nil && !b.restoredLoaded {
@@ -1036,6 +1115,7 @@ func (b *bridge) journalDurable(ops []*journalOp) {
 // still give the Send back, and an intent or a release made durable after its stop placed or
 // dropped that intent would undo what the stop holds now: another stop's intent, or its release.
 func (b *bridge) indexDurable(records []JournalRecord) {
+	b.indexTakes(records)
 	for i := range records {
 		if r := &records[i]; r.Kind == JournalStopTarget || r.Kind == JournalReleased || r.Kind == JournalWithdrawn && r.Provisional {
 			continue

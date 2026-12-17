@@ -11,6 +11,7 @@ import {
   InboxGiveUpError,
   type InboxHold,
   type InboxReceiptsHost,
+  type InboxTakenReport,
   InboxUnrecordedSendError,
 } from "../src/legion-inbox"
 
@@ -43,6 +44,7 @@ interface Line {
   readonly of?: string
   readonly count?: number
   readonly reads?: readonly string[]
+  readonly handoff_record?: boolean
 }
 
 /** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line, keeps each
@@ -104,16 +106,19 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
 
 /** A receipts host that records each list of holds the notifier saves, each hold whose take it is
  *  asked to save, each row a take names beside its line's own, each hold no frame holds that it
- *  reports settled or refused, and each hold a `transcript_unread` line names. `saveTake` and
- *  `save` answer when a take and a list of holds are saved. */
+ *  reports settled or refused, each hold a `transcript_unread` line names, with the take report the
+ *  line carries, and each hold whose handoff it is asked to record. `saveTake`, `save` and
+ *  `handedOver` answer when a take, a list of holds and a handoff record are saved. */
 function recordingHost(
   saved: readonly InboxHold[] = [],
   {
     saveTake = async () => undefined,
     save = async () => undefined,
+    handedOver = async () => undefined,
   }: {
     readonly saveTake?: (hold: InboxHold) => Promise<void>
     readonly save?: () => Promise<void>
+    readonly handedOver?: (hold: InboxHold) => Promise<void>
   } = {},
 ) {
   const saves: (readonly InboxHold[])[] = []
@@ -121,7 +126,8 @@ function recordingHost(
   const rows: [InboxHold, string][] = []
   const settles: InboxHold[] = []
   const refusals: [InboxHold, string, boolean][] = []
-  const unreads: [InboxHold, string][] = []
+  const unreads: [InboxHold, string, InboxTakenReport | undefined][] = []
+  const handoffs: InboxHold[] = []
   const host: InboxReceiptsHost = {
     saved,
     save: (holds) => {
@@ -139,11 +145,15 @@ function recordingHost(
     refused: async (hold, reason, withdrawn) => {
       refusals.push([hold, reason, withdrawn])
     },
-    unread: async (hold, reason) => {
-      unreads.push([hold, reason])
+    unread: async (hold, reason, taken) => {
+      unreads.push([hold, reason, taken])
+    },
+    handedOver: (hold) => {
+      handoffs.push(hold)
+      return handedOver(hold)
     },
   }
-  return { host, saves, takes, rows, settles, refusals, unreads }
+  return { host, saves, takes, rows, settles, refusals, unreads, handoffs }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }
@@ -188,7 +198,7 @@ for (const code of ["undecided", "take_unrecorded", "frame_unrecorded"] as const
     expect(inbox.lines.find((line) => line.kind === "receipts")).toEqual({
       kind: "receipts",
       id: expect.any(String),
-      reads: ["transcript_unread", "rehand"],
+      reads: ["transcript_unread", "rehand", "handoff"],
     })
     // The bridge answers in input order on a connection; this stand-in answers at once, so the
     // held frame's own resubmission is answered before the later line is written.
@@ -615,4 +625,106 @@ test("a person's Send answered taken is watched for the bridge's settled line of
   expect(settles).toEqual([["evt-send", uuid]])
   expect(saves.at(-1)).toEqual([])
   await until("the closed receipts connection", () => receipts.closed || receipts.destroyed)
+})
+
+// A Send this session accepted as its user's turn is marked handoff_record, so the bridge hands it
+// to Claude Code only once its handoff is recorded in Dispatch; a card, which no accept reserved,
+// and an agent's message are not. The receipts connection lists handoff among what it reads.
+test("a line of a Send this session accepted is marked handoff_record, and a card's line is not", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: true }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  notifier.receipts?.bind(recordingHost().host)
+  await notifier.notification({
+    content: "the person's words",
+    eventId: "evt-send",
+    messageId: SEND.messageId,
+    nativeAttempt: SEND,
+  })
+  await notifier.notification({ content: "a card", eventId: "evt-card", messageId: SEND.messageId })
+  await notifier.notification({ content: "an agent's message", eventId: "evt-agent" })
+  expect(inbox.deliveries("evt-send")[0]?.handoff_record).toBe(true)
+  expect(inbox.deliveries("evt-card")[0]?.handoff_record).toBeUndefined()
+  expect(inbox.deliveries("evt-agent")[0]?.handoff_record).toBeUndefined()
+  const opening = await until("the receipts opening line", () =>
+    inbox.lines.find((line) => line.kind === "receipts"),
+  )
+  expect(opening.reads).toContain("handoff")
+})
+
+// The bridge's handoff line is acknowledged only once the host recorded the handoff in Dispatch.
+// A record that fails sends no ack and reopens the receipts connection, where the bridge sends the
+// line again, and that line is acknowledged once the record is taken.
+test("a handoff line is acknowledged only once its handoff is recorded, and one whose record fails comes again on the reopened connection", async () => {
+  const inbox = await bridge(() => undefined)
+  const waits: number[] = []
+  const reopens: (() => void)[] = []
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, {
+    signal: inbox.signal,
+    reopenAfter: (reopen, ms) => {
+      waits.push(ms)
+      reopens.push(reopen)
+      return () => undefined
+    },
+  })
+  const recording = Promise.withResolvers<void>()
+  let calls = 0
+  const { host, handoffs } = recordingHost([["evt-saved", "uuid-saved"]], {
+    handedOver: () => {
+      calls += 1
+      return calls === 1
+        ? Promise.reject(new Error("Dispatch is not answering"))
+        : recording.promise
+    },
+  })
+  notifier.receipts?.bind(host)
+  const first = await until("the receipts connection", () => inbox.receipts[0])
+  send(first, { kind: "handoff", id: "evt-send", uuid: "uuid-send" })
+  await until("the failed record's reopening", () => waits.length === 1)
+  expect(handoffs).toEqual([["evt-send", "uuid-send"]])
+  expect(inbox.acks()).toEqual([])
+  reopens[0]?.()
+  const second = await until("the reopened receipts connection", () => inbox.receipts[1])
+  send(second, { kind: "handoff", id: "evt-send", uuid: "uuid-send" })
+  await until("the second record", () => handoffs.length === 2)
+  expect(inbox.acks()).toEqual([])
+  recording.resolve()
+  await until("the acknowledgement", () => inbox.acks().length === 1)
+  expect(inbox.acks()[0]).toMatchObject({ id: "evt-send", uuid: "uuid-send", of: "handoff" })
+})
+
+// A transcript_unread line that carries the bridge's report of the take hands that report to the
+// host, which posts it as the attempt's taken receipt in place of the cannot-tell reply.
+test("a transcript_unread line hands the host the bridge's report of the take it carries", async () => {
+  const inbox = await bridge(() => undefined)
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const { host, unreads } = recordingHost([
+    ["evt-taken", "uuid-taken"],
+    ["evt-unread", "uuid-unread"],
+  ])
+  notifier.receipts?.bind(host)
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  const taken: InboxTakenReport = {
+    reason: "turn_incomplete",
+    tool_record: "named",
+    tools: ["Bash"],
+    history_lost: true,
+  }
+  send(receipts, {
+    kind: "transcript_unread",
+    id: "evt-taken",
+    uuid: "uuid-taken",
+    error: "no row",
+    taken,
+  })
+  send(receipts, {
+    kind: "transcript_unread",
+    id: "evt-unread",
+    uuid: "uuid-unread",
+    error: "no row",
+  })
+  await until("both lines taken", () => unreads.length === 2)
+  expect(unreads).toEqual([
+    [["evt-taken", "uuid-taken"], "no row", taken],
+    [["evt-unread", "uuid-unread"], "no row", undefined],
+  ])
 })

@@ -78,9 +78,8 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** Sami's Send to SESSION, accepted as a turn, with a withdrawal and optional reply or failure
- *  facts an older writer can leave beside it. */
-function withdrawnSend(
+/** Sami's Send to SESSION, accepted as a turn, with optional reply or failure facts. */
+function acceptedSend(
   answered: boolean,
   overrides: Partial<MessageDelivery> = {}
 ): AgentConversationRead {
@@ -100,7 +99,6 @@ function withdrawnSend(
           reply_id: answered ? "r1" : null,
           session_id: SESSION,
           state: "sent",
-          withdrawn_at: "2026-09-27T21:16:17Z",
           ...overrides,
         },
       ],
@@ -115,6 +113,15 @@ function withdrawnSend(
         ]
       : [],
   };
+}
+
+/** Sami's Send to SESSION, accepted as a turn, with a withdrawal and optional reply or failure
+ *  facts an older writer can leave beside it. */
+function withdrawnSend(
+  answered: boolean,
+  overrides: Partial<MessageDelivery> = {}
+): AgentConversationRead {
+  return acceptedSend(answered, { withdrawn_at: "2026-09-27T21:16:17Z", ...overrides });
 }
 
 /** The page as the shell mounts it: the session the address names, in front, keyed by that
@@ -149,8 +156,8 @@ function openLiveView(
   );
   // The reply the page shows is read as it is shown, and that read mark is the page's one write.
   answerAgentStates().mockImplementation(async (_session, input) => ({
-    cleared_before: input.cleared_before ?? undefined,
-    read_through: input.read_through ?? undefined,
+    ...(input.cleared_before == null ? {} : { cleared_before: input.cleared_before }),
+    ...(input.read_through == null ? {} : { read_through: input.read_through }),
     unread_replies: 0,
   }));
   const client = new QueryClient({
@@ -194,7 +201,7 @@ for (const receipt of ["pending", "legacy"] as const) {
       withdrawnSend(false, {
         error,
         state: "failed",
-        write_receipt: receipt === "legacy" ? undefined : receipt,
+        ...(receipt === "legacy" ? {} : { write_receipt: receipt }),
       })
     );
     await screen.findByText("Queued for the session");
@@ -220,8 +227,7 @@ test("the live transcript keeps withdrawal above Dispatch's own expiry", async (
 
 for (const reason of ["record_unsaved", "behind_undecided"] as const) {
   test(`the live view replays and clears an attempt held for ${reason}`, async () => {
-    const read = withdrawnSend(false, {
-      withdrawn_at: undefined,
+    const read = acceptedSend(false, {
       write_receipt: "pending",
       held_reason: reason,
       held_at: "2026-09-27T21:16:17Z",
@@ -265,8 +271,7 @@ const WAITING = "Waiting for the session to confirm a transcript write or store 
 // The live undecided input shows one line, its held line in the waiting line's place, on the
 // first read and after a reload.
 test("the live view shows the undecided input as its held line alone, and replays it", async () => {
-  const read = withdrawnSend(false, {
-    withdrawn_at: undefined,
+  const read = acceptedSend(false, {
     write_receipt: "pending",
     held_reason: "undecided_input",
     held_at: "2026-09-27T21:16:17Z",
@@ -298,18 +303,19 @@ const WHEN = {
 const ENDED = ["left", "unlisted", "expired"] as const;
 
 /** SESSION's live view of Sami's accepted Send, whose attempt carries `overrides`, as `when` says,
- *  where `live` is the line the row shows while the session is listed. It resolves once the view
- *  shows the session off the live list, or otherwise the Send. */
+ *  where `live` is the line the row shows while the session is listed; `receipt` is false for an
+ *  attempt that carries no write receipt. It resolves once the view shows the session off the live
+ *  list, or otherwise the Send. */
 async function openSend(
   when: keyof typeof WHEN,
   live: string,
-  overrides: Partial<MessageDelivery>
+  overrides: Partial<MessageDelivery>,
+  receipt = true
 ): Promise<void> {
   const expired = when === "expired";
-  const read = withdrawnSend(false, {
-    withdrawn_at: undefined,
-    write_receipt: expired ? "unconfirmed" : "pending",
-    write_receipt_expired_at: expired ? "2026-09-27T22:16:16Z" : undefined,
+  const read = acceptedSend(false, {
+    ...(receipt ? { write_receipt: expired ? "unconfirmed" : "pending" } : {}),
+    ...(expired ? { write_receipt_expired_at: "2026-09-27T22:16:16Z" } : {}),
     state: expired ? "failed" : "sent",
     error: expired ? "The session ended without confirming a transcript write." : null,
     held_at: "2026-09-27T21:16:17Z",
@@ -379,19 +385,56 @@ for (const coded of [false, true]) {
   }
 }
 
+// A Send of a session that records its handoffs reads, once its session left the live list, by
+// that record alone in the live row: handed over, the undecided input's held line; never handed
+// over, as one queued behind the session's running turn is, the late-resume words. No Retry.
+for (const when of ["left", "unlisted"] as const) {
+  test(`a Send whose handoff is recorded reads the undecided input's held line in the live row ${WHEN[when]}`, async () => {
+    try {
+      await openSend(when, WAITING, {
+        handoff: "recorded",
+        handed_over_at: "2026-09-27T21:16:18Z",
+      });
+      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/It may still arrive if the session resumes/)
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+  test(`a Send whose handoff was never recorded reads the late-resume words in the live row ${WHEN[when]}`, async () => {
+    try {
+      await openSend(when, WAITING, { handoff: "pending" });
+      expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+      expect(screen.queryByText(UNDECIDED_INPUT)).not.toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
 // An attempt never accepted as a turn never waited on a transcript write, so a cannot-tell reply
 // to it reads alone in the live row, with no waiting line, while its session lives and once it is
 // gone.
 for (const when of ["live", "left", "unlisted"] as const) {
   test(`a cannot-tell reply to a never-accepted attempt reads alone in the live row ${WHEN[when]}`, async () => {
     try {
-      await openSend(when, NOT_YET_KNOWN, {
-        accepted_as: null,
-        accepted_at: null,
-        write_receipt: undefined,
-        held_at: null,
-        reply_reason: "transcript_unread",
-      });
+      await openSend(
+        when,
+        NOT_YET_KNOWN,
+        {
+          accepted_as: null,
+          accepted_at: null,
+          held_at: null,
+          reply_reason: "transcript_unread",
+        },
+        false
+      );
       expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
       expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
       expect(screen.queryByText(/^Held:|^Failed:/)).not.toBeInTheDocument();
@@ -405,8 +448,7 @@ for (const when of ["live", "left", "unlisted"] as const) {
 // The session's reply that whether the Send arrived cannot be told keeps the not-yet-known text
 // and its held line after the session leaves the live list.
 test("a cannot-tell reply keeps the live row not yet known with its held line, also once the session is gone", async () => {
-  const read = withdrawnSend(false, {
-    withdrawn_at: undefined,
+  const read = acceptedSend(false, {
     write_receipt: "pending",
     held_reason: "undecided_input",
     held_at: "2026-09-27T21:16:17Z",
@@ -435,8 +477,7 @@ test("a cannot-tell reply keeps the live row not yet known with its held line, a
 // failed with no code, as an older Dispatch stores it, reads as the failure.
 for (const coded of [true, false]) {
   test(`a cannot-tell reply with no hold reads ${coded ? "not yet known from its code" : "Failed: without its code"} in the live row`, async () => {
-    const read = withdrawnSend(false, {
-      withdrawn_at: undefined,
+    const read = acceptedSend(false, {
       write_receipt: "pending",
       ...(coded
         ? { reply_reason: "transcript_unread" as const }
@@ -473,7 +514,7 @@ for (const [count, reason, line] of [
   ],
 ] as const) {
   test(`the session line reads ${reason} with ${count} held`, async () => {
-    const read = withdrawnSend(false, { withdrawn_at: undefined });
+    const read = acceptedSend(false);
     try {
       openLiveView(read, [{ ...agent, held_count: count, held_reason: reason }]);
       expect(await screen.findByTestId("session-held")).toHaveTextContent(line);
@@ -490,7 +531,7 @@ for (const [count, reason, line] of [
 for (const sent of [true, false]) {
   test(`a session's held count change ${sent ? "reaches the session line by its event" : "with no event leaves the line for the poll"}`, async () => {
     let listed: Agent = agent;
-    const read = withdrawnSend(false, { withdrawn_at: undefined });
+    const read = acceptedSend(false);
     try {
       openLiveView(read, () => [listed], true);
       await screen.findByText("Queued for the session");
@@ -537,10 +578,9 @@ for (const sent of [true, false]) {
 }
 
 test("the live view replays and clears the session held count for a Send behind the backlog", async () => {
-  const read = withdrawnSend(false, {
+  const read = acceptedSend(false, {
     accepted_as: null,
     accepted_at: null,
-    withdrawn_at: undefined,
   });
   const held: Agent = { ...agent, held_count: 17, held_reason: "record_unsaved" };
   try {
@@ -564,9 +604,7 @@ test("the live view replays and clears the session held count for a Send behind 
 });
 
 test("retiring a session's held count leaves its unresolved legacy attempt held", async () => {
-  const read = withdrawnSend(false, {
-    withdrawn_at: undefined,
-    write_receipt: undefined,
+  const read = acceptedSend(false, {
     held_reason: "record_unsaved",
     held_at: "2026-09-27T21:16:17Z",
   });
@@ -591,8 +629,7 @@ test("retiring a session's held count leaves its unresolved legacy attempt held"
 });
 
 test("an output-only hold replays separately from a confirmed delivery and clears with the session report", async () => {
-  const read = withdrawnSend(false, {
-    withdrawn_at: undefined,
+  const read = acceptedSend(false, {
     write_receipt: "written",
     written_at: "2026-09-27T21:16:17Z",
   });
@@ -618,9 +655,7 @@ test("an output-only hold replays separately from a confirmed delivery and clear
 
 for (const reason of ["record_unsaved", "behind_undecided"] as const) {
   test(`output draining preserves a legacy attempt held for ${reason} across reload and session clear`, async () => {
-    const read = withdrawnSend(false, {
-      withdrawn_at: undefined,
-      write_receipt: undefined,
+    const read = acceptedSend(false, {
       held_reason: reason,
       held_at: "2026-09-27T21:16:17Z",
     });
@@ -674,10 +709,9 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
 
 for (const end of ["gone", "expired"] as const) {
   test(`an output hold never turns a ${end} attempt into Delivered or Retry`, async () => {
-    const read = withdrawnSend(false, {
-      withdrawn_at: undefined,
+    const read = acceptedSend(false, {
       write_receipt: end === "expired" ? "unconfirmed" : "pending",
-      write_receipt_expired_at: end === "expired" ? "2026-09-27T21:16:18Z" : undefined,
+      ...(end === "expired" ? { write_receipt_expired_at: "2026-09-27T21:16:18Z" } : {}),
       state: end === "expired" ? "failed" : "sent",
       error: end === "expired" ? "The session ended without confirming a transcript write." : null,
       held_reason: "record_unsaved",
@@ -721,8 +755,7 @@ for (const end of ["gone", "expired"] as const) {
 }
 
 test("a gone session keeps its held attempt explanation beside the late-resume outcome", async () => {
-  const read = withdrawnSend(false, {
-    withdrawn_at: undefined,
+  const read = acceptedSend(false, {
     write_receipt: "pending",
     held_reason: "record_unsaved",
     held_at: "2026-09-27T21:16:17Z",

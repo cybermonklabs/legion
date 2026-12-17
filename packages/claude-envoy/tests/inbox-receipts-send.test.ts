@@ -81,6 +81,7 @@ interface Line {
   readonly legacy_uuid?: string
   readonly published_at?: string
   readonly reads?: readonly string[]
+  readonly handoff_record?: boolean
 }
 
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
@@ -204,9 +205,12 @@ async function bridge(
     /** A refused line that says a Stop withdrew the Send, with the Stop's words. */
     withdraw: (count: number, error: string) =>
       receipt({ kind: "refused", count, error, withdrawn: true }),
-    /** A transcript_unread line: the take is durable, and no sync has covered the Send's row. */
-    unread: (error = "no sync of the transcript has covered its row") =>
-      receipt({ kind: "transcript_unread", error }),
+    /** A transcript_unread line: the take is durable, and no sync has covered the Send's row;
+     *  `taken` is the bridge's report of a take evidence other than its row proves. */
+    unread: (error = "no sync of the transcript has covered its row", taken?: object) =>
+      receipt({ kind: "transcript_unread", error, ...(taken === undefined ? {} : { taken }) }),
+    /** A handoff line: the bridge hands the Send over once its handoff is recorded. */
+    handoff: () => receipt({ kind: "handoff" }),
   }
 }
 
@@ -288,8 +292,13 @@ async function pane(
   const notifier = createInboxNotifier(path, path, path, { signal: lifetime.signal })
   const nats = new FakeNats()
   const dispatchCalls: unknown[][] = []
-  /** What the plugin posted to the attempt, in order: each reply and each write receipt. */
+  /** What the plugin posted to the attempt, in order: each reply, each write receipt and each
+   *  taken receipt. */
   const posts: unknown[][] = []
+  /** The options of each accept the plugin asked for. */
+  const acceptOptions: unknown[] = []
+  /** How many handoff records Dispatch refuses before it takes one. */
+  let handoffRefusals = 0
   const accepted = (id: string) => ({
     message_id: id,
     body: "stored words",
@@ -297,8 +306,14 @@ async function pane(
     write_receipt: "required",
   })
   const dispatch = {
-    acceptMessageDelivery: async (id: string, attempt: number) => {
+    acceptMessageDelivery: async (
+      id: string,
+      attempt: number,
+      _input: unknown,
+      options?: unknown,
+    ) => {
       dispatchCalls.push(["accept", id, attempt])
+      acceptOptions.push(options)
       acceptedAtDispatch.add(directory)
       return accepted(id)
     },
@@ -312,10 +327,27 @@ async function pane(
         ? { ...accepted(id), write_receipt: "written" }
         : accepted(id)
     },
-    confirmMessageDeliveryWritten: async (id: string, attempt: number) => {
+    confirmMessageDeliveryWritten: async (
+      id: string,
+      attempt: number,
+      input?: { readonly taken?: unknown },
+    ) => {
+      if (input?.taken !== undefined) {
+        dispatchCalls.push(["taken", id, attempt])
+        posts.push(["taken", id, attempt, input.taken])
+        return { ...accepted(id), write_receipt: "taken", taken: input.taken }
+      }
       dispatchCalls.push(["written", id, attempt])
       posts.push(["written", id, attempt])
       return { ...accepted(id), write_receipt: "written" }
+    },
+    recordMessageDeliveryHandoff: async (id: string, attempt: number) => {
+      dispatchCalls.push(["handoff", id, attempt])
+      if (handoffRefusals > 0) {
+        handoffRefusals -= 1
+        throw new Error("Dispatch is not answering")
+      }
+      return { ...accepted(id), handoff: "recorded" }
     },
     getMessageThread: async (id: string) => ({
       message: {
@@ -429,6 +461,10 @@ async function pane(
     posts,
     replies,
     takes,
+    acceptOptions,
+    refuseHandoffs: (count: number) => {
+      handoffRefusals = count
+    },
     /** The Send's attempt as Dispatch's thread of its message holds it. */
     attemptAtDispatch: async () =>
       (await dispatch.getMessageThread(MESSAGE, SESSION)).message.deliveries?.[0],
@@ -1124,6 +1160,7 @@ async function unreadAtBridge(
   expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual([
     "transcript_unread",
     "rehand",
+    "handoff",
   ])
   const sent = inbox.send()
   if (sent === undefined) throw new Error("the bridge has no line of the Send")
@@ -2579,3 +2616,102 @@ for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
     }
   })
 }
+
+// The plugin accepts a Send beside a bridge that takes receipts asking Dispatch to keep its handoff
+// record (handoff required), and the bridge's handoff line of that Send records the handoff in
+// Dispatch before the line is acknowledged, so the bridge hands the Send over only after it. A
+// record Dispatch does not take sends no ack, and the line, which the bridge sends again on the
+// reopened connection, records it then.
+test("the bridge's handoff line of an accepted Send records its handoff in Dispatch before its ack, also after a record Dispatch did not take", async () => {
+  const directory = scratch()
+  const answer = Promise.withResolvers<void>()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", answer.promise)
+  const session = await pane(directory)
+  try {
+    session.refuseHandoffs(1)
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    const sent = await until("the bridge's line of the Send", () => inbox.send())
+    expect(sent.handoff_record).toBe(true)
+    expect(session.acceptOptions[0]).toMatchObject({
+      writeReceipt: "required",
+      handoff: "required",
+    })
+    await until("the receipts connection", () => inbox.receipts[0])
+    await inbox.handoff()
+    await until("the refused record", () =>
+      session.dispatchCalls.some(([call]) => call === "handoff"),
+    )
+    expect(inbox.lines.filter((line) => line.kind === "ack")).toEqual([])
+    await until("the handoff's acknowledgement", () =>
+      inbox.lines.some((line) => line.kind === "ack" && line.of === "handoff"),
+    )
+    expect(session.dispatchCalls.filter(([call]) => call === "handoff")).toEqual([
+      ["handoff", MESSAGE, 1],
+      ["handoff", MESSAGE, 1],
+    ])
+    answer.resolve()
+  } finally {
+    await session.close()
+  }
+})
+
+// After a plugin restart the bridge asks again for the handoff record of a Send it holds, before
+// it hands the Send over: the restarted server finds the Send's attempt from the hold its turn
+// state saved and records the handoff in Dispatch before it acknowledges the line, a record
+// Dispatch does not take included, so a gone session's Send reads as handed over. A server that
+// finds only attempts by what this process accepted acknowledges the line with no record.
+test("a held person's Send the bridge asks for its handoff record after a plugin restart gets the record before the ack", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  await heldThenClosed(directory, inbox.send)
+  const opened = inbox.receipts.length
+  const second = await pane(directory, new Set())
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    second.refuseHandoffs(1)
+    await inbox.handoff()
+    await until("the refused record", () =>
+      second.dispatchCalls.some(([call]) => call === "handoff"),
+    )
+    expect(inbox.lines.filter((line) => line.kind === "ack" && line.of === "handoff")).toEqual([])
+    await until("the handoff's acknowledgement", () =>
+      inbox.lines.some((line) => line.kind === "ack" && line.of === "handoff"),
+    )
+    expect(second.dispatchCalls.filter(([call]) => call === "handoff")).toEqual([
+      ["handoff", MESSAGE, 1],
+      ["handoff", MESSAGE, 1],
+    ])
+  } finally {
+    await second.close()
+  }
+})
+
+// A transcript_unread line that carries the bridge's report of the take, which evidence other than
+// the Send's row proves, gets the taken receipt with that report once, in place of the cannot-tell
+// reply, and the bridge's later settled line posts the write receipt after it.
+test("a held person's Send whose transcript_unread line carries the bridge's report of its take gets one taken receipt with that report, no cannot-tell reply, then the write receipt at the settled line", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const session = await pane(directory)
+  const taken = { reason: "row_unsaved" }
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the receipts connection", () => inbox.receipts[0])
+    const sent = inbox.send()
+    if (sent === undefined) throw new Error("the bridge has no line of the Send")
+    await inbox.unread("its row's sync failed", taken)
+    await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+    await session.router().recover()
+    expect(session.replies).toEqual([])
+    expect(session.posts).toEqual([["taken", MESSAGE, 1, taken]])
+    await inbox.settle(sent)
+    await attemptQuiet(inbox, 2)
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      ["taken", MESSAGE, 1, taken],
+      ["written", MESSAGE, 1],
+    ])
+  } finally {
+    await session.close()
+  }
+})

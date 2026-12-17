@@ -321,6 +321,11 @@ a resume over it fails, and a save is tried again at the next save.
 Then Claude Code starts.
 On a fresh session the launcher writes `<transcript>.legion-saved` beside the transcript once its first save has committed, and the claim boot of claude-envoy waits for that file as well as the transcript before it registers the session.
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.
+After each save of the transcript that commits, and after its restore, the launcher writes `<transcript>.legion-saved-len`, the JSON `{"dev":…,"ino":…,"saved":…}`: the file the saved bytes were read from and how many of its first bytes the table holds.
+It stages the file, syncs it and renames it over the one before, so a reader sees a whole one, and a save that fails or goes unanswered moves nothing.
+A Claude launch whose pod keeps no volume, and whose session store is in the database, also carries `LEGION_CLAUDE_SAVE_GATE=1`; tmux never does, nor does a pod that keeps its volume.
+Its bridge then counts a transcript row as durable only once that saved length reaches the row's end as well as its own fsync, so it sends the settled line, at which claude-envoy posts the written receipt the person reads as "Delivered", only for a row the next pod's restore holds.
+While the save lags, the take waits; after 30 s its client is told it cannot be told yet, and the settled line still follows once a save covers the row.
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
 This save is best effort: at the 9 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.

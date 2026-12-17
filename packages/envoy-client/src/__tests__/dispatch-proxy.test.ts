@@ -2504,6 +2504,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   // Rows of /api/v2, which `dispatch api` does not send (`API_ROUTE_PATTERN`): no command sends them.
   recoverMessageDelivery: "",
   confirmMessageDeliveryWritten: "",
+  recordMessageDeliveryHandoff: "",
 };
 
 /** The methods whose request is the one write that the proxy sends with its key, a comment

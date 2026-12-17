@@ -556,9 +556,9 @@ and does not register.
 ### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
-The `test-arm64` leg of `.github/workflows/ci.yaml` installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
-`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
-Only that leg sets `LEGION_TEST_CODEX`, which this package's Bazel targets inherit (`env_inherit` in `BUILD.bazel`).
+In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`): the default release in the repository root's `.codex-pin`, which Bazel downloads and checks against the integrity committed there before anything runs it, and whose path the target sets in `LEGION_TEST_CODEX`.
+`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both; `MODULE.bazel` holds the `linux-x64` tarball's integrity beside it.
+Of this package's targets only `bun_test_alone` sets `LEGION_TEST_CODEX`; outside it, the tool's own controls `//bazel/tools:tool_codex_test` and `tool_codex_x86_64_test` set it too.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
@@ -1138,6 +1138,7 @@ It acknowledges each `settled` and `refused` line, and applies a line once per d
 The server's opening line of each receipts connection lists what else it reads, `"reads":["transcript_unread","rehand"]`, and the bridge sends a `transcript_unread` line (`{"kind":"transcript_unread","id":…,"uuid":…,"error":…}`) only on a connection whose opening line lists it: for a held Send whose take is durable and whose row no sync has covered, within the bridge's bound or for good.
 The server answers it as it answers that code in the answer to a line: the Send's write cannot be told, a recorded one too, its frame is handed over no more and counts toward no give-up, and the cannot-tell reply posts once, coded `transcript_unread`; then the Send is watched, as below, for the `settled` line the bridge sends where a later sync covers the row, which posts the write receipt.
 It acknowledges the line with `{"kind":"ack","id":…,"uuid":…,"of":"transcript_unread"}`, with no count, once the reply is recorded.
+Where the answer or the line carries the bridge's report of the take (`"taken":{"reason":…}`), evidence other than the Send's row proved that Claude Code took it: the server posts that report as the attempt's taken receipt (`write_receipt: "taken"`, the report in `taken`) in place of the cannot-tell reply, and still watches the Send for the `settled` line, whose write receipt replaces it.
 A line is acknowledged only once the turn file holds what it changes: a `settled` line's take (`take_pending`, `late_writes`), a watched Send's `refused` line's reply posted and recorded, a `transcript_unread` line's reply recorded and its watch saved (`late_writes`), and the end of the hold either of the first two decides (`inbox_holds`).
 The bridge never sends an acknowledged line again, so a server that dies before those saves gets the line again after its restart, and a save that fails reopens the receipts connection, where the bridge sends it once more.
 While such saves, or a restored watch's read of Dispatch's thread, keep failing, the wait before the connection reopens doubles with each failure in a row, from 250 ms up to 30 s, and stderr says so once as the failing starts and once as an acknowledged line ends it.
@@ -1160,6 +1161,11 @@ Claude Code's row under that id is then the Send's own row, also for a Send watc
 A row whose id no announcement saved before it came, as where only a take line names it, is matched from the user rows the server saw that matched no message, at most the last 64 and none older than an hour, tool results never among them; its frame went to the live view untagged, while history tags it.
 A restarted server finds the row by the saved id, in its read of the transcript or as a row Claude Code appends; a row the server saw only before the restart, or one gone from those 64 rows or that hour, whose id only a later take line names, waits for the next restart's read.
 A line without the mark, from a server that predates it, is never announced: after a lasting drop the bridge hands it to Claude Code again under a row id of its own with no `rehand` line, since such a server keeps no row id to map, and where nothing shows the line left Claude Code's queue the bridge holds it undecided, and its next start decides it.
+A line of a person's Send this session accepted as its user's turn also carries `handoff_record: true`, and the opening line of each receipts connection lists `handoff` too.
+Before the bridge writes such a line to Claude Code, it sends `{"kind":"handoff","id":…,"uuid":…}` on each connection that reads it and waits, with no bound, for `{"kind":"ack","id":…,"uuid":…,"of":"handoff"}`, which the server sends only once Dispatch holds the attempt's handoff record (`POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs`); a record Dispatch does not take leaves the line unacknowledged, and the reopened receipts connection gets it again.
+So while Dispatch cannot take the record, no Send of the session reaches Claude Code, and the queue behind it waits; a Stop withdraws a waiting line as it withdraws any queued line.
+Dispatch reads the record at its gone deadline: a gone session's Send whose handoff is recorded may already have arrived, and one whose handoff is pending never left the session.
+A bridge that predates the mark hands the line over unasked.
 A person's Send the bridge answers `transcript_unread` is watched after its cannot-tell reply: the server saves it in `inbox_holds` and keeps the receipts connection open for it, with no hold of the frame and no count toward the give-up, and saves in `late_writes` whether the bridge's later `settled` line and the Send's own row have come.
 It posts the write receipt at that `settled` line, after the cannot-tell reply, which stays as posted, also across a restart and whether or not the row has come; a line that comes before recovery has recorded the cannot-tell reply posts the receipt once that reply is recorded.
 The row tags the Send's message: the `settled` line tags the row it names, and a restarted server reads Claude Code's transcript for a watched row that has not come, as it does for a restored reservation.
@@ -1482,7 +1488,8 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
-except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
+except on GitHub Actions, where `bun_test_alone`'s declared `claude` tool (`bazel/tools/defs.bzl`)
+names the pin.
 
 The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The startup, resume, compaction and subagent cases need neither.

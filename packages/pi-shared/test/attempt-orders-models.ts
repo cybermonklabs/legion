@@ -113,7 +113,7 @@ function replay(walk: ModelWalk, order: AttemptOrder, taken: Taken): void {
   taken.states.add(id);
   for (const [position, step] of order.entries()) {
     const label = formatOrderStep(step);
-    const allowed = walk.next[id].get(label);
+    const allowed = walk.next[id]?.get(label);
     if (allowed === undefined || !isDeepStrictEqual(allowed.step, step))
       throw new Error(
         `${label} is no allowed step after [${formatOrder(order.slice(0, position))}]`
@@ -173,15 +173,14 @@ for (const kind of ATTEMPT_KINDS) {
         const final = settleOrderState(node.state, variant);
         const observed = modelExpectation(final, kind);
         const matches = rows.filter((row) => isDeepStrictEqual(row.expect, observed));
-        if (matches.length !== 1)
+        const [match] = matches;
+        if (match === undefined || matches.length !== 1)
           throw new Error(
             `${host}/${kind}/${mode}: ${matches.length} outcomes for ${JSON.stringify(observed)} after ${witnessOrder(node).map(formatOrderStep).join(" → ")}`
           );
-        if (!reachedOutcomes.has(matches[0].key)) {
-          expect(rows.filter((row) => row.when(final)).map((row) => row.key)).toEqual([
-            matches[0].key,
-          ]);
-          reachedOutcomes.add(matches[0].key);
+        if (!reachedOutcomes.has(match.key)) {
+          expect(rows.filter((row) => row.when(final)).map((row) => row.key)).toEqual([match.key]);
+          reachedOutcomes.add(match.key);
         }
       }
       // Behavioral coverage obligations prevent loss of the live frame/pass races.
@@ -298,7 +297,9 @@ for (const kind of ATTEMPT_KINDS) {
       const label = formatSelectedOrder(drawn, count - 1);
       expect(label).toContain(`random seed ${seed} order ${count - 1} of ${count}`);
       expect(label).toContain(`randomOrder(${JSON.stringify(variant)}, ${seed}, ${count - 1})`);
-      expect(label).toContain(formatOrder(drawn.orders[count - 1]));
+      const last = drawn.orders[count - 1];
+      if (last === undefined) throw new Error(`the draw holds no order ${count - 1}`);
+      expect(label).toContain(formatOrder(last));
       console.log(selectionSummary(generated, drawn));
     });
   }

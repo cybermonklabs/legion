@@ -376,21 +376,19 @@ bun_script_test(
     install = False,
 )
 
-# The scan uses the copied sources and install; the ratchet reads the exact base supplied by CI.
-# The wrapper borrows the checkout's git objects without writing its index or history.
+# The scan uses the copied sources and install. The ratchet reads the change base's baseline from
+# @dispatch_clone_base (bazel/change_base.bzl), which MODULE.bazel keys on LEGION_BASE_SHA: the key
+# holds the baseline's bytes at the base, not the base's commit id, so a new base whose baseline
+# is the same leaves the result cached. The wrapper makes the copy a repository of its own, so the
+# test reads no history or index of the checkout's.
 bun_script_test(
     name = "check_clones",
     command = [
         "bash",
         "scripts/check-clones-ci.sh",
     ],
-    data = _LANE_DATA,
-    env_inherit = ["LEGION_BASE_SHA"],
-    git_index = True,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    data = _LANE_DATA + ["@dispatch_clone_base//:base"],
+    env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_clone_base//:base)"},
 )
 
 # What the web app's build reads: what every target reads but e2e/, every test file of web/, and

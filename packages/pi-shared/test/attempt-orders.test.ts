@@ -164,7 +164,10 @@ function testTitles(file: string): ReadonlySet<string> | undefined {
   const text = readFileSync(path, "utf8");
   if (file.endsWith("_test.go"))
     return new Set(
-      Array.from(text.matchAll(/^func (Test\w+)\(\w+ \*testing\.T\)/gm), (match) => match[1])
+      Array.from(
+        text.matchAll(/^func (Test\w+)\(\w+ \*testing\.T\)/gm),
+        (match) => match[1]
+      ).filter((title) => title !== undefined)
     );
   const titles = new Set<string>();
   const visit = (node: ts.Node): void => {
@@ -197,15 +200,17 @@ test("a random order takes the initial frame, then draws each next step uniforml
   const tallies = new Map<number, number[]>();
   const { orders } = randomOrders(variant, { seed: 7, count: 4000 });
   for (const order of orders) {
-    expect(order[0]).toEqual(initialFrame);
-    let state = advanceOrderState(initialOrderState(), order[0], variant);
+    const [first] = order;
+    expect(first).toEqual(initialFrame);
+    if (first === undefined) throw new Error("an order holds no step");
+    let state = advanceOrderState(initialOrderState(), first, variant);
     for (const [position, step] of order.entries()) {
       if (position === 0) continue;
       const { steps } = nextOrderSteps(state, variant);
       const choice = steps.findIndex((allowed) => isDeepStrictEqual(allowed, step));
       if (choice < 0) throw new Error(`${formatOrder(order)}: step ${position} is not allowed`);
       const counts = tallies.get(steps.length) ?? Array.from({ length: steps.length }, () => 0);
-      counts[choice]++;
+      counts[choice] = (counts[choice] ?? 0) + 1;
       tallies.set(steps.length, counts);
       state = advanceOrderState(state, step, variant);
     }
@@ -1203,7 +1208,8 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
       oldWoke = true;
     });
     await dispatch.arrived("accept");
-    const oldID = dispatch.posts[0].sequence;
+    const oldID = dispatch.posts[0]?.sequence;
+    expect(oldID).toBeDefined();
     dispatch.restartProcess();
     const recovering = post(dispatch, "recover");
     await dispatch.arrived("recover");

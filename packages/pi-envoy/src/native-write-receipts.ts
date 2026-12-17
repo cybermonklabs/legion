@@ -739,9 +739,9 @@ export class NativeWriteReceipts {
       recovery: { kind: "native-only" },
       commandRunning: () => this.options.commandRunning(address),
       state,
-      withdrawals,
+      ...(withdrawals === undefined ? {} : { withdrawals }),
       warn: (_message, error) => this.options.warn(error),
-      queued: this.options.queued,
+      ...(this.options.queued === undefined ? {} : { queued: this.options.queued }),
     });
   }
 

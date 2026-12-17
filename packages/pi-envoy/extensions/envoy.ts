@@ -541,10 +541,12 @@ function commandReply<Outcome extends NonNullable<DeliveryReplyArgs["command_out
 }
 
 /** A typed input's reply, which a `reply-pending` receipt keeps until Dispatch stores it. */
-type TypedInputAnswer = Pick<
-  Extract<CommandReceipt, { state: "reply-pending" }>,
-  "body" | "command_outcome"
->;
+type TypedInputAnswer = {
+  readonly body: string;
+  readonly command_outcome?: NonNullable<
+    Extract<CommandReceipt, { state: "reply-pending" }>["command_outcome"]
+  >;
+};
 
 function typedInputAnswer(
   turn: AcceptedUserTurn,

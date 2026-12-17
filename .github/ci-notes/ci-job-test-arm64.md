@@ -81,6 +81,19 @@ The largest leg artifact measured is 58 MB, `bazel-bep-test-x86_64-7` of run 496
 test-browser's upload still fails its leg: ci-ok's browser row accounting downloads every `bazel-bep-test-browser-<leg>` and fails without one (`.github/scripts/ci-ok-browser-rows.sh`), so a missing artifact there is a missing test record.
 That step shares the other legs' `with:` (the `upload-with` anchor), not their step.
 
+## The failed targets
+
+On a merge group and on the merge bot's staging run, a leg whose verdict step failed runs one more step, `Keep the failed targets` (`.github/actions/failed-targets`).
+It runs `ci-leg.sh failed-targets`, which runs `leg-failed-targets.sh` beside it: that asks `bazel query` for the source and BUILD files of `deps()` of each label the verdict did not pass, and of the tools `ci-executed.json` names, and hands them, the verdict and `ci-executed.json` to `merge-bot-check failed-targets`.
+The verdict (`bazel-cache verdict`) names each target's native status and the packages the command deleted, so the build events have one reader.
+That writes the leg's failed-target file, in the format `packages/envoy/internal/dispatch/mergebot/cause.go` defines: each failed target with its status and every repository file it reads (each symlink those paths cross, every hop of its chain, and every file under a linked directory, by the paths git records), every file ci.yaml executes among them, the packages of the checkout, and the global files whose change reaches every target (Bazel's configuration, `.bzl` files, and the files `MODULE.bazel` and its extensions read by label).
+The step uploads it alone as `bazel-failed-<check run id>`.
+A file that cannot show every failed target and the files it reads says so (`complete: false`, with the reason), and no reader admits the leg on it.
+
+ci-ok reads these files to tell a failure the group did not cause from one it did ([a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause)); the merge bot reads the same artifact. Only a merge group lands on that pass: the bot still splits a staging group whose run concluded failure.
+The leg stays failed either way: the step changes no verdict.
+A pull request's run, a train, a dispatch other than the merge bot's staging run, and a leg whose verdict passed skip the step.
+
 ## Memory: what Bazel reserves for the largest actions
 
 Bazel starts a local action once the CPU and memory it reserves fit in what is left, and reserves 250 MB for an action that names nothing.

@@ -799,12 +799,17 @@ function transcriptRows(path: string): Row[] {
   jsonLines(path).forEach((row, index) => {
     const message = field(row, "message");
     const attachment = field(row, "attachment");
+    const uuid = row.uuid as string | undefined;
+    const timestamp = row.timestamp as string | undefined;
+    const ids = {
+      ...(uuid === undefined ? {} : { uuid }),
+      ...(timestamp === undefined ? {} : { timestamp }),
+    };
     if (row.type === "user" && row.isMeta !== true && field(message, "role") === "user") {
       rows.push({
         index,
         kind: "user",
-        uuid: row.uuid as string | undefined,
-        timestamp: row.timestamp as string | undefined,
+        ...ids,
         text: textsOf(field(message, "content")).join("\n"),
       });
     } else if (row.type === "attachment" && field(attachment, "type") === "queued_command") {
@@ -812,8 +817,7 @@ function transcriptRows(path: string): Row[] {
       rows.push({
         index,
         kind: "queued",
-        uuid: row.uuid as string | undefined,
-        timestamp: row.timestamp as string | undefined,
+        ...ids,
         text: typeof prompt === "string" ? prompt : textsOf(prompt).join("\n"),
       });
     }

@@ -288,6 +288,9 @@ const acceptedDelivery = writeObject({
   delivery: z.string(),
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
+  taken: messageDeliveryFields.taken,
+  handoff: messageDeliveryFields.handoff,
+  handed_over_at: messageDeliveryFields.handed_over_at,
   held_reason: messageDeliveryFields.held_reason,
   held_at: messageDeliveryFields.held_at,
   answered: z.boolean().optional(),
@@ -494,6 +497,7 @@ export const WRITE_ROWS = {
   acceptMessageDelivery: acceptedDelivery,
   recoverMessageDelivery: acceptedDelivery,
   confirmMessageDeliveryWritten: acceptedDelivery,
+  recordMessageDeliveryHandoff: acceptedDelivery,
   setMessageDeliveryHeld: acceptedDelivery,
   setSessionHeld: writeObject({
     session_id: z.string(),

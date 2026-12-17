@@ -300,6 +300,11 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
   },
   {
+    method: "recordMessageDeliveryHandoff",
+    route: "POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs",
+    call: (client) => client.recordMessageDeliveryHandoff("message-1", 1, { actor }),
+  },
+  {
     method: "setMessageDeliveryHeld",
     route: "POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports",
     call: (client) =>

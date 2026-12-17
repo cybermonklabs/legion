@@ -62,10 +62,14 @@ export type InboxRows = "attempt" | "message"
 export class InboxLegacyConflictError extends Error {
   override readonly name = "InboxLegacyConflictError"
 
+  /** `taken` is the bridge's report of a take whose transcript record is missing, on a
+   *  `transcript_unread` answer whose take evidence other than its row proves
+   *  (`InboxTakenReport`). */
   constructor(
     id: string,
     readonly code: string,
     reason: string,
+    readonly taken?: InboxTakenReport,
   ) {
     super(`the Legion inbox held delivery ${id} back (${code}): ${reason}`)
   }
@@ -164,6 +168,20 @@ export type InboxHoldCode = ChannelHold["code"]
 /** A held delivery as the session's turn state saves it: its inbox id and its line's row id. */
 export type InboxHold = readonly [id: string, uuid: string]
 
+const InboxTakenReportSchema = z.object({
+  reason: z.enum(["row_unsaved", "turn_incomplete"]),
+  tools: z.array(z.string()).exactOptional(),
+  tool_record: z.enum(["named", "none", "unknown"]).exactOptional(),
+  turn_ended: z.boolean().exactOptional(),
+  history_lost: z.boolean().exactOptional(),
+})
+
+/** The bridge's report of a take whose transcript record is missing, on a `transcript_unread`
+ *  answer or line: Claude Code took the Send, proved by evidence other than its row. The session
+ *  posts it to Dispatch as the attempt's taken receipt in place of the cannot-tell reply
+ *  (`DeliveryTake` in `@legion/contracts`, whose fields it carries). */
+export type InboxTakenReport = z.output<typeof InboxTakenReportSchema>
+
 /** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). Each method that
  *  answers a promise resolves once what it changes is saved, and rejects where it cannot be: the
  *  notifier acknowledges a receipts line only after what the line changes is saved, since the
@@ -197,9 +215,15 @@ export interface InboxReceiptsHost {
   refused(hold: InboxHold, reason: string, withdrawn: boolean): Promise<void>
   /** Takes the bridge's `transcript_unread` line of any hold, with its reason: the bridge's take
    *  of the line is durable, and no sync has covered the Send's row, so whether its record
-   *  survives a machine crash cannot be told. It resolves once the cannot-tell reply is recorded
-   *  and the Send watched for the `settled` line the bridge sends once a sync covers the row. */
-  unread(hold: InboxHold, reason: string): Promise<void>
+   *  survives a machine crash cannot be told. It resolves once the cannot-tell reply is recorded,
+   *  or, where the line carries the bridge's report of the take (`taken`), the taken receipt, and
+   *  the Send watched for the `settled` line the bridge sends once a sync covers the row. */
+  unread(hold: InboxHold, reason: string, taken: InboxTakenReport | undefined): Promise<void>
+  /** Takes the bridge's `handoff` line of a person's Send `hold` names: the bridge hands the line
+   *  to Claude Code once this session has recorded that handoff in Dispatch. It resolves once
+   *  Dispatch holds the record, and the notifier acknowledges the line only then; a record not
+   *  taken rejects, and the line comes again on the reopened connection. */
+  handedOver(hold: InboxHold): Promise<void>
 }
 
 export interface InboxReceipts {
@@ -281,7 +305,7 @@ const REFUSALS_REMEMBERED = 3_000
 
 /** What the plugin reads on its receipts connection beyond `settled` and `refused`, which its
  *  opening line lists, so the bridge sends nothing else to a plugin that lists nothing. */
-const RECEIPTS_READS = ["transcript_unread", "rehand"] as const
+const RECEIPTS_READS = ["transcript_unread", "rehand", "handoff"] as const
 
 const ReceiptLineSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -304,6 +328,12 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
     id: z.string().min(1),
     uuid: z.string().min(1),
     error: z.string().optional(),
+    taken: InboxTakenReportSchema.optional(),
+  }),
+  z.object({
+    kind: z.literal("handoff"),
+    id: z.string().min(1),
+    uuid: z.string().min(1),
   }),
   z.object({
     kind: z.literal("rehand"),
@@ -343,7 +373,8 @@ function refusal(
     answer["ok"] === false &&
     (code === "legacy_unknown" || code === "superseded" || code === "transcript_unread")
   ) {
-    return new InboxLegacyConflictError(id, code, reason)
+    const taken = InboxTakenReportSchema.safeParse(answer["taken"])
+    return new InboxLegacyConflictError(id, code, reason, taken.success ? taken.data : undefined)
   }
   if (markedSend && answer["ok"] === false && code === "frame_unrecorded") {
     return new InboxUnrecordedSendError(id, reason)
@@ -618,18 +649,18 @@ export function createInboxNotifier(
   /** Saves what the bridge's `transcript_unread` line of `hold` changes. A frame's hold first
    *  rejects its frame, as that answer of its line would have, which counts toward no give-up and
    *  hands the frame over no more, and so ends the frame's step before the host's cannot-tell
-   *  reply (`InboxReceiptsHost.unread`), which waits for that step. The hold then stays as the
-   *  host's watch of the Send, for the `settled` line a sync of the row sends later. */
+   *  reply or taken receipt (`InboxReceiptsHost.unread`), which waits for that step. The hold then
+   *  stays as the host's watch of the Send, for the `settled` line a sync of the row sends later. */
   const unread = async (
     hold: Hold,
     line: Extract<ReceiptLine, { kind: "transcript_unread" }>,
   ): Promise<void> => {
     const reason = line.error ?? "the bridge gave no reason"
-    const error = new InboxLegacyConflictError(hold.id, "transcript_unread", reason)
+    const error = new InboxLegacyConflictError(hold.id, "transcript_unread", reason, line.taken)
     for (const decision of hold.decisions.splice(0)) decision.reject(error)
     hold.code = undefined
     hold.line = undefined
-    await host?.unread([hold.id, hold.uuid], reason)
+    await host?.unread([hold.id, hold.uuid], reason, line.taken)
   }
 
   /** Saves what the bridge's `refused` line of `hold` changes. A hold no frame holds ends once its
@@ -658,6 +689,15 @@ export function createInboxNotifier(
     const key = holdKey(line.id, line.uuid)
     // A line handed over again can still wait for its answer, with no hold of it here, so the
     // announcement is saved whatever this side holds.
+    // The bridge waits for this ack before it hands the line over, whatever this side holds.
+    if (line.kind === "handoff") {
+      acknowledgeAfter(
+        socket,
+        line,
+        host === undefined ? Promise.resolve() : host.handedOver([line.id, line.uuid]),
+      )
+      return
+    }
     if (line.kind === "rehand") {
       const row = rehandedRow(line.row_uuid, line.uuid)
       acknowledgeAfter(
@@ -912,7 +952,7 @@ export function createInboxNotifier(
       const person = notification.messageId !== undefined
       const marked = takesReceipts && person
       // The text stays on every line. Older bridges ignore the optional blocks, message id,
-      // legacy tag, receipts mark, re-handover mark and the Send's time.
+      // legacy tag, receipts mark, re-handover mark, handoff mark and the Send's time.
       const text = `${JSON.stringify({
         id,
         uuid,
@@ -923,6 +963,9 @@ export function createInboxNotifier(
         published_at: notification.publishedAt,
         ...(takesReceipts ? { take_receipts: true } : {}),
         ...(marked ? { rehand_uuid: true } : {}),
+        // A Send this session accepted as its user's turn is handed to Claude Code only once its
+        // handoff is recorded in Dispatch (`InboxReceiptsHost.handedOver`).
+        ...(marked && notification.nativeAttempt !== undefined ? { handoff_record: true } : {}),
       })}\n`
       return deliver(id, uuid, text, person, marked)
     },

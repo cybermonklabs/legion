@@ -1931,6 +1931,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     {
       capabilities: ["steer", "aside"],
       dir: "/work/legion",
+      held_reason: null,
       host: "devbox",
       last_seen: null,
       machine_id: "devbox",
@@ -1942,6 +1943,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     {
       capabilities: ["btw"],
       dir: "/work/review",
+      held_reason: null,
       host: "box-r",
       last_seen: 1_700_000_000_900,
       machine_id: "listener-r",
@@ -1964,6 +1966,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     {
       capabilities: null,
       dir: "/work/other",
+      held_reason: null,
       host: "devbox",
       last_seen: null,
       machine_id: "devbox",

@@ -291,15 +291,20 @@ function describe(
       // state, so its receipt is read by the rule every surface reads an attempt by
       // (`attemptOutcome`) first, and never says the message was delivered.
       const outcome = attemptOutcome({
-        error: event.payload.error,
-        heldReason: event.payload.held_reason,
-        replyReason: event.payload.reply_reason,
+        ...(event.payload.error === undefined ? {} : { error: event.payload.error }),
+        ...(event.payload.held_reason === undefined
+          ? {}
+          : { heldReason: event.payload.held_reason }),
+        ...(event.payload.reply_reason === undefined
+          ? {}
+          : { replyReason: event.payload.reply_reason }),
         state: deliveryOutcomeState(event.payload.state),
         writeReceipt: event.payload.write_receipt ?? undefined,
         writeReceiptExpiredAt: event.payload.write_receipt_expired_at ?? undefined,
       });
       if (outcome === "not-yet-known")
         return "could not tell whether a message reached the session";
+      if (outcome === "taken") return "took a message whose transcript record was not saved";
       // A message the listener holds for a session that is not running, or keeps for a role's
       // next session, is not delivered yet. A failed one reads as a mention's does: the delete's
       // words mark a send the post's delete ended, and any other failure a send that did not

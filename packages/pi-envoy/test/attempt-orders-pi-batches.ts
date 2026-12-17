@@ -196,6 +196,7 @@ function batchCommand(argv: readonly string[]): {
   let outfile: string | undefined;
   for (let at = 2; at < argv.length; at++) {
     const word = argv[at];
+    if (word === undefined) break;
     const equals = word.indexOf("=");
     const flag = equals < 0 ? word : word.slice(0, equals);
     if (flag !== "--reporter" && flag !== "--reporter-outfile") {
@@ -254,7 +255,8 @@ const ESCAPED: Readonly<Record<string, string>> = {
 
 function attributes(text: string): ReadonlyMap<string, string> {
   const read = new Map<string, string>();
-  for (const [, name, value] of text.matchAll(ATTRIBUTE))
+  for (const [, name, value] of text.matchAll(ATTRIBUTE)) {
+    if (name === undefined || value === undefined) continue;
     read.set(
       name,
       value.replace(ENTITY, (_, hex?: string, decimal?: string, named?: string) =>
@@ -265,6 +267,7 @@ function attributes(text: string): ReadonlyMap<string, string> {
             : (NAMED[named ?? ""] ?? "")
       )
     );
+  }
   return read;
 }
 
@@ -280,7 +283,7 @@ function readBatchReport(path: string, orders: readonly BatchOrder[]): BatchRepo
   const end = xml.lastIndexOf("</testsuites>");
   const empty = root?.[2] === "/";
   if (root === null || (!empty && end < root.index)) return "its report holds no <testsuites>";
-  const counted = attributes(root[1]);
+  const counted = attributes(root[1] ?? "");
   const totals = Object.fromEntries(
     TOTALS.map((name) => [name, Number(counted.get(name) ?? Number.NaN)])
   ) as Totals;
@@ -288,7 +291,7 @@ function readBatchReport(path: string, orders: readonly BatchOrder[]): BatchRepo
   if (uncounted.length > 0) return `its <testsuites> gives no ${uncounted.join(", ")}`;
   const suites = empty ? "" : xml.slice(root.index + root[0].length, end);
   const rows = [...suites.matchAll(TESTCASE)].map(([, row, body]) => {
-    const read = attributes(row);
+    const read = attributes(row ?? "");
     const outcome: Outcome =
       body === undefined || !/<(failure|error|skipped)\b/.test(body)
         ? "passed"
@@ -302,12 +305,15 @@ function readBatchReport(path: string, orders: readonly BatchOrder[]): BatchRepo
     faults.push(`its <testsuites> counts ${totals.tests} tests and holds ${rows.length} rows`);
   if (rows.length !== orders.length)
     faults.push(`it reports ${rows.length} rows for its ${orders.length} orders`);
-  const misnamed = orders.findIndex(
-    (order, at) => at < rows.length && rows[at].name !== order.name
-  );
-  if (misnamed >= 0)
+  const misnamed = orders.findIndex((order, at) => {
+    const row = rows[at];
+    return row !== undefined && row.name !== order.name;
+  });
+  const misnamedRow = rows[misnamed];
+  const misnamedOrder = orders[misnamed];
+  if (misnamedRow !== undefined && misnamedOrder !== undefined)
     faults.push(
-      `its row ${misnamed} is ${JSON.stringify(rows[misnamed].name)}, not ${JSON.stringify(orders[misnamed].name)}`
+      `its row ${misnamed} is ${JSON.stringify(misnamedRow.name)}, not ${JSON.stringify(misnamedOrder.name)}`
     );
   const skipped = rows.filter((row) => row.outcome === "skipped").length;
   if (skipped > 0) faults.push(`it skipped ${skipped} rows`);
@@ -527,6 +533,7 @@ class ShardMemory {
       const family = [root];
       for (let at = 0; at < family.length; at++) {
         const pid = family[at];
+        if (pid === undefined) break;
         const rss = resident.get(pid);
         if (rss !== undefined) bytes += rss;
         else if (!zombies.has(pid)) {

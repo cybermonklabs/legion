@@ -677,7 +677,7 @@ func (b *bridge) restoreHeld() []delivery {
 	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
 	restored := make([]delivery, 0, len(saved))
 	for _, h := range saved {
-		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.DispatchMessageID, line: h.Line, receipts: h.ReceiptRequired, owned: true}
+		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.DispatchMessageID, line: h.Line, receipts: h.ReceiptRequired, handoffRecord: h.HandoffRecord, owned: true}
 		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
 		restored = append(restored, d)
 	}
@@ -799,7 +799,9 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 // succeeded: handed over once more on complete context loss (replayBar) and no stop targeted it,
 // and taken otherwise, its turn incomplete unless the restored transcript holds it or a turn it
 // began and no stop meant to withdraw it, or holds the stopped turn a start wrote of it
-// (repair.go). The log says why it is not handed over again.
+// (repair.go). The log says why it is not handed over again. A person's Send whose client takes
+// receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
+// (incompleteTake), which its cannot-tell answer and line carry.
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	why := b.replayBar(s, read)
 	if why == "" && s.stopTarget != nil {
@@ -822,9 +824,50 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		whole = true
 	default:
 		b.log.Printf("the restart takes attempt %s, with its turn incomplete: the journal holds a take of it, and the frame is not handed over again: %s", d.uuid, why)
+		if h := s.handover; h.DispatchMessageID != "" && h.ReceiptRequired && !read.holds(row) {
+			a := JournalAttempt{ID: d.id, UUID: d.uuid}
+			b.reportIncomplete(a, b.incompleteTake(a, s))
+		}
 	}
 	s.outcome = recoveredTaken
 	b.recordDecided(s, d, whole && read.holds(row))
+}
+
+// incompleteTake is the report of attempt a's take, s, which a restart takes with its turn
+// incomplete and whose row its read did not find (takenReport). Tools is every tool name the
+// output records of its turn after its handover carry, in record order. Where they carry none,
+// ToolRecord says none only where nothing could have started a tool the journal did not record:
+// the handover's capture started durably before it, no model response of that capture followed
+// it, and no append of its turn failed. TurnEnded is a turn sealed by its own result rather than
+// by Claude Code's exit, which no stop targeted.
+func (b *bridge) incompleteTake(a JournalAttempt, s *attemptState) takenReport {
+	h := s.handover
+	r := takenReport{Reason: takenTurnIncomplete, HistoryLost: true}
+	failed, sealed := false, false
+	for _, record := range b.journal.Records() {
+		if record.Seq <= h.Seq || !slices.Contains(record.Handovers, a) {
+			continue
+		}
+		switch record.Kind {
+		case JournalOutput:
+			r.Tools = append(r.Tools, record.ToolNames...)
+		case JournalFailedWrite:
+			failed = true
+		case JournalSealed:
+			sealed = sealed || record.Cause == ""
+		}
+	}
+	forwarded, _ := b.journal.ResponseSince(h.CaptureID, h.Seq)
+	switch {
+	case slices.ContainsFunc(r.Tools, func(name string) bool { return name != "" }):
+		r.ToolRecord = takenToolsNamed
+	case h.CaptureID != "" && b.journal.CaptureStarted(h.CaptureID, h.Seq) && !forwarded && !failed:
+		r.ToolRecord = takenToolsNone
+	default:
+		r.ToolRecord = takenToolsUnknown
+	}
+	r.TurnEnded = sealed && s.stopTarget == nil
+	return r
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant

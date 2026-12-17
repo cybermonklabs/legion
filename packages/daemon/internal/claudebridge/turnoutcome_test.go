@@ -21,6 +21,8 @@ type reportClock struct {
 	release chan struct{}
 }
 
+func (reportClock) Now() time.Time { return time.Unix(0, 0) }
+
 func (c reportClock) After(d time.Duration) <-chan time.Time {
 	fires := make(chan time.Time, 1)
 	if d == reportTimeout {

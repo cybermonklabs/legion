@@ -255,6 +255,18 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return nil
 	})
+	// The indexes of claims build beside the serving API, on a connection of their own
+	// (store.Store.BuildClaimIndexes), never in the boot: a build waits as long as the oldest
+	// snapshot does, hours where one stays open, and the boot has 30 s.
+	group.Go(func() error {
+		select {
+		case <-serverStarted:
+		case <-serving.Done():
+			return nil
+		}
+		buildClaimIndexes(store.ForConcurrentWorker(serving), st.BuildClaimIndexes, p.claimIndexRetry, s.log)
+		return nil
+	})
 	group.Go(func() error {
 		<-serving.Done()
 		s.halt(context.Cause(serving))

@@ -43,6 +43,7 @@ import type {
   DeliveryRankDecision,
   DeliveryRankRequest,
   DeliveryRankUnread,
+  DeliveryTake,
   DeployInput,
   DeployResponse,
   DeploysResponse,
@@ -3393,6 +3394,9 @@ export class DispatchClient {
     options: {
       readonly beforeFirstSend?: (() => void) | undefined;
       readonly writeReceipt?: "required";
+      /** With `writeReceipt`: the session records its handoff of the Send
+       *  (`recordMessageDeliveryHandoff`) before it happens. */
+      readonly handoff?: "required";
       readonly timing?:
         | {
             readonly envoy_stored_at: string;
@@ -3409,7 +3413,12 @@ export class DispatchClient {
       {
         beforeFirstSend: options.beforeFirstSend,
         query:
-          options.writeReceipt === undefined ? undefined : { write_receipt: options.writeReceipt },
+          options.writeReceipt === undefined
+            ? undefined
+            : {
+                write_receipt: options.writeReceipt,
+                ...(options.handoff === undefined ? {} : { handoff: options.handoff }),
+              },
       }
     );
   }
@@ -3440,12 +3449,29 @@ export class DispatchClient {
   async confirmMessageDeliveryWritten(
     id: string,
     attempt: number,
-    input: { readonly actor: Actor }
+    input: { readonly actor: Actor; readonly taken?: DeliveryTake }
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v2", "messages", id, "deliveries", String(attempt), "write-receipts"],
       WRITE_ROWS.confirmMessageDeliveryWritten,
+      input
+    );
+  }
+
+  /** `POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs`: the accepting session records
+   *  that it hands the Send to its host now, before it does, so a gone session's attempt reads as
+   *  handed over and not yet known rather than never handed over. A repeat keeps the first record.
+   *  A Dispatch older than the route answers `404 NO_ROUTE`, which throws as a refusal. */
+  async recordMessageDeliveryHandoff(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "handoffs"],
+      WRITE_ROWS.recordMessageDeliveryHandoff,
       input
     );
   }

@@ -232,6 +232,15 @@ func noInboxAnswer(t *testing.T, conn net.Conn, reader *bufio.Reader) {
 	}
 }
 
+// withdrawnOf is the list of withdrawn messages a stop's answer names, quoted, or "no list" where
+// it names none.
+func withdrawnOf(answer claudebridge.InboxAnswer) string {
+	if answer.Withdrawn == nil {
+		return "no list"
+	}
+	return fmt.Sprintf("%q", *answer.Withdrawn)
+}
+
 func readInboxAnswer(t *testing.T, reader *bufio.Reader) claudebridge.InboxAnswer {
 	t.Helper()
 	line, err := reader.ReadBytes('\n')
@@ -470,7 +479,7 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 	}
 	stopAnswer := readInboxAnswer(t, stopReader)
 	if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
-		t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
+		t.Fatalf("stop answer: %+v, withdrawing %s, want stopped withdrawing [dispatch-next]", stopAnswer, withdrawnOf(stopAnswer))
 	}
 	personAnswer := readInboxAnswer(t, personReader)
 	if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
@@ -581,7 +590,7 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 			case tc.stop:
 				stopAnswer := readInboxAnswer(t, stopReader)
 				if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
-					t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
+					t.Fatalf("stop answer: %+v, withdrawing %s, want stopped withdrawing [dispatch-next]", stopAnswer, withdrawnOf(stopAnswer))
 				}
 				if personAnswer := readInboxAnswer(t, personReader); personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
 					t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)

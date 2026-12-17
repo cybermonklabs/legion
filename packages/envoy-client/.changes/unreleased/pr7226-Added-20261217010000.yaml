@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  acceptMessageDelivery takes handoff: "required" beside writeReceipt, recordMessageDeliveryHandoff
+  records a session's handoff of a Send it accepted, and confirmMessageDeliveryWritten takes a taken
+  report for a take whose transcript record is missing. An accepted delivery's answer reads its
+  handoff, handed_over_at and taken.
+time: 2026-12-17T01:00:00Z
+custom:
+  Issue: pr7226

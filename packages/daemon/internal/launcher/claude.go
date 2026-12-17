@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -187,6 +188,8 @@ type keptFile struct {
 	// stopped is a writer whose row moved under it: it saves nothing more, so it never overwrites
 	// what another writer saved.
 	stopped bool
+	// length is the saved length last written beside the transcript (markLength).
+	length claudelaunch.SavedLength
 }
 
 // pendingSave is a save that may have landed: the row's byte_len it leaves, and the sha256 of what
@@ -290,6 +293,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
 		}
 	}
+	k.markLength(k.transcript)
 	row, ok, err := ompsessions.Read(ctx, k.conn, k.journal)
 	if err == nil && ok {
 		_, err = restoreRow(k.journal, row)
@@ -595,7 +599,7 @@ func (k *claudeKeeper) commit(f *keptFile, state keptState) {
 	k.hold(f, state)
 }
 
-// hold makes f hold state, and writes the marker it is owed.
+// hold makes f hold state, and writes the marker and the saved length it is owed.
 func (k *claudeKeeper) hold(f *keptFile, state keptState) {
 	f.keptState, f.extends = state, true
 	if f.marker && f.saved > 0 {
@@ -606,6 +610,25 @@ func (k *claudeKeeper) hold(f *keptFile, state keptState) {
 		}
 		f.marker = false
 	}
+	k.markLength(f)
+}
+
+// markLength writes beside f, the transcript, how many of its file's first bytes the table holds
+// (claudelaunch.SavedLengthSuffix), where that changed since the last one written: a bridge whose
+// pod's disk dies with the pod counts a row durable only below it. f holds only what a committed
+// save, or a restore of the row, left it, so a save that failed or went unanswered moves nothing.
+// A write that fails is tried again at the next save.
+func (k *claudeKeeper) markLength(f *keptFile) {
+	length := claudelaunch.SavedLength{Dev: f.dev, Ino: f.ino, Saved: f.saved}
+	if !f.lines || !f.extends || f.saved <= 0 || length == f.length {
+		return
+	}
+	if err := writeSavedLength(f.path, length); err != nil {
+		k.logf("could not write the saved length of %s: %v; it is tried again at the next save", f.path, err)
+		f.size = -1
+		return
+	}
+	f.length = length
 }
 
 func (k *claudeKeeper) logf(format string, args ...any) {
@@ -626,6 +649,44 @@ func writeMarker(transcript string) error {
 		return err
 	}
 	return marker.Close()
+}
+
+// writeSavedLength writes length as transcript's claudelaunch.SavedLengthSuffix file: staged in a
+// file of its own in the transcript's directory, synced, and renamed over the one before, the
+// directory then synced, so a reader sees one whole file, the old or the new.
+func writeSavedLength(transcript string, length claudelaunch.SavedLength) error {
+	content, err := json.Marshal(length)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(transcript)
+	staged, err := os.CreateTemp(dir, ".legion-saved-len-*")
+	if err != nil {
+		return err
+	}
+	_, err = staged.Write(content)
+	if err == nil {
+		err = staged.Sync()
+	}
+	if closeErr := staged.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(staged.Name(), transcript+claudelaunch.SavedLengthSuffix)
+	}
+	if err != nil {
+		_ = os.Remove(staged.Name())
+		return err
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = directory.Sync()
+	if closeErr := directory.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // writeRestored writes content to path whole: into a fresh file beside it, renamed over it, so a

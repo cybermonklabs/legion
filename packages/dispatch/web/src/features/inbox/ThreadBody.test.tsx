@@ -362,6 +362,7 @@ for (const [receipt, earlierWritten] of [
       write_receipt: receipt,
       ...(receipt === "unconfirmed" ? { write_receipt_expired_at: "2026-10-12T02:00:05Z" } : {}),
     };
+    const { write_receipt_expired_at: _expiredAt, ...unexpired } = latest;
     listed([session]);
     spy("listAgentMessages", [
       {
@@ -370,12 +371,11 @@ for (const [receipt, earlierWritten] of [
             ...(earlierWritten
               ? [
                   {
-                    ...latest,
+                    ...unexpired,
                     attempt: 1,
                     state: "sent",
                     error: null,
                     write_receipt: "written",
-                    write_receipt_expired_at: undefined,
                   } as const,
                 ]
               : []),
@@ -455,6 +455,47 @@ for (const receipt of ["pending", "legacy"] as const) {
     });
   }
 }
+
+// A take whose transcript record is missing reads in the thread as the live view reads it: the
+// session's report of the take, never "Taken as a turn" or the waiting line. Control: a thread
+// that draws no status for a taken outcome shows none of its words.
+test("Inbox shows a take whose transcript record is not saved yet in the session's words", async () => {
+  listed([session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: [
+          {
+            ...messageDeliveryFields(),
+            accepted_as: "user_turn",
+            accepted_at: "2026-10-12T01:00:05Z",
+            attempt: 1,
+            created_at: "2026-10-12T01:00:01Z",
+            delivery: "steer",
+            envelope_id: "envelope-1",
+            error: null,
+            message_id: "message-1",
+            reply_id: null,
+            session_id: "planner",
+            state: "sent",
+            taken: { reason: "row_unsaved" },
+            write_receipt: "taken",
+          },
+        ],
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const body = await screen.findByTestId("inbox-thread-agent");
+  expect(
+    await within(body).findByText(
+      "Taken by the session; its transcript record is not saved yet. It was not sent again."
+    )
+  ).toBeInTheDocument();
+  expect(within(body).queryByText(nativeWriteNotice("pending") ?? "")).toBeNull();
+  expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
+});
 
 test("Inbox shows a failed no-envelope pending receipt instead of Waiting and keeps the new-message composer", async () => {
   const error = "The session did not answer the listener.";

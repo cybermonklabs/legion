@@ -79,6 +79,10 @@ type receiptLine struct {
 	Withdrawn bool   `json:"withdrawn,omitempty"`
 	RowUUID   string `json:"row_uuid,omitempty"`
 	Drop      string `json:"drop,omitempty"`
+
+	// Taken is, on a transcript_unread line, the report of a take that evidence other than its row
+	// proves (takenOf).
+	Taken *takenReport `json:"taken,omitempty"`
 }
 
 // receiptAck is a client's acknowledgement of one receipt line.
@@ -90,13 +94,14 @@ type receiptAck struct {
 }
 
 // receiptsWatch is one receipts connection: lines holds what the loop has for its writer, sent
-// each receipt the loop has handed it, unsynced and rehand whether its opening line lists
-// transcript_unread and rehand, and dropped is closed where its writer fell behind.
+// each receipt the loop has handed it, unsynced, rehand and handoff whether its opening line lists
+// transcript_unread, rehand and handoff, and dropped is closed where its writer fell behind.
 type receiptsWatch struct {
 	id               string
 	lines            chan receiptLine
 	sent             map[JournalReceipt]bool
 	unsynced, rehand bool
+	handoff          bool
 	dropped          chan struct{}
 	peerGone         chan struct{}
 }
@@ -167,6 +172,7 @@ func (b *bridge) addReceipts(w *receiptsWatch) {
 	b.log.Printf("receipts connection %s opened", w.id)
 	b.publishReceipts()
 	b.announceRehand()
+	b.announceHandoff()
 }
 
 func (b *bridge) removeReceipts(w *receiptsWatch) {
@@ -223,7 +229,7 @@ func (b *bridge) publishReceipts() {
 			case JournalAckRefused:
 				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "", r.Drop
 			case JournalAckUnsynced:
-				line.Error = r.Reason
+				line.Error, line.Taken = r.Reason, b.takenOf(r.Attempt)
 			}
 			if !b.sendReceipt(w, line) {
 				break
@@ -528,14 +534,17 @@ func (b *bridge) expireSyncWait() {
 // refuseUnsynced answers d, a person's Send whose take is durable and whose row no sync covers
 // (why), codeTranscriptUnread: whether Claude Code's record of it survives a crash is unknown.
 // Where its owed mark has its take owe its client a settled line (owe), the answer says that line
-// follows once a sync covers the row (publishReceipts).
+// follows once a sync covers the row (publishReceipts). The answer carries the report of the take
+// where evidence other than its row proves it (takenOf).
 func (b *bridge) refuseUnsynced(d delivery, why string, owe bool) {
 	b.log.Printf("Envoy delivery %s is taken, but %s: it is answered %s", d.id, why, codeTranscriptUnread)
 	reason := "Claude Code took this Send, but whether its record survives a machine crash is unknown: " + why + "; it is not written again"
 	if owe {
 		reason += ", and a settled line follows once the bridge has synced its row"
 	}
-	d.refuse(codeTranscriptUnread, reason)
+	if d.answer != nil {
+		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: codeTranscriptUnread, Taken: b.takenOf(JournalAttempt{ID: d.id, UUID: d.uuid})}
+	}
 }
 
 // acknowledged journals a client's ack of a receipt line, which retires it once durable. An ack of
@@ -543,6 +552,10 @@ func (b *bridge) refuseUnsynced(d delivery, why string, owe bool) {
 func (b *bridge) acknowledged(a receiptAck) {
 	if a.Of == receiptRehand {
 		b.rehandAcked(a)
+		return
+	}
+	if a.Of == receiptHandoff {
+		b.handoffAcked(a)
 		return
 	}
 	record := JournalRecord{Kind: JournalAck, ID: a.ID, UUID: a.UUID, Of: a.Of}

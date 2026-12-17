@@ -442,6 +442,48 @@ func TestAClaudeWorkerIsToldTheSessionStoreAsAnOhMyPiWorkerIs(t *testing.T) {
 	}
 }
 
+// A Claude Code generation in a pod whose disk dies with the pod tells its bridge so
+// (claudelaunch.SaveGateVariable), whose settled lines then wait for the launcher's committed save
+// of the transcript: a gVisor issue pod, and a microVM one that keeps no volume. One whose microVM
+// pod keeps its volume, which the transcript outlives the pod on, is not told, and neither is an
+// Oh My Pi generation. A runtime that tells every Claude generation holds a kept volume's settled
+// lines on a save its restore never needs.
+func TestAClaudeStartCommandGatesItsBridgeOnTheLaunchersSaveWhereTheDiskDiesWithThePod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		block SandboxConfig
+		gated bool
+	}{
+		{name: "a gVisor pod", block: SandboxConfig{}, gated: true},
+		{name: "a microVM pod that keeps no volume", block: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, gated: true},
+		{name: "a microVM pod that keeps its volume", block: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := sandboxRuntime(t, tc.block)
+			startEnv := func(spec runtime.SpawnSpec) map[string]string {
+				env := map[string]string{}
+				for _, entry := range launcherCommand(launchOf(t, r, spec), r).Env {
+					name, value, _ := strings.Cut(entry, "=")
+					env[name] = value
+				}
+				return env
+			}
+			for name, spec := range map[string]runtime.SpawnSpec{"fresh": claudeWorkerSpec(t), "resuming": claudeResumeSpec(t)} {
+				value, named := startEnv(spec)[claudelaunch.SaveGateVariable]
+				if tc.gated && value != "1" || !tc.gated && named {
+					t.Errorf("a %s Claude start command names %s=%q (%t), want it set to 1: %t", name, claudelaunch.SaveGateVariable, value, named, tc.gated)
+				}
+			}
+			omp := claudeWorkerSpec(t)
+			omp.Backend = ""
+			if value, named := startEnv(omp)[claudelaunch.SaveGateVariable]; named {
+				t.Errorf("an Oh My Pi start command names %s=%q, want nothing", claudelaunch.SaveGateVariable, value)
+			}
+		})
+	}
+}
+
 // A Claude Code generation's start command names the session its launcher keeps in the session
 // table, LEGION_CLAUDE_SESSION_ID, beside both of Oh My Pi's session variables, which are what the
 // launcher reaches the table through: the fresh session its agent command starts (`--session-id`),

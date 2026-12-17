@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Claude Code bridge's transcript_unread answer and receipts line of a person's Send carry its
+  report of the take (taken) where evidence other than the Send's row proves the take, its echo or
+  a result naming it alone (row_unsaved), or where this start's recovery found the take with its
+  turn incomplete (turn_incomplete, with the tool names its output records hold). The current
+  claude-envoy posts that report as the attempt's taken receipt in place of the cannot-tell reply;
+  an older one posts the cannot-tell reply.
+time: 2026-12-17T04:10:00Z
+custom:
+  Issue: pr7226

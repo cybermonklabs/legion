@@ -150,13 +150,19 @@ type deliveryAcceptMode uint8
 const (
 	acceptLegacy deliveryAcceptMode = iota
 	acceptWithWriteReceipt
+	// acceptWithHandoff is acceptWithWriteReceipt from a session that records its handoff of the
+	// Send (POST …/handoffs) before it happens, so the gone deadline can tell a Send it handed over
+	// from one it never did.
+	acceptWithHandoff
 	recoverAcceptedDelivery
 )
 
-// acceptDeliveryQuery declares the one optional v1 acceptance mode. Recovery and positive
-// confirmation have separate endpoints so an old server cannot mistake either for a fresh accept.
+// acceptDeliveryQuery declares the optional v1 acceptance modes; handoff=required needs
+// write_receipt=required. Recovery and positive confirmation have separate endpoints so an old
+// server cannot mistake either for a fresh accept.
 type acceptDeliveryQuery struct {
 	WriteReceipt string `query:"write_receipt" enum:"required"`
+	Handoff      string `query:"handoff" enum:"required"`
 }
 
 // acceptDeliveryInput leaves the optional timing unparsed so a bad sample does not refuse an
@@ -246,6 +252,18 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		mode = acceptWithWriteReceipt
 	default:
 		writeError(w, r, apicode.MessageInput, "write_receipt must be required or absent")
+		return
+	}
+	switch r.URL.Query().Get("handoff") {
+	case "":
+	case "required":
+		if mode != acceptWithWriteReceipt {
+			writeError(w, r, apicode.MessageInput, "handoff=required needs write_receipt=required")
+			return
+		}
+		mode = acceptWithHandoff
+	default:
+		writeError(w, r, apicode.MessageInput, "handoff must be required or absent")
 		return
 	}
 	var input acceptDeliveryInput
@@ -417,11 +435,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		update message_deliveries set accepted_at = now(), accepted_as = $3,
 			write_receipt = case when $4 then 'pending' end,
 			write_receipt_due_at = case when $4 and not `+messageDeliverySettledSQL+`
-				then now() + $5::bigint * interval '1 microsecond' end
+				then now() + $5::bigint * interval '1 microsecond' end,
+			handoff = case when $6 then 'pending' end
 		where message_id = $1 and attempt = $2
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn, mode == acceptWithWriteReceipt,
-		s.writeReceiptHorizon().Microseconds(),
+		message.ID, number, acceptedAsUserTurn, mode == acceptWithWriteReceipt || mode == acceptWithHandoff,
+		s.writeReceiptHorizon().Microseconds(), mode == acceptWithHandoff,
 	))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -899,6 +918,7 @@ func messageDeliveryReceipt(
 			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
 			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt, WriteReceiptExpiredAt: attempt.WriteReceiptExpiredAt,
+			Taken: attempt.Taken, Handoff: attempt.Handoff, HandedOverAt: attempt.HandedOverAt,
 			HeldReason: attempt.HeldReason, HeldAt: attempt.HeldAt, ReplyReason: attempt.ReplyReason,
 		})
 }
@@ -1967,18 +1987,19 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at, held_reason, held_at, reply_reason`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at, held_reason, held_at, reply_reason, taken, handoff, handed_over_at`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
 func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
 	var delivery model.MessageDelivery
-	var requestedBy []byte
+	var requestedBy, taken []byte
 	fields := []any{
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
 		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt,
 		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt, &delivery.HeldReason, &delivery.HeldAt, &delivery.ReplyReason,
+		&taken, &delivery.Handoff, &delivery.HandedOverAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err
@@ -1987,6 +2008,12 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		delivery.RequestedBy = &model.Actor{}
 		if err := json.Unmarshal(requestedBy, delivery.RequestedBy); err != nil {
 			return model.MessageDelivery{}, fmt.Errorf("decode delivery requester: %w", err)
+		}
+	}
+	if taken != nil {
+		delivery.Taken = &model.DeliveryTake{}
+		if err := json.Unmarshal(taken, delivery.Taken); err != nil {
+			return model.MessageDelivery{}, fmt.Errorf("decode delivery take: %w", err)
 		}
 	}
 	return delivery, nil

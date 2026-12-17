@@ -8,6 +8,7 @@ import {
   nativeWriteNotice,
   nativeWrittenText,
   notYetKnownText,
+  takenText,
 } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
@@ -134,6 +135,8 @@ function storedAnswer(
       return { words: "A stop withdrew this message before it ran." };
     case "not-yet-known":
       return { words: notYetKnownText };
+    case "taken":
+      return { words: takenText(attempt?.taken) };
     case "refused":
       return {
         words: attempt?.answeredWithError

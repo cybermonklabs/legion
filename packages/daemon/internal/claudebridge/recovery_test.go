@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2247,6 +2248,13 @@ type advanceTimer struct {
 	fires chan time.Time
 }
 
+// Now is the clock's start plus how far it has advanced.
+func (c *advanceClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Unix(0, 0).Add(c.now)
+}
+
 func (c *advanceClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -3274,6 +3282,66 @@ func TestARestartLeavesASendAHookDroppedToItsNextOffer(t *testing.T) {
 			within(t, r, "Claude Code to read the Send", func() bool { return userWritesIn(r.recorded()) == 1 })
 			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
 				t.Fatalf("Claude Code read the Send %d times, want once:\n%s\nthe bridge logged:\n%s", userWritesIn(r.recorded()), r.recorded(), r.log)
+			}
+		})
+	}
+}
+
+// A person's Send whose client takes receipts, which a restart takes with its turn incomplete and
+// finds no row of, is answered transcript_unread with the report of that take: turn_incomplete,
+// its history lost, the tool names the output records of its turn carry after its handover, in
+// record order and once each, and whether its turn reached its own result. Where those records
+// name no tool, the report says none only where the handover's capture started before it, no
+// model response of that capture followed it and no append of its turn failed, and unknown
+// otherwise, so a turn that may have started a tool never reads as one that recorded none. A turn
+// sealed by Claude Code's exit, or one a stop targeted, did not reach its own result.
+func TestARestartReportsATakeWithItsTurnIncomplete(t *testing.T) {
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
+	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
+	attempt := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
+	output := func(message string, names ...string) JournalRecord {
+		ids := make([]string, len(names))
+		for i := range names {
+			ids[i] = message + "-" + strconv.Itoa(i)
+		}
+		return JournalRecord{Kind: JournalOutput, Handovers: attempt, MessageID: message, ToolUseIDs: ids, ToolNames: names}
+	}
+	// A taken decision of an earlier restart bars the replay where nothing else does.
+	decided := JournalRecord{Kind: JournalDecided, ID: "send", UUID: dispatchUUID, Outcome: JournalOutcomeTaken}
+	unknown := takenReport{Reason: takenTurnIncomplete, ToolRecord: takenToolsUnknown, HistoryLost: true}
+	for _, row := range []struct {
+		name          string
+		before, after []JournalRecord
+		want          takenReport
+	}{
+		{name: "tools named", before: start, after: []JournalRecord{output("assistant-one", "Bash", "Read"), output("assistant-two", "Bash")},
+			want: takenReport{Reason: takenTurnIncomplete, Tools: []string{"Bash", "Read"}, ToolRecord: takenToolsNamed, HistoryLost: true}},
+		{name: "no tool recorded", before: start, after: []JournalRecord{decided},
+			want: takenReport{Reason: takenTurnIncomplete, ToolRecord: takenToolsNone, HistoryLost: true}},
+		{name: "unknown after a model response", before: start, after: []JournalRecord{{Kind: JournalResponse, CaptureID: "capture", Request: 1, Bytes: 2, Data: []byte("{}")}}, want: unknown},
+		{name: "unknown with no capture start", want: unknown},
+		{name: "unknown after a failed write", before: start, after: []JournalRecord{{Kind: JournalFailedWrite, Handovers: attempt}}, want: unknown},
+		{name: "turn ended", before: start, after: []JournalRecord{output("assistant-one", "Bash"), {Kind: JournalSealed, Handovers: attempt}},
+			want: takenReport{Reason: takenTurnIncomplete, Tools: []string{"Bash"}, ToolRecord: takenToolsNamed, TurnEnded: true, HistoryLost: true}},
+		{name: "sealed by Claude Code's exit", before: start, after: []JournalRecord{output("assistant-one", "Bash"), {Kind: JournalSealed, Handovers: attempt, Cause: sealedByExit}},
+			want: takenReport{Reason: takenTurnIncomplete, Tools: []string{"Bash"}, ToolRecord: takenToolsNamed, HistoryLost: true}},
+		{name: "sealed after a stop targeted it", before: start, after: []JournalRecord{
+			{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Reason: "withdrawn by a stop of turn t"},
+			output("assistant-one", "Bash"), {Kind: JournalSealed, Handovers: attempt}},
+			want: takenReport{Reason: takenTurnIncomplete, Tools: []string{"Bash"}, ToolRecord: takenToolsNamed, HistoryLost: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, row.before, append([]JournalRecord{take}, row.after...), nil)
+			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, nil, "-p", "--resume", sessionID)
+			r.logged("with its turn incomplete")
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			got := inbox.answer()
+			if got.ID != "send" || got.OK || got.Code != codeTranscriptUnread || got.Taken == nil || !reflect.DeepEqual(*got.Taken, row.want) {
+				t.Fatalf("answer = %+v with the report %+v, want %s with the report %+v; the bridge logged:\n%s", got, got.Taken, codeTranscriptUnread, row.want, r.log)
+			}
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("a frame whose take the journal holds was handed over %d times", n)
 			}
 		})
 	}

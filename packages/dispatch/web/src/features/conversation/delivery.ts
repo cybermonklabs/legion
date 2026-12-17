@@ -187,6 +187,12 @@ export interface DeliveryOutcome {
   /** The reason of the session's error reply (`reply_reason`): `transcript_unread`, whether the
    *  session has the message cannot be told. */
   readonly replyReason?: MessageDelivery["reply_reason"];
+  /** Whether the accepting session records its handoff of the Send (`pending`) and has
+   *  (`recorded`). Absent for a session that records none. */
+  readonly handoff?: MessageDelivery["handoff"];
+  /** The session's report of a take whose transcript record is missing, where `writeReceipt` is
+   *  `taken`. */
+  readonly taken?: MessageDelivery["taken"];
   readonly sessionGone?: boolean;
 }
 
@@ -214,10 +220,12 @@ export function deliveryOutcome(
     createdAt: row.created_at,
     duplicate: row.duplicate,
     error: row.error,
+    handoff: row.handoff,
     heldReason: row.held_reason,
     replyId: row.reply_id,
     replyReason: row.reply_reason,
     state: deliveryOutcomeState(row.state),
+    taken: row.taken,
     withdrawnAt: row.withdrawn_at,
     writeReceipt: row.write_receipt,
     writeReceiptExpiredAt: row.write_receipt_expired_at,
@@ -229,22 +237,27 @@ export function deliveryOutcome(
  *  failure wins over withdrawal and legacy acceptance. The receipt-aware failure does not prove
  *  which writer stored it. Otherwise a withdrawal wins over a positive native receipt and
  *  everything below it. Without a withdrawal, a positive native receipt keeps its precedence
- *  over failure. Dispatch's own expiry reads unconfirmed with its late-arrival warning, then
- *  comes waiting for the session. A failure stored after the expiry clears that fact, so it is
- *  told from the expiry by the fact, never by its words. Missing receipts otherwise retain the
+ *  over failure, and the session's report of a take whose transcript record is missing
+ *  (`taken`) comes next. Dispatch's own expiry reads unconfirmed with its late-arrival warning,
+ *  then comes waiting for the session. A failure stored after the expiry clears that fact, so it
+ *  is told from the expiry by the fact, never by its words. Missing receipts otherwise retain the
  *  older protocol's acceptance precedence. The session's reply that whether it has the message
  *  cannot be told (`replyReason`) reads not yet known: below every decided outcome above it, and
  *  above the hold, a gone session, the older acceptance and Dispatch's own expiry, whose words
- *  would say more than is known. A held attempt reads pending, and once its session is gone or
- *  Dispatch's expiry passes, unconfirmed, unless the session was handed it and has not decided
- *  it (`undecided_input`, `awaiting_take`): that one still reads pending, since it may already
- *  have arrived. */
+ *  would say more than is known. Once its session is gone or Dispatch's expiry passes, an attempt
+ *  whose session records its handoffs reads by that record alone: pending, the undecided input's
+ *  held line, where the handoff is recorded, since the Send may already have arrived, and
+ *  unconfirmed where it is not, since it never left the session's host. A held attempt reads
+ *  pending, and once its session is gone or Dispatch's expiry passes, unconfirmed, unless the
+ *  session was handed it and has not decided it (`undecided_input`, `awaiting_take`): that one
+ *  still reads pending. */
 export type AttemptOutcome =
   | "none"
   | "withdrawn"
   | "answered"
   | "legacy-accepted"
   | "written"
+  | "taken"
   | "not-yet-known"
   | "pending"
   | "unconfirmed"
@@ -252,6 +265,11 @@ export type AttemptOutcome =
   | "sending"
   | "queued"
   | "sent";
+
+/** Whether the attempt's session is gone, or Dispatch's expiry of the attempt passed. */
+function ended(latest: Pick<DeliveryOutcome, "sessionGone" | "writeReceiptExpiredAt">): boolean {
+  return latest.sessionGone === true || latest.writeReceiptExpiredAt != null;
+}
 
 export function attemptOutcome(
   latest:
@@ -267,6 +285,7 @@ export function attemptOutcome(
         | "withdrawnAt"
         | "heldReason"
         | "replyReason"
+        | "handoff"
         | "sessionGone"
       >
     | undefined
@@ -283,13 +302,14 @@ export function attemptOutcome(
     return "refused";
   if (latest.withdrawnAt != null) return "withdrawn";
   if (latest.writeReceipt === "written") return "written";
+  if (latest.writeReceipt === "taken") return "taken";
   if (latest.replyReason === "transcript_unread") return "not-yet-known";
+  if (latest.handoff === "recorded" && ended(latest)) return "pending";
+  if (latest.handoff === "pending" && ended(latest)) return "unconfirmed";
   if (latest.heldReason != null) {
     if (latest.heldReason === "undecided_input" || latest.heldReason === "awaiting_take")
       return "pending";
-    return latest.sessionGone === true || latest.writeReceiptExpiredAt != null
-      ? "unconfirmed"
-      : "pending";
+    return ended(latest) ? "unconfirmed" : "pending";
   }
   // With no receipt or envelope-backed error reply, the older plugin's acceptance still means
   // delivered: a later listener failure cannot undo the session's claim that it took the Send.
@@ -335,25 +355,59 @@ export const notYetKnownText =
 const undecidedInputText =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 
+/** The words of a take whose transcript record is missing (`taken`), from the session's report
+ *  of it. A take whose row is not saved yet says so. A take a restart found with its turn
+ *  incomplete says the session stopped before the turn finished, or, where the turn reached its
+ *  own result, that its record was not saved; then the tool requests it recorded, that it recorded
+ *  none, or that it may have started tools it could not record; then, where the restarted
+ *  session's history lacks it, says so. A report the reader does not know reads as one that could
+ *  not record its tools. */
+export function takenText(taken: MessageDelivery["taken"]): string {
+  if (taken?.reason === "row_unsaved")
+    return "Taken by the session; its transcript record is not saved yet. It was not sent again.";
+  const opening =
+    taken?.turn_ended === true
+      ? "Taken by the session; its transcript record was not saved."
+      : "Taken by the session; the session stopped before this turn finished.";
+  const tools = taken?.tools ?? [];
+  const toolSentence =
+    taken?.tool_record === "named" && tools.length > 0
+      ? `It may have started these tools: ${tools.join(", ")}.`
+      : taken?.tool_record === "none"
+        ? "It recorded no tool use."
+        : "The session may have started tools that Legion could not record.";
+  const history =
+    taken?.history_lost === true
+      ? " The restarted session's history does not hold this message."
+      : "";
+  return `${opening} ${toolSentence}${history}`;
+}
+
 /** The lines an attempt reads as on the card and the live row, the first in the waiting line's
  *  place. A Send the session was handed and has not decided reads the undecided input's held line
- *  there: the undecided input itself, and a Send awaiting its take once its session is gone or
- *  Dispatch's expiry has passed, since that one may already have arrived too. Any other attempt
- *  reads `nativeWriteNotice` there. Then come a not-yet-known reply's words, which head the lines
- *  of an attempt never accepted as a turn, since it never waited on a transcript write, and the
- *  held line of any other hold while the attempt waits or its session left. Empty for an outcome
- *  the surface words itself. */
+ *  there: the undecided input itself, a Send awaiting its take once its session is gone or
+ *  Dispatch's expiry has passed, and a Send whose recorded handoff's session is gone, since each
+ *  may already have arrived. A take whose transcript record is missing reads `takenText`. Any
+ *  other attempt reads `nativeWriteNotice` there. Then come a not-yet-known reply's words, which
+ *  head the lines of an attempt never accepted as a turn, since it never waited on a transcript
+ *  write, and the held line of any other hold while the attempt waits or its session left. Empty
+ *  for an outcome the surface words itself. */
 export function attemptLines(
   outcome: AttemptOutcome,
   attempt:
-    | Pick<DeliveryOutcome, "acceptedAs" | "heldReason" | "sessionGone" | "writeReceiptExpiredAt">
+    | Pick<
+        DeliveryOutcome,
+        "acceptedAs" | "heldReason" | "sessionGone" | "writeReceiptExpiredAt" | "handoff" | "taken"
+      >
     | undefined
 ): string[] {
+  if (outcome === "taken") return [takenText(attempt?.taken)];
   const reason = attempt?.heldReason ?? null;
+  const gone = attempt !== undefined && ended(attempt);
   const undecided =
     reason === "undecided_input" ||
-    (reason === "awaiting_take" &&
-      (attempt?.sessionGone === true || attempt?.writeReceiptExpiredAt != null));
+    (reason === "awaiting_take" && gone) ||
+    (attempt?.handoff === "recorded" && gone);
   const held = heldNotice(reason);
   if (outcome === "not-yet-known") {
     if (undecided) return [undecidedInputText, notYetKnownText];
