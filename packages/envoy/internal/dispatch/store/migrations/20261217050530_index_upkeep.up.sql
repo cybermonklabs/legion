@@ -11,11 +11,13 @@
 -- decided, so a later pass decides it from the catalog when its process stopped.
 --
 -- index_upkeep_tables keeps, for each named table, whether the server owns its vacuum_index_cleanup
--- option, when its current cycle became due and what last held it, the indexes the cycle rebuilt,
--- whether its builds fall back to serial, and the start, instance start and backend of a cleanup
--- vacuum whose end is not decided, with the table's vacuum_count and the freeze's count of its own
--- vacuums of the table at that start, from which a later pass tells a completed cleanup whose
--- process stopped from a vacuum the freeze made; and the last progress sample of that cleanup.
+-- option, when its current cycle became due and what last held it, when that cycle passed its
+-- deadline (so the pass logs the failure once, also across restarts) and how many cycles in a row
+-- passed theirs, the indexes the cycle rebuilt, whether its builds fall back to serial, and the
+-- start, instance start and backend of a cleanup vacuum whose end is not decided, with the table's
+-- vacuum_count and the freeze's count of its own vacuums of the table at that start, from which a
+-- later pass tells a completed cleanup whose process stopped from a vacuum the freeze made; and the
+-- last progress sample of that cleanup.
 --
 -- index_upkeep_runs keeps one row for each CleanupVacuum call, with what ended it from outside;
 -- index_upkeep_cutoffs the removable cutoff of the last completed call on each table, as a full
@@ -54,6 +56,10 @@ create table public.index_upkeep_tables (
   first_seen_option_off boolean not null,
   cycle_due_at timestamptz,
   held jsonb,
+  cycle_overran_at timestamptz,
+  -- A count of cycles in a row, a handful at most.
+  -- squawk-ignore prefer-bigint-over-int
+  cycle_overruns integer not null default 0 check (cycle_overruns >= 0),
   rebuilt text[] not null default '{}',
   last_rebuild_at timestamptz,
   build_mode text not null default 'parallel' check (build_mode in ('parallel', 'serial')),
