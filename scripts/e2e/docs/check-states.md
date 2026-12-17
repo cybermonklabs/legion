@@ -59,6 +59,7 @@ The case `merged-head-ci` (INFRA-3663 W2-R1) files no issue and drives two pull 
 | | `redelivery` | the same `closed` delivery under its own id, then the same body under a new id | Dispatch claims the new id (`redelivery-reached-dispatch`); no row changes, `written_at` included (`no-row-changed`) |
 | | `unmerged-close` | #b opened at H2 with `acme-unit`'s terminal success; #b's `closed` delivery with `merged` false | #b stored closed (`close-stored`); no row at H2 (`unmerged-keeps-nothing`) |
 | | `rerun-after-merge` | `acme-unit` rerun at H after the merge: in progress, then its terminal success | no row moves before a settlement (`no-move-without-settlement`); after the listener's settlement `acme-unit`'s row is the rerun, `source` settlement, and `acme-lint`'s row is unchanged (`row-moves-to-rerun`) |
+| | `rerun-as-github-sends` | `acme-lint`, failed at the merge, rerun at H after the merge and passing, its terminal `check_run` delivery as GitHub sends one for a merged pull request's head: `pull_requests` empty (GitHub lists open pull requests only), `check_suite.head_branch` #a's branch | `acme-lint`'s row is the rerun's success (`row-moves-to-rerun`), as the plan's settlement handler "covers a run that ends, or is rerun, after the merge" |
 | | `restart` | Dispatch stopped and started again | every row as before (`rows-survive-restart`) |
 | | `record-expired` | the record of #a at H leaves the bucket at its age limit | every row as before (`rows-outlive-record`) |
 
