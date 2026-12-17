@@ -36,19 +36,20 @@ import { blockEnd } from "./textarea-list-tree";
  *  by the difference between the new and old content columns (`shiftLaterLines`), so a wider
  *  number moves them right and narrower marker padding moves them left, where the new marker line
  *  with no words leaves the lines the item reads lazily right after its marker line at the new
- *  item's content column, and a new marker that stands right of the item's own lead (`newLead`)
- *  moves them right as far; a kept box's later lines, the first line of the item's words among
- *  them, move with its marker. Where the marker line the split empties takes the other bullet
- *  (`emptiedLine`), each later item of the list takes it too, so it stays in the list. Then the
- *  escape pass (`escapeLineOpenings`). Undefined where a later item's marker has no place. */
+ *  item's content column, and a new marker that stands right of the item's own lead
+ *  (`markerLead`) moves them right as far; a kept box's later lines, the first line of the item's
+ *  words among them, move with its marker. Where the marker line the split empties takes the
+ *  other bullet (`emptiedLine`), each later item of the list takes it too, so it stays in the
+ *  list. Then the escape pass (`escapeLineOpenings`). Undefined where a later item's marker has
+ *  no place. */
 function finishSplit(
   text: string,
   context: SplitContext,
   form: SplitForm
 ): NewlinePlan | undefined {
-  const { end, found, head, intent, keptBox, lead, leftLine, lineEnd, oldWidth } = context;
+  const { end, found, head, keptBox, lead, leftLine, lineEnd, markerLead, oldWidth } = context;
   const { edits } = form;
-  const shift = form.writtenWidth + intent.lead - lead.length - oldWidth;
+  const shift = form.writtenWidth + markerLead.length - lead.length - oldWidth;
   const blankLine = context.atEnd && form.shiftAfter === undefined;
   const after = form.shiftAfter ?? (keptBox ? head.end : lineEnd);
   shiftLaterLines(text, head, end, found.item, shift, found.quotes, edits, blankLine, after);

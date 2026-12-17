@@ -1,6 +1,7 @@
 import { decodeNamedCharacterReference } from "decode-named-character-reference";
 
 import { sourceLine } from "./textarea-list-box-reading";
+import type { SourceEdit } from "./textarea-list-edits";
 import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
 import { holdsBlocks } from "./textarea-list-tree";
 
@@ -11,6 +12,20 @@ import { holdsBlocks } from "./textarea-list-tree";
  * edge, and the hard breaks it keeps. It plans no edit.
  */
 
+/** A delimiter character of strong and emphasis, `*` or `_`, or of strikethrough, `~`. */
+export type Delimiter = "*" | "_" | "~";
+
+/** The delimiter character that stands at `at` in `text` (`Delimiter`); undefined for any other. */
+export function delimiterAt(text: string, at: number): Delimiter | undefined {
+  const char = text[at];
+  return char === "*" || char === "_" || char === "~" ? char : undefined;
+}
+
+/** `delimiters` with each `*` written `_` and each `_` written `*`. */
+export function otherDelimiter(delimiters: string): string {
+  return delimiters.replace(/[*_]/g, (char) => (char === "*" ? "_" : "*"));
+}
+
 /** A mark of an item's words that the newline key closes before its new line and opens again
  *  after its new marker: strong, emphasis, strikethrough, a link written `[words](address)`, a
  *  full reference link `[words][label]`, whose two parts keep the label and so the address, or a
@@ -18,7 +33,8 @@ import { holdsBlocks } from "./textarea-list-tree";
  *  after them; a code span's words leave out the space CommonMark strips from each of its ends.
  *  `flanking` says whether GFM's flanking rules bind its delimiters, as they bind strong's,
  *  emphasis' and strikethrough's, which open before no Unicode whitespace and close after none;
- *  a link's brackets and a code span's backticks open and close beside any. */
+ *  a link's brackets and a code span's backticks open and close beside any. `delimiter` is the
+ *  character of those flanking delimiters, and none for a link or a code span. */
 export interface Mark {
   readonly start: number;
   readonly end: number;
@@ -28,6 +44,7 @@ export interface Mark {
   readonly close: string;
   readonly code: boolean;
   readonly flanking: boolean;
+  readonly delimiter: Delimiter | undefined;
 }
 
 /** Whether CommonMark strips a space from each end of a code span's code `code`: it has a space
@@ -55,16 +72,23 @@ function markOf(text: string, node: Inline): Mark | undefined {
     (node.type === "link" && text[start] === "[") ||
     (node.type === "linkReference" && node.referenceType === "full")
   ) {
-    wordsStart = node.children[0]?.position?.start.offset ?? start + 1;
+    // A link's words start right after its `[`: GFM drops the blanks that end a line in them, so
+    // its first node can start past them, while the editor's words start at the `[`.
+    wordsStart =
+      node.type === "link" || node.type === "linkReference"
+        ? start + 1
+        : (node.children[0]?.position?.start.offset ?? start + 1);
     wordsEnd = node.children.at(-1)?.position?.end.offset ?? wordsStart;
   } else {
     return undefined;
   }
+  const flanking = node.type === "strong" || node.type === "emphasis" || node.type === "delete";
   return {
     close: text.slice(wordsEnd, end),
     code: node.type === "inlineCode",
+    delimiter: flanking ? delimiterAt(text, start) : undefined,
     end,
-    flanking: node.type === "strong" || node.type === "emphasis" || node.type === "delete",
+    flanking,
     open: text.slice(start, wordsStart),
     start,
     wordsEnd,
@@ -477,64 +501,55 @@ export function literalTextAt(
   return undefined;
 }
 
-/** Whether a delimiter run between `before` and `after` can open (`left`) or close (`right`), by
- *  CommonMark's flanking rules; a line's start or end is whitespace. */
-function flanking(before: string, after: string) {
-  const space = (char: string) => char === "" || /\s/u.test(char);
-  const mark = (char: string) => /[\p{P}\p{S}]/u.test(char);
-  return {
-    left: !space(after) && (!mark(after) || space(before) || mark(before)),
-    right: !space(before) && (!mark(before) || space(after) || mark(after)),
-  };
+/** Whether a run of the delimiter `char` between the characters `before` and `after` can open
+ *  (`open`) or close (`close`) a mark, as micromark reads delimiters: a line's start or end is
+ *  whitespace, and for `*` and `_`, another delimiter character beside the run lets it open or
+ *  close on that side, where CommonMark's flanking rules alone would not. */
+export function runPairing(char: Delimiter, before: string, after: string) {
+  const kind = (c: string) =>
+    c === "" || /\s/u.test(c) ? "space" : /[\p{P}\p{S}]/u.test(c) ? "mark" : "word";
+  const b = kind(before);
+  const a = kind(after);
+  const open = a === "word" || (a === "mark" && b !== "word");
+  const close = b === "word" || (b === "mark" && a !== "word");
+  if (char === "~") return { close, open };
+  const opens = open || delimiterAt(after, 0) !== undefined;
+  const closes = close || delimiterAt(before, 0) !== undefined;
+  if (char === "*") return { close: closes, open: opens };
+  return { close: closes && (a !== "word" || !opens), open: opens && (b !== "word" || !closes) };
 }
 
-/** A literal delimiter run that the split cuts where one of its parts can open or close a mark at
- *  its new edge, or one that the split leaves at the end of the first item's words or at the
- *  start of the new item's words where that new edge lets it open or close a mark it could not
- *  before. A run neither part of which can open or close stays the same words without escapes. A
- *  run whose flanking the edge does not widen stays as it is, for the block-syntax escapes of each
- *  side to judge. */
+/** A literal delimiter run that a split at `at` cuts, where either part can open or close a mark
+ *  beside what the key writes next to it (`runPairing`): `closer`, right after the part the split
+ *  item keeps, and `opener`, right before the part the new item's words open with, each "" for a
+ *  line's end or start. Cutting the run's length can change CommonMark's delimiter pairing, so the
+ *  two parts then need escaping to stay the same literal characters. A run neither part of which
+ *  can open or close stays the same words without escapes. */
 export function literalSplitRun(
   text: string,
   nodes: readonly Inline[],
-  at: number
+  at: number,
+  closer: string,
+  opener: string
 ): readonly [number, number] | undefined {
   const inside = literalDelimiterRun(text, nodes, at);
-  if (inside !== undefined) {
-    const first = flanking(text[inside[0] - 1] ?? "", "");
-    const second = flanking("", text[inside[1]] ?? "");
-    return first.left || first.right || second.left || second.right ? inside : undefined;
-  }
-  const charAt = /[*_~]/.test(text[at] ?? "") ? at : at - 1;
-  const node = literalTextAt(nodes, charAt);
-  const char = text[charAt];
-  const from = node?.position?.start.offset;
-  const to = node?.position?.end.offset;
-  if (from === undefined || to === undefined || !/[*_~]/.test(char ?? "")) return undefined;
-  const [start, end] = delimiterRun(text, char, [charAt, charAt + 1], [from, to]);
-  if (start >= end || (start !== at && end !== at)) return undefined;
-  const before = text[start - 1] ?? "";
-  const after = text[end] ?? "";
-  const was = flanking(before, after);
-  const now = start === at ? flanking("", after) : flanking(before, "");
-  return (now.left && !was.left) || (now.right && !was.right) ? [start, end] : undefined;
+  const char = delimiterAt(text, at);
+  if (inside === undefined || char === undefined) return undefined;
+  const first = runPairing(char, text[inside[0] - 1] ?? "", closer);
+  const second = runPairing(char, opener, text[inside[1]] ?? "");
+  return first.open || first.close || second.open || second.close ? inside : undefined;
 }
 
-/** The part of a literal run of `delimiter`, `*`, `_` or `~`, among the words `nodes`, a link's
- *  included, that ends at `at` (`before`) or starts there, all of the run or the part a split at
- *  `at` leaves on that side: where the key writes that delimiter right after it, as a mark's
- *  closing delimiter, or right before it, as one opened again, GFM reads the two as one run, and
- *  the mark or the run as other words. Undefined where no such run stands there, as where the
- *  delimiter there is escaped. */
-export function joinedRun(
+/** The run of literal emphasis or strikethrough delimiters among the words `nodes`, a link's
+ *  included, that holds the character at `charAt`; undefined where none does, as where that
+ *  character is escaped. */
+function literalRun(
   text: string,
   nodes: readonly Inline[],
-  at: number,
-  delimiter: string,
-  before: boolean
+  charAt: number
 ): readonly [number, number] | undefined {
-  const charAt = before ? at - 1 : at;
-  if (text[charAt] !== delimiter || !/^[*_~]$/.test(delimiter)) return undefined;
+  const char = delimiterAt(text, charAt);
+  if (char === undefined) return undefined;
   let node = nodeAt(nodes, (start, end) => start <= charAt && charAt < end);
   while (node !== undefined && node.type !== "text" && "children" in node) {
     node = nodeAt(node.children, (start, end) => start <= charAt && charAt < end);
@@ -542,9 +557,73 @@ export function joinedRun(
   const from = node?.type === "text" ? node.position?.start.offset : undefined;
   const to = node?.position?.end.offset;
   if (from === undefined || to === undefined) return undefined;
-  const [start, end] = delimiterRun(text, delimiter, [charAt, charAt + 1], [from, to]);
-  if (start > charAt) return undefined;
-  return before ? [start, at] : [at, end];
+  const [start, end] = delimiterRun(text, char, [charAt, charAt + 1], [from, to]);
+  return start > charAt ? undefined : [start, end];
+}
+
+/** The part of a literal run of `delimiter` among the words `nodes`, a link's included, that ends
+ *  at `at` (`before`) or starts there, all of the run or the part a split at `at` leaves on that
+ *  side (`literalRun`): where the key writes that delimiter right next to it, GFM reads the two as
+ *  one run. Undefined where no such run stands there. */
+export function joinedRun(
+  text: string,
+  nodes: readonly Inline[],
+  at: number,
+  delimiter: Delimiter,
+  before: boolean
+): readonly [number, number] | undefined {
+  const charAt = before ? at - 1 : at;
+  const run = text[charAt] === delimiter ? literalRun(text, nodes, charAt) : undefined;
+  if (run === undefined) return undefined;
+  return before ? [run[0], at] : [at, run[1]];
+}
+
+/** The part of a literal run among the words `nodes` that ends at `at` (`before`) or starts there
+ *  (`literalRun`), with its whole run; undefined where none stands there. */
+export function runAtEdge(
+  text: string,
+  nodes: readonly Inline[],
+  at: number,
+  before: boolean
+):
+  | { readonly part: readonly [number, number]; readonly run: readonly [number, number] }
+  | undefined {
+  const run = literalRun(text, nodes, before ? at - 1 : at);
+  return run === undefined ? undefined : { part: before ? [run[0], at] : [at, run[1]], run };
+}
+
+/** The part of a literal run among the words `nodes` that ends at `at` (`before`) or starts there
+ *  (`runAtEdge`), where the character `beside` that the key writes next to it, "" for a line's
+ *  end or start, makes GFM read it otherwise (`runPairing`): one of the run's own character, which
+ *  joins it (`joinedRun`); at the end of the words the split item keeps, one that lets the run
+ *  close a mark it could not close before, as a run that can only open there stays words once the
+ *  key's closing delimiter after it closes the mark it stands in; and at the start of the new
+ *  item's words, one that changes whether the run can open or close while it can do either.
+ *  Undefined anywhere else. */
+export function edgeRun(
+  text: string,
+  nodes: readonly Inline[],
+  at: number,
+  beside: string,
+  before: boolean
+): readonly [number, number] | undefined {
+  const edge = runAtEdge(text, nodes, at, before);
+  const char = delimiterAt(text, before ? at - 1 : at);
+  if (edge === undefined || char === undefined) return undefined;
+  const { part, run } = edge;
+  if (beside === char) return part;
+  const was = runPairing(char, text[run[0] - 1] ?? "", text[run[1]] ?? "");
+  if (before)
+    return runPairing(char, text[run[0] - 1] ?? "", beside).close && !was.close ? part : undefined;
+  const now = runPairing(char, beside, text[run[1]] ?? "");
+  const changed = now.open !== was.open || now.close !== was.close;
+  return changed && (now.open || now.close) ? part : undefined;
+}
+
+/** The edit that writes each delimiter of the literal run of `text` from `start` to `end` with a
+ *  backslash before it, so the run reads as the same words wherever the split leaves it. */
+export function escapedRun(text: string, [start, end]: readonly [number, number]): SourceEdit {
+  return { end, start, text: text.slice(start, end).replace(/[*_~]/g, "\\$&") };
 }
 
 /** A parsed inline child can end at the next line's start, before that line's containers.

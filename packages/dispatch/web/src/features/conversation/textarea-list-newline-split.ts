@@ -3,6 +3,8 @@ import { editedText, type SourceEdit } from "./textarea-list-edits";
 import {
   afterOpeners,
   closingPlace,
+  delimiterAt,
+  escapedRun,
   joinedRun,
   type Mark,
   splitMarks,
@@ -272,14 +274,15 @@ function breakJoin(
 ): NonNullable<SplitOutcome> {
   const join = { end, start, text: `${backslash}\\` };
   const at = start + backslash.length;
+  const delimiter = delimiterAt(text, start - 1);
+  const run = delimiter === undefined ? undefined : joinedRun(text, nodes, start, delimiter, true);
+  if (run === undefined) return { at, join, kind: "join" };
   const joined = editedText(text, [join]);
-  const run = joinedRun(text, nodes, start, text[start - 1] ?? "", true);
-  if (run === undefined || splitMarks(joined, wordsAt(boxBlocks(joined), at), at).place === at) {
+  if (splitMarks(joined, wordsAt(boxBlocks(joined), at), at).place === at) {
     return { at, join, kind: "join" };
   }
-  const escaped = text.slice(...run).replace(/[*_~]/g, "\\$&");
-  const shift = escaped.length - (run[1] - run[0]);
-  return { at: start + shift, join: { end: run[1], start: run[0], text: escaped }, kind: "join" };
+  const escaped = escapedRun(text, run);
+  return { at: start + escaped.text.length - (run[1] - run[0]), join: escaped, kind: "join" };
 }
 
 /** The list `item` holds whose first item's marker stands at `at` in `text`, as the sublist after
@@ -475,7 +478,7 @@ function linkOverLineBreak(
  *  in no lazy lines. */
 function ownLineForm(text: string, context: SplitContext, written: EndSplit): SplitForm {
   const { blankMarkerLine, box, emptyBox, found, goesOn, head, intent, lead, lineEnd } = context;
-  const { newMarker, newWidth, oldWidth, paragraph, runEnd, start, table } = context;
+  const { markerLead, newMarker, newWidth, oldWidth, paragraph, runEnd, start, table } = context;
   const { closed, reopens, split } = written;
   const own: SourceEdit[] = [...written.edits];
   const markerLineAt = (blankMarkerLine ? head.end : split) + closed;
@@ -497,8 +500,8 @@ function ownLineForm(text: string, context: SplitContext, written: EndSplit): Sp
   const next = text.indexOf("\n", lineEnd) + 1;
   const newWords = continues ? { at: sourceLine(text, next).contentStart, marker: "" } : undefined;
   // The new item's content column past the item's indent, its marker right of the item's own lead
-  // where it stands after `newLead`.
-  const width = newWidth + intent.lead - lead.length;
+  // where it stands after another (`markerLead`).
+  const width = newWidth + markerLead.length - lead.length;
   const shiftAfter = continues
     ? placeContinuation(text, head, width, width - oldWidth, found.quotes, next, own)
     : undefined;

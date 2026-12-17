@@ -1,6 +1,6 @@
 import { isEmptyItemChain, sourceLine } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
-import { type BreakRun, type Mark, relocatedClose } from "./textarea-list-inline";
+import { type BreakRun, type Mark, otherDelimiter, relocatedClose } from "./textarea-list-inline";
 import {
   type ListMarker,
   newMarkerColumns,
@@ -24,9 +24,10 @@ import { type Block, type Item, lineEndAt } from "./textarea-list-reading";
  *  (`NewlineItem`), where its words start after the marker and its padding (`words`) and after a
  *  task's box (`boxEnd`), where the split stands (`place`, past a mark's closing delimiter where
  *  the caret stands in one that goes on past its line), the marks it closes and opens again
- *  (`marks`, outermost first, `closing`, `openers`) and the link among them (`linkAt`), the new
- *  marker (`token`, `padding`, `newMarker`) and how the parser reads it (`newHead`), and the
- *  intent the split names. */
+ *  (`marks`, outermost first, `closing`, `openers`), how it writes their delimiters (`respelling`)
+ *  and the link among them (`linkAt`), the new marker (`token`, `padding`, `newMarker`), what goes
+ *  before it (`markerLead`) and how the parser reads it (`newHead`), and the intent the split
+ *  names. */
 export interface SplitContext extends NewlineItem {
   readonly end: number;
   readonly words: number;
@@ -67,6 +68,7 @@ export interface SplitContext extends NewlineItem {
   readonly linkOpeners: string;
   readonly innerClosers: string;
   readonly linkClosers: string;
+  readonly respelling: Respelling;
   /** The end of the line the split stands on: the caret's line, or, for a caret in the closing
    *  delimiter of a mark that goes on past that line, as a link's title or destination on the next
    *  line, the line where the mark ends, so the mark stays whole in the item. */
@@ -90,6 +92,7 @@ export interface SplitContext extends NewlineItem {
   readonly laterStart: boolean;
   readonly intent: SplitIntent;
   readonly newMarker: string;
+  readonly markerLead: string;
   readonly oldWidth: number;
   readonly newHead: Pick<ListMarker, "contentColumn" | "width">;
   readonly newWidth: number;
@@ -224,15 +227,41 @@ function splitPlace(text: string, located: NewlineItem) {
   };
 }
 
-/** How the split closes the marks `marks` it stands in and opens them again (`SplitContext`).
- *  Every blank at a split inside a link stays inside its brackets: the link and the marks around
- *  it close after the blanks before the split and open again before those after it, and the
- *  marks inside the link close before them and open again after them, as strong, emphasis and
- *  strikethrough close after no blank and open before none. Without a link, every mark is inside. */
-function splitDelimiters(text: string, marks: readonly Mark[]) {
-  const closing = marks
-    .map((mark) => (mark.code ? mark.close : relocatedClose(text, mark.wordsEnd, mark.end)))
-    .reverse();
+/** How the split writes the delimiters of `mark`, a mark it stands in: as the person wrote them
+ *  (`same`), with the other character, `_` for `*` and `*` for `_` (`other`, `otherDelimiter`), or
+ *  not at all (`none`); its closing ones in the split item (`closing`), its opening ones in the new
+ *  item. */
+export type Respelling = (mark: Mark, closing: boolean) => "same" | "other" | "none";
+
+/** Every mark's delimiters as the person wrote them (`Respelling`). */
+const AS_WRITTEN: Respelling = () => "same";
+
+/** How the split closes the marks `marks` it stands in and opens them again (`SplitContext`),
+ *  their delimiters spelled as `respelling` says. Every blank at a split inside a link stays inside
+ *  its brackets: the link and the marks around it close after the blanks before the split and
+ *  open again before those after it, and the marks inside the link close before them and open
+ *  again after them, as strong, emphasis and strikethrough close after no blank and open before
+ *  none. Without a link, every mark is inside. */
+export function splitDelimiters(
+  text: string,
+  marks: readonly Mark[],
+  respelling: Respelling = AS_WRITTEN
+) {
+  const written = (mark: Mark, closing: boolean) => {
+    const delimiters = !closing
+      ? mark.open
+      : mark.code
+        ? mark.close
+        : relocatedClose(text, mark.wordsEnd, mark.end);
+    const spelling = respelling(mark, closing);
+    return spelling === "same"
+      ? delimiters
+      : spelling === "other"
+        ? otherDelimiter(delimiters)
+        : "";
+  };
+  const closing = marks.map((mark) => written(mark, true)).reverse();
+  const opening = marks.map((mark) => written(mark, false));
   const closers = closing.join("");
   const linkAt = marks.findIndex((mark) => !mark.flanking && !mark.code);
   const innerClosers = closing.slice(0, marks.length - 1 - linkAt).join("");
@@ -243,11 +272,9 @@ function splitDelimiters(text: string, marks: readonly Mark[]) {
     innerClosers,
     linkAt,
     linkClosers: closers.slice(innerClosers.length),
-    linkOpeners: marks
-      .slice(0, linkAt + 1)
-      .map((mark) => mark.open)
-      .join(""),
-    openers: marks.map((mark) => mark.open).join(""),
+    linkOpeners: opening.slice(0, linkAt + 1).join(""),
+    openers: opening.join(""),
+    respelling,
   };
 }
 
@@ -275,8 +302,9 @@ function wordsExtent(item: Item, paragraph: Block | undefined, lineEnd: number) 
  *  a number that gained a digit would move that otherwise untouched line to another content
  *  column. A marker that holds words keeps the parser's content column and stands after `lead`; an
  *  empty marker takes one space, and at the end of the words it stands after `newLead`, which keeps
- *  a later item of the list out of the new item (`newItemLead`). Undefined after item 999999999,
- *  the largest number CommonMark reads (`nextMarker`). */
+ *  a later item of the list out of the new item (`newItemLead`): the lead it stands after is
+ *  `markerLead`. Undefined after item 999999999, the largest number CommonMark reads
+ *  (`nextMarker`). */
 function newMarkerOf(
   text: string,
   { head, lead, newLead }: NewlineItem,
@@ -296,6 +324,7 @@ function newMarkerOf(
   const markerLead = atEnd && !atStart ? newLead : lead;
   const newHead = newMarkerColumns(markerLead, token, padding);
   return {
+    markerLead,
     newHead,
     newMarker: `\n${markerLead}${token}${padding}`,
     newWidth: newHead.width,
@@ -314,7 +343,7 @@ export function splitContext(
   located: NewlineItem,
   end: number
 ): SplitContext | undefined {
-  const { found, head, lead, newLead, paragraph, start, tree } = located;
+  const { found, head, lead, paragraph, start, tree } = located;
   const { breakOpens, ...placed } = splitPlace(text, located);
   const { blankMarkerLine, box, boxEnd, keptBox, opening, place } = placed;
   const lineEnd = lineEndAt(text, place);
@@ -328,14 +357,13 @@ export function splitContext(
   const leftLine = emptied ? emptiedLine(text, start, found, head, lead) : NO_LINE_EDITS;
   const marker = newMarkerOf(text, located, atStart, atEnd, leftLine, extent.paragraphEnd);
   if (marker === undefined) return undefined;
-  const bare = atEnd && !atStart;
   const intent: SplitIntent = {
-    bare,
+    bare: atEnd && !atStart,
     box: box !== undefined,
     cut: place,
     item: head.at,
     kind: "split",
-    lead: (bare ? newLead : lead).length,
+    lead: marker.markerLead.length,
     start: atStart,
     words: paragraph?.type === "paragraph" ? paragraph.position?.start.offset : undefined,
     bullet: leftLine.bullet,

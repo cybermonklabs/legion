@@ -846,8 +846,9 @@ for (const [before, after, left, right, boxes, above] of [
 // the literal rest of the run that closes that emphasis is escaped, so it closes where it did.
 // Emphasis right inside emphasis, whose delimiters the key would write beside the person's into
 // runs GFM reads as strong, takes `_` in the item where that happens, so GFM reads both marks on
-// each side; the editor holds one emphasis there and writes it so, a loss of its own. `|` marks
-// the caret, before the key and after it.
+// each side. The editor keeps one emphasis when it loads such a text and drops the other mark of
+// the inner one's words, a loss of its own that the box does not copy: the box keeps every word
+// and mark GFM reads. `|` marks the caret, before the key and after it.
 for (const [before, after] of [
   ["- *x **| b*", "- *x \\*\\**\n- | *b*"],
   ["- *x *|* b*", "- *x \\**\n- *|\\* b*"],
@@ -867,6 +868,75 @@ for (const [before, after] of [
   ["- **x *  \n  |a* y** b", "- *_x *_*  \n  []()\n- **|a* y** b"],
 ] as const) {
   test(`the newline key keeps a literal run beside a mark it closes words: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
+// The delimiters the key writes stand beside one another and beside the person's. Where GFM reads
+// each side's words with every mark they had, they stay as the person wrote them, as `***` reads
+// emphasis and strong; where it would read other marks, the fewest marks take the other character,
+// inner ones first, so it does, as a second emphasis in one run or a mark whose delimiter the key's
+// would let pair otherwise. `|` marks the caret, before the key and after it.
+for (const [before, after] of [
+  ["- ***Z|eda***", "- ***Z***\n- ***|eda***"],
+  ["- **a| *b***", "- **a**\n- | ***b***"],
+  ["- ***w| *x y* z***", "- ***w***\n- | ****x y* z***"],
+  ["- ***x| *a* y***", "- ***x***\n- | ****a* y***"],
+  ["- ***_x|_y***", "- ***_x***\n- ***|\\_y***"],
+  ["- *_x |*a* y_*", "- *_x_* \n- *__|a_ y_*"],
+  ["- _*x |*a* y*_", "- _*x*_ \n- _*_|a_ y*_"],
+  ["- _*x *a*| y*_", "- _*x _a_*_\n- | _*y*_"],
+  ["- ****x| y* z***", "- ***_x_***\n- | ****y* z***"],
+  ["- ***z| *x y****", "- ***z***\n- | ***_x y_***"],
+  ["- ******x|***y***", "- _*****x*****_\n- ***|y***"],
+  ["- __w **x| * a* y** z__", "- __w *_x_*__\n- | ___*\\* a* y_* z__"],
+  ["- __w **x * a|* y** z__", "- __w *_x * a_*__\n- | __*y*\\* z__"],
+  ["- ___x| **a** y___", "- ___x___\n- | ___**a** y___"],
+  ["> - ___x| **a** y___", "> - ___x___\n> - | ___**a** y___"],
+] as const) {
+  test(`the newline key keeps the marks of delimiters it writes side by side: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
+// A literal run of `*`, `_` or `~` that the delimiter the key writes beside it would let open or
+// close a mark, as micromark lets `_` close before `*`, or that the split leaves at the start of
+// the new item's words where it could open, is escaped, so it stays the same words. `|` marks the
+// caret, before the key and after it.
+for (const [before, after] of [
+  ["- *_x_|y*", "- *_x\\_*\n- *|y*"],
+  ["- a|**x* q*b", "- a\n- |\\*\\*x* q*b"],
+] as const) {
+  test(`the newline key escapes a literal run the delimiters beside it would pair: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
+// Strikethrough right inside strikethrough keeps one strikethrough on each side of the split, as
+// GFM reads no run of more than two tildes as one and the editor holds the two as one mark: every
+// character keeps its strikethrough, and the inner one's own delimiters go on the side where they
+// would stand beside the key's. `|` marks the caret, before the key and after it.
+for (const [before, after] of [
+  ["- ~~w| ~~x y~~ z~~", "- ~~w~~\n- | ~~x y z~~"],
+  ["- ~~w ~~x| y~~ z~~", "- ~~w x~~\n- | ~~y z~~"],
+  ["- ~~w |~~x y~~ z~~", "- ~~w~~ \n- ~~|x y z~~"],
+  ["- ~~w ~~x y|~~ z~~", "- ~~w x y~~\n- | ~~z~~"],
+  ["- ~w| ~x y~ z~", "- ~w~\n- | ~x y z~"],
+  ["- ~~a ~~b|~~ c~~ d", "- ~~a b~~\n- | ~~c~~ d"],
+  ["> - ~~w| ~~x y~~ z~~", "> - ~~w~~\n> - | ~~x y z~~"],
+  ["- [ ] ~~w| ~~x y~~ z~~", "- [ ] ~~w~~\n- [ ] | ~~x y z~~"],
+  ["1. ~~w| ~~x y~~ z~~", "1. ~~w~~\n2. | ~~x y z~~"],
+] as const) {
+  test(`the newline key keeps one strikethrough on each side of strikethrough in strikethrough: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
       caret: after.indexOf("|"),
       text: after.replace("|", ""),
