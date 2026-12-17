@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index 3581f58322..45e5d7c7d0 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -136,6 +136,9 @@ const heldRefreshWarnLine = "supervise: the telling of a held stale-plugin refre
+ // no workflow tells nothing (plan.enqueueOnceWith), and so does a supervision a test builds by hand
+ // over the pass alone.
+ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.Claim) {
++	// Mutant sweep-pass: the sweep reads no published hold, so a hold is told only from a decision
++	// that the stale-plugin pass's post or an event raises (Deps.RefreshHeld).
++	return
+ 	if s.plan.enqueueOnceWith == nil {
+ 		return
+ 	}

@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..2d7f9a9b9e 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2858,10 +2858,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 		return nil
+ 	}
+ 	if errors.Is(err, errNoticeUnroutable) {
+-		notice, key := payload.Published(row.ID)
+-		if err := r.handToController(ctx, tellsHeldRefresh, row.Issue, row.ID, notice, key, "", "the issue has no architect the notice can reach"); err != nil {
+-			return err
+-		}
++		// Mutant l4h-no-architect: a notice with no architect ends with no hand-off to the controller.
+ 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
+ 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
+ 	}

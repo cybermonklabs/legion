@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index 3581f58322..de23f9e029 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -188,10 +188,8 @@ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.D
+ 		}
+ 		return refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), covers, task
+ 	}
+-	if task == nil || !workflow.PastBound(task.QueuedAt, limit, now) {
+-		return "", nil, nil
+-	}
+-	return refreshHoldTaskEventID(c.Token, hold.Generation, hold.HeldSince, task.ID), nil, task
++	// Mutant l5a-later-task: a hold told once owes nothing more, whatever task comes to wait later.
++	return "", nil, nil
+ }
+ 
+ // waitingTask is c's task that waits for the refresh: its pending delivery while no turn has taken
