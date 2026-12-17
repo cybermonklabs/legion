@@ -560,6 +560,15 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// The partition attach moves rows only into the newly created meaning-vector partition,
 	// which is not a node or tuple projection.
 	"packages/envoy/internal/dispatch/store/meaning_vectors_partitions.go#store.attachMeaningVectorPartitionInTx: insert into child": {},
+	// The index upkeep's proof harness (cmd/dispatch-upkeep-test): each a scratch table that a case
+	// of the proof makes for itself in the harness's own schema, upkeep_proof (upkeeptest's
+	// qualified), and names at run time from the case's table. None of them is projected.
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.makeTable: insert into name":                        {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.grow: update qualified(name)":                       {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.caseB: insert into qualified(name)":                 {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_guards.go#upkeeptest.Harness.caseE: update qualified(t.name)":             {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_release.go#upkeeptest.Harness.caseG: insert into name":                    {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_tools.go#upkeeptest.Harness.consumeXIDs: insert into qualified(\"xids\")": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test
