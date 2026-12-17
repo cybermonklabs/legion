@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -35,7 +36,7 @@ func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, log: quietLogger()}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.CloseTree{Generation: 1}, clock.Now()))
 
-	lock, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	lock, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the locking transaction: %v", err)
 	}
