@@ -1290,6 +1290,7 @@ go_test(
         "events_log_test.go",
         "events_test.go",
         "every_create_stores_its_node_test.go",
+        "every_document_route_admitted_test.go",
         "every_question_reaches_a_person_test.go",
         "excerpt_answers_test.go",
         "expert_press_answer_bytes_test.go",

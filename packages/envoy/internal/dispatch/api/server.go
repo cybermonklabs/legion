@@ -1739,10 +1739,12 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // refuseChangedLogin runs a write route's handler only for the person who pressed the write, when
 // the request names one in DispatchLoginHeader: the page sends the login of whoever was signed in
 // at the press with every write, retries included, and another tab may sign someone else in in
-// place, so a retry goes out on the new cookie before this tab knows. The person a caller is, is
-// the one the page's admission signs in (pageCallerOf): the person at a browser, or the person a
-// bearer acts for, as an agent's page presents a person's own token. A request whose caller is
-// another person, or no person at all, is answered 409 LOGIN_CHANGED before anything runs - before
+// place, so a retry goes out on the new cookie before this tab knows. The person who pressed it is
+// the one the page's admission signs in (pageCallerOf), from the two credentials a page presents:
+// the person at a browser, or the owner of a personal token, which an agent's page sends as its
+// bearer. A broker token is no page's credential, since each of its requests needs a fresh proof
+// (ciphertoken.Presented), so it names nobody who pressed a write. A request whose caller is another
+// person, or no person at all, is answered 409 LOGIN_CHANGED before anything runs - before
 // its Idempotency-Key is read, so its key is untouched. A caller that resolves to nobody (a lapsed
 // cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
 // keyed write, the handler's for any other - so a write a session lapsed under waits for the
@@ -1763,7 +1765,7 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 		// The caller is resolved once a request: the key layer and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: page.caller, human: page.human}))
 		login := strings.TrimSpace(pressed[0])
-		if err == nil && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
+		if err == nil && s.pressesOnAPage(r, page) && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
 			handler(w, r)
 			return
 		}
@@ -1771,6 +1773,13 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			"this write was pressed by %q and its request is not signed in as them: nothing ran; it goes only as the person who pressed it",
 			login))
 	}
+}
+
+// pressesOnAPage is whether page's credential is one a page presents: the browser's sign-in, or a
+// personal token.
+func (s *server) pressesOnAPage(r *http.Request, page pageCaller) bool {
+	presented, _ := s.credentialOf(r)
+	return page.human || presented == credentialPersonalToken
 }
 
 // optionalActor resolves the request's caller. The authentication scheme decides the credential

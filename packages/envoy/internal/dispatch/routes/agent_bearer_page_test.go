@@ -331,6 +331,21 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 				t.Fatalf("GET %s under a broker token whose proof was already used answered %d %s, want 401", path, spent.Code, spent.Body.String())
 			}
 		}
+		// A broker token is no page's credential, so a write it sends naming its own person as the
+		// one who pressed it is refused as a press by nobody, and nothing runs.
+		markPath := agentBearerOrigin + "/api/v1/me/documents/" + rig.artifactID + "/read"
+		signed := caller.Signed(t, http.MethodPut, markPath, token)
+		mark := rig.request(http.MethodPut, "/api/v1/me/documents/"+rig.artifactID+"/read", map[string]int{"version": 1})
+		mark.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		mark.Header.Set("DPoP", signed.Header.Get("DPoP"))
+		mark.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
+		if refused := rig.serve(mark); refused.Code != http.StatusConflict || refusalCode(refused) != contracts.DispatchLoginChanged {
+			t.Errorf("a page write naming the owner under the owner's broker token answered %d %s, want 409 %s: only a page's own credential presses a write",
+				refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+		}
+		if version := rig.readMark(t); version != nil {
+			t.Errorf("the owner's read mark is version %d after a write the broker token sent, want none", *version)
+		}
 	})
 
 	t.Run("Private project", func(t *testing.T) {
@@ -404,6 +419,9 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		next := first.Add(2 * agentBearerHeartbeat)
 		awaitBothArmed(t, fake, next)
 
+		// The loss is read at the next heartbeat, as the design states, so an edit a socket sends
+		// between the loss and that heartbeat is applied; the edits sent once the heartbeat has
+		// closed the sockets are not.
 		rig.giveProjectAway(t)
 		closeByTheNextHeartbeat(t, fake, next, sockets[0].peer.Ended, sockets[1].peer.Ended)
 		for _, socket := range sockets {
