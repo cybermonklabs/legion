@@ -53,10 +53,13 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # server mounts its dev sign-in route (DISPATCH_DEV_SIGNIN=1, below). `oidc` is
 # the production sign-in instead, at the dev OIDC issuer the harness started
 # (e2e/run-signin-issuer.sh) on DISPATCH_E2E_SIGNIN_ISSUER_PORT: the server takes
-# it as DISPATCH_SIGNIN_ISSUER, with DISPATCH_E2E_SIGNIN_CLIENT_ID,
-# DISPATCH_E2E_SIGNIN_CLIENT_SECRET and DISPATCH_E2E_SIGNIN_GROUP as its client
-# and the group it admits, and DISPATCH_E2E_SIGNING_KEY as DISPATCH_SIGNING_KEY,
-# one key for every process of the run, all required, and no dev sign-in.
+# it as DISPATCH_SIGNIN_ISSUER, with DISPATCH_E2E_SIGNIN_CLIENT_ID and
+# DISPATCH_E2E_SIGNIN_CLIENT_SECRET as its client, DISPATCH_E2E_SIGNING_KEY as
+# DISPATCH_SIGNING_KEY, one key for every process of the run, and one of
+# DISPATCH_E2E_SIGNIN_DOMAIN or DISPATCH_E2E_SIGNIN_GROUP as who it admits: the
+# Workspace domain, as production admits people, with the dev issuer in Google's
+# place (DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1, under the DISPATCH_TEST_HOOKS=1
+# below), or a sign-in pool group. All are required, and no dev sign-in.
 #
 # GitHub linking: the server takes the fake GitHub's web flow at DISPATCH_GITHUB_WEB_ORIGIN, which
 # is http://localhost:<FAKE_GITHUB_PORT> so it is another site than the dashboard origin, the App's
@@ -180,12 +183,19 @@ case "${DISPATCH_E2E_SIGNIN:-}" in
     : "${DISPATCH_E2E_SIGNIN_ISSUER_PORT:?DISPATCH_E2E_SIGNIN_ISSUER_PORT must name the dev OIDC issuer (e2e/run-signin-issuer.sh) DISPATCH_E2E_SIGNIN=oidc signs in at}"
     : "${DISPATCH_E2E_SIGNIN_CLIENT_ID:?DISPATCH_E2E_SIGNIN_CLIENT_ID must name the Dispatch client at the dev OIDC issuer}"
     : "${DISPATCH_E2E_SIGNIN_CLIENT_SECRET:?DISPATCH_E2E_SIGNIN_CLIENT_SECRET must give the secret of that client}"
-    : "${DISPATCH_E2E_SIGNIN_GROUP:?DISPATCH_E2E_SIGNIN_GROUP must name the sign-in pool group the server admits}"
+    if [ -n "${DISPATCH_E2E_SIGNIN_DOMAIN:-}" ] && [ -z "${DISPATCH_E2E_SIGNIN_GROUP:-}" ]; then
+      signin_rule_env=(DISPATCH_SIGNIN_DOMAIN="$DISPATCH_E2E_SIGNIN_DOMAIN" DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1)
+    elif [ -n "${DISPATCH_E2E_SIGNIN_GROUP:-}" ] && [ -z "${DISPATCH_E2E_SIGNIN_DOMAIN:-}" ]; then
+      signin_rule_env=(DISPATCH_SIGNIN_GROUP="$DISPATCH_E2E_SIGNIN_GROUP")
+    else
+      echo "run-server.sh: DISPATCH_E2E_SIGNIN=oidc takes one of DISPATCH_E2E_SIGNIN_DOMAIN or DISPATCH_E2E_SIGNIN_GROUP: the Workspace domain or the sign-in pool group the server admits" >&2
+      exit 2
+    fi
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give every process of DISPATCH_E2E_SIGNIN=oidc one cookie key}"
     signin_env=(
       DISPATCH_SIGNIN_ISSUER="http://127.0.0.1:$DISPATCH_E2E_SIGNIN_ISSUER_PORT"
       DISPATCH_SIGNIN_CLIENT_ID="$DISPATCH_E2E_SIGNIN_CLIENT_ID"
-      DISPATCH_SIGNIN_GROUP="$DISPATCH_E2E_SIGNIN_GROUP"
+      "${signin_rule_env[@]}"
     )
     signin_secret_env=(
       DISPATCH_SIGNIN_CLIENT_SECRET="$DISPATCH_E2E_SIGNIN_CLIENT_SECRET"

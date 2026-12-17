@@ -96,7 +96,7 @@ function dispatchListeners(): HarnessListener[] {
       ? {
           DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,
           DISPATCH_E2E_SIGNIN_CLIENT_SECRET: clientSecret,
-          DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
+          DISPATCH_E2E_SIGNIN_DOMAIN: oidcSignIn.domain,
           DISPATCH_E2E_SIGNING_KEY: sharedKey,
         }
       : { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: sharedKey };
@@ -152,8 +152,8 @@ function dispatchListeners(): HarnessListener[] {
 // Under DISPATCH_E2E_SIGNIN=oidc, the dev OIDC issuer both Dispatch servers sign people in
 // through (e2e/run-signin-issuer.sh), started before them since each takes its URL, built from
 // the port it reports, as DISPATCH_SIGNIN_ISSUER. It serves the code flow for Dispatch's client,
-// with the secret both servers are handed, and signs in oidcSignIn's person, a member of the group
-// they admit, at every authorization.
+// with the secret both servers are handed, and signs in oidcSignIn's person, of the Workspace
+// domain they admit and a member of oidcSignIn's group too, at every authorization.
 function signInIssuerListeners(): HarnessListener[] {
   if (harnessSignIn !== "oidc") return [];
   return [

@@ -2,10 +2,12 @@
 set -euo pipefail
 # The identity provider the harness's Dispatch servers sign people in at under
 # DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts): packages/envoy/cmd/dev-oidc-issuer, serving
-# the authorization code flow for one confidential client on a loopback port the OS chooses. It
-# signs in DISPATCH_E2E_SIGNIN_AS at every authorization (nothing queues another person), as a
-# member of the sign-in pool group DISPATCH_E2E_SIGNIN_GROUP, the group the servers admit. Once it
-# serves it reports
+# the authorization code flow for one confidential client on a loopback port the OS chooses. An
+# authorization signs in the person a caller queued at the issuer's /_dev/sign-in-as, and with
+# none queued DISPATCH_E2E_SIGNIN_AS, a Workspace account of its address's domain and a member of
+# the sign-in pool group DISPATCH_E2E_SIGNIN_GROUP: a server that admits that domain, as the
+# harness's do, or that group, as e2e/served-addresses.e2e.ts's does, signs that person in. Once
+# it serves it reports
 #   dev-oidc-issuer: issuer listening url=http://127.0.0.1:<port>
 # on stderr, the line e2e/harness-start.ts reads the port from and hands to run-server.sh as
 # DISPATCH_E2E_SIGNIN_ISSUER_PORT. The issuer has no way to bind a given port, so that variable

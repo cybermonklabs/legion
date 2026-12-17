@@ -1,13 +1,99 @@
 import { expect, test } from "bun:test";
+import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { withoutHarnessPort } from "../harness-ports";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+
+const fakeGithub = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+
+/** The GitHub link's authorization as a browser follows it from Dispatch's redirect, from a child
+ *  that boots the fake on `env`'s port. The child prints `REFUSED <why>` when the fake refuses to
+ *  start. Otherwise another program then tries to take the fake's port at [::1], answering
+ *  whatever connects with bytes that are no HTTP, as a program of another tenant of the machine
+ *  can, and the child prints whether it could; then it follows the authorization at both
+ *  addresses of `localhost`, [::1] first as a browser does, and prints each status and title. */
+function followLinkRedirect(env: Record<string, string>) {
+  return runBounded({
+    argv: [
+      process.execPath,
+      "--eval",
+      `let port = "";
+const log = console.log;
+console.log = (line) => {
+  const match = /fake github listener on 127\\.0\\.0\\.1:(\\d+)/.exec(String(line));
+  if (match) port = match[1];
+  log(line);
+};
+// Static import would boot the side-effectful listener before its ready-line capture is installed.
+try {
+  await import(${JSON.stringify(fakeGithub)});
+} catch (error) {
+  log("REFUSED " + error.message);
+  process.exit(0);
+}
+const { createServer } = await import("node:net");
+const other = createServer((socket) => socket.end("not http\\r\\n"));
+const taken = await new Promise((resolve) => {
+  other.once("error", (error) => resolve(error.code));
+  other.listen(Number(port), "::1", () => resolve("taken"));
+});
+log("[::1] for another program: " + taken);
+for (const host of ["[::1]", "127.0.0.1"]) {
+  try {
+    const answer = await fetch("http://" + host + ":" + port + "/login/oauth/authorize?client_id=Iv1.e2efake", { signal: AbortSignal.timeout(5000) });
+    const title = /<h1>([^<]*)<\\/h1>/.exec(await answer.text())?.[1];
+    log(host + " " + answer.status + " " + title);
+  } catch (error) {
+    log(host + " failed " + error.message);
+  }
+}
+process.exit(0);`,
+    ],
+    bound: "short",
+    env: { ...withoutHarnessPort("fakeGithub"), ...env },
+    from: import.meta.url,
+  });
+}
+
+test(
+  "the fake GitHub answers the link's authorization at both addresses of localhost",
+  async () => {
+    const run = await followLinkRedirect({});
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("[::1] for another program: EADDRINUSE");
+    expect(run.stdout).toContain("[::1] 404 Not Found");
+    expect(run.stdout).toContain("127.0.0.1 404 Not Found");
+  },
+  rowLimit("short")
+);
+
+test(
+  "the fake GitHub refuses a port another program holds at [::1], where the link's authorization would land",
+  async () => {
+    const holder = createServer((socket) => socket.end("not http\r\n"));
+    const listening = Promise.withResolvers<void>();
+    holder.once("error", listening.reject);
+    holder.listen(0, "::1", listening.resolve);
+    await listening.promise;
+    const address = holder.address();
+    if (address === null || typeof address === "string") throw new Error("the holder has no port");
+    try {
+      const run = await followLinkRedirect({ FAKE_GITHUB_PORT: String(address.port) });
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toContain(`REFUSED [::1]:${address.port}`);
+    } finally {
+      const closed = Promise.withResolvers<void>();
+      holder.close(() => closed.resolve());
+      await closed.promise;
+    }
+  },
+  rowLimit("short")
+);
 
 // One bounded child owns the fake and exits with it; no browser or Dispatch stack is started.
 test(
   "GitHub attribution reads page commits and return complete consistent pull requests",
   async () => {
-    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
     const run = await runBounded({
       argv: [
         process.execPath,
@@ -21,7 +107,7 @@ console.log = (line) => {
   log(line);
 };
 // Static import would boot the side-effectful listener before its ready-line capture is installed.
-await import(${JSON.stringify(module)});
+await import(${JSON.stringify(fakeGithub)});
 assert.ok(origin, "fake GitHub did not report its address");
 const sha = "1".repeat(40);
 const date = "2026-01-02T03:04:05Z";

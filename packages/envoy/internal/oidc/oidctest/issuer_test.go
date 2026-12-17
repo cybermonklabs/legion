@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // authorizeAt sends the authorization request a browser follows for clientID to redirect to
@@ -170,4 +173,161 @@ func TestADeviceCodeExpires(t *testing.T) {
 	if err != nil || status != http.StatusBadRequest || answer.Error != "expired_token" {
 		t.Fatalf("the poll after the device code expired: status %d, %+v (%v), want 400 expired_token", status, answer, err)
 	}
+}
+
+const (
+	refreshClientID     = "dispatch-client"
+	refreshClientSecret = "dispatch-secret"
+	refreshCallback     = "https://dispatch.example/auth/callback"
+)
+
+// refreshIssuer is an issuer serving the code flow for one client, which signs in whoever the
+// test queues.
+func refreshIssuer(t *testing.T) *Issuer {
+	t.Helper()
+	issuer := New(t)
+	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), refreshClientID, refreshClientSecret, refreshCallback)
+	return issuer
+}
+
+// tokenAnswer is what the token endpoint answered: a grant's ID token and refresh token, or a
+// refusal's OAuth error.
+type tokenAnswer struct {
+	IDToken      string `json:"id_token"`
+	RefreshToken string `json:"refresh_token"`
+	Error        string `json:"error"`
+}
+
+// postToken sends form to the token endpoint as the client, bounded by the test's wait, and
+// answers the status and what the body holds; a body that is no JSON object answers no field.
+func postToken(t *testing.T, issuer *Issuer, form url.Values) (int, tokenAnswer) {
+	t.Helper()
+	form.Set("client_id", refreshClientID)
+	form.Set("client_secret", refreshClientSecret)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, issuer.URL()+"/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST /token (%s): %v", form.Get("grant_type"), err)
+	}
+	defer response.Body.Close()
+	var answer tokenAnswer
+	raw, _ := io.ReadAll(response.Body)
+	_ = json.Unmarshal(raw, &answer)
+	return response.StatusCode, answer
+}
+
+// signInAt completes one sign-in of email, as a browser and the client's callback do, and answers
+// the refresh token the code exchange issued.
+func signInAt(t *testing.T, issuer *Issuer, email string) string {
+	t.Helper()
+	issuer.SignInAs(map[string]any{"sub": "subject-of-" + email, "email": email})
+	status, location, body := authorizeAt(t, issuer, refreshClientID, refreshCallback)
+	wantRedirectedTo(t, status, location, body, refreshCallback)
+	sent, err := url.Parse(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, answer := postToken(t, issuer, url.Values{
+		"grant_type": {"authorization_code"}, "code": {sent.Query().Get("code")}, "redirect_uri": {refreshCallback},
+	})
+	if status != http.StatusOK || answer.RefreshToken == "" {
+		t.Fatalf("%s's code exchange: status %d, %+v, want 200 with a refresh token", email, status, answer)
+	}
+	return answer.RefreshToken
+}
+
+// refresh answers the status and answer of one refresh with token.
+func refresh(t *testing.T, issuer *Issuer, token string) (int, tokenAnswer) {
+	t.Helper()
+	return postToken(t, issuer, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}})
+}
+
+// wantServed fails the test unless the refresh with token is granted a fresh ID token.
+func wantServed(t *testing.T, issuer *Issuer, whose, token string) {
+	t.Helper()
+	if status, answer := refresh(t, issuer, token); status != http.StatusOK || answer.IDToken == "" {
+		t.Errorf("%s: status %d, error %q, ID token %t, want 200 with an ID token", whose, status, answer.Error, answer.IDToken != "")
+	}
+}
+
+// wantRefused fails the test unless the refresh with token is answered status, and, with code,
+// that OAuth error.
+func wantRefused(t *testing.T, issuer *Issuer, whose, token string, status int, code string) {
+	t.Helper()
+	if got, answer := refresh(t, issuer, token); got != status || answer.Error != code || answer.IDToken != "" {
+		t.Errorf("%s: status %d, error %q, ID token %t, want %d %q and no ID token", whose, got, answer.Error, answer.IDToken != "", status, code)
+	}
+}
+
+// TestRefuseRefreshOfRefusesThatPersonsEarlierTokensAlone refuses ada's refresh, as Google does
+// once her account is suspended: every refresh token issued to her before the call answers
+// invalid_grant, bob's is still served, and the token of a sign-in she completes afterwards is
+// served, while the earlier one stays refused. The address is matched whatever its case, as
+// Google's addresses are.
+func TestRefuseRefreshOfRefusesThatPersonsEarlierTokensAlone(t *testing.T) {
+	issuer := refreshIssuer(t)
+	ada := signInAt(t, issuer, "ada@example.com")
+	adaAgain := signInAt(t, issuer, "ada@example.com")
+	bob := signInAt(t, issuer, "bob@example.com")
+
+	issuer.RefuseRefreshOf("Ada@Example.com")
+
+	wantRefused(t, issuer, "ada's first refresh token after the refusal", ada, http.StatusBadRequest, "invalid_grant")
+	wantRefused(t, issuer, "ada's second refresh token after the refusal", adaAgain, http.StatusBadRequest, "invalid_grant")
+	wantServed(t, issuer, "bob's refresh token after ada's refusal", bob)
+	adaLater := signInAt(t, issuer, "ada@example.com")
+	wantServed(t, issuer, "the refresh token of ada's sign-in after the refusal", adaLater)
+	wantRefused(t, issuer, "ada's first refresh token after her later sign-in", ada, http.StatusBadRequest, "invalid_grant")
+}
+
+// TestDelayRefreshOfHoldsBackThatPersonsRefreshesAlone holds ada's refreshes back, as a Google
+// slow to answer one account: each refresh of a token issued to her waits the span on the wall
+// clock and is then granted, while bob's refresh and ada's own sign-in are not held, and a span of
+// zero holds hers back no more.
+func TestDelayRefreshOfHoldsBackThatPersonsRefreshesAlone(t *testing.T) {
+	issuer := refreshIssuer(t)
+	ada := signInAt(t, issuer, "ada@example.com")
+	bob := signInAt(t, issuer, "bob@example.com")
+
+	const held = 300 * time.Millisecond
+	issuer.DelayRefreshOf("ada@example.com", held)
+	started := time.Now()
+	wantServed(t, issuer, "ada's held refresh", ada)
+	if took := time.Since(started); took < held {
+		t.Errorf("ada's refresh answered after %s, want at least the %s it is held", took, held)
+	}
+
+	// An hour is past the test's own bound, so a refresh held that long would fail the request
+	// rather than answer.
+	issuer.DelayRefreshOf("ada@example.com", time.Hour)
+	wantServed(t, issuer, "bob's refresh while ada's are held an hour", bob)
+	adaLater := signInAt(t, issuer, "ada@example.com")
+	issuer.DelayRefreshOf("ada@example.com", 0)
+	wantServed(t, issuer, "ada's refresh once the hold is lifted", ada)
+	wantServed(t, issuer, "the refresh token of ada's sign-in during the hold, once it is lifted", adaLater)
+}
+
+// TestFailRefreshOfAnswersThatPersonsRefreshesAlone makes ada's refreshes fail, as a Google that
+// cannot answer for one account: each refresh of a token issued to her, before or after the call,
+// answers the status with no OAuth error, while bob's refresh and ada's own sign-in are served, and
+// a status of zero serves hers again.
+func TestFailRefreshOfAnswersThatPersonsRefreshesAlone(t *testing.T) {
+	issuer := refreshIssuer(t)
+	ada := signInAt(t, issuer, "ada@example.com")
+	bob := signInAt(t, issuer, "bob@example.com")
+
+	issuer.FailRefreshOf("ada@example.com", http.StatusServiceUnavailable)
+
+	wantRefused(t, issuer, "ada's refresh while hers fail", ada, http.StatusServiceUnavailable, "")
+	wantServed(t, issuer, "bob's refresh while ada's fail", bob)
+	adaLater := signInAt(t, issuer, "ada@example.com")
+	wantRefused(t, issuer, "the refresh token of ada's sign-in while hers fail", adaLater, http.StatusServiceUnavailable, "")
+
+	issuer.FailRefreshOf("ada@example.com", 0)
+	wantServed(t, issuer, "ada's refresh once hers no longer fail", ada)
+	wantServed(t, issuer, "the refresh token of ada's later sign-in once hers no longer fail", adaLater)
 }

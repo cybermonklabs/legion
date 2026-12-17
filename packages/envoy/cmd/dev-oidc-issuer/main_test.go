@@ -688,6 +688,110 @@ func TestTheDeviceApprovalControlRefusesACallerOffLoopback(t *testing.T) {
 	}
 }
 
+// postRefuseRefresh posts body to the issuer's /_dev/refuse-refresh, as the browser harness does
+// to make Google refuse one person, and answers the status and the body.
+func postRefuseRefresh(t *testing.T, issuerURL, body string) (int, string) {
+	t.Helper()
+	response, err := http.Post(issuerURL+"/_dev/refuse-refresh", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST /_dev/refuse-refresh: %v", err)
+	}
+	defer response.Body.Close()
+	answer, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(answer)
+}
+
+// signInFor completes one sign-in at the issuer whose endpoints are authorizeEndpoint and
+// tokenEndpoint, as the person queued or else --sign-in-as's, and answers the refresh token the
+// code exchange issued.
+func signInFor(t *testing.T, authorizeEndpoint, tokenEndpoint, state string) string {
+	t.Helper()
+	code := authorize(t, authorizeURL(authorizeEndpoint, testClientID, state, "nonce-"+state), state)
+	status, body := exchangeCode(t, tokenEndpoint, testClientID, code, testClientSecret)
+	var tokens struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &tokens); status != http.StatusOK || err != nil || tokens.RefreshToken == "" {
+		t.Fatalf("the code exchange of %s: status %d, body %s, want 200 with a refresh token", state, status, body)
+	}
+	return tokens.RefreshToken
+}
+
+// refreshAt posts one refresh with token to tokenEndpoint as Dispatch's client, and answers the
+// status and the body.
+func refreshAt(t *testing.T, tokenEndpoint, token string) (int, string) {
+	t.Helper()
+	status, body := postAs(t, tokenEndpoint, testClientID, testClientSecret, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}})
+	return status, string(body)
+}
+
+// TestTheRefuseRefreshControlRefusesOnePersonsEarlierRefreshTokens makes the issuer refuse alice's
+// refresh at POST /_dev/refuse-refresh, as Google refuses a suspended account's: it answers 204,
+// the refresh token alice was issued before it answers invalid_grant, bob's is still served, and
+// the token of the sign-in alice completes afterwards is served. A body that names no address is
+// refused 400 and refuses nobody.
+func TestTheRefuseRefreshControlRefusesOnePersonsEarlierRefreshTokens(t *testing.T) {
+	issuerURL := startRun(t, clocktest.New(testStart), "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
+	authorizeEndpoint, tokenEndpoint := discoveryEndpoints(t, issuerURL)
+	alice := signInFor(t, authorizeEndpoint, tokenEndpoint, "alice")
+	bobClaims, err := json.Marshal(person("bob@d.example", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := http.Post(issuerURL+"/_dev/sign-in-as", "application/json", bytes.NewReader(bobClaims))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued.Body.Close()
+	if queued.StatusCode != http.StatusNoContent {
+		t.Fatalf("POST /_dev/sign-in-as for bob: status %d, want 204", queued.StatusCode)
+	}
+	bob := signInFor(t, authorizeEndpoint, tokenEndpoint, "bob")
+
+	for _, body := range []string{`not json`, `{}`, `{"email": ""}`, `{"email": "  "}`} {
+		if status, answer := postRefuseRefresh(t, issuerURL, body); status != http.StatusBadRequest {
+			t.Errorf("POST /_dev/refuse-refresh %s: status %d (%s), want 400", body, status, answer)
+		}
+	}
+	if status, body := refreshAt(t, tokenEndpoint, alice); status != http.StatusOK {
+		t.Fatalf("alice's refresh after the refused requests: status %d, body %s, want 200", status, body)
+	}
+
+	if status, answer := postRefuseRefresh(t, issuerURL, `{"email": "alice@d.example"}`); status != http.StatusNoContent {
+		t.Fatalf("POST /_dev/refuse-refresh for alice: status %d (%s), want 204", status, answer)
+	}
+	if status, body := refreshAt(t, tokenEndpoint, alice); status != http.StatusBadRequest || !strings.Contains(body, "invalid_grant") {
+		t.Errorf("alice's refresh after the refusal: status %d, body %s, want 400 invalid_grant", status, body)
+	}
+	if status, body := refreshAt(t, tokenEndpoint, bob); status != http.StatusOK {
+		t.Errorf("bob's refresh after alice's refusal: status %d, body %s, want 200", status, body)
+	}
+	aliceLater := signInFor(t, authorizeEndpoint, tokenEndpoint, "alice-later")
+	if status, body := refreshAt(t, tokenEndpoint, aliceLater); status != http.StatusOK {
+		t.Errorf("the refresh of alice's sign-in after the refusal: status %d, body %s, want 200", status, body)
+	}
+}
+
+// TestTheRefuseRefreshControlRefusesACallerOffLoopback sends /_dev/refuse-refresh a request from an
+// address that is not loopback: it is refused 403, as the sign-in control is, and alice's refresh
+// is still served.
+func TestTheRefuseRefreshControlRefusesACallerOffLoopback(t *testing.T) {
+	issuer := oidctest.NewOn(t, clocktest.New(testStart))
+	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), testClientID, testClientSecret, testCallback)
+	issuer.SignInByDefault(person("alice@d.example", ""))
+	alice := signInFor(t, issuer.URL()+"/authorize", issuer.URL()+"/token", "alice")
+	request := httptest.NewRequest(http.MethodPost, "/_dev/refuse-refresh", strings.NewReader(`{"email":"alice@d.example"}`))
+	request.RemoteAddr = "192.0.2.1:40000"
+	recorder := httptest.NewRecorder()
+	refuseRefreshHandler(issuer).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("POST /_dev/refuse-refresh from %s: status %d, want 403", request.RemoteAddr, recorder.Code)
+	}
+	if status, body := refreshAt(t, issuer.URL()+"/token", alice); status != http.StatusOK {
+		t.Fatalf("alice's refresh after a refused refusal: status %d, body %s, want 200", status, body)
+	}
+}
+
 const (
 	testRepository = "example-org/example-repo"
 	testOwner      = "example-org"

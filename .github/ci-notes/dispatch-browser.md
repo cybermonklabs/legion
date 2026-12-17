@@ -1481,8 +1481,9 @@ included, it is skipped. The runner's own cc builds it.
 ## Multiprocess sign-in
 
 Both processes sign people in through the dev OIDC issuer (DISPATCH_E2E_SIGNIN=oidc,
-e2e/harness-signin.ts), and its one spec starts a sign-in on A and completes it on B. B serves
-A's build, which this spec does not tell apart.
+e2e/harness-signin.ts) under the Workspace domain, as production does, and its one spec starts a
+sign-in on A and completes it on B, then signs out a person the issuer refuses until she signs in
+again. B serves A's build, which this spec does not tell apart.
 Its Postgres is a second one the harness starts from the same image.
 Its run in e2e/multiprocess-run.sh names e2e/signin.multiprocess.e2e.ts: the OIDC profile also
 selects the verified GitHub specs (`packages/dispatch/e2e/configurations.ts#verifiedGithubSpecs`),
