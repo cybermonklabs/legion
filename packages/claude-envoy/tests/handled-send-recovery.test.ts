@@ -5,12 +5,15 @@
  * and saves no reservation, its bridge kept no journal, and its closing relay posts the moved-Send
  * reply for a frame it never handed over. The frame is taken from Dispatch's existing acceptance
  * as the person's own turn where nothing reached Claude Code, as a turn or as a card, and the
- * moved-Send reply answered it or nothing did, whenever Envoy still brings the frame. Where a row
- * of Claude Code's transcript holds its words, which nothing but the words ties to the Send,
- * whether Claude Code has it cannot be told: it goes neither as the turn nor as a card, and gets
- * the cannot-tell reply. Any other keeps its card, and no path makes an ordinary accept of it. A
- * frame of an attempt a release with write receipts handled keeps its card and asks Dispatch
- * nothing.
+ * moved-Send reply answered it or nothing did, whenever Envoy still brings the frame. A Send the
+ * earlier release recorded handled and never accepted, as a stop between the two leaves it, is
+ * taken from the one accept such an attempt gets, which states so, where Dispatch shows it
+ * unanswered. Where a row of Claude Code's transcript holds its words, which nothing but the words
+ * ties to the Send, whether Claude Code has it cannot be told: it goes neither as the turn nor as a
+ * card, and gets the cannot-tell reply; where the transcript cannot be read, the frame stays
+ * unresolved, announced to the bridge undecided, until a read decides it. Any other keeps its
+ * card. A frame of an attempt a release with write receipts handled keeps its card and asks
+ * Dispatch nothing.
  */
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
@@ -21,7 +24,10 @@ import { dirname, join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS, MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
-import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import {
+  resetUserTurnAcceptsForTests,
+  UserTurnAcceptanceUnresolvedError,
+} from "@legion/pi-shared/accept-user-turn"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { NativeSendText } from "../src/claude-transcript"
@@ -90,19 +96,22 @@ interface Reply {
   readonly body: string
 }
 
-/** Dispatch as the restarted pane sees it: `requests` hears each request, and `replies` each
- *  answer the session posts. */
+/** Dispatch as the restarted pane sees it: `requests` hears each request, `replies` each answer
+ *  the session posts, and `accepts` the options of each accept it makes. */
 interface DispatchFake {
   readonly requests: string[]
   readonly replies: DeliveryReplyArgs[]
+  readonly accepts: unknown[]
   client(): DispatchClient
 }
 
 /**
  * Dispatch after the earlier release accepted S2's attempt 1 with no write receipt (`legacy`), or
  * with no acceptance of it at all (`none`), storing `body` as its words at `createdAt`, when it
- * also opened the attempt. Its thread of S2 holds the attempt, answered by `reply` where one is
- * given, or holding the reason `replyReason` of an error reply that settled nothing.
+ * also opened the attempt. Its thread of S2 holds the attempt, this session's, answered by `reply`
+ * where one is given, or holding the reason `replyReason` of an error reply that settled nothing.
+ * An accept of an attempt no session accepted answers as a Dispatch with write receipts does,
+ * the receipt pending. A read of the thread fails where `threadFails` says so.
  */
 function dispatchFake(input: {
   readonly acceptance: "legacy" | "none"
@@ -110,10 +119,12 @@ function dispatchFake(input: {
   readonly replyReason?: "transcript_unread"
   readonly body?: string | undefined
   readonly createdAt?: string
+  readonly threadFails?: () => boolean
 }): DispatchFake {
   const fake: DispatchFake = {
     requests: [],
     replies: [],
+    accepts: [],
     client(): DispatchClient {
       const replyId = input.reply === undefined ? null : "the-reply"
       const stored = (id: string, attempt: number) => ({
@@ -126,9 +137,18 @@ function dispatchFake(input: {
         ...(replyId === null ? {} : { answered: true }),
       })
       return {
-        acceptMessageDelivery: async (id: string, attempt: number) => {
+        acceptMessageDelivery: async (
+          id: string,
+          attempt: number,
+          _actor: unknown,
+          options: unknown,
+        ) => {
           fake.requests.push(`accept ${id}#${attempt}`)
-          return stored(id, attempt)
+          fake.accepts.push(options)
+          return {
+            ...stored(id, attempt),
+            ...(input.acceptance === "none" ? { write_receipt: "pending" } : {}),
+          }
         },
         recoverMessageDelivery: async (id: string, attempt: number) => {
           fake.requests.push(`recover ${id}#${attempt}`)
@@ -143,14 +163,19 @@ function dispatchFake(input: {
         },
         getMessageThread: async (id: string) => {
           fake.requests.push(`thread ${id}`)
+          if (input.threadFails?.() === true) {
+            throw new DispatchServiceError("INTERNAL", 503, "Dispatch could not read the thread")
+          }
           return {
             message: {
               id,
+              body: input.body ?? STORED,
               created_at: input.createdAt ?? CREATED_AT,
               deliveries: [
                 {
                   attempt: 1,
                   message_id: id,
+                  session_id: SESSION,
                   reply_id: replyId,
                   state: "sent",
                   created_at: input.createdAt ?? CREATED_AT,
@@ -193,21 +218,39 @@ interface BridgeLine {
   readonly content: unknown
 }
 
+/** A waiting line the bridge stand-in read (`ChannelNotifier.announce`), and whether its
+ *  connection has closed, which ends that announcement. */
+interface Announcement {
+  readonly line: Record<string, unknown>
+  ended: boolean
+}
+
 /** A stand-in for a guarded Legion bridge's inbox in front of Claude Code's `transcript`: it
  *  writes each line as a user row under the line's id and answers it taken, or, where it `cannot
  *  tell`, writes nothing and answers `transcript_unread`, as its first start after a bridge that
- *  kept no journal answers a line whose words a restored row holds. */
+ *  kept no journal answers a line whose words a restored row holds. A waiting line it keeps as an
+ *  announcement, writing and answering nothing, until its connection closes. */
 async function bridgeStandIn(transcript: string, answer: "takes" | "cannot tell" = "takes") {
   const socketPath = join(scratch(), "inbox.sock")
   const lines: BridgeLine[] = []
+  const announcements: Announcement[] = []
   const server = createServer((socket) => {
     socket.setEncoding("utf8")
     let buffered = ""
     socket.on("data", (chunk: string) => {
       buffered += chunk
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as BridgeLine
+        const read = JSON.parse(buffered.slice(0, end)) as Record<string, unknown>
         buffered = buffered.slice(end + 1)
+        if (read["kind"] === "waiting") {
+          const announcement: Announcement = { line: read, ended: false }
+          announcements.push(announcement)
+          socket.on("close", () => {
+            announcement.ended = true
+          })
+          continue
+        }
+        const line = read as unknown as BridgeLine
         lines.push(line)
         if (answer === "cannot tell") {
           socket.write(`${JSON.stringify({ id: line.id, ok: false, code: "transcript_unread" })}\n`)
@@ -223,14 +266,15 @@ async function bridgeStandIn(transcript: string, answer: "takes" | "cannot tell"
   })
   server.listen(socketPath)
   await once(server, "listening")
-  return { socketPath, lines, close: () => server.close() }
+  return { socketPath, lines, announcements, close: () => server.close() }
 }
 
-/** The restarted pane: the lines its bridge stand-in took, its channel, the router's warnings, and
- *  the takes of Dispatch messages it records. `messageOf` is the Dispatch message the session tells
- *  the live view a row is. */
+/** The restarted pane: the lines its bridge stand-in took and the frames announced to it, its
+ *  channel, the router's warnings, and the takes of Dispatch messages it records. `messageOf` is
+ *  the Dispatch message the session tells the live view a row is. */
 interface RestartedPane {
   readonly lines: readonly BridgeLine[]
+  readonly announcements: readonly Announcement[]
   readonly channel: ChannelDelivery
   readonly warnings: readonly string[]
   readonly takes: readonly string[]
@@ -245,14 +289,16 @@ interface RestartedPane {
  * handled and no reservation, beside a guarded bridge that kept no journal of it: the earlier
  * release's file, or one a release with write receipts wrote (`wrote`) when it kept the attempt as
  * its card and retired its reservation. Its router reads `sends` as the person's words Claude
- * Code's transcript holds, and its bridge stand-in answers each line as `bridge` says.
+ * Code's transcript holds, or each read of them from `sends` where it is a read, and its bridge
+ * stand-in answers each line as `bridge` says, and reads waiting lines where `waiting` says so.
  */
 async function restartedPane(
   fake: DispatchFake,
-  sends: readonly NativeSendText[],
+  sends: readonly NativeSendText[] | (() => Promise<readonly NativeSendText[]>),
   options: {
     readonly wrote?: "the earlier release" | "this release"
     readonly bridge?: "takes" | "cannot tell"
+    readonly waiting?: true
   } = {},
 ): Promise<RestartedPane> {
   const directory = scratch()
@@ -269,7 +315,12 @@ async function restartedPane(
   await mkdir(dirname(transcript), { recursive: true })
   await writeFile(transcript, "")
   const bridge = await bridgeStandIn(transcript, options.bridge)
-  const notifier = createInboxNotifier(bridge.socketPath, bridge.socketPath)
+  const notifier = createInboxNotifier(
+    bridge.socketPath,
+    bridge.socketPath,
+    undefined,
+    options.waiting === true ? { waiting: bridge.socketPath } : {},
+  )
   const identity = new SessionIdentity(SESSION, directory)
   const warnings: string[] = []
   const takes: string[] = []
@@ -300,7 +351,7 @@ async function restartedPane(
           dispatch: async () => fake.client(),
           effortPicked: () => undefined,
           refreshSettings: () => undefined,
-          nativeSends: async () => sends,
+          nativeSends: typeof sends === "function" ? sends : async () => sends,
           warn: (line) => {
             warnings.push(line)
           },
@@ -322,6 +373,7 @@ async function restartedPane(
   })
   return {
     lines: bridge.lines,
+    announcements: bridge.announcements,
     channel,
     warnings,
     takes,
@@ -452,16 +504,212 @@ test("a Send whose attempt anything but this session's moved-Send reply answered
   }
 })
 
-// The earlier release kept the attempt as a card when its accept failed: Dispatch holds no
-// acceptance, and an ordinary accept inside the minute would deliver it a second time.
-test("a Send Dispatch holds no acceptance of keeps its card, and no ordinary accept is made of it", async () => {
-  const fake = dispatchFake({ acceptance: "none" })
-  const pane = await restartedPane(fake, [])
+/** A picture of S2's, as a person's message gives it, and a Send of that picture and no words. */
+const PICTURE = "dispatch://agent/ses_claude/artifact/s2-shot-png@v1"
+const PICTURE_ONLY = `![shot.png](${PICTURE})`
+
+/** S2's frame, brought back to `pane`, reaches Claude Code once as the person's own turn from the
+ *  one accept of an attempt the earlier release recorded handled and never accepted: one line under
+ *  its attempt's own row id carrying the stored body `body`, its row tagged as S2, from an accept
+ *  that asks for the write receipt and states that the earlier release recorded the attempt
+ *  handled, and with no reply on the attempt. */
+async function expectAcceptedTurn(
+  pane: RestartedPane,
+  fake: DispatchFake,
+  body = STORED,
+): Promise<void> {
+  expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+  expect(pane.lines.map(({ uuid, message, content }) => ({ uuid, message, content }))).toEqual([
+    { uuid: OWN_ROW, message: S2, content: body },
+  ])
+  expect(fake.requests.filter((request) => !request.startsWith("written"))).toEqual([
+    `recover ${S2}#1`,
+    `thread ${S2}`,
+    `accept ${S2}#1`,
+  ])
+  expect(fake.accepts).toEqual([
+    expect.objectContaining({ writeReceipt: "required", handled: "before_receipts" }),
+  ])
+  pane.router().observe(liveRow(OWN_ROW, body))
+  await waitFor(async () => pane.messageOf(OWN_ROW) === S2, "S2's row tagged as S2")
+  expect(fake.replies).toEqual([])
+}
+
+// The earlier release records an attempt handled before it accepts it, so a stop between the two
+// leaves a Send it never accepted and never showed: Dispatch holds no acceptance and no answer of
+// it, and Claude Code's transcript none of its words. Its frame then makes the one accept such an
+// attempt gets, stating that the earlier release recorded it handled, so Dispatch takes it past
+// its minute, and the Send reaches Claude Code once as the person's own turn, whatever its age.
+test("a Send the earlier release recorded handled and never accepted, whose words Claude Code's transcript lacks, reaches Claude Code once as the person's own turn", async () => {
+  for (const createdAt of [CREATED_AT, LATE_CREATED_AT]) {
+    const fake = dispatchFake({ acceptance: "none", createdAt })
+    const pane = await restartedPane(fake, [{ text: "other words", at: Date.parse(createdAt) }])
+    try {
+      await expectAcceptedTurn(pane, fake)
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
+// A row of its words, alone or in a card the earlier release showed when its accept failed, may
+// be the Send's: whether Claude Code has it cannot be told, so nothing is accepted, nothing goes
+// to Claude Code, and the attempt gets the cannot-tell reply once.
+test("a Send the earlier release recorded handled and never accepted cannot be told where a row or a card of its words holds them, and gets the cannot-tell reply once", async () => {
+  for (const row of [` ${STORED}\n`, EARLIER_CARD]) {
+    const fake = dispatchFake({ acceptance: "none" })
+    const pane = await restartedPane(fake, [{ text: row, at: CREATED_MS + 60_000 }])
+    try {
+      await expectCannotTell(pane, fake, true)
+      expect(fake.accepts).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
+// Where Claude Code's transcript cannot be read, whether Claude Code has the Send cannot be told
+// yet: the frame hands nothing over, as a turn or as a card, and returns to the listener, and the
+// session announces it to the bridge undecided once, under its line's id and row ids, which the
+// bridge holds undecided_input for the person. Each redelivery reads again, and the first read that
+// succeeds decides the Send and ends the announcement: no row of its words makes it the person's
+// own turn, once, and a row of them gets the cannot-tell reply.
+test("a Send the earlier release recorded handled and never accepted stays unresolved and announced undecided while the transcript cannot be read, and the first good read decides it", async () => {
+  for (const decided of ["absent", "row"] as const) {
+    let reads = 0
+    const fake = dispatchFake({ acceptance: "none" })
+    const pane = await restartedPane(
+      fake,
+      async () => {
+        if (++reads <= 2) throw new Error("the transcript cannot be read")
+        return decided === "row" ? [{ text: STORED, at: CREATED_MS }] : []
+      },
+      { waiting: true },
+    )
+    try {
+      for (let frame = 1; frame <= 2; frame++) {
+        await expect(
+          pane.channel.enqueue(personSend(S2, 1), openDelivery),
+        ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+      }
+      expect(pane.lines).toEqual([])
+      expect(fake.accepts).toEqual([])
+      expect(fake.replies).toEqual([])
+      await waitFor(async () => pane.announcements.length > 0, "S2 announced to the bridge")
+      expect(pane.announcements.map(({ line, ended }) => ({ line, ended }))).toEqual([
+        {
+          line: expect.objectContaining({
+            kind: "waiting",
+            id: S2,
+            uuid: OWN_ROW,
+            message: S2,
+            reason: "undecided_input",
+          }),
+          ended: false,
+        },
+      ])
+      fake.requests.splice(0)
+      if (decided === "absent") {
+        await expectAcceptedTurn(pane, fake)
+      } else {
+        expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe("refused")
+        expect(pane.lines).toEqual([])
+        expect(fake.replies).toEqual([CANNOT_TELL_REPLY])
+      }
+      await waitFor(
+        async () => pane.announcements.every(({ ended }) => ended),
+        "S2's announcement to end",
+      )
+      expect(pane.announcements).toHaveLength(1)
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
+// A Send of a picture and no words, which the line rule leaves no words of, is matched by the link
+// its body gives the picture, as its own turn and its card would write it: where no row holds the
+// link, it reaches Claude Code once as the person's own turn; where a row or a card holds it,
+// whether Claude Code has it cannot be told.
+test("a Send of a picture alone that the earlier release recorded handled and never accepted is matched by the picture's link", async () => {
+  const card = EARLIER_CARD.replace(`body: ${STORED}`, `body: "${PICTURE_ONLY}"`)
+  const transcripts: (readonly NativeSendText[])[] = [
+    [],
+    [{ text: PICTURE_ONLY, at: CREATED_MS }],
+    [{ text: card, at: CREATED_MS }],
+  ]
+  for (const rows of transcripts) {
+    const fake = dispatchFake({ acceptance: "none", body: PICTURE_ONLY })
+    const pane = await restartedPane(fake, rows)
+    try {
+      if (rows.length === 0) {
+        await expectAcceptedTurn(pane, fake, PICTURE_ONLY)
+      } else {
+        await expectCannotTell(pane, fake, true)
+        expect(fake.accepts).toEqual([])
+      }
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
+// A read of Dispatch's thread that fails tells nothing of a Send the earlier release recorded
+// handled and never accepted: its frame stays unresolved, with no card and no turn, and the session
+// announces it to the bridge undecided. The redelivery reads the thread again, and the read that
+// succeeds decides the Send once: it reaches Claude Code as the person's own turn, and the
+// announcement ends.
+test("a Send the earlier release recorded handled and never accepted stays unresolved and announced undecided while Dispatch's thread cannot be read, and the first good read decides it once", async () => {
+  let threads = 0
+  const fake = dispatchFake({ acceptance: "none", threadFails: () => ++threads === 1 })
+  const pane = await restartedPane(fake, [], { waiting: true })
   try {
-    await expectCard(pane)
-    expect(fake.requests).toEqual([`recover ${S2}#1`])
+    await expect(
+      pane.channel.enqueue(personSend(S2, 1), openDelivery),
+    ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+    expect(pane.lines).toEqual([])
+    expect(fake.accepts).toEqual([])
+    await waitFor(async () => pane.announcements.length > 0, "S2 announced to the bridge")
+    expect(pane.announcements[0]?.line).toMatchObject({
+      kind: "waiting",
+      id: S2,
+      reason: "undecided_input",
+    })
+    fake.requests.splice(0)
+    await expectAcceptedTurn(pane, fake)
+    await waitFor(
+      async () => pane.announcements.every(({ ended }) => ended),
+      "S2's announcement to end",
+    )
+    expect(pane.announcements).toHaveLength(1)
   } finally {
     await pane.close()
+  }
+})
+
+// A Send of a picture alone that the earlier release accepted is matched by the picture's link
+// too, as its own turn and its card would write it: where no row holds the link, it reaches Claude
+// Code once as the person's own turn from Dispatch's acceptance; where a row or a card holds it,
+// whether Claude Code has it cannot be told, and it gets the cannot-tell reply.
+test("a Send of a picture alone that the earlier release accepted is matched by the picture's link", async () => {
+  const card = EARLIER_CARD.replace(`body: ${STORED}`, `body: "${PICTURE_ONLY}"`)
+  const transcripts: (readonly NativeSendText[])[] = [
+    [],
+    [{ text: PICTURE_ONLY, at: CREATED_MS }],
+    [{ text: card, at: CREATED_MS }],
+  ]
+  for (const rows of transcripts) {
+    const fake = dispatchFake({ acceptance: "legacy", body: PICTURE_ONLY })
+    const pane = await restartedPane(fake, rows)
+    try {
+      if (rows.length === 0) {
+        await expectPersonTurn(pane, fake, PICTURE_ONLY)
+      } else {
+        await expectCannotTell(pane, fake, true)
+      }
+    } finally {
+      await pane.close()
+    }
   }
 })
 

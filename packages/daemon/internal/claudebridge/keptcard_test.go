@@ -7,10 +7,12 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -292,6 +294,92 @@ func TestAKeptCardRefusedByTheFirstStartRuleIsHeldWhileItsRefusalWaits(t *testin
 	}
 	cards.noAnswer()
 	waiting.free()
+}
+
+// unreadKeptRig is keptRig with every read of the transcript failing, as a directory where a
+// transcript file goes makes it fail, until the test calls the function it answers.
+func unreadKeptRig(t *testing.T, rows string, held HeldReporter) (*rig, func()) {
+	t.Helper()
+	files := &journalFiles{}
+	var unreadable string
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.Held = files.open, held
+		config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
+		unreadable = filepath.Join(config, "projects", "unreadable")
+		if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r, func() {
+		if err := os.RemoveAll(unreadable); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A kept plugin's card at that first start, whose Send's record in Dispatch cannot be read while no
+// read of the transcript has loaded the snapshot either, so whether the first-start rule may match
+// it is not known: the Send is reported held undecided_input, counted in the session's holds, before
+// any read succeeds, and the card waits unanswered and unwritten. Once a read loads the snapshot,
+// the rule decides the hold: where a restored row holds the card's words, the Send stays held and
+// the read of Dispatch's record that then succeeds refuses the card transcript_unread and posts the
+// Send's cannot-tell reply; where none does, the hold ends at the next read of Dispatch's record. A
+// bridge that holds nothing before the snapshot loads leaves the person's card reading delivered,
+// from that plugin's early acceptance, while both reads fail.
+func TestAKeptCardIsHeldWhileNeitherDispatchNorTheTranscriptCanBeRead(t *testing.T) {
+	otherRow := strings.Replace(keptRow, keptCardWords, "Another input that says something else.", 1)
+	for _, row := range []struct {
+		name    string
+		rows    string
+		matched bool
+	}{
+		{name: "a restored row of its words", rows: keptRow, matched: true},
+		{name: "no restored row of its words", rows: otherRow},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var dispatchUp atomic.Bool
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+				if !dispatchUp.Load() {
+					return WithdrawalRead{Err: errors.New("Dispatch refused the read: 503")}
+				}
+				return WithdrawalRead{Body: keptCardWords}
+			}}
+			r, readable := unreadKeptRig(t, row.rows, held)
+			// The restart's first count, which the bridge reports once its journal has decided the
+			// restart, before any card is answered from what the journal holds.
+			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			cards := r.dialInbox()
+			cards.writeLine(releasedCardLine(keptCardID, keptCardContent))
+			hold := heldCall{method: "Message", message: keptCardMessage, reason: HeldUndecidedInput}
+			counted := heldCall{method: "Session", count: 1, reason: HeldUndecidedInput}
+			within(t, r, "the kept card's Send held undecided_input and counted while no read succeeds", func() bool {
+				calls := held.taken()
+				return slices.Contains(calls, hold) && slices.Contains(calls, counted)
+			})
+			cards.noAnswer()
+			readable()
+			cleared := heldCall{method: "Message", message: keptCardMessage, reason: HeldNone}
+			if !row.matched {
+				calls := r.reported(held, cleared)
+				if slices.Index(calls, cleared) < slices.Index(calls, hold) {
+					t.Fatalf("the hold of the kept card's Send was cleared before it was reported:\n%s", heldCallsString(calls))
+				}
+				keptNothingWritten(r)
+				return
+			}
+			dispatchUp.Store(true)
+			cards.refusedAs(keptCardID, codeTranscriptUnread)
+			r.waitFor("the cannot-tell reply of the kept card's Send", func() bool {
+				return heldCallsOf(held, "CannotTellReply", keptCardMessage) == 1
+			})
+			keptNothingWritten(r)
+			if slices.Contains(held.taken(), cleared) {
+				t.Fatalf("the hold of the kept card's Send was cleared though nothing decided it:\n%s", heldCallsString(held.taken()))
+			}
+		})
+	}
 }
 
 // keptDispatch is a stand-in Dispatch of a project that records proven sessions, holding S1's one

@@ -981,8 +981,9 @@ export function createInboxNotifier(
     rows,
     queuesLines: true,
     // A waiting line owes no answer, and its own connection carries nothing else: closing that
-    // connection, as the frame starts or leaves the queue, ends the announcement. An older bridge's
-    // refusal of the line is read and dropped.
+    // connection, as the frame starts or leaves the queue, or as an undecided frame is decided,
+    // ends the announcement. An older bridge's refusal of the line is read and dropped, and an
+    // older bridge that reads waiting lines reads one with a reason as one with none.
     ...(announces
       ? {
           announce: (frame: ChannelAnnouncement) => {
@@ -1001,6 +1002,7 @@ export function createInboxNotifier(
                 ...(legacy === undefined ? {} : { legacy_uuid: legacy }),
                 message: frame.nativeAttempt.messageId,
                 wait_start: frame.waitStart,
+                ...(frame.reason === undefined ? {} : { reason: frame.reason }),
               })}\n`,
             )
             return () => {

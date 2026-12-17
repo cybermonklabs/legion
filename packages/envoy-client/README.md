@@ -2875,10 +2875,12 @@ the text of the answer it holds.
 
 ## Accepted user-turn write receipts
 
-`acceptMessageDelivery(id, attempt, {actor}, {writeReceipt: "required", beforeFirstSend?, timing?})` sends the deployed JSON body.
+`acceptMessageDelivery(id, attempt, {actor}, {writeReceipt: "required", handoff?, handled?, beforeFirstSend?, timing?})` sends the deployed JSON body.
 `timing`, the relay frame's `envoy_stored_at` and the plugin's `plugin_receipt_to_accept_ms`, joins that body for Dispatch's logs only; a frame's first accept sends it, and recovery sends none.
 The options object requests native write confirmation with the declared `write_receipt=required` query parameter.
 Omitting that option keeps legacy acceptance.
+Beside it, `handoff: "required"` asks that the session record its handoff of the Send before it happens (`handoff=required`), and `handled: "before_receipts"` states that this session's earlier plugin, a release before write receipts, recorded the attempt handled and never accepted it (`handled=before_receipts`): Dispatch then takes the accept past its minute where nothing answered the attempt, and refuses it `ACCEPT_STALE` past the minute where anything did.
+A Dispatch older than the `handled` parameter ignores it, so its late accept stays `ACCEPT_STALE`.
 `recoverMessageDelivery(id, attempt, {actor}, {beforeFirstSend?})` reads an existing acceptance by the same session through `POST /api/v2/messages/{id}/deliveries/{attempt}/recover`; it cannot spend an unaccepted attempt.
 `confirmMessageDeliveryWritten(id, attempt, {actor})` records positive native transcript evidence through `POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts`, not queue success.
 The guard runs after credential trade and before the first acceptance or recovery POST.

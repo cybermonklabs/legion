@@ -1195,17 +1195,21 @@ func (b *bridge) keptCardRows(d, line delivery, at time.Time) []int {
 // card, an older plugin's card of it, which waits on a read of Dispatch's record that failed
 // (keptCardRows), and keeps that Send (keptCard): until a read gives the Send's body, whether Claude
 // Code took it already cannot be told, and the person's card in Dispatch would read delivered.
-// Before the snapshot loads those rows are not known: nothing else may start the read that loads
-// it while the card waits on Dispatch, so this starts it, and the next read of Dispatch's record
-// asks again.
+// Before the snapshot loads those rows are not known, so the Send is held so too until a read of the
+// transcript loads them: nothing else may start that read while the card waits on Dispatch, so this
+// starts it. Once the snapshot shows no row the rule may match the card to, that hold ends
+// (dropHold), and the next read of Dispatch's record asks again.
 func (b *bridge) holdKeptCard(card delivery, message string) {
+	line, at, ok := keptCardLine(card, message)
 	if b.native == nil {
 		if b.reading == nil {
 			b.readNative()
 		}
+	} else if ok && len(b.keptCardRows(card, line, at)) == 0 {
+		b.dropHold(line)
 		return
 	}
-	if line, at, ok := keptCardLine(card, message); ok && len(b.keptCardRows(card, line, at)) > 0 {
+	if ok {
 		b.keptCard(card.id, message)
 		b.hold(line, HeldUndecidedInput)
 	}

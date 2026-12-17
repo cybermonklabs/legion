@@ -1576,11 +1576,12 @@ func (b *bridge) startCardRead(id string, c *cardRead) {
 
 // cardReadEnded takes the end of a read of Dispatch's record for a held card, or of the wait
 // before it is read again: a record that cannot be read holds the card on, read again rereadDelay
-// later, doubling to unreadBound (30 s) and staying there, its Send reported held where the
-// first-start rule may match it, at each failure and each read again (holdKeptCard), since before
-// the snapshot loads that rule's rows are not known; one that shows the card's attempt withdrawn answers
-// the card withdrawn, and keeps the withdrawal as a stop's is kept (recordWithdrawal); and one that
-// does not delivers the card again with the Send's body that record gives.
+// later, doubling to unreadBound (30 s) and staying there, its Send reported held while no read of
+// the transcript has loaded the snapshot or where the first-start rule may match it, at each failure
+// and each read again (holdKeptCard), since before the snapshot loads that rule's rows are not
+// known; one that shows the card's attempt withdrawn answers the card withdrawn, and keeps the
+// withdrawal as a stop's is kept (recordWithdrawal); and one that does not delivers the card again
+// with the Send's body that record gives.
 func (b *bridge) cardReadEnded(end cardReadEnd) {
 	c := b.cardReads[end.id]
 	if c == nil || c != end.of {

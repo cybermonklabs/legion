@@ -41,6 +41,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - A person's message becomes the user's own turn only through `src/accept-user-turn.ts`: `acceptUserTurn` for a frame, and `recoverReservations`, where its host asks for a handoff, for a reservation the session saved.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's answer to an accept or a recovery makes a turn, with the body Dispatch stored.
+  A frame of an attempt a release before write receipts recorded handled and never accepted, as a stop between the two leaves it, makes the one accept that states so (`handled=before_receipts`), which Dispatch takes past its minute where nothing answered the attempt, and only where the host's record holds none of the Send's words, since such a release also kept as a card an attempt whose accept failed.
+  Where that record or Dispatch's thread cannot be read, the frame stays unresolved (`UserTurnUndecidedError`), with no card and no turn, since a card could show the Send a second time.
 
 - In every host, each action on an attempt of a person's Send or Aside runs through that attempt's one owner, one action at a time (`actOnAttempt` in `src/accept-user-turn.ts`): a frame's accept, a recovery step, a settle, a reply or refusal posted on the attempt, and the host's handoff.
   Under the owner an action reads the attempt's state and acts on that alone, so two paths never act on one attempt at once, and a path that finds the attempt settled by another leaves it alone.

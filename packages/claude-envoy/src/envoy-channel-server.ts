@@ -447,11 +447,15 @@ export interface ChannelNotifier {
 /** A frame announced to the Legion bridge while it waits in the queue (`ChannelNotifier.announce`):
  *  the id the bridge answers its line by (a person's Send's message, a card's Envoy event), or, for
  *  a frame that writes no line, its Envoy event; its Dispatch attempt; and the start of its person's
- *  wait. */
+ *  wait. `reason` "undecided_input" announces a person's Send this session keeps unresolved, since
+ *  it cannot yet tell whether Claude Code has it, rather than one that waits behind another frame
+ *  (`UserTurnUndecidedError`, `./user-turn-router`): the bridge holds it at once, and ends that
+ *  hold when the announcement ends. */
 export interface ChannelAnnouncement {
   readonly id?: string
   readonly nativeAttempt: { readonly messageId: string; readonly attempt: number }
   readonly waitStart: string
+  readonly reason?: "undecided_input"
 }
 
 export type RoleRegainReason = "reclaimed" | "reregistered"

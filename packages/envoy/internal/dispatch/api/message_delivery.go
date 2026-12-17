@@ -112,6 +112,16 @@ var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 // accept would then commit, leaving the Send accepted though no session took it as a turn.
 const acceptFresh = `created_at >= statement_timestamp() - interval '1 minute'`
 
+// acceptUnanswered is the check that nothing has answered the attempt: no withdrawal, no stored
+// reply and no error reply's reason. A failed attempt is refused before it (AcceptFailed). With
+// acceptFresh's minute passed, only an attempt this check passes may still be accepted, and only
+// where the session states that its own earlier plugin recorded it handled (handled=before_receipts):
+// such a plugin, a release before write receipts, recorded a Send handled before it accepted it, so
+// a stop in between leaves the Send unaccepted and never shown, and the frame that brings it back to
+// that session's next plugin can come after the minute. Any other answer is one the person may have
+// read, so the attempt keeps the minute.
+const acceptUnanswered = `withdrawn_at is null and reply_id is null and reply_reason is null`
+
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is
 // the person who wrote message $1, so a message becomes a session's turn only on its author's own
 // Send or Aside, never on another person's retry of it. People are compared case-insensitively,
@@ -157,12 +167,13 @@ const (
 	recoverAcceptedDelivery
 )
 
-// acceptDeliveryQuery declares the optional v1 acceptance modes; handoff=required needs
-// write_receipt=required. Recovery and positive confirmation have separate endpoints so an old
-// server cannot mistake either for a fresh accept.
+// acceptDeliveryQuery declares the optional v1 acceptance modes; handoff=required and
+// handled=before_receipts each need write_receipt=required. Recovery and positive confirmation
+// have separate endpoints so an old server cannot mistake either for a fresh accept.
 type acceptDeliveryQuery struct {
 	WriteReceipt string `query:"write_receipt" enum:"required"`
 	Handoff      string `query:"handoff" enum:"required"`
+	Handled      string `query:"handled" enum:"before_receipts"`
 }
 
 // acceptDeliveryInput leaves the optional timing unparsed so a bad sample does not refuse an
@@ -214,11 +225,14 @@ const deliveryKeyedAuthText = "Without an Authorization header, the handler answ
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
 // row lock. A fresh acceptance succeeds only for a person's own direct Send or Aside to that
 // session (acceptDirect), of its latest attempt, requested by that author within the last minute,
-// which did not fail. Without write_receipt, an existing acceptance is 409 ACCEPT_ALREADY_ACCEPTED.
+// which did not fail; past that minute, only for an attempt nothing answered (acceptUnanswered) that
+// the session states its earlier plugin recorded handled (handled=before_receipts).
+// Without write_receipt, an existing acceptance is 409 ACCEPT_ALREADY_ACCEPTED.
 // With write_receipt=required, it reserves pending receipt evidence and a deadline only while
 // unanswered; a repeat of that session's acceptance answers 200 without upgrading a legacy accept.
 // Both answers include the stored body and answered=true for a reply, host failure or withdrawal.
-// Any other write_receipt is 400 MESSAGE_INPUT. Other refusals name the failed acceptance check.
+// Any other write_receipt is 400 MESSAGE_INPUT, and so is handled=before_receipts without
+// write_receipt=required or any other handled. Other refusals name the failed acceptance check.
 //
 // "That person wrote themselves" is two checks, because a person's own credential now reaches the
 // send route through an agent: the author is a person (byPerson), and that author carries no act
@@ -266,6 +280,17 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "handoff must be required or absent")
 		return
 	}
+	switch r.URL.Query().Get("handled") {
+	case "":
+	case "before_receipts":
+		if mode == acceptLegacy {
+			writeError(w, r, apicode.MessageInput, "handled=before_receipts needs write_receipt=required")
+			return
+		}
+	default:
+		writeError(w, r, apicode.MessageInput, "handled must be before_receipts or absent")
+		return
+	}
 	var input acceptDeliveryInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -308,6 +333,9 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
 	}
+	// The v1 accept's statement that this session's earlier plugin recorded the attempt handled,
+	// which acceptDelivery admits only beside write_receipt=required, and which no other route reads.
+	handled := (mode == acceptWithWriteReceipt || mode == acceptWithHandoff) && r.URL.Query().Get("handled") == "before_receipts"
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
 	if err != nil {
@@ -339,7 +367,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	var sessionID, delivery, state string
-	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
+	var direct, byPerson, byAgent, latest, byAuthor, fresh, unanswered bool
 	var taken *int
 	var requester *string
 	err = tx.QueryRow(ctx, messageThreadCTE+`
@@ -351,11 +379,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		       (select attempt from message_deliveries where message_id = $1 and accepted_at is not null),
 		       requested_by ->> 'kind',
 		       `+acceptByAuthor+`,
-		       `+acceptFresh+`
+		       `+acceptFresh+`,
+		       `+acceptUnanswered+`
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 	`, message.ID, number, actor.ID).Scan(
-		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh,
+		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh, &unanswered,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -426,7 +455,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.AcceptFailed,
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
-	case !fresh:
+	case !fresh && !(handled && unanswered):
 		writeError(w, r, apicode.AcceptStale,
 			fmt.Sprintf("attempt %d was requested more than a minute ago", number))
 		return
