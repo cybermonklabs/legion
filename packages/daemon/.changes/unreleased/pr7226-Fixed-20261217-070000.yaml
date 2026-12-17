@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Claude Code bridge lets later Sends go past an input Claude Code has not decided 30 s after it handed that input over, or after it held a new offer of it, on every Claude Code version. Before, they waited a further 30 s from the moment the input became undecided, 60 s in all where that came at the evidence bound, and the turn of that input's step stayed open as long.
