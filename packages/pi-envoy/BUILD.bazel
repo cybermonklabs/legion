@@ -146,6 +146,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
     ],
     tags = ["x86_64"],
+    tools = ["node"],
 )
 
 # The test-x86_64 leg retains //packages/pi-envoy:pack's tarball in its undeclared outputs.
@@ -158,6 +159,7 @@ bun_script_test(
     ],
     data = _PACK_DATA,
     tags = ["x86_64"],
+    tools = ["tar"],
 )
 
 # The session-stall suites of this package, and the role takeover smoke below, start the natsd,
