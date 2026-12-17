@@ -71,11 +71,6 @@ type startupState struct {
 	// of the server's own index builds or drops goes first (indexupkeep.GiveWays): openStore opens
 	// the store with its Gave, and openDatabase binds it to that store once the migrations have run.
 	giveWays indexupkeep.GiveWays
-	// indexUpkeep is the process's one Upkeep (indexupkeep.New), which owns the one maintenance
-	// connection store.IndexUpkeepConnections counts: openDatabase builds it, startStoreLoops runs
-	// its loop, and the router's options carry it to the parts of the server that call its
-	// CleanupVacuum (routes.AppContextOptions.IndexUpkeep).
-	indexUpkeep *indexupkeep.Upkeep
 
 	signIn          *oidc.CodeFlow
 	people          *store.PgPeopleStore

@@ -11,10 +11,10 @@ const gib = int64(1) << 30
 
 // RefuseBar is the load bar the refusing capture is judged at, in place of the default 0.6:
 // production ran 0.21 and 0.12 of its 32 cores in the two captures, so no capture of it refuses at
-// the default bar, and production is not loaded to make one. At 0.15 × 32 = 4.8 cores, the
-// capture's 3.89 busy cores and a parallel build's 3 are refused, while utilization read as a
+// the default bar, and production is not loaded to make one. At 0.2 × 32 = 6.4 cores, the
+// capture's 3.89 busy cores and a 4-worker build's 5 are refused, while utilization read as a
 // percentage, 0.04 busy cores, would be admitted.
-const RefuseBar = 0.15
+const RefuseBar = 0.2
 
 // HandRead is the reading a person read from the capture's files, with jq as testdata/README.md
 // records, field by field as R8 defines each, never through the gauge's decoder.
@@ -67,7 +67,7 @@ func HandRead(t testing.TB, capture string) dbgauge.Reading {
 // PassingReading is a reading that passes every guard of R8 at the default settings, its newest
 // sample at now: 700 GiB of 1 TiB free, which less the 25 GiB reserve covers a rebuild of an index
 // of up to 337.5 GiB at the default disk factor (2.0 times the index); 4 busy cores of 32, well
-// under the bar of 0.6 × 32 with a parallel build's 3 cores beside them; and nothing growable.
+// under the bar of 0.6 × 32 with a 4-worker build's 5 cores beside them; and nothing growable.
 func PassingReading(now time.Time) dbgauge.Reading {
 	const provisioned = 1024 * gib
 	return dbgauge.Reading{

@@ -2,11 +2,13 @@ package main
 
 import (
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -192,9 +194,8 @@ func (startup *startupState) startStoreLoops() {
 	// The worker owns one counted direct connection, not a shared request connection.
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
-	// The index upkeep's leased pass, every minute from a tick at start: its maintenance statements
-	// run on the one counted direct connection its Upkeep owns, which the router's options carry
-	// too.
+	// The index upkeep's leased pass, every minute from a tick at start; its maintenance statements
+	// run on the one counted direct connection its Upkeep owns.
 	startup.startIndexUpkeep()
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
@@ -230,9 +231,21 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
 }
 
-// startIndexUpkeep starts the index upkeep's leased loop (indexupkeep.Upkeep.Run) on the process's
-// one Upkeep, the one the router's options carry, under its own reservation of the lease pool.
+// startIndexUpkeep builds the process's one Upkeep (indexupkeep.New) from boot's index upkeep
+// settings and gauge, which owns the one maintenance connection store.IndexUpkeepConnections
+// counts, and runs its leased loop under its own reservation of the lease pool. With no gauge it
+// starts no rebuild, and its first pass says so. resolveBootConfig has already refused every
+// setting New refuses, so a refusal here is a wiring mistake, and the boot ends on it as on a
+// refused setting.
 func (startup *startupState) startIndexUpkeep() {
+	boot := startup.boot
+	upkeep, err := indexupkeep.New(indexupkeep.Options{Store: startup.database, Gauge: boot.DatabaseGauge,
+		GaugeConfig: boot.DatabaseGaugeConfig, Config: boot.IndexUpkeep})
+	if err != nil {
+		slog.Error("dispatch: build the index upkeep", "error", err)
+		os.Exit(1)
+	}
+	go upkeep.Run(startup.ctx, startup.leases.indexUpkeep)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

@@ -18,11 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
@@ -58,15 +60,11 @@ func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOp
 // cancel a blocker that holds the index upkeep's key (indexupkeep.KeyNamespace, key 0) and names
 // itself a maintenance backend (store.MaintenanceApplicationPrefix), and tell startup.giveWays.
 func (startup *startupState) openStore() (*store.Store, error) {
-	return openServerStore(startup.ctx, startup.boot)
-}
-
-// openIndexUpkeep builds the process's one Upkeep (indexupkeep.New) over database from boot's index
-// upkeep settings and gauge: the loop startStoreLoops starts runs it, and the router's options
-// carry it to the parts of the server that call CleanupVacuum, so one maintenance connection
-// serves both. With no gauge it starts no rebuild, and its first pass says so.
-func (startup *startupState) openIndexUpkeep(database *store.Store) error {
-	return nil
+	return openServerStore(startup.ctx, startup.boot, store.WithGiveWay(pgmigrate.GiveWay{
+		Namespace: indexupkeep.KeyNamespace, Key: 0,
+		ApplicationPrefix: store.MaintenanceApplicationPrefix,
+		Gave:              startup.giveWays.Gave,
+	}))
 }
 
 func (startup *startupState) openDatabase() {
@@ -83,10 +81,6 @@ func (startup *startupState) openDatabase() {
 	// A give-way the migrations' lock watch heard was logged at once; it is recorded now, against
 	// the record the migrations have made sure of, and every later one as it is heard.
 	startup.giveWays.Bind(database)
-	if err := startup.openIndexUpkeep(database); err != nil {
-		slog.Error("dispatch: build the index upkeep", "error", err)
-		os.Exit(1)
-	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {

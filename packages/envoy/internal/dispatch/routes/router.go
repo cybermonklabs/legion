@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -147,13 +146,8 @@ type AppContextOptions struct {
 	// GitHubLink is how a person's browser links their GitHub account (cmd/dispatch:
 	// DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN and
 	// DISPATCH_GITHUB_LINK_CALLBACK_URL); the zero value starts no link (authGitHubStart).
-	GitHubLink GitHubLink
-	Store      *store.Store
-	// IndexUpkeep is the process's one index upkeep (cmd/dispatch builds it with indexupkeep.New,
-	// and its loop runs the same one), through which another part of the server runs a cleanup
-	// vacuum of a named table on the process's one maintenance connection (CleanupVacuum); nil runs
-	// none.
-	IndexUpkeep *indexupkeep.Upkeep
+	GitHubLink  GitHubLink
+	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
