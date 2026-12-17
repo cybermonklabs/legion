@@ -953,7 +953,7 @@ var claimBoundStatement = `
 		where has_table_privilege(r.oid, 'public.embeddings', 'INSERT') or has_table_privilege(r.oid, 'public.embeddings', 'UPDATE')
 	),
 	writers as materialized (
-		select case when coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false)
+		select case when false
 		              or exists (select from pg_prepared_xacts p where p.database = current_database())
 		            then null
 		            else least(min(a.xact_start), now()) end as since
