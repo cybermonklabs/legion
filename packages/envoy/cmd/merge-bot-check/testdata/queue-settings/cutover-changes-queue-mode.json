@@ -1,0 +1,295 @@
+{
+  "repo": "cybermonklabs/legion",
+  "from": "2026-12-18T05:00:00Z",
+  "history": {
+    "versions": [
+      {
+        "version_id": 100,
+        "actor": {
+          "id": 1,
+          "type": "User"
+        },
+        "updated_at": "2026-12-10T09:00:00Z",
+        "state": {
+          "id": 12331919,
+          "name": "main",
+          "enforcement": "active",
+          "conditions": {
+            "ref_name": {
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
+              "exclude": []
+            }
+          },
+          "rules": [
+            {
+              "type": "required_status_checks",
+              "parameters": {
+                "required_status_checks": [
+                  {
+                    "context": "ci-ok",
+                    "integration_id": 15368
+                  },
+                  {
+                    "context": "pr-title",
+                    "integration_id": 15368
+                  }
+                ]
+              }
+            },
+            {
+              "type": "merge_queue",
+              "parameters": {
+                "max_entries_to_build": 5,
+                "max_entries_to_merge": 10,
+                "grouping_strategy": "HEADGREEN",
+                "merge_method": "SQUASH",
+                "min_entries_to_merge": 1,
+                "min_entries_to_merge_wait_minutes": 0,
+                "check_response_timeout_minutes": 180
+              }
+            }
+          ]
+        }
+      },
+      {
+        "version_id": 101,
+        "actor": {
+          "id": 1,
+          "type": "User"
+        },
+        "updated_at": "2026-12-18T06:00:00Z",
+        "state": {
+          "id": 12331919,
+          "name": "main",
+          "enforcement": "active",
+          "conditions": {
+            "ref_name": {
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
+              "exclude": []
+            }
+          },
+          "rules": [
+            {
+              "type": "required_status_checks",
+              "parameters": {
+                "required_status_checks": [
+                  {
+                    "context": "pr-title",
+                    "integration_id": 15368
+                  },
+                  {
+                    "context": "merge-bot",
+                    "integration_id": 5341240
+                  }
+                ]
+              }
+            },
+            {
+              "type": "merge_queue",
+              "parameters": {
+                "max_entries_to_build": 5,
+                "max_entries_to_merge": 10,
+                "grouping_strategy": "ALLGREEN",
+                "merge_method": "MERGE",
+                "min_entries_to_merge": 5,
+                "min_entries_to_merge_wait_minutes": 30,
+                "check_response_timeout_minutes": 60
+              }
+            }
+          ]
+        }
+      },
+      {
+        "version_id": 102,
+        "actor": {
+          "id": 1,
+          "type": "User"
+        },
+        "updated_at": "2026-12-19T12:00:00Z",
+        "state": {
+          "id": 12331919,
+          "name": "main",
+          "enforcement": "active",
+          "conditions": {
+            "ref_name": {
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
+              "exclude": []
+            }
+          },
+          "rules": [
+            {
+              "type": "required_status_checks",
+              "parameters": {
+                "required_status_checks": [
+                  {
+                    "context": "pr-title",
+                    "integration_id": 15368
+                  },
+                  {
+                    "context": "merge-bot",
+                    "integration_id": 5341240
+                  }
+                ]
+              }
+            },
+            {
+              "type": "merge_queue",
+              "parameters": {
+                "max_entries_to_build": 50,
+                "max_entries_to_merge": 10,
+                "grouping_strategy": "ALLGREEN",
+                "merge_method": "MERGE",
+                "min_entries_to_merge": 5,
+                "min_entries_to_merge_wait_minutes": 30,
+                "check_response_timeout_minutes": 60
+              }
+            }
+          ]
+        }
+      },
+      {
+        "version_id": 103,
+        "actor": {
+          "id": 1,
+          "type": "User"
+        },
+        "updated_at": "2026-12-21T12:00:00Z",
+        "state": {
+          "id": 12331919,
+          "name": "main",
+          "enforcement": "active",
+          "conditions": {
+            "ref_name": {
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
+              "exclude": []
+            }
+          },
+          "rules": [
+            {
+              "type": "required_status_checks",
+              "parameters": {
+                "required_status_checks": [
+                  {
+                    "context": "pr-title",
+                    "integration_id": 15368
+                  },
+                  {
+                    "context": "merge-bot",
+                    "integration_id": 5341240
+                  }
+                ]
+              }
+            },
+            {
+              "type": "merge_queue",
+              "parameters": {
+                "max_entries_to_build": 50,
+                "max_entries_to_merge": 50,
+                "grouping_strategy": "ALLGREEN",
+                "merge_method": "MERGE",
+                "min_entries_to_merge": 5,
+                "min_entries_to_merge_wait_minutes": 30,
+                "check_response_timeout_minutes": 60
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "groups": [
+    {
+      "id": "group-1",
+      "pass_at": "2026-12-18T07:00:00Z",
+      "mode": "land",
+      "members": [
+        {
+          "number": 11,
+          "head": "head-11"
+        },
+        {
+          "number": 12,
+          "head": "head-12"
+        }
+      ],
+      "left_out": []
+    },
+    {
+      "id": "group-2",
+      "pass_at": "2026-12-19T08:30:00Z",
+      "mode": "land",
+      "members": [
+        {
+          "number": 21,
+          "head": "head-21"
+        },
+        {
+          "number": 22,
+          "head": "head-22"
+        }
+      ],
+      "left_out": []
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 11,
+      "head": "head-11",
+      "merged_at": "2026-12-18T07:30:00Z",
+      "merge_commit_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+      "number": 12,
+      "head": "head-12",
+      "merged_at": "2026-12-18T07:30:00Z",
+      "merge_commit_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+      "number": 21,
+      "head": "head-21",
+      "merged_at": "2026-12-19T09:00:00Z",
+      "merge_commit_sha": "2222222222222222222222222222222222222222"
+    },
+    {
+      "number": 22,
+      "head": "head-22",
+      "merged_at": "2026-12-19T09:00:00Z",
+      "merge_commit_sha": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "readings": [
+    {
+      "id": "doc-before-build",
+      "name": "ci-reading-before-build.md",
+      "markdown": "# CI and merge-path reading of cybermonklabs/legion, 2026-12-18T10:00:00Z to 2026-12-19T10:00:00Z\n\n**120 pull requests merged into `main`** in the window.\n\n| wait for a build slot: last enqueue -> first merge-group run of that entry | 12.0 / 60.0 | 30.0% |\n\n| last enqueue -> merge | 30.0 / 90.0 | 120 |\n"
+    },
+    {
+      "id": "doc-after-build",
+      "name": "ci-reading-after-build.md",
+      "markdown": "# CI and merge-path reading of cybermonklabs/legion, 2026-12-19T12:00:00Z to 2026-12-20T12:00:00Z\n\n**130 pull requests merged into `main`** in the window.\n\n| wait for a build slot: last enqueue -> first merge-group run of that entry | 8.0 / 40.0 | 25.0% |\n\n| last enqueue -> merge | 28.0 / 80.0 | 130 |\n"
+    },
+    {
+      "id": "doc-after-merge",
+      "name": "ci-reading-after-merge.md",
+      "markdown": "# CI and merge-path reading of cybermonklabs/legion, 2026-12-21T12:00:00Z to 2026-12-22T12:00:00Z\n\n**140 pull requests merged into `main`** in the window.\n\n| wait for a build slot: last enqueue -> first merge-group run of that entry | 6.0 / 30.0 | 22.0% |\n\n| last enqueue -> merge | 25.0 / 70.0 | 140 |\n"
+    }
+  ],
+  "main_commits": [
+    {
+      "sha": "1111111111111111111111111111111111111111",
+      "at": "2026-12-18T07:30:00Z"
+    },
+    {
+      "sha": "2222222222222222222222222222222222222222",
+      "at": "2026-12-19T09:00:00Z"
+    }
+  ]
+}
