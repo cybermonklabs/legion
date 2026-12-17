@@ -27,8 +27,10 @@ import (
 
 // slowWrite is how long each write of the slow writer takes on the server's clock: the boundary
 // between a response timed to its first byte (less than it) and one timed to the end of its last
-// write (at least it).
-const slowWrite = time.Second
+// write (at least it). The rig's clock reads the wall clock too, so the span is an hour: a
+// request whose own work took that long on a loaded machine would be the slow one, and no shorter
+// delay can carry a first-byte observation over the boundary.
+const slowWrite = time.Hour
 
 // slowWriter is a response writer whose every Write and Flush takes slowWrite on clock, as a
 // slow client's does, the time passing before the bytes go.

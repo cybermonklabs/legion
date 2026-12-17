@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -252,6 +253,9 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 	t.Run("a route that served nothing has no sample", func(t *testing.T) {
 		rig := newObservedRig()
+		// The idle route's line is written for no request, so the scrape holds the served route's
+		// series alone, however many routes the server mounts.
+		HandlerOn("/idle", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), rig.clock, nil)
 		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/served", nil), "/served", func(http.ResponseWriter, *http.Request) {})
 		text := string(rig.registry.Text(RequestDurationMetric))
 		if !strings.Contains(text, `route="/served"`) || strings.Contains(text, `route="/idle"`) {
@@ -300,5 +304,39 @@ func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 	locked = false
 	if series, found := requestSeries(t, registry, http.MethodGet, "/r", "2xx"); !found || series.count != 2 {
 		t.Fatalf("the series found %v with count %d, want both observations:\n%s", found, series.count, registry.Text(RequestDurationMetric))
+	}
+}
+
+// The first observations of several series at once each make their own series, and every
+// observation is counted: the goroutines race on the snapshot, and one that copies the snapshot
+// while another stores its own must not drop either series. Some observe one key together, so
+// the row also covers two first observations of one series.
+func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
+	registry := metrics.New()
+	observer := NewObserver(registry, []string{http.MethodGet})
+	const routes, each = 8, 16
+	start := make(chan struct{})
+	var observing, done sync.WaitGroup
+	for route := range routes {
+		for range each {
+			observing.Add(1)
+			done.Add(1)
+			go func() {
+				defer done.Done()
+				observing.Done()
+				<-start
+				observer.observe(http.MethodGet, "/r"+strconv.Itoa(route), http.StatusOK, time.Millisecond)
+			}()
+		}
+	}
+	observing.Wait()
+	close(start)
+	testwait.Returns(t, "every goroutine's first observation of its series", done.Wait)
+	for route := range routes {
+		name := "/r" + strconv.Itoa(route)
+		series, found := requestSeries(t, registry, http.MethodGet, name, "2xx")
+		if !found || series.count != each {
+			t.Errorf("%s: series found %v with count %d, want %d\n%s", name, found, series.count, each, registry.Text(RequestDurationMetric))
+		}
 	}
 }

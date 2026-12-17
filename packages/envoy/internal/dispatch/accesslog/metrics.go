@@ -3,9 +3,7 @@ package accesslog
 import (
 	"context"
 	"maps"
-	"mime"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,33 +114,35 @@ func (o *Observer) made(key seriesKey) *metrics.HistogramSeries {
 	return series
 }
 
-// statusClass is status's class as the series labels it: "2xx" for 204. A class of a real status
-// is a constant, so the per-request observation allocates no label.
+// statusClasses are the class labels of a status by its hundreds digit, each a constant, so the
+// per-request observation allocates no label. net/http takes a status of 100 to 999, so a class
+// of 6 and above is one no standard names and no route of Dispatch writes.
+var statusClasses = [...]string{1: "1xx", 2: "2xx", 3: "3xx", 4: "4xx", 5: "5xx", 6: "6xx", 7: "7xx", 8: "8xx", 9: "9xx"}
+
+// statusClass is status's class as the series labels it: "2xx" for 204. A status outside what
+// net/http takes, which no answer carries, is a 5xx.
 func statusClass(status int) string {
-	switch status / 100 {
-	case 1:
-		return "1xx"
-	case 2:
-		return "2xx"
-	case 3:
-		return "3xx"
-	case 4:
-		return "4xx"
-	case 5:
-		return "5xx"
+	if class := status / 100; class >= 1 && class < len(statusClasses) {
+		return statusClasses[class]
 	}
-	return strconv.Itoa(status/100) + "xx"
+	return statusClasses[5]
 }
 
 // streams reports whether a response answered status under header streams: an upgrade's 101, an
-// event stream, or an attachment.
+// event stream, or an attachment. It reads each header's value up to its first ';', trimmed and
+// compared without case, as a media type and a disposition are matched, and allocates nothing:
+// it runs on every observed request.
 func streams(status int, header http.Header) bool {
 	if status == http.StatusSwitchingProtocols {
 		return true
 	}
-	if media, _, err := mime.ParseMediaType(header.Get("Content-Type")); err == nil && media == "text/event-stream" {
-		return true
-	}
-	disposition, _, _ := strings.Cut(header.Get("Content-Disposition"), ";")
-	return strings.EqualFold(strings.TrimSpace(disposition), "attachment")
+	return headerValueIs(header, "Content-Type", "text/event-stream") ||
+		headerValueIs(header, "Content-Disposition", "attachment")
+}
+
+// headerValueIs reports whether header's value of name, up to its first ';' and trimmed, is want,
+// compared without case.
+func headerValueIs(header http.Header, name, want string) bool {
+	value, _, _ := strings.Cut(header.Get(name), ";")
+	return strings.EqualFold(strings.TrimSpace(value), want)
 }

@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -41,14 +43,15 @@ func baseOf(s *http.Server) context.Context {
 // (newHTTPServer) with an observer serves a request, once the request's series exists, with no
 // more allocations than the same server with none. The observer rides the server's base context,
 // which net/http builds once for its listener, and not a wrapper that builds a context and a
-// request for each request. The control measures that wrapper on the server with no observer and
-// sees the comparison count what it adds.
+// request for each request. The answer carries the Content-Type of an API answer, a reply, or of
+// an event stream, timed at its first byte: the observer reads it to decide which. The control
+// measures that wrapper on the server with no observer and sees the comparison count what it adds.
 //
 // It does not run in parallel: testing.AllocsPerRun counts every allocation of the process.
 func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "ok")
+		_, _ = io.WriteString(w, `{"ok":true}`)
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := accesslog.HandlerOn("/r", ok, nil, discard)
@@ -57,22 +60,78 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	bare := newHTTPServer(h, time.Now, nil)
 	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(observed))
 	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(bare))
-	observedWriter := &reusedWriter{header: http.Header{}}
-	bareWriter := &reusedWriter{header: http.Header{}}
-	// The first request makes the request's series and the writers' header entries.
-	observed.Handler.ServeHTTP(observedWriter, observedRequest)
-	bare.Handler.ServeHTTP(bareWriter, bareRequest)
-	observedAllocs := testing.AllocsPerRun(1000, func() { observed.Handler.ServeHTTP(observedWriter, observedRequest) })
-	bareAllocs := testing.AllocsPerRun(1000, func() { bare.Handler.ServeHTTP(bareWriter, bareRequest) })
-	perRequest := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		bare.Handler.ServeHTTP(w, r.WithContext(accesslog.WithObserver(r.Context(), observer)))
-	})
-	wrappedAllocs := testing.AllocsPerRun(1000, func() { perRequest.ServeHTTP(bareWriter, bareRequest) })
-	if wrappedAllocs < bareAllocs+1 {
-		t.Fatalf("the control: a per-request wrapper serves a request in %v allocations, %v bare, so the comparison cannot see one", wrappedAllocs, bareAllocs)
+	// allocs is the fewest allocations a request of three measures of 1000 requests each: an
+	// allocation of the server's comes with every request of each measure, and one of a goroutine
+	// the test binary runs beside it (TestMain's early builds) with some.
+	allocs := func(serve func()) float64 {
+		fewest := testing.AllocsPerRun(1000, serve)
+		for range 2 {
+			fewest = min(fewest, testing.AllocsPerRun(1000, serve))
+		}
+		return fewest
 	}
-	if observedAllocs > bareAllocs {
-		t.Fatalf("observing a request adds %v allocations a request (%v observed, %v bare)", observedAllocs-bareAllocs, observedAllocs, bareAllocs)
+	for _, answer := range []struct{ name, contentType string }{
+		{"a reply", "application/json; charset=utf-8"},
+		{"an event stream", "text/event-stream"},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			// Each writer's header holds the answer's Content-Type from the start, so the handler
+			// sets no header and allocates none.
+			observedWriter := &reusedWriter{header: http.Header{"Content-Type": {answer.contentType}}}
+			bareWriter := &reusedWriter{header: http.Header{"Content-Type": {answer.contentType}}}
+			// The first request makes the request's series.
+			observed.Handler.ServeHTTP(observedWriter, observedRequest)
+			bare.Handler.ServeHTTP(bareWriter, bareRequest)
+			observedAllocs := allocs(func() { observed.Handler.ServeHTTP(observedWriter, observedRequest) })
+			bareAllocs := allocs(func() { bare.Handler.ServeHTTP(bareWriter, bareRequest) })
+			perRequest := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				bare.Handler.ServeHTTP(w, r.WithContext(accesslog.WithObserver(r.Context(), observer)))
+			})
+			wrappedAllocs := allocs(func() { perRequest.ServeHTTP(bareWriter, bareRequest) })
+			if wrappedAllocs < bareAllocs+1 {
+				t.Fatalf("the control: a per-request wrapper serves a request in %v allocations, %v bare, so the comparison cannot see one", wrappedAllocs, bareAllocs)
+			}
+			if observedAllocs > bareAllocs {
+				t.Fatalf("observing a request adds %v allocations a request (%v observed, %v bare)", observedAllocs-bareAllocs, observedAllocs, bareAllocs)
+			}
+		})
+	}
+}
+
+// The request series' methods are every method a route is mounted under, with HEAD beside GET,
+// so no mounted method is counted as other. The mounted routes are read from the API table, its
+// test hooks included, and from the mounts declared beside it, which this binary links as the
+// process does: the control rows show each source was read.
+func TestTheMountedMethodsAreEveryDeclaredMethodWithHEAD(t *testing.T) {
+	t.Parallel()
+	declared := api.DeclaredRoutes()
+	for _, row := range []api.MountedRoute{
+		{Method: http.MethodGet, Pattern: "/api/v1/whoami"},
+		{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/_test/ask-attributes"},
+		{Method: http.MethodGet, Pattern: "/ws/live"},
+		{Method: http.MethodGet, Pattern: "/healthz"},
+		{Method: http.MethodPost, Pattern: "/auth/github/start"},
+		{Pattern: "/"},
+	} {
+		if !slices.Contains(declared, row) {
+			t.Errorf("the declared routes lack %q %s", row.Method, row.Pattern)
+		}
+	}
+	want := []string{http.MethodHead}
+	for _, route := range declared {
+		if route.Method != "" {
+			want = append(want, route.Method)
+		}
+	}
+	slices.Sort(want)
+	want = slices.Compact(want)
+	if got := mountedMethods(); !slices.Equal(got, want) {
+		t.Fatalf("mountedMethods() = %q, want %q", got, want)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if !slices.Contains(want, method) {
+			t.Errorf("the mounted methods %q lack %s", want, method)
+		}
 	}
 }
 

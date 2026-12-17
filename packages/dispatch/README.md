@@ -954,7 +954,8 @@ Dispatch exposes three histograms at `/metrics`.
 `envoy_dispatch_delivery_accept_seconds` measures from delivery creation to committed acceptance.
 `envoy_dispatch_agent_frame_relay_seconds` measures from live frame publication to relay over the socket.
 Neither of these two has labels.
-`envoy_dispatch_http_request_duration_seconds` measures the server's time for each request a route answers, labelled `method`, `route` and status class `code`.
+`envoy_dispatch_http_request_duration_seconds` measures the server's time for each request a route answers: to the end of a reply's last write, or to the first byte of a websocket upgrade, an event stream or an attachment.
+It is labelled `method`, `route` and status class `code`, in 26 buckets from 0.005 to 60 seconds that include 0.3, 0.5, 1, 2 and 2.5 seconds.
 
 If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
 with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
