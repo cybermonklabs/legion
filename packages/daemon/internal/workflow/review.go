@@ -108,7 +108,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
@@ -723,13 +723,21 @@ func namedStatuses(statuses []record.CommitStatus) string {
 	return "; commit statuses: " + strings.Join(named, ", ")
 }
 
+// ciMessageEnd is the sentence that ends the CI message tellChecks sends.
+const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
+
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
-// on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
-// reaches the task whose branch the pull request is on. Each step's stored worker and the task's
-// implementation worker are told, with the owning architect. Another task's agent of the same role
-// hears nothing. A repeated settlement that changes no conclusions tells nobody.
-// (record.TreeLingers): every role of the tree is suspended there, so
+// on, and the worker that holds the phase decides whether to re-run, wait or fix. The message names
+// the head, then the head's CI as a settlement wake's task lists it (ciListed: each check's word,
+// its App and a red check's run id, then the commit statuses), with the sentence that a skipped
+// check ran nothing where the line names one (skippedClause) between the two parts, and then
+// ciMessageEnd. The settlement reaches the task whose branch the pull request is on. Each step's
+// stored worker and the task's implementation worker are told, with the owning architect. Another
+// task's agent of the same role hears nothing. A repeated settlement that changes no conclusions
+// tells nobody: what is new is the settlement's line, which names no App and no run id, so a
+// settlement that changes an App alone tells nobody again. Linger holds a member of a closed tree
+// where it stood (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
@@ -774,7 +782,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // the next settlement of the head asks again.
 //
 // The settlement's reach and implementation worker share one read of the issue's plan.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -880,7 +888,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("Pull request %s: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", prName(pr.Repo, pr.Number), settled)
+	checks, statuses := ciListed(*pr, statusesUnread)
+	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
 	for _, to := range addressed {
 		if slices.Contains(woken, to.token) {
 			continue

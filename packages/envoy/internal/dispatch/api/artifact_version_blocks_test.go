@@ -356,10 +356,11 @@ func manifestAsOf(t *testing.T, version int) []byte {
 
 // theBuildBefore is one Dispatch process on database whose manifest is this build's as of the
 // version before the one that creates element (pmdoc.ManifestAsOfForTest): the build that reads
-// element and refuses a write that brings it into a document holding none of it. The manifest is
-// the process's, so a test that calls it is not parallel, and it stops the process it had
-// (versionBlocksProcess's stop) first, since nothing may read the manifest while another is
-// installed.
+// element and creates it not yet, so it refuses a write that brings it into a document holding none
+// of it, or, for a `minutes` attribute, writes it as the version-16 build that stored its `m` form
+// does. The manifest is the process's, so a test that calls it is not parallel, and it stops the
+// process it had (versionBlocksProcess's stop) first, since nothing may read the manifest while
+// another is installed.
 func theBuildBefore(t *testing.T, database *store.Store, element pmdoc.Element) http.Handler {
 	t.Helper()
 	versions, declared := element.Versions()
@@ -691,8 +692,8 @@ func sizedPlanText(size string) string {
 // creates it (pmdoc/schema/blocks.json), so it takes the upload of a task sized in the plain count
 // and of one sized in the hours and minutes legion-envoy-v37.0.0 writes, each read as its count,
 // and refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax.
-// The build before the one that creates size reads the same plan and refuses the upload, saying it
-// cannot write the attribute yet.
+// The build before the one that creates size takes an upload of a size as the version-16 build of
+// the release before does, 1h30m among them, and writes it as that build does (size="90m").
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	// Not parallel: the build before the raise installs a process-wide manifest.
 	database := storetest.Open(t)
@@ -720,9 +721,18 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	stop()
 
 	before := theBuildBefore(t, database, pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"})
-	refused := postUpload(t, before, issue.Key, map[string]any{"name": "sized.md", "content": sizedPlanText("90")})
-	expectRefusal(t, "the upload of a plan whose task carries a size, at the build before the one that creates size", refused,
-		http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
+	bridged := createIssueDocument(t, before, issue.Key, "plan-before-the-raise.md", sizedPlanText("1h30m"))
+	if live, _ := documentTexts(t, before, bridged.ID); !strings.Contains(live, ` size="90m" `) {
+		t.Errorf("the text read, at the build before the raise, of the plan uploaded with size=\"1h30m\" answers:\n%s\nwant the size written as size=\"90m\"", live)
+	}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + bridged.ID + "/blocks",
+		"/api/v1/artifacts/" + bridged.ID + "/versions/1?blocks=true",
+	} {
+		if got := servedTaskAttributes(t, before, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s, at the build before the raise, lists the task's attributes %v, want %v", target, got, want)
+		}
+	}
 }
 
 // A plan a build of block schema version 16 of an earlier release stored, at renderer version 9,
@@ -730,8 +740,8 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 // (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
 // number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
-// This build creates size, so the live document, which it parsed from that stored text, renders it
-// back as the plain count, and its text read spells it so.
+// The text read is no part of this: it answers the document's live room where one is open, which
+// this test's write left holding the size it wrote, so what it spells depends on the room's life.
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -753,12 +763,6 @@ func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 			if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
 				t.Errorf("GET %s of the version stored with size=\"%sm\" lists the task's attributes %v, want %v", target, count, got, want)
 			}
-		}
-		if count != "90" {
-			continue
-		}
-		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90" `) {
-			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written back as the plain count, size=\"90\"", live)
 		}
 	}
 }

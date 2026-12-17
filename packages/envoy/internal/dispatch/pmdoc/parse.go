@@ -56,9 +56,10 @@ var blockReader = markdownReader{md: goldmark.New(
 // writtenReader is blockReader marked as the reader of markdown a caller writes
 // (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
 // ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
-// in one kind of value alone: a `minutes` value of an attribute this build creates, which a write
-// reads in the plain count or legion-envoy-v37.0.0's hours and minutes
-// (parseWrittenMinutesAttribute), where a stored document's parse reads the plain count and the
+// in `minutes` values alone: a write reads one in the plain count or the hours and minutes of the
+// version-16 build that stored the `m` form (writtenMinutes), where this build creates the
+// attribute (parseWrittenMinutesAttribute) and where it does not create it yet
+// (parseUncreatedMinutesAttribute), and a stored document's parse reads the plain count and the
 // count followed by one `m` alone (parseStoredTypedAttributeValue) (typedDirectiveRefusal).
 var writtenReader = markdownReader{md: blockReader.md, written: true}
 
@@ -271,7 +272,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // element this build cannot create (refuseUncreatable) or of such a count (refuseSetMinutes),
 // which ParseWritten over no live document makes. It is the parse a replacement makes when its
 // live document holds the same, and every refusal it makes is one every replacement of a whole
-// document makes too, the refusal of a `minutes` value spelled in no form a write reads among them
+// document makes too, the refusal of a `minutes` value no write's grammar takes among them
 // (writtenReader). Every other step is ParseWritten's, as a replacement makes it: the write
 // budget, the schema, the ids, where a block id named twice stays on its first block and each
 // later block naming it is minted another (EnsureBlockIDs), and the read-back. The live document
@@ -313,8 +314,8 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
 // `with`, an accepted suggestion - which carries none of live's block IDs into the fragment. An
 // element live already holds need not be creatable by this build, as an upload of the whole
-// document over live may keep it; a value this build cannot create is still refused where the
-// fragment sets or changes it, as a `minutes` value is (refuseUncreatable).
+// document over live may keep it; a `minutes` value outside the bound of an attribute this build
+// creates is still refused where the fragment sets or changes it (refuseUncreatable).
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
 }
@@ -325,10 +326,10 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // name parent - a reading in a decision or an ask (TypedContent) - is read where it is written, as
 // it is nowhere at a document's level. A block's children hold no front matter, so none is read.
 // It carries none of live's block IDs, and an element live already holds need not be creatable by
-// this build, though a value this build cannot create is refused where the fragment sets or
-// changes it (refuseUncreatable). The tree is a document holding those blocks, as ParseFragment's
-// is; whether they may close the block is InsertInto's to judge, against the children the block
-// holds already.
+// this build, though a `minutes` value outside the bound of an attribute this build creates is
+// refused where the fragment sets or changes it (refuseUncreatable). The tree is a document
+// holding those blocks, as ParseFragment's is; whether they may close the block is InsertInto's to
+// judge, against the children the block holds already.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
 }
