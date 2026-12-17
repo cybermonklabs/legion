@@ -552,16 +552,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if revokePath := strings.ToLower(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
+	if revokePath := fold.ASCII(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
 		(revokePath == "/installation/token" || strings.HasPrefix(revokePath, "/installation/token/")) {
 		// A value-token profile's token is its scope's, which the broker serves every grant of
 		// that scope (requests' scope tokens), and a github-installations token is the stored
 		// value every release of it hands out: a revoke a grant sent through here would end the
-		// token other grants spend. GitHub serves nothing but the revoke at this path, so every
-		// method and letter case of it is refused, and the path is matched as it is, not through
-		// the allow checks' PathUnder, whose false for a method override or another ambiguous
-		// form would carry the revoke: GitHub revokes on a DELETE that carries an override
-		// header or a _method query word all the same.
+		// token other grants spend. GitHub's API serves nothing but the revoke at this path, and
+		// its authentication matches the path in any letter case, so every method and case of it
+		// is refused, on every host the kind binds (on github.com the path would name a
+		// repository installation/token, which no command needs). The path is matched as it is,
+		// not through the allow checks' PathUnder, whose false for a method override or another
+		// ambiguous form would carry the revoke: GitHub revokes on a DELETE that carries an
+		// override header or a _method query word all the same.
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeTokenRevokeRefused, "a GitHub installation token the broker serves is never revoked through the proxy: other grants may spend the same token, and one the command no longer needs lapses within its hour")
 		return
 	}

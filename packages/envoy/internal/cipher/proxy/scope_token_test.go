@@ -187,13 +187,15 @@ func TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken(t 
 // serves other grants too sends GitHub's revoke of the token it holds a placeholder for (DELETE
 // /installation/token), under a kind and a profile that name no allow, as the deployment's GitHub
 // profiles do, of a source the policy therefore does not narrow, so no allow check refuses it:
-// plain, with a method-override header, and with a _method query word, each of which GitHub
-// revokes on. The proxy refuses each 403 TOKEN_REVOKE_REFUSED and carries nothing, so the other
-// grant's next call still carries the scope's token and GitHub still honours it.
+// plain, with a method-override header, with a _method query word, each of which GitHub revokes
+// on, in capitals, which GitHub's authentication matches as the same path, and as a POST. The
+// proxy refuses each 403 TOKEN_REVOKE_REFUSED and carries nothing, so the other grant's next call
+// still carries the scope's token and GitHub still honours it.
 //
 // The named reverts: drop the refusal, and the revoke reaches GitHub, which revokes the token the
 // other grant's calls carry; match the path through the allow checks' PathUnder, and the override
-// header and the _method word carry the revoke.
+// header and the _method word carry the revoke; match DELETE alone and the path's exact case, and
+// the capitals and the POST are carried.
 func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
 	world := readWorld()
 	world.stored[0] = policytest.Proxied(policytest.TypeSecret(profileSource, profileOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), profileKind)
@@ -211,17 +213,19 @@ func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
 	revoke := "https://" + boundHost + "/installation/token"
 	bearer := "Bearer " + placeholderOf(t, revoking, profileName, requests.SlotValue)
 	for _, row := range []struct {
-		form, target string
-		headers      []string
+		form, method, target string
+		headers              []string
 	}{
-		{"plain", revoke, nil},
-		{"with X-HTTP-Method-Override", revoke, []string{"X-HTTP-Method-Override", http.MethodDelete}},
-		{"with a _method query word", revoke + "?_method=DELETE", nil},
+		{"plain", http.MethodDelete, revoke, nil},
+		{"with X-HTTP-Method-Override", http.MethodDelete, revoke, []string{"X-HTTP-Method-Override", http.MethodDelete}},
+		{"with a _method query word", http.MethodDelete, revoke + "?_method=DELETE", nil},
+		{"in capitals", http.MethodDelete, "https://" + boundHost + "/Installation/Token", nil},
+		{"as a POST", http.MethodPost, revoke, nil},
 	} {
 		sent, refusals := len(pr.requests()), len(pr.logs.refusals())
-		answer, body := pr.do(pr.client(revoking.ProxyPassword), http.MethodDelete, row.target, "", append([]string{"Authorization", bearer}, row.headers...)...)
+		answer, body := pr.do(pr.client(revoking.ProxyPassword), row.method, row.target, "", append([]string{"Authorization", bearer}, row.headers...)...)
 		if answer.StatusCode != http.StatusForbidden {
-			t.Fatalf("the other grant's DELETE /installation/token %s = %d %s; want 403 at the proxy", row.form, answer.StatusCode, body)
+			t.Fatalf("the other grant's call to /installation/token %s = %d %s; want 403 at the proxy", row.form, answer.StatusCode, body)
 		}
 		if lines := pr.logs.refusals()[refusals:]; len(lines) != 1 || lines[0].fields["code"] != codeTokenRevokeRefused {
 			t.Errorf("the refusal of the revoke %s logged %+v; want one line, %s", row.form, lines, codeTokenRevokeRefused)

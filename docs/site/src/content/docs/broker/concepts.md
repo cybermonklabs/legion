@@ -1451,8 +1451,12 @@ The broker evaluates every name
   scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
   validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
   never revokes such a token, and its proxy refuses any call with one to `/installation/token`,
-  GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. While it lives, a release is served it
-  even after GitHub suspends or removes the installation, and GitHub refuses its calls.
+  GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. While it lives, a
+  release is served it even after GitHub suspends or removes the installation, and GitHub refuses
+  its calls; after the App is uninstalled and installed again, which ends every token of the old
+  installation, the scope's releases are served the dead token until five minutes before it would
+  have expired. Storing the secret's value again, which its reread then drops, or restarting the
+  broker's pods ends that sooner.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key
   for them: `{"shapeVersion": 1, "installations": {"<account login>": {"installation_id": 42,

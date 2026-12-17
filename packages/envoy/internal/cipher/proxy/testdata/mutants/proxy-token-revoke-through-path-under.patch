@@ -8,7 +8,7 @@
 @@ -553,7 +553,8 @@
  		}
  	}
- 	if revokePath := strings.ToLower(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
+ 	if revokePath := fold.ASCII(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
 -		(revokePath == "/installation/token" || strings.HasPrefix(revokePath, "/installation/token/")) {
 +		proxyrules.PathUnder("/installation/token", request) { // MUTANT: matched through PathUnder.
 +		_ = revokePath
