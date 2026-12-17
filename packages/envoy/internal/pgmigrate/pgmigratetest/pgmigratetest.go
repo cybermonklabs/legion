@@ -116,9 +116,6 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 		return err
 	}
 	known := map[string]bool{}
-	for _, table := range outside {
-		known[table] = true
-	}
 	for _, migration := range migrations {
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
