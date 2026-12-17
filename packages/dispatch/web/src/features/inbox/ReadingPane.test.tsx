@@ -4618,17 +4618,40 @@ test("a retired document's current text past the decision's block waits for the 
 // The text far above the decision's section waits too, and four screens of it next to the
 // section, at the height it waits at, are laid out as they are drawn: the browser lays a waiting
 // block out once it nears the view, which, that close to the section, would move the heading under
-// the section bar while the bar or the first frame shows it.
-test("a retired document's current text far above the decision's section waits for the column's view, and four screens of it next to the section do not", async () => {
-  const ask = decisionAsk();
-  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
-    readinessOf(retired("writable"))
-  );
-  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
-    retiredText(
-      `# Plan\n\nFar one.\n\nFar two.\n\nNear one.\n\nNear two.\n\nNear three.\n\nNear four.\n\n## The question\n\n${SHIP_IT_BLOCK}\nAfter the question.\n`
-    )
-  );
+// the section bar while the bar or the first frame shows it. A block with no heading before it
+// opens the column at the text's start, so nothing above it waits.
+test("a retired document's current text far above the decision's section waits for the column's view, and four screens of it next to the section, or all of it above a block with no section, do not", async () => {
+  const above = "Far one.\n\nFar two.\n\nNear one.\n\nNear two.\n\nNear three.\n\nNear four.\n\n";
+  const near = [
+    ["Near one.", false],
+    ["Near two.", false],
+    ["Near three.", false],
+    ["Near four.", false],
+  ];
+  const cases = [
+    {
+      blocks: [
+        ["Plan", true],
+        ["Far one.", true],
+        ["Far two.", true],
+        ...near,
+        ["The question", false],
+        ["the decision's block", false],
+        ["After the question.", true],
+      ],
+      markdown: `# Plan\n\n${above}## The question\n\n${SHIP_IT_BLOCK}\nAfter the question.\n`,
+    },
+    {
+      blocks: [
+        ["Far one.", false],
+        ["Far two.", false],
+        ...near,
+        ["the decision's block", false],
+        ["After the question.", true],
+      ],
+      markdown: `${above}${SHIP_IT_BLOCK}\nAfter the question.\n`,
+    },
+  ];
   // Each block of the current text a screen tall.
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -4636,38 +4659,38 @@ test("a retired document's current text far above the decision's section waits f
     const drawn = this.parentElement?.parentElement?.hasAttribute("data-inbox-retired-context");
     return new DOMRect(0, 0, 0, drawn === true ? window.innerHeight : 0);
   });
-  const asks = mockAskReads([ask]);
-  const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
   try {
-    const block = await waitFor(() => {
-      const placed = view.container.querySelector<HTMLElement>(
-        `[data-inbox-retired-context] [data-block-id="ship_it"]:has([data-inbox-placed="${ask.id}"])`
+    for (const { blocks, markdown } of cases) {
+      const ask = decisionAsk();
+      const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+        readinessOf(retired("writable"))
       );
-      if (placed === null) throw new Error("the decision is not placed in the current text");
-      return placed;
-    });
-    const blocks = [...(block.parentElement?.children ?? [])].map((each) => [
-      each === block ? "the decision's block" : (each.textContent ?? "").trim(),
-      getComputedStyle(each).contentVisibility === "auto",
-    ]);
-    expect(blocks).toEqual([
-      ["Plan", true],
-      ["Far one.", true],
-      ["Far two.", true],
-      ["Near one.", false],
-      ["Near two.", false],
-      ["Near three.", false],
-      ["Near four.", false],
-      ["The question", false],
-      ["the decision's block", false],
-      ["After the question.", true],
-    ]);
+      const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(retiredText(markdown));
+      const asks = mockAskReads([ask]);
+      const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+      try {
+        const block = await waitFor(() => {
+          const placed = view.container.querySelector<HTMLElement>(
+            `[data-inbox-retired-context] [data-block-id="ship_it"]:has([data-inbox-placed="${ask.id}"])`
+          );
+          if (placed === null) throw new Error("the decision is not placed in the current text");
+          return placed;
+        });
+        expect(
+          [...(block.parentElement?.children ?? [])].map((each) => [
+            each === block ? "the decision's block" : (each.textContent ?? "").trim(),
+            getComputedStyle(each).contentVisibility === "auto",
+          ])
+        ).toEqual(blocks);
+      } finally {
+        view.unmount();
+        readiness.mockRestore();
+        text.mockRestore();
+        asks.mockRestore();
+      }
+    }
   } finally {
-    view.unmount();
     rect.mockRestore();
-    readiness.mockRestore();
-    text.mockRestore();
-    asks.mockRestore();
   }
 });
 
