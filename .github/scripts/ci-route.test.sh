@@ -978,14 +978,18 @@ class Shape(unittest.TestCase):
                 self.assertEqual(self.verdict_faults(dropped), [f"{name} is neither in ci-ok's needs nor exempt"])
 
 
+SOURCE_CHECKOUT = "Check out this run's commit from the targets job's checkout"
+
+
 def leg_own(step):
-    """A step a leg whose part is empty still runs: its checkout, its selection's download, its
-    evidence's upload, ci-leg.sh's subcommands, which decide an empty part themselves, and
-    group-held.sh's checks that the queue still holds the run's group."""
+    """A step a leg whose part is empty still runs: its checkout (the targets job's, downloaded
+    and unpacked), its selection's download, its evidence's upload, ci-leg.sh's subcommands, which
+    decide an empty part themselves, and group-held.sh's checks that the queue still holds the
+    run's group."""
     action = str(step.get("uses", "")).split("@")[0]
     run = str(step.get("run", ""))
-    return "ci-leg.sh" in run or "group-held.sh" in run or action in (
-        "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
+    return "ci-leg.sh" in run or "group-held.sh" in run or step.get("name") == SOURCE_CHECKOUT or action in (
+        "actions/download-artifact", "actions/upload-artifact")
 
 
 def graph_step(step):

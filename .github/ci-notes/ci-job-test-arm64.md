@@ -26,6 +26,13 @@ A `lookup-only` step extracts nothing and is not subject to that ordering.
 The arm64 go-daemon and go-envoy-test restores precede setup-bazel and every module download; the frozen rc passes their fixed cache path to the tests.
 A step between them makes the module cache writable, since go-daemon's modules are read-only and the go-envoy-test restore would otherwise read as a miss.
 
+## The images pulled in the background
+
+`Pull the test container images` starts the pulls of the images the tests start (`.github/actions/pull-test-images`, mode `start`) right after `restores`, in the background, and `Wait for the test container images` (mode `wait`), just before `validate`, waits for them to end, prints their output and fails where they failed.
+So the pulls run beside the restores, installs and setup-bazel rather than after them: in the 15 merge groups after batch 3 (2026-12-17 03:22Z to 05:19Z) the pull step took a median of 11 s of every non-empty host leg, test-arm64 and test-x86_64 alike.
+The x86_64 legs name the BuildKit image their buildx step starts first, so that step finds it pulled and pulls nothing itself.
+No test reads an image before `validate`: the docker canary runs in the test Docker, which never reads the runner's images.
+
 ## Declared runtime inputs and the frozen rc
 
 After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
