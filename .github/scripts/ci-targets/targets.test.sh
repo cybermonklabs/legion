@@ -1057,6 +1057,42 @@ class Legs(unittest.TestCase):
         for entry in mixed.selection()["legs"]["test-x86_64"].values():
             self.assertEqual(entry["dispatch_build_cache"], bool(set(entry["labels"]) & set(consumers)), entry)
 
+    def test_env_inherit_holds_every_variable_the_parts_tests_and_their_data_rules_declare(self):
+        # ci-leg.sh restores installs a tool a test reads from a variable only where this list holds
+        # the variable. A wrapper takes its inner's environment: a timed_service_test declares no
+        # env_inherit and passes on its service's (bazel/sh/defs.bzl), as
+        # //packages/daemon/internal/daemon:daemon_step_models_chain_test does with Oh My Pi's
+        # variable, so the list holds what the rules a test's data reaches declare too.
+        fixture = {
+            "//x:claude_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_CLAUDE", "HOME"]},
+            "//x:uv_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_UV", "HOME"],
+                            "data": ["//x:inner"]},
+            "//x:plain_test": {"kind": "sh_test", "tags": ["x86_64"]},
+            "//x:timed_test": {"kind": "timed_service_test", "tags": ["x86_64"], "data": ["//x:timed_test_service"]},
+            "//x:timed_test_service": {"kind": "service_test", "tags": ["manual", "ci-service-inner"],
+                                       "env_inherit": ["LEGION_TEST_OMP"], "data": ["//x:timed_test_run"]},
+            "//x:timed_test_run": {"kind": "sh_test", "tags": ["manual", "ci-inner"], "env_inherit": ["LEGION_TEST_CLAUDE"]},
+            "//x:inner": {"kind": "sh_test", "tags": ["ci-inner"], "env_inherit": ["ENVOY_INFRA_DOCKER_PLUGIN"]},
+        }
+        public = ["//x:claude_test", "//x:uv_test", "//x:plain_test", "//x:timed_test"]
+        alone = {"targets": {label: {"uncached_seconds": 600} for label in public}}
+        graph = Graph(graph=fixture, table=alone)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:claude_test")["env_inherit"], ["HOME", "LEGION_TEST_CLAUDE"])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:uv_test")["env_inherit"],
+                         ["ENVOY_INFRA_DOCKER_PLUGIN", "HOME", "LEGION_TEST_UV"])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:plain_test")["env_inherit"], [])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:timed_test")["env_inherit"],
+                         ["LEGION_TEST_CLAUDE", "LEGION_TEST_OMP"])
+        self.assertEqual(graph.selection()["legs"]["test-arm64"]["1"]["env_inherit"], [])
+
+        together = Graph(graph=fixture)
+        self.assertEqual(together.select("group", event="merge_group").returncode, 0, together.stderr)
+        entries = list(together.selection()["legs"]["test-x86_64"].values())
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["env_inherit"],
+                         ["ENVOY_INFRA_DOCKER_PLUGIN", "HOME", "LEGION_TEST_CLAUDE", "LEGION_TEST_OMP", "LEGION_TEST_UV"])
+
     def test_namespace_preparation_follows_new_target_tag(self):
         label = "//new:namespace_test"
         for tags, expected in ((["requires-userns"], True), ([], False)):

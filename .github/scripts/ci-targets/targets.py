@@ -69,9 +69,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit. The leg's preparation (.github/scripts/ci-leg.sh,
-     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
-     by declaring it.
+     DISPATCH_BUILD_CACHE in env_inherit; and env_inherit, every variable its public tests, or a
+     rule their data reaches (a wrapper's inner, a timed service test's service), declare in
+     env_inherit, sorted, from which ci-leg.sh restores decides which tools the leg installs. The
+     leg's preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts,
+     never the labels, so a target gets a preparation by declaring it.
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one, else
      its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the
      leg holds a test whose own deadline (its tag deadline:<seconds>) plus the family's setup is
@@ -484,10 +486,13 @@ def pack(times, legs):
 
 def data_reach(labels, rules):
     """For each label, every data label it reaches through the data of this repository's rules,
-    up to DATA_DEPTH wrappers deep. It loads only labels of this repository, so no external
-    repository is fetched to answer it. Where a load fails, the refusal names each rule whose data
-    lists a label Bazel named missing, or a label in a package Bazel named missing: Bazel names no
-    rule there, since the query names the data labels themselves."""
+    up to DATA_DEPTH wrappers deep, and every variable that label or a rule it reaches declares in
+    env_inherit: a wrapper takes its inner's environment (a timed_service_test its service's,
+    bazel/sh/defs.bzl), so the variables a test reads are not all on its own rule. It loads only
+    labels of this repository, so no external repository is fetched to answer it. Where a load
+    fails, the refusal names each rule whose data lists a label Bazel named missing, or a label in
+    a package Bazel named missing: Bazel names no rule there, since the query names the data labels
+    themselves."""
     known = dict(rules)
     frontier = {data for label in labels for data in known[label]["data"]}
     for _ in range(DATA_DEPTH):
@@ -509,9 +514,10 @@ def data_reach(labels, rules):
         for label in load - set(loaded):
             known[label] = {"kind": "file", "tags": [], "data": []}
         frontier = {data for label in loaded for data in loaded[label]["data"]}
-    reach = {}
+    reach, inherited = {}, {}
     for label in labels:
         seen, stack = set(), list(known[label]["data"])
+        variables = set(known[label].get("env_inherit", []))
         while stack:
             item = stack.pop()
             if item in seen:
@@ -520,8 +526,10 @@ def data_reach(labels, rules):
             inner = main_repository_label(item)
             if inner in known:
                 stack.extend(known[inner]["data"])
+                variables.update(known[inner].get("env_inherit", []))
         reach[label] = seen
-    return reach
+        inherited[label] = variables
+    return reach, inherited
 
 
 def limit_minutes(table, job):
@@ -616,7 +624,7 @@ def select(args):
             expected.append(browser_identity(label, tags))
 
     selected = [label for labels in chosen.values() for label in labels]
-    reach = data_reach(selected, tests)
+    reach, inherited = data_reach(selected, tests)
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
@@ -647,6 +655,7 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
+                "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]

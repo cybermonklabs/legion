@@ -48,7 +48,8 @@
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
 # - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
 #   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
-#   that installs (a test whose srcs is the runner of bazel/bun/defs.bzl and that is not tagged
+#   that installs (a test bazel/bun/defs.bzl's macros make, which carries the tag bun-runner
+#   whatever runs first, the runner, deadline.sh or with-tools.sh, and that is not tagged
 #   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
 #   them);
 # - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
@@ -222,6 +223,9 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
 F1 = Path("bazel/testdata/f1")
 
 try:
@@ -324,10 +328,12 @@ def f1(name):
         problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
 
 
-# A Bun test target runs the runner of bazel/bun/defs.bzl; it installs unless tagged bun-no-install.
-bun = [name for name in tests if graph.listed(name, "srcs", re.escape(BUN_RUNNER))]
+# A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
+# runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
+bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
 if not bun:
-    problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+    problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
+                    f"{BUN_RUNNER}, so no Bun test target exists")
 else:
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")

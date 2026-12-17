@@ -1091,10 +1091,12 @@ no_second_source:
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
 
-  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the jobs
-  # whose tests run it. The URL is built from the pin (`github:<owner>/<repo>@<version>`, the tag
-  # being `v` and the version), and the digest is `ARG OMP_SHA256` of the worker image's
-  # Dockerfile, which its tools stage checks the same archive against. `pinned_as` names that ARG,
+  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the e2e jobs
+  # whose scripts run it; a ci.yaml test leg takes the same archive from MODULE.bazel's
+  # @omp_linux_amd64, through the repository cache. The URL is built from the pin
+  # (`github:<owner>/<repo>@<version>`, the tag being `v` and the version), and the digest is
+  # `ARG OMP_SHA256` of the worker image's Dockerfile, which its tools stage checks the same
+  # archive against. `pinned_as` names that ARG,
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
