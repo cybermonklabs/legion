@@ -1,0 +1,247 @@
+package store
+
+import (
+	"context"
+	"testing"
+)
+
+// The three migrations that partition text_trees by display-tree version (INFRA-9244): the CHECK
+// constraint that bounds the versions the table can hold, added not valid; its validation; and the
+// swap that renames the table text_trees_legacy and attaches it, unscanned, to a partitioned parent
+// of the old name.
+const (
+	textTreesLegacyCheckVersion    = 20261217203929
+	textTreesLegacyValidateVersion = 20261217203930
+	textTreesPartitionedVersion    = 20261217203931
+)
+
+// insertTextTrees writes count rows of text_trees at version through q, each with a sum of its
+// own that from makes distinct from every other call's, as a store of that version writes them.
+func insertTextTrees(t *testing.T, store *Store, version, count int, from string) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), `
+		insert into text_trees (sum, mode, version, tree)
+		select sha256(convert_to($3 || '/' || $1::integer || '/' || n, 'UTF8')), 0, $1::integer, '\x7b7d'::bytea
+		  from generate_series(1, $2) n`, version, count, from); err != nil {
+		t.Fatalf("insert %d trees at version %d: %v", count, version, err)
+	}
+}
+
+// flushTableStats makes every idle connection of pool flush the statistics its backend holds
+// pending (pg_stat_force_next_flush: a backend flushes them as it goes idle, at most once a second
+// unless told), so a read of pg_stat_user_tables after it counts what those backends did.
+func flushTableStats(t *testing.T, pool *Pool) {
+	t.Helper()
+	ctx := context.Background()
+	for _, conn := range pool.AcquireAllIdle(ctx) {
+		_, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`)
+		conn.Release()
+		if err != nil {
+			t.Fatalf("flush a backend's table statistics: %v", err)
+		}
+	}
+}
+
+// tableReads is what the statistics views count of one table, by its oid: its sequential scans,
+// and the blocks of its heap, its TOAST table and its indexes read or found in shared buffers.
+type tableReads struct {
+	SeqScans, HeapBlocks, ToastBlocks, IndexBlocks int64
+}
+
+// readTableReads flushes the pending statistics of pool's idle backends (flushTableStats) and reads
+// the counts of the table whose oid is relid.
+func readTableReads(t *testing.T, pool *Pool, relid uint32) tableReads {
+	t.Helper()
+	flushTableStats(t, pool)
+	var reads tableReads
+	if err := pool.QueryRow(context.Background(), `
+		select s.seq_scan,
+		       coalesce(io.heap_blks_read, 0) + coalesce(io.heap_blks_hit, 0),
+		       coalesce(io.toast_blks_read, 0) + coalesce(io.toast_blks_hit, 0),
+		       coalesce(io.idx_blks_read, 0) + coalesce(io.idx_blks_hit, 0)
+		  from pg_stat_user_tables s join pg_statio_user_tables io using (relid)
+		 where s.relid = $1`, relid).Scan(&reads.SeqScans, &reads.HeapBlocks, &reads.ToastBlocks, &reads.IndexBlocks); err != nil {
+		t.Fatalf("read the statistics of table %d: %v", relid, err)
+	}
+	return reads
+}
+
+// countAtVersion is how many rows a read of text_trees at version answers.
+func countAtVersion(t *testing.T, store *Store, version int) int {
+	t.Helper()
+	var count int
+	if err := store.Pool.QueryRow(context.Background(), `select count(*)::int from text_trees where version = $1`, version).Scan(&count); err != nil {
+		t.Fatalf("count the trees at version %d: %v", version, err)
+	}
+	return count
+}
+
+// TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands runs the three shipped files
+// over a table holding versions 8, 9 and 10, with rows of the serving build's version inserted
+// between them, as a deployment's roll does. M1 bounds the versions at one above the highest the
+// table or text_tree_builds holds (11) without reading a row; M2 validates that bound, reading the
+// heap once; M3 makes text_trees a parent partitioned by version and attaches the old table, renamed
+// text_trees_legacy, for every version below 11, reading none of its rows. Every row reads at its
+// version after M3, and a store at version 11, which no partition covers yet, is refused.
+func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, textTreesLegacyCheckVersion-1)
+
+	insertTextTrees(t, store, 8, 2, "seed")
+	insertTextTrees(t, store, 9, 2, "seed")
+	insertTextTrees(t, store, 10, 2, "seed")
+	if _, err := store.Pool.Exec(ctx, `insert into text_tree_builds (build_commit, version) values ('serving', 10)`); err != nil {
+		t.Fatalf("record the serving build: %v", err)
+	}
+	var tableOID uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&tableOID); err != nil {
+		t.Fatalf("read text_trees' oid: %v", err)
+	}
+
+	if err := store.migrate(ctx, migrationsThrough(t, textTreesLegacyCheckVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", textTreesLegacyCheckVersion, err)
+	}
+	var validated bool
+	var definition string
+	if err := store.Pool.QueryRow(ctx, `select convalidated, pg_get_constraintdef(oid) from pg_constraint
+		where conrelid = 'public.text_trees'::regclass and conname = 'text_trees_legacy_versions'`).Scan(&validated, &definition); err != nil {
+		t.Fatalf("read the constraint %d adds: %v", textTreesLegacyCheckVersion, err)
+	}
+	if validated || definition != "CHECK ((version < 11)) NOT VALID" {
+		t.Errorf("after %d text_trees_legacy_versions is %q, validated %t; want CHECK ((version < 11)) NOT VALID, not validated", textTreesLegacyCheckVersion, definition, validated)
+	}
+	// The serving build's version passes the bound; the next one does not.
+	insertTextTrees(t, store, 10, 1, "after M1")
+	if _, err := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`); !isSQLState(err, "23514") {
+		t.Errorf("an insert at version 11 after %d answered %v, want the check violation 23514", textTreesLegacyCheckVersion, err)
+	}
+
+	// The negative control of the scan check below, inside this one run: M2's validation reads the
+	// heap once, and the counters see it.
+	beforeValidate := readTableReads(t, store.Pool, tableOID)
+	if err := store.migrate(ctx, migrationsThrough(t, textTreesLegacyValidateVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", textTreesLegacyValidateVersion, err)
+	}
+	afterValidate := readTableReads(t, store.Pool, tableOID)
+	if afterValidate.SeqScans <= beforeValidate.SeqScans || afterValidate.HeapBlocks <= beforeValidate.HeapBlocks {
+		t.Fatalf("control: the counters of text_trees did not move across %d's validation (%+v, then %+v), so they cannot show that %d reads no row", textTreesLegacyValidateVersion, beforeValidate, afterValidate, textTreesPartitionedVersion)
+	}
+	if err := store.Pool.QueryRow(ctx, `select convalidated from pg_constraint
+		where conrelid = 'public.text_trees'::regclass and conname = 'text_trees_legacy_versions'`).Scan(&validated); err != nil {
+		t.Fatalf("read the constraint after %d: %v", textTreesLegacyValidateVersion, err)
+	}
+	if !validated {
+		t.Errorf("text_trees_legacy_versions is not validated after %d", textTreesLegacyValidateVersion)
+	}
+	insertTextTrees(t, store, 9, 1, "after M2")
+
+	beforeSwap := readTableReads(t, store.Pool, tableOID)
+	if err := store.migrate(ctx, migrationsThrough(t, textTreesPartitionedVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", textTreesPartitionedVersion, err)
+	}
+	afterSwap := readTableReads(t, store.Pool, tableOID)
+	if afterSwap != beforeSwap {
+		t.Errorf("the legacy table's counters moved across %d, from %+v to %+v: the attach read its rows", textTreesPartitionedVersion, beforeSwap, afterSwap)
+	}
+
+	var parentKind string
+	if err := store.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&parentKind); err != nil {
+		t.Fatalf("read text_trees' kind: %v", err)
+	}
+	if parentKind != "p" {
+		t.Errorf("text_trees is of kind %q after %d, want the partitioned parent p", parentKind, textTreesPartitionedVersion)
+	}
+	partitions, err := TextTreePartitions(ctx, store.Pool)
+	if err != nil {
+		t.Fatalf("read the partitions of text_trees: %v", err)
+	}
+	if len(partitions) != 1 || partitions[0].Name != "text_trees_legacy" || partitions[0].From != nil || partitions[0].To != 11 || partitions[0].DetachPending {
+		t.Errorf("the partitions of text_trees after %d are %+v, want text_trees_legacy alone, from minvalue to 11", textTreesPartitionedVersion, partitions)
+	}
+	var legacyOID uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees_legacy'::regclass::oid`).Scan(&legacyOID); err != nil {
+		t.Fatalf("read text_trees_legacy's oid: %v", err)
+	}
+	if legacyOID != tableOID {
+		t.Errorf("text_trees_legacy is table %d, want %d, the table text_trees was", legacyOID, tableOID)
+	}
+	// The keys keep their names, and the parent's version index adopted the legacy table's.
+	var parentKey, legacyKey, versionIndexParent string
+	if err := store.Pool.QueryRow(ctx, `select
+		(select conname from pg_constraint where conrelid = 'public.text_trees'::regclass and contype = 'p'),
+		(select conname from pg_constraint where conrelid = 'public.text_trees_legacy'::regclass and contype = 'p'),
+		(select inhparent::regclass::text from pg_inherits where inhrelid = 'public.text_trees_version'::regclass)`).Scan(&parentKey, &legacyKey, &versionIndexParent); err != nil {
+		t.Fatalf("read the keys and the version index: %v", err)
+	}
+	if parentKey != "text_trees_pkey" || legacyKey != "text_trees_legacy_pkey" || versionIndexParent != "text_trees_by_version" {
+		t.Errorf("after %d the parent's key is %q, the legacy table's %q and text_trees_version is attached to %q; want text_trees_pkey, text_trees_legacy_pkey and text_trees_by_version",
+			textTreesPartitionedVersion, parentKey, legacyKey, versionIndexParent)
+	}
+
+	for version, want := range map[int]int{8: 2, 9: 3, 10: 3} {
+		if got := countAtVersion(t, store, version); got != want {
+			t.Errorf("a read at version %d after %d answers %d rows, want %d", version, textTreesPartitionedVersion, got, want)
+		}
+	}
+	_, err = store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`)
+	if !IsNoTextTreePartition(err) {
+		t.Errorf("a store at version 11, which no partition covers, answered %v, want 23514 no partition of relation", err)
+	}
+}
+
+// TestTheSwapsRollbackLeavesTextTreesAsItWas runs M3's .down.sql, as an operator or a revert's
+// forward migration would, over the partitioned table with a partition of version 11 beside the
+// legacy one: text_trees is the plain table again, with its oid, its rows, its key's name and no
+// CHECK constraint, and the version-11 partition, a cache, is gone.
+func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, textTreesLegacyCheckVersion-1)
+	insertTextTrees(t, store, 10, 2, "seed")
+	var tableOID uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&tableOID); err != nil {
+		t.Fatalf("read text_trees' oid: %v", err)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, textTreesPartitionedVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", textTreesPartitionedVersion, err)
+	}
+	if err := EnsureTextTreePartition(ctx, store.Pool, 11); err != nil {
+		t.Fatalf("make the partition of version 11: %v", err)
+	}
+	insertTextTrees(t, store, 11, 1, "v11")
+
+	down, err := migrationFiles.ReadFile("migrations/20261217203931_text_trees_partitioned.down.sql")
+	if err != nil {
+		t.Fatalf("read M3's rollback: %v", err)
+	}
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, string(down)); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("run M3's rollback: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit M3's rollback: %v", err)
+	}
+
+	var oid uint32
+	var kind, key string
+	var checks, partitions int
+	if err := store.Pool.QueryRow(ctx, `select c.oid, c.relkind::text,
+		(select conname from pg_constraint where conrelid = c.oid and contype = 'p'),
+		(select count(*)::int from pg_constraint where conrelid = c.oid and contype = 'c'),
+		(select count(*)::int from pg_class where relname like 'text_trees\_%' and relkind in ('r', 'p') and relname <> 'text_tree_rebuild' and relname <> 'text_tree_builds')
+		from pg_class c where c.oid = 'public.text_trees'::regclass`).Scan(&oid, &kind, &key, &checks, &partitions); err != nil {
+		t.Fatalf("read text_trees after the rollback: %v", err)
+	}
+	if oid != tableOID || kind != "r" || key != "text_trees_pkey" || checks != 0 || partitions != 0 {
+		t.Errorf("after the rollback text_trees is table %d of kind %q with key %q, %d check constraints and %d other text_trees_ tables; want table %d, r, text_trees_pkey, none and none",
+			oid, kind, key, checks, partitions, tableOID)
+	}
+	if got := countAtVersion(t, store, 10); got != 2 {
+		t.Errorf("a read at version 10 after the rollback answers %d rows, want 2", got)
+	}
+}

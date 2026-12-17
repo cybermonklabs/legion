@@ -10,6 +10,12 @@ import (
 
 const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
 
+// textTreePartitionLockKey ("TTREPART") serializes the ensures of text_trees' version partitions
+// (EnsureTextTreePartition), as meaningVectorsPartitionAttachLockKey serializes the attaches of
+// meaning_vectors' project partitions: without it, two sessions making one version's partition at
+// once both create the table and one fails on pg_type's unique key.
+const textTreePartitionLockKey int64 = 0x5454524550415254
+
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
 // The default partition keeps a project's rows until the attach transaction moves them.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
