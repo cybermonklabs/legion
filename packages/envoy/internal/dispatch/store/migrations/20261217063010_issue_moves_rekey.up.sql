@@ -49,7 +49,6 @@ begin
   update public.search_coverage_issues s set project_key = new.project_key
   where s.key in (select c.key from public.search_coverage_issues c where c.key = new.key for update skip locked);
   update public.issue_sessions set project_key = new.project_key where issue_key = new.key;
-  update public.issue_task_progress_rules set project_key = new.project_key where issue_key = new.key;
   update public.search_text_versions_spec set project_key = new.project_key where id = new.key;
   update public.check_result_retractions r set project_key = i.project_key, target_project_key = j.project_key
   from public.check_results c

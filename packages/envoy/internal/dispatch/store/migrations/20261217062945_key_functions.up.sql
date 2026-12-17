@@ -161,7 +161,6 @@ create function public.dispatch_project_of_suggestion_source(source_issue_key te
 language sql stable security definer set search_path = pg_catalog, public, pg_temp
 as $$
   select coalesce(
-    (select i.project_key from public.issues i where i.key = $1),
     public.dispatch_project_of_item('document', $2::text),
     public.dispatch_project_of_item('ask', $3::text))
 $$;
@@ -211,14 +210,9 @@ create function public.dispatch_keys_from_check_result() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  select i.project_key into new.project_key
-  from public.check_results r join public.issues i on i.key = r.issue_key
-  where r.id = new.result_id
-  for key share of i;
-  select t.project_key into new.target_project_key
-  from public.check_results r join public.issues t on t.key = r.check_issue_key
-  where r.id = new.result_id
-  for key share of t;
+  select r.project_key, r.target_project_key into new.project_key, new.target_project_key
+  from public.check_results r
+  where r.id = new.result_id;
   return new;
 end $$;
 revoke execute on function public.dispatch_keys_from_check_result() from public;
@@ -322,7 +316,7 @@ begin
   for key share;
   new.project_key := public.dispatch_project_of_suggestion_source(
     new.source_issue_key, new.source_artifact_id, new.source_ask_id);
-  new.target_project_key := public.dispatch_project_of_item(new.suggested_kind, new.suggested_id);
+  new.target_project_key := null;
   return new;
 end $$;
 revoke execute on function public.dispatch_keys_of_write_suggestion() from public;

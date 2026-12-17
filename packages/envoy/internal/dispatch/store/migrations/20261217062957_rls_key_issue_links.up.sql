@@ -28,11 +28,8 @@
 -- 500 ms a wait. store.readKeyMigration holds every key migration that adds a foreign key to that
 -- shape.
 set local lock_timeout = '500ms';
-lock table public.issues in share row exclusive mode;
 alter table public.issue_links add column project_key text;
 alter table public.issue_links add column target_project_key text;
-create trigger issue_links_keys before insert or update of issue_key, target_key on public.issue_links
-	for each row execute function public.dispatch_keys_from_issue('issue_key', 'target_key');
 alter table public.issue_links add constraint issue_links_issue_project_fkey
 	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;
 alter table public.issue_links add constraint issue_links_target_project_fkey

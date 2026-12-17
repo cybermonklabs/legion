@@ -18,7 +18,4 @@
 create or replace trigger role_holders_mirror after insert or delete on public.issue_role_holders
 	for each row execute function public.role_holders_mirror();
 create trigger role_holders_mirror_update after update on public.issue_role_holders
-	for each row when (old.project_key is not distinct from new.project_key
-		or (old.issue_key, old.role, old.session, old.recorded_at, old.daemon_proven)
-			is distinct from (new.issue_key, new.role, new.session, new.recorded_at, new.daemon_proven))
-	execute function public.role_holders_mirror();
+	for each row execute function public.role_holders_mirror();

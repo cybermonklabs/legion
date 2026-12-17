@@ -407,7 +407,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// The session's own row: the project its token holds it to and its token's list
 	// (recordSessionProject), written once per session and token, and kept to the token the broker
 	// minted last.
-	s.recordSessionProject(r, actor, minted)
+	if actor.Project == nil {
+		s.recordSessionProject(r, actor, minted)
+	}
 	return actor, false, nil
 }
 

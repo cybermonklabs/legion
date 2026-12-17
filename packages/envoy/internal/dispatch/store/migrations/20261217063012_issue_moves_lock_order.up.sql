@@ -62,5 +62,3 @@ end $$;
 revoke execute on function public.dispatch_issue_move_lock_order() from public;
 grant execute on function public.dispatch_issue_move_lock_order() to dispatch_app;
 
-create trigger issues_move_lock_order before update of project_key on public.issues
-	for each statement execute function public.dispatch_issue_move_lock_order();

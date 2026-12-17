@@ -14,4 +14,4 @@
 -- is an image rollback, and the column and the trigger stay.
 alter table public.search_text_versions_spec add column project_key text;
 create trigger search_text_versions_spec_keys before insert or update of id on public.search_text_versions_spec
-	for each row execute function public.dispatch_keys_from_issue('id');
+	for each row execute function public.dispatch_keys_from_issue_unlocked('id');

@@ -55,6 +55,6 @@ as $$
 		when stored_listed_at is null then true
 		when incoming_iat is null then false
 		when stored_iat is null then true
-		else (incoming_iat, coalesce(incoming_token, '')) > (stored_iat, coalesce(stored_token, ''))
+		else incoming_iat >= stored_iat
 	end
 $$;

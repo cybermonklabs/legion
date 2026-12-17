@@ -34,7 +34,5 @@
 set local lock_timeout = '500ms';
 lock table public.issues in share row exclusive mode;
 alter table public.design_gate_publications add column project_key text;
-create trigger design_gate_publications_keys before insert or update of issue on public.design_gate_publications
-	for each row execute function public.dispatch_keys_from_issue('issue');
 alter table public.design_gate_publications add constraint design_gate_publications_issue_project_fkey
 	foreign key (issue, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

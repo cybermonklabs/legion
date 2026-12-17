@@ -13,4 +13,4 @@
 -- is an image rollback, and the column and the trigger stay.
 alter table public.embedding_issue_sources add column project_key text;
 create trigger embedding_issue_sources_keys before insert or update of key on public.embedding_issue_sources
-	for each row execute function public.dispatch_keys_from_issue('key');
+	for each row execute function public.dispatch_keys_from_issue_unlocked('key');

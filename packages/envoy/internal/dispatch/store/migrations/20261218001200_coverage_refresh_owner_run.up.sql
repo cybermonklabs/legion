@@ -38,22 +38,22 @@
 -- rewrites and refuses no row. The release before this one runs as the functions' owner, so
 -- running them as that owner changes nothing it does; rollback is an image rollback, and the
 -- functions stay as this leaves them.
-alter function public.search_coverage_issue_refresh(text) security definer set search_path = pg_catalog, public, pg_temp;
+alter function public.search_coverage_issue_refresh(text) set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_issue_refresh(text) from public;
 grant execute on function public.search_coverage_issue_refresh(text) to dispatch_app;
 
-alter function public.search_coverage_issues_refresh() security definer set search_path = pg_catalog, public, pg_temp;
+alter function public.search_coverage_issues_refresh() set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_issues_refresh() from public;
 grant execute on function public.search_coverage_issues_refresh() to dispatch_app;
 
-alter function public.search_coverage_artifacts_refresh() security definer set search_path = pg_catalog, public, pg_temp;
+alter function public.search_coverage_artifacts_refresh() set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_artifacts_refresh() from public;
 grant execute on function public.search_coverage_artifacts_refresh() to dispatch_app;
 
-alter function public.search_coverage_artifact_versions_refresh() security definer set search_path = pg_catalog, public, pg_temp;
+alter function public.search_coverage_artifact_versions_refresh() set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_artifact_versions_refresh() from public;
 grant execute on function public.search_coverage_artifact_versions_refresh() to dispatch_app;
 
-alter function public.search_coverage_truncated() security definer set search_path = pg_catalog, public, pg_temp;
+alter function public.search_coverage_truncated() set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_truncated() from public;
 grant execute on function public.search_coverage_truncated() to dispatch_app;

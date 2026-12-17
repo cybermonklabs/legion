@@ -111,7 +111,7 @@ func (s *server) recordSessionProject(r *http.Request, actor model.Actor, minted
 	if s.deps.Store == nil || credential == nil || credential.Session == "" {
 		return
 	}
-	if credential.ReadOnly || credential.ApproveOnly || !credential.Cut.IsZero() || queryNamesAsOf(r.URL.RawQuery) {
+	if credential.ReadOnly || !credential.Cut.IsZero() || queryNamesAsOf(r.URL.RawQuery) {
 		return
 	}
 	ctx := r.Context()

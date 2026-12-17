@@ -214,8 +214,7 @@ const staleIssueKeys = `
 	from ` + issueSourceFrom + `
 	left join search_coverage_issues s on s.key = i.key and s.key > $1
 	where i.key > $1
-	  and (s.inputs is distinct from search_coverage_issue_inputs(` + issueSource + `, i.created_at, e.id, e.xmin)
-	    or (s.project_key is not null and s.project_key is distinct from i.project_key))
+	  and s.inputs is distinct from search_coverage_issue_inputs(` + issueSource + `, i.created_at, e.id, e.xmin)
 	order by i.key
 	limit $2`
 

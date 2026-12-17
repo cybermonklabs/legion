@@ -500,7 +500,10 @@ func (v *Verifier) VerifyMinted(ctx context.Context, r *http.Request) (Caller, t
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
 		return Caller{}, time.Time{}, v.refused(err, signed, answer.Thumbprint)
 	}
-	return caller, mintedAtOf(answer), nil
+	if answer.IssuedAt == 0 {
+		return caller, time.Time{}, nil
+	}
+	return caller, expiryOf(answer), nil
 }
 
 // mintedAtOf is the instant answer says the broker minted the token, or the zero time where it

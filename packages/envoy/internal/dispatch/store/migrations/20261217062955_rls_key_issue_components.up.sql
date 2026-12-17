@@ -25,7 +25,6 @@
 -- does (cmd/dispatch/README.md, "Database migrations"). It holds up issue writes for at most
 -- 500 ms a wait. store.readKeyMigration holds every key migration that adds a foreign key to that
 -- shape.
-set local lock_timeout = '500ms';
 lock table public.issues in share row exclusive mode;
 alter table public.issue_components add column project_key text;
 create trigger issue_components_keys before insert or update of issue_key on public.issue_components
