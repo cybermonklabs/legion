@@ -138,24 +138,32 @@ func applyAskRewrites(asks []*model.Ask, rewrites map[string]model.TextRewrite) 
 	}
 }
 
-// scanAskRewrites reads askRewritesStatement's rows, whose bound was bound, into into by ask id.
+// scanAskRewrites reads inboxsql.AskRewrites's rows, whose bound was bound, into into by ask id.
 func scanAskRewrites(rows pgx.Rows, bound time.Duration, into map[string]model.TextRewrite) error {
 	defer rows.Close()
 	for rows.Next() {
-		var row askRewriteRow
-		if err := rows.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
-			&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+		if err := scanAskRewrite(rows, bound, into); err != nil {
 			return err
-		}
-		rewrite, err := row.textRewrite(bound)
-		if err != nil {
-			return err
-		}
-		if rewrite != nil {
-			into[row.id] = *rewrite
 		}
 	}
 	return rows.Err()
+}
+
+// scanAskRewrite reads one row of inboxsql.AskRewrites, whose bound was bound, into into.
+func scanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.TextRewrite) error {
+	var row askRewriteRow
+	if err := source.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
+		&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+		return err
+	}
+	rewrite, err := row.textRewrite(bound)
+	if err != nil {
+		return err
+	}
+	if rewrite != nil {
+		into[row.id] = *rewrite
+	}
+	return nil
 }
 
 // askRewriteRow is one row of askRewritesStatement.

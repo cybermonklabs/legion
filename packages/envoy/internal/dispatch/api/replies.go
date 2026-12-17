@@ -643,39 +643,51 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			sessions = append(sessions, row.Session.ID)
 		}
 	}
+	var gates map[string][]model.ApprovalGateLine
+	var titles map[string]string
 	if len(issueKeys) != 0 || len(sessions) != 0 {
 		var batch pgx.Batch
-		gates := queueApprovalGates(ctx, &batch, issueKeys)
-		titles := delivery.QueueSessionTitles(&batch, sessions)
+		gates = queueApprovalGates(ctx, &batch, issueKeys)
+		titles = delivery.QueueSessionTitles(&batch, sessions)
 		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
-		}
-		for index := range rows {
-			row := &rows[index]
-			if issue := row.Issue; issue != nil && gates != nil {
-				row.ApprovalGate = gates[issue.Key]
-			}
-			if session := row.Session; session != nil {
-				session.Name = delivery.SessionTitle(titles, session.ID)
-			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
-	// Each row's subject carries the reading of its own line, for the caller that asked for the
-	// trees. The Inbox draws that line through the one renderer every body is drawn with
-	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
-	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
-	// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
-	// whole text it starts where it starts the root's text, and as a piece of it otherwise
-	// (firstLineIn). A subject is the thread root's first line cut by refs.FirstLine, which no
-	// writer stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the
-	// table nor stored in it.
-	shapeBuilt(read.trees, func(reader *displayTreeReader) {
-		for index := range response.Rows {
-			row := &response.Rows[index]
+	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
+	return response, nil
+}
+
+// shapeMyReplyRows is readMyReplies' shape half, which GET /api/v2/me/inbox's thread entries share
+// (listMyInboxV2): each row's issue's approval gate where gates holds the issues' gates (nil where
+// the state shows none), each Agent row's session named from titles (delivery.SessionTitle), and
+// each subject's reading where trees asks for it. It sends no statement.
+//
+// Each row's subject carries the reading of its own line, for the caller that asked for the
+// trees. The Inbox draws that line through the one renderer every body is drawn with
+// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
+// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
+// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
+// whole text it starts where it starts the root's text, and as a piece of it otherwise
+// (firstLineIn). A subject is the thread root's first line cut by refs.FirstLine, which no
+// writer stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the
+// table nor stored in it.
+func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]model.ApprovalGateLine, titles map[string]string, trees bool) {
+	for index := range rows {
+		row := &rows[index]
+		if issue := row.Issue; issue != nil && gates != nil {
+			row.ApprovalGate = gates[issue.Key]
+		}
+		if session := row.Session; session != nil && titles != nil {
+			session.Name = delivery.SessionTitle(titles, session.ID)
+		}
+	}
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			row := &rows[index]
 			kind := row.Kind
 			if kind == myReplyKindAgent {
 				kind = "comment"
@@ -683,7 +695,6 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
 		}
 	})
-	return response, nil
 }
 
 // withAfter is a Dismissed page read's parameters with the after its statement reads forward
@@ -749,76 +760,13 @@ func (s *server) readMyReplyRows(
 	read := []displaymodel.MyReplyRow{}
 	var answered []int
 	for rows.Next() {
-		var row displaymodel.MyReplyRow
-		var issueKey, issueTitle, project, slug, name, replyID, askType *string
-		var subject, body string
-		var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
-		var subjectEditedAt, subjectDeletedAt, replyDeletedAt *time.Time
-		var answerWrite bool
-		var readThrough time.Time
-		var projectKey string
-		// The version is a Reply row's alone, so this scan is the one place that sets it: an
-		// Agent row carries none and sends none (displaymodel.MyReplyRow.Version).
-		var version int64
-		if err := rows.Scan(
-			&row.ThreadID, &row.Kind, &row.Ref,
-			&issueKey, &issueTitle, &project, &slug, &name,
-			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
-			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
-			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-			&row.DismissedAt, &version, &rootAuthor, &askType,
-		); err != nil {
-			return nil, fmt.Errorf("scan my reply: %w", err)
-		}
-		if askType != nil {
-			row.AskType = *askType
-		}
-		// The thread's root post carries the time its author last edited it, and the root and the
-		// reply the row shows each carry the mark of a delete, so a row whose text a delete cleared
-		// says that the post is deleted and not an empty line.
-		row.EditedAt = subjectEditedAt
-		var err error
-		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {
+		row, answerWrite, err := scanMyReplyRow(rows, s.deps.Origins)
+		if err != nil {
 			return nil, err
 		}
-		if row.Reply.DeletedAt, row.Reply.DeletedBy, err = model.DeletedPostMark(replyDeletedAt, replyDeletedBy); err != nil {
-			return nil, err
-		}
-		row.Reply.Kind = "reply"
 		if answerWrite {
 			answered = append(answered, len(read))
 		}
-		if issueKey != nil {
-			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
-		} else if project != nil {
-			row.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
-		}
-		row.Project = &projectKey
-		row.ReadThrough = &readThrough
-		row.Version = &version
-		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
-		if replyID != nil {
-			row.Reply.ID = *replyID
-		}
-		if author != nil {
-			if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
-				return nil, fmt.Errorf("decode my reply author: %w", err)
-			}
-		}
-		if rootAuthor != nil {
-			row.RootAuthor = &model.Actor{}
-			if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
-				return nil, fmt.Errorf("decode my reply root author: %w", err)
-			}
-		}
-		if len(anchor) > 0 {
-			var value model.Anchor
-			if err := model.DecodeAnchor(anchor, &value); err != nil {
-				return nil, fmt.Errorf("decode my reply anchor: %w", err)
-			}
-			row.Anchor = &value
-		}
-		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -829,6 +777,80 @@ func (s *server) readMyReplyRows(
 		return nil, err
 	}
 	return read, nil
+}
+
+// scanMyReplyRow reads one row of a Reply page (inboxsql.MyRepliesPageRest), its subject and its
+// reply's first line cut against origins, and says whether the row's newest write by somebody else
+// is its ask's answer, which answerReply then reads off the ask.
+func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReplyRow, bool, error) {
+	var row displaymodel.MyReplyRow
+	var issueKey, issueTitle, project, slug, name, replyID, askType *string
+	var subject, body string
+	var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
+	var subjectEditedAt, subjectDeletedAt, replyDeletedAt *time.Time
+	var answerWrite bool
+	var readThrough time.Time
+	var projectKey string
+	// The version is a Reply row's alone, so this scan is the one place that sets it: an
+	// Agent row carries none and sends none (displaymodel.MyReplyRow.Version).
+	var version int64
+	if err := scanned.Scan(
+		&row.ThreadID, &row.Kind, &row.Ref,
+		&issueKey, &issueTitle, &project, &slug, &name,
+		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
+		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
+		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
+		&row.DismissedAt, &version, &rootAuthor, &askType,
+	); err != nil {
+		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
+	}
+	if askType != nil {
+		row.AskType = *askType
+	}
+	// The thread's root post carries the time its author last edited it, and the root and the
+	// reply the row shows each carry the mark of a delete, so a row whose text a delete cleared
+	// says that the post is deleted and not an empty line.
+	row.EditedAt = subjectEditedAt
+	var err error
+	if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {
+		return displaymodel.MyReplyRow{}, false, err
+	}
+	if row.Reply.DeletedAt, row.Reply.DeletedBy, err = model.DeletedPostMark(replyDeletedAt, replyDeletedBy); err != nil {
+		return displaymodel.MyReplyRow{}, false, err
+	}
+	row.Reply.Kind = "reply"
+	if issueKey != nil {
+		row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
+	} else if project != nil {
+		row.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
+	}
+	row.Project = &projectKey
+	row.ReadThrough = &readThrough
+	row.Version = &version
+	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
+	if replyID != nil {
+		row.Reply.ID = *replyID
+	}
+	if author != nil {
+		if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
+			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply author: %w", err)
+		}
+	}
+	if rootAuthor != nil {
+		row.RootAuthor = &model.Actor{}
+		if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
+			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply root author: %w", err)
+		}
+	}
+	if len(anchor) > 0 {
+		var value model.Anchor
+		if err := model.DecodeAnchor(anchor, &value); err != nil {
+			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply anchor: %w", err)
+		}
+		row.Anchor = &value
+	}
+	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
+	return row, answerWrite, nil
 }
 
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
@@ -852,40 +874,50 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		ids[index] = read[row].ThreadID
 		rowOf[read[row].ThreadID] = row
 	}
-	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, ids)
+	rows, err := tx.Query(ctx, inboxsql.MyReplyAnswers, ids)
 	if err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, state string
-		var answer, nodeAnswer []byte
-		if err := rows.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
-			return fmt.Errorf("scan the answer of my reply: %w", err)
-		}
-		ask, err := asks.ReadAnswer(id, state, answer, nodeAnswer)
+		ask, err := scanMyReplyAnswer(rows)
 		if err != nil {
 			return err
 		}
-		if ask.Answer == nil {
-			continue
-		}
-		reply := &read[rowOf[id]].Reply
-		reply.Kind = "answer"
-		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-		var line []string
-		if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
-			line = append(line, selected)
-		}
-		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
-			line = append(line, *ask.Answer.Text)
-		}
-		reply.FirstLine, _ = refs.FirstLine(strings.Join(line, " - "), origins)
+		answerReply(&read[rowOf[ask.ID]].Reply, ask, origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
 	}
 	return nil
+}
+
+// scanMyReplyAnswer reads one row of inboxsql.MyReplyAnswers: the ask with its answer as its node
+// holds it.
+func scanMyReplyAnswer(row pgx.Row) (model.Ask, error) {
+	var id, state string
+	var answer, nodeAnswer []byte
+	if err := row.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
+		return model.Ask{}, fmt.Errorf("scan the answer of my reply: %w", err)
+	}
+	return asks.ReadAnswer(id, state, answer, nodeAnswer)
+}
+
+// answerReply sets reply from ask's answer, where the ask holds one (answerReplyRows says how).
+func answerReply(reply *model.MyReplyReply, ask model.Ask, origins text.Origins) {
+	if ask.Answer == nil {
+		return
+	}
+	reply.Kind = "answer"
+	reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
+	var line []string
+	if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
+		line = append(line, selected)
+	}
+	if ask.Answer.Text != nil && *ask.Answer.Text != "" {
+		line = append(line, *ask.Answer.Text)
+	}
+	reply.FirstLine, _ = refs.FirstLine(strings.Join(line, " - "), origins)
 }
 
 // threadReadInput is the body of PUT /api/v1/me/threads/{id}/read.

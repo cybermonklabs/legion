@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The Agent rows of GET /api/v1/me/replies and GET /api/v2/me/threads: the statements each state
@@ -142,33 +143,43 @@ func (s *server) readMyAgentRows(
 	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
-		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
-		var session, subject, body string
-		var author []byte
-		var repliedAt time.Time
-		scanned := []any{
-			&row.ThreadID, &session, &repliedAt, &row.DismissedAt, &subject,
-			&row.Reply.ID, &author, &body, &row.Reply.CreatedAt,
-			&row.UnreadCount, &row.UnreadReplyIDs,
-		}
+		var extra []any
 		if counted {
-			scanned = append(scanned, &total)
+			extra = append(extra, &total)
 		}
-		if err := rows.Scan(scanned...); err != nil {
-			return nil, 0, fmt.Errorf("scan my agent thread: %w", err)
+		row, err := scanMyAgentRow(rows, s.deps.Origins, extra...)
+		if err != nil {
+			return nil, 0, err
 		}
-		if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
-			return nil, 0, fmt.Errorf("decode my agent reply author: %w", err)
-		}
-		row.Ref = "/agents/" + session + "/live"
-		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
-		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
-		row.Unread = row.UnreadCount > 0
-		row.Session = &model.MyReplySession{ID: session}
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	return read, total, nil
+}
+
+// scanMyAgentRow reads one Agent row (inboxsql.MyAgentRowColumns), its subject and its reply's
+// first line cut against origins; extra receives the columns after them.
+func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRow, error) {
+	row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+	var session, subject, body string
+	var author []byte
+	var repliedAt time.Time
+	if err := scanned.Scan(append([]any{
+		&row.ThreadID, &session, &repliedAt, &row.DismissedAt, &subject,
+		&row.Reply.ID, &author, &body, &row.Reply.CreatedAt,
+		&row.UnreadCount, &row.UnreadReplyIDs,
+	}, extra...)...); err != nil {
+		return displaymodel.MyReplyRow{}, fmt.Errorf("scan my agent thread: %w", err)
+	}
+	if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
+		return displaymodel.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
+	}
+	row.Ref = "/agents/" + session + "/live"
+	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
+	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
+	row.Unread = row.UnreadCount > 0
+	row.Session = &model.MyReplySession{ID: session}
+	return row, nil
 }

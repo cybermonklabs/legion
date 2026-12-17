@@ -77,46 +77,62 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	gates := make(map[string][]model.ApprovalGateLine, len(keys))
 	facts := queueApprovalFacts(ctx, b, keys, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateOpenAsksAtCut)
 	collect := func(rows pgx.Rows) error {
-		type gateInput struct {
-			steps     []string
-			documents approvalGateDocuments
-		}
 		inputs := make(map[string]*gateInput, len(keys))
 		for rows.Next() {
-			var key string
-			var steps []string
-			var id *string
-			var primary, verification, retired bool
-			var latest *int
-			if err := rows.Scan(&key, &steps, &id, &primary, &verification, &latest, &retired); err != nil {
+			if err := addGateVersion(rows, facts, inputs); err != nil {
 				return err
-			}
-			input := inputs[key]
-			if input == nil {
-				input = &gateInput{steps: steps}
-				inputs[key] = input
-			}
-			line := model.ApprovalGateLine{ArtifactID: id}
-			if latest != nil {
-				line.Approval = applyApprovals(*id, *latest, retired, facts)
-			}
-			if primary {
-				input.documents.primary = line
-			}
-			if verification {
-				input.documents.verification = line
 			}
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		for key, input := range inputs {
-			gates[key] = approvalGate(input.steps, input.documents)
-		}
+		fillGates(gates, inputs)
 		return nil
 	}
 	b.Queue(inboxsql.GateVersions, keys).Query(collect)
 	return gates
+}
+
+// gateInput is what one issue's approval gate is built from: its steps and its gate documents.
+type gateInput struct {
+	steps     []string
+	documents approvalGateDocuments
+}
+
+// addGateVersion reads one row of inboxsql.GateVersions into inputs, each document's approval by
+// the state rule every gate read applies (applyApprovals) over facts.
+func addGateVersion(row pgx.Row, facts approvalFacts, inputs map[string]*gateInput) error {
+	var key string
+	var steps []string
+	var id *string
+	var primary, verification, retired bool
+	var latest *int
+	if err := row.Scan(&key, &steps, &id, &primary, &verification, &latest, &retired); err != nil {
+		return err
+	}
+	input := inputs[key]
+	if input == nil {
+		input = &gateInput{steps: steps}
+		inputs[key] = input
+	}
+	line := model.ApprovalGateLine{ArtifactID: id}
+	if latest != nil {
+		line.Approval = applyApprovals(*id, *latest, retired, facts)
+	}
+	if primary {
+		input.documents.primary = line
+	}
+	if verification {
+		input.documents.verification = line
+	}
+	return nil
+}
+
+// fillGates puts each issue's lines into gates, by approvalGate.
+func fillGates(gates map[string][]model.ApprovalGateLine, inputs map[string]*gateInput) {
+	for key, input := range inputs {
+		gates[key] = approvalGate(input.steps, input.documents)
+	}
 }
 
 func approvalGateAtTheCut(ctx context.Context, gate []model.ApprovalGateLine, place string) {

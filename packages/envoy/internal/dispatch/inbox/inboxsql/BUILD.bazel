@@ -4,6 +4,7 @@ go_library(
     name = "inboxsql",
     srcs = [
         "agents.go",
+        "ask_details.go",
         "asks.go",
         "gates.go",
         "threads.go",

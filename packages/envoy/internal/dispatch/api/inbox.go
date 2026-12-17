@@ -110,6 +110,72 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reads, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The Inbox's asks and the threads under them are one read of the stored trees: each row
+	// registers its texts with this reader, and one query answers the page.
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	asks := shapeInboxAsks(reads, s.askReachRoster(r.Context(), inboxAsksRouted(reads)), reader)
+	reader.resolve()
+	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	gated := 0
+	for index := range asks {
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
+		}
+	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
+	WriteJSON(w, http.StatusOK, asks)
+}
+
+// inboxAskRead is what listInbox's shape takes of one ask (shapeInboxAsks): its row with the
+// details a read of asks a person is shown carries applied (queueAskReadDetails) and its issue's
+// approval gate set, and the parts its card's thread is shaped from.
+type inboxAskRead struct {
+	ask    inboxAsk
+	thread askThreadParts
+}
+
+// inboxAsksRouted says whether some ask of reads has a route, whose reach needs the roster.
+func inboxAsksRouted(reads []inboxAskRead) bool {
+	for index := range reads {
+		if reads[index].thread.reach.Route != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// shapeInboxAsks is listInbox's shape half, which GET /api/v2/me/inbox's ask entries share
+// (listMyInboxV2): each ask's card thread from its parts (shapeAskThread), then each row's shape
+// over the request's reader, which the caller resolves. It sends no statement. The row's shape is
+// taken once the ask is final: the read half has written the part ids of its options and of its
+// answer into the row these fields stand in front of.
+func shapeInboxAsks(reads []inboxAskRead, roster *routeRoster, reader *displayTreeReader) []inboxAsk {
+	asks := make([]inboxAsk, len(reads))
+	for index := range reads {
+		asks[index] = reads[index].ask
+		asks[index].Thread = shapeAskThread(reads[index].thread, roster, reader)
+	}
+	for index := range asks {
+		asks[index].shape(reader)
+	}
+	return asks
+}
+
+// readInboxAsks is listInbox's read half: the asks the Inbox lists for project (every project
+// where it is empty) under the assignee filter inboxAssigneeFilter read, in the Inbox's order, each
+// with its details, its approval gate and its card thread's parts.
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
 	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
 	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
@@ -144,7 +210,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it.
-	_, atCut := asof.CutFrom(r.Context())
+	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
@@ -152,7 +218,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
@@ -173,8 +239,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
 	`, args...)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	asks := []inboxAsk{}
@@ -184,8 +249,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		var snoozedUntil *time.Time
 		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 		if atCut && assigneeMode != "" && row.WaitingOnPerson == "" {
 			continue
@@ -205,8 +269,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
@@ -220,48 +283,26 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	// Read gates for the same issues the Inbox listed, in its ask-details batch.
 	batch := &pgx.Batch{}
-	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
-	gates := queueApprovalGates(r.Context(), batch, issueKeys)
+	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
+	gates := queueApprovalGates(ctx, batch, issueKeys)
 	if batch.Len() != 0 {
-		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, err
 		}
 	}
 	if err := applyAskDetails(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	// The Inbox's asks and the threads under them are one read of the stored trees: each row
-	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
+	parts, err := s.readAskThreadParts(ctx, caller, askIDs)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	gated := 0
+	reads := make([]inboxAskRead, len(asks))
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
 			asks[index].ApprovalGate = gates[issue.Key]
 		}
-		if len(asks[index].ApprovalGate) > 0 {
-			gated++
-		}
-		asks[index].Thread = threads[asks[index].ID]
-		// The row's shape is taken once the ask is final: attachAskReadFields has just written
-		// the part ids of its options and of its answer into the row these fields stand in
-		// front of.
-		asks[index].shape(reader)
+		reads[index] = inboxAskRead{ask: asks[index], thread: parts[asks[index].ID]}
 	}
-	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	accesslog.NoteInboxGated(r.Context(), gated)
-	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
-	accesslog.NoteInboxQuoted(r.Context(), 0)
-	WriteJSON(w, http.StatusOK, asks)
+	return reads, nil
 }

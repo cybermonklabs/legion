@@ -818,38 +818,45 @@ type commentSideRows struct {
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	fields := rows.FieldDescriptions()
 	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
-	var isMention bool
-	kind := make([]any, len(fields))
-	if kindColumn >= 0 {
-		kind[kindColumn] = &isMention
-	}
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
 		if kindColumn < 0 {
 			return nil, errors.New("read comment side tables: no column is named mention")
 		}
-		if err := rows.Scan(kind...); err != nil {
+		if err := addCommentSideRow(rows, kindColumn, len(fields), sides); err != nil {
 			return nil, err
 		}
-		if isMention {
-			var commentID string
-			var mention model.Mention
-			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
-				return nil, err
-			}
-			side := sides[commentID]
-			side.mentions = append(side.mentions, mention)
-			sides[commentID] = side
-			continue
-		}
-		delivery, err := scanCommentDelivery(rows, nil)
-		if err != nil {
-			return nil, err
-		}
-		side := sides[delivery.CommentID]
-		side.deliveries = append(side.deliveries, delivery)
-		sides[delivery.CommentID] = side
 	}
 	return sides, rows.Err()
+}
+
+// addCommentSideRow reads one row of inboxsql.CommentSideTables into sides, the row's kind first,
+// from its column kindColumn of fields, then the row as that kind.
+func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]commentSideRows) error {
+	var isMention bool
+	kind := make([]any, fields)
+	kind[kindColumn] = &isMention
+	if err := row.Scan(kind...); err != nil {
+		return err
+	}
+	if isMention {
+		var commentID string
+		var mention model.Mention
+		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
+			nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			return err
+		}
+		side := sides[commentID]
+		side.mentions = append(side.mentions, mention)
+		sides[commentID] = side
+		return nil
+	}
+	delivery, err := scanCommentDelivery(row, nil)
+	if err != nil {
+		return err
+	}
+	side := sides[delivery.CommentID]
+	side.deliveries = append(side.deliveries, delivery)
+	sides[delivery.CommentID] = side
+	return nil
 }

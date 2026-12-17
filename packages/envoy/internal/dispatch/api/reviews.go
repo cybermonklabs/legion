@@ -185,30 +185,40 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 		return fmt.Errorf("load open approval asks: %w", err)
 	}
 	for rows.Next() {
-		var id, artifactID, waitingOn string
-		var author, documents []byte
-		if err := rows.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
+		artifactID, request, err := scanOpenApprovalRequest(rows)
+		if err != nil {
 			return err
-		}
-		var actor model.Actor
-		if err := json.Unmarshal(author, &actor); err != nil {
-			return fmt.Errorf("decode approval ask author: %w", err)
-		}
-		request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
-		var named []model.AskApprovalDocument
-		if documents != nil {
-			if err := json.Unmarshal(documents, &named); err != nil {
-				return fmt.Errorf("decode approval ask documents: %w", err)
-			}
-		}
-		// One document is the document being read, which the chip already names; two or more are
-		// what it must spell out.
-		if len(named) > 1 {
-			request.documents = named
 		}
 		requests[artifactID] = request
 	}
 	return rows.Err()
+}
+
+// scanOpenApprovalRequest reads one row of an open approval request read: the document it names
+// and the request.
+func scanOpenApprovalRequest(row pgx.Row) (string, openApprovalRequest, error) {
+	var id, artifactID, waitingOn string
+	var author, documents []byte
+	if err := row.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
+		return "", openApprovalRequest{}, err
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(author, &actor); err != nil {
+		return "", openApprovalRequest{}, fmt.Errorf("decode approval ask author: %w", err)
+	}
+	request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
+	var named []model.AskApprovalDocument
+	if documents != nil {
+		if err := json.Unmarshal(documents, &named); err != nil {
+			return "", openApprovalRequest{}, fmt.Errorf("decode approval ask documents: %w", err)
+		}
+	}
+	// One document is the document being read, which the chip already names; two or more are
+	// what it must spell out.
+	if len(named) > 1 {
+		request.documents = named
+	}
+	return artifactID, request, nil
 }
 
 type approvalFacts struct {
