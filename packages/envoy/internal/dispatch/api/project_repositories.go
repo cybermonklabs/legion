@@ -48,18 +48,48 @@ type ServiceSubject struct {
 	Issuer, Subject string
 }
 
+// serviceSubjectList is one list of the verified service-account tokens Dispatch admits: its
+// entries, and the routes, as routeName names them, a listed entry's token is admitted on.
+type serviceSubjectList struct {
+	entries []ServiceSubject
+	routes  []string
+}
+
+// projectRepositoriesRoutes are the routes a DISPATCH_PROJECT_REPOSITORY_READERS entry's token is
+// admitted on.
+var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
+
+// serviceSubjectLists are the lists of verified service-account tokens this server admits, a row
+// for each list setting: DISPATCH_PROJECT_REPOSITORY_READERS at projectRepositoriesRoutes. Another
+// list setting is a row of its own, its entries read by cmd/dispatch's serviceSubjects.
+func (s *server) serviceSubjectLists() [1]serviceSubjectList {
+	return [1]serviceSubjectList{{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes}}
+}
+
+// listsAnySubject reports whether any of lists names an entry.
+func listsAnySubject(lists []serviceSubjectList) bool {
+	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 })
+}
+
 // servesServiceToken reports whether a verified service-account token of subject, which issuer
-// signed, is accepted on ctx's request under readers. Where none is listed, a token of the one bare
-// issuer URL is accepted on every route, as before the setting, and a token of a named issuer on
-// none: an actor a write records names its subject alone, so an unscoped caller of two trusted
-// clusters would let a service account of one name in either act as the other's. Where one is
-// listed, a listed entry's token is accepted at projectRepositoriesRoute alone. A request no mount
-// served, a websocket's, is at no route.
-func servesServiceToken(ctx context.Context, readers []ServiceSubject, issuer, subject string) bool {
-	if len(readers) == 0 {
+// signed, is accepted on ctx's request under lists. While any list names an entry, a token is
+// accepted only as an entry of a list, at that list's routes alone, whichever list it is, so a
+// listed subject is held to its own routes whether or not another list names anyone. While no list
+// names one, a token of the one bare issuer URL is accepted on every route, as before the lists,
+// and a token of a named issuer on none: an actor a write records names its subject alone, so an
+// unscoped caller of two trusted clusters would let a service account of one name in either act as
+// the other's. A request no mount served, a websocket's, is at no route.
+func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
+	if !listsAnySubject(lists) {
 		return issuer == ""
 	}
-	return slices.Contains(readers, ServiceSubject{Issuer: issuer, Subject: subject}) && routeName(ctx) == projectRepositoriesRoute
+	route := routeName(ctx)
+	for _, list := range lists {
+		if slices.Contains(list.entries, ServiceSubject{Issuer: issuer, Subject: subject}) && slices.Contains(list.routes, route) {
+			return true
+		}
+	}
+	return false
 }
 
 // decideServiceToken resolves a request's service-account token before its route does anything,
@@ -67,13 +97,13 @@ func servesServiceToken(ctx context.Context, readers []ServiceSubject, issuer, s
 // token serviceTokenActor refuses (errServiceTokenOffItsRoute) is refused on a route that never
 // resolves its caller, a public one, as on every other: 401 UNAUTHORIZED before anything is read.
 // That refusal is the one answer it writes; every other outcome, another refusal included, is the
-// route's to answer as it always was. With no reader listed, or a request presenting no
-// JWT-shaped bearer, it resolves nothing. The paths the router mounts outside the table
+// route's to answer as it always was. While no list names an entry, or for a request presenting
+// no JWT-shaped bearer, it resolves nothing. The paths the router mounts outside the table
 // (/healthz, /livez, /metrics, /auth/*, the dashboard) read no bearer, so this does not reach them; the
 // live socket resolves its caller through serviceTokenActor, which refuses such a token there.
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if len(s.deps.ProjectRepositoryReaders) == 0 {
+		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) {
 			handler(w, r)
 			return
 		}

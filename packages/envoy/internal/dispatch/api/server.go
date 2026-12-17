@@ -1925,7 +1925,8 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.Note(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject))
-	if !servesServiceToken(r.Context(), s.deps.ProjectRepositoryReaders, issuer, claims.Subject) {
+	lists := s.serviceSubjectLists()
+	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
