@@ -204,6 +204,9 @@ type window struct {
 	runSources [][]int
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
+	// flying is whether each pull request is a member of a group of the merge bot in flight at
+	// its head (BotFacts.InFlight).
+	flying []bool
 }
 
 func newWindow(s Snapshot) *window {
@@ -211,7 +214,7 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}}
+		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
 	if s.BotHeadChecks {
@@ -228,6 +231,7 @@ func newWindow(s Snapshot) *window {
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
+		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
 	}
 	w.lend()
 	for i := range prs {
@@ -363,19 +367,21 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 	return layers, reach
 }
 
-// subject is whether pull request i gets a verdict: open, not a draft, with the approval evidence
-// its repository's mode reads (approvalEvidence) or a place in the queue, and landing on the
-// default branch or a trunk not read. In review mode a pull request whose reviews were not read
-// may hold an approval no read has returned yet, so it gets a verdict, Not judged while Ready
-// answers its reviews unread, rather than leave a head it shares to the verdicts of the others
-// alone; and its state is not read (unread), so a lower-ranked pull request whose change conflicts
-// with it gets no new success. That holds unless GitHub answers it CONFLICTING at its head and
-// base: outside the queue, Ready refuses it on that conflict before it reads its reviews
+// subject is whether pull request i gets a verdict: open, not a draft, landing on the default
+// branch or a trunk not read, and, for a repository with no bot facts (Snapshot.Bot), with the
+// approval evidence its repository's mode reads (approvalEvidence) or a place in the queue. A
+// repository whose bot mode is not off judges each such pull request, ready or not (spec R12),
+// since its verdict decides whether its CI tests. In review mode a pull request whose reviews were
+// not read may hold an approval no read has returned yet, so it gets a verdict, Not judged while
+// Ready answers its reviews unread, rather than leave a head it shares to the verdicts of the
+// others alone; and its state is not read (unread), so a lower-ranked pull request whose change
+// conflicts with it gets no new success. That holds unless GitHub answers it CONFLICTING at its
+// head and base: outside the queue, Ready refuses it on that conflict before it reads its reviews
 // (ApprovalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
 // with it can get a success.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	if !p.Queued && (p.Draft || !w.approvalEvidence(p)) {
+	if !p.Queued && (p.Draft || w.s.Bot == nil && !w.approvalEvidence(p)) {
 		return false
 	}
 	return w.mayLandOnDefault(i)
@@ -409,20 +415,63 @@ func (w *window) queued(i int) bool {
 	return queuedAndRead(w.prs[i])
 }
 
-// holder is whether pull request i holds lower ones: ready, and landing on the default branch.
+// holder is whether pull request i holds lower ones: ready, landing on the default branch, and
+// one the merge bot would take (botTakes).
 func (w *window) holder(i int) bool {
-	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch
+	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && w.botTakes(i)
+}
+
+// botTakes is whether the merge bot would take pull request i (BotView.WouldTake): true for a
+// repository with no bot facts, and for a queued pull request, whose queued work lands.
+func (w *window) botTakes(i int) bool {
+	if w.s.Bot == nil || w.queued(i) {
+		return true
+	}
+	return w.s.Bot.Takes[w.prs[i].Number].Take
+}
+
+// mayHoldByRank is whether pull request i holds lower ones where the merge bot would take it:
+// ready on the default branch, neither queued nor a member of a group in flight, which hold at
+// any rank. The evaluator asks the bot of each such one (Evaluator.botTakes).
+func (w *window) mayHoldByRank(i int) bool {
+	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i]
+}
+
+// botUnread is the fact the merge bot could not read of pull request i, which may hold lower
+// ones by rank: "" where it read every fact, and where i holds by no rank.
+func (w *window) botUnread(i int) string {
+	if w.s.Bot == nil || !w.mayHoldByRank(i) {
+		return ""
+	}
+	return w.s.Bot.Takes[w.prs[i].Number].Unread
+}
+
+// inFlight is whether pull request i is a member of a group the merge bot tests or merges, at
+// its head, that may land on the default branch: it holds a conflicting pull request at any rank,
+// since the bot cancels no running group, so the member merges first.
+func (w *window) inFlight(i int) bool {
+	return w.flying[i] && w.mayLandOnDefault(i)
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
-// its readiness names one, or it is ready on a trunk not read. A pull request with no queue place
-// and no approval evidence of its repository's mode (approvalEvidence: in review mode a standing
-// approval, in check mode a run of the approval check), neither of them unread, cannot be ready,
-// whatever else is unread.
+// its readiness names one, it is ready on a trunk not read, or the merge bot could not read
+// whether it would take it (botUnread). A pull request with no queue place and no approval
+// evidence of its repository's mode (approvalEvidence: in review mode a standing approval, in
+// check mode a run of the approval check), neither of them unread, cannot be ready, whatever
+// else is unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
 	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
-	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
+	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i]) || w.botUnread(i) != ""
+}
+
+// stateFact is the unread fact that decides whether pull request q holds: the one the merge bot
+// names (botUnread), else its state.
+func (w *window) stateFact(q int) string {
+	if fact := w.botUnread(q); fact != "" {
+		return fact
+	}
+	return fmt.Sprintf("the state of #%d", w.prs[q].Number)
 }
 
 // queueHolder is whether pull request i is an entry of the merge queue by a queue read that found
@@ -499,7 +548,9 @@ type question struct {
 }
 
 // ask is whether subject i's layer x asks about pull request q, and whether q counts against the
-// run by delivery rank.
+// run by delivery rank. A member of a group in flight is asked about at any rank, and a subject
+// that is one is asked only about those and the entries of the merge queue, since it merges
+// first.
 func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	p := w.prs[q]
 	switch {
@@ -509,15 +560,16 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	case p.Head != "" && (p.Head == w.prs[i].Head || p.Head == w.prs[x].Head):
 		// Two pull requests at one head share one change and one verdict.
 		return false, false
-	case !w.holder(q) && !w.unread(q):
-		// A pull request that is neither ready on the default branch nor unread holds nothing.
+	case !w.holder(q) && !w.unread(q) && !w.inFlight(q):
+		// A pull request that is neither ready on the default branch, unread nor in flight holds
+		// nothing.
 		return false, false
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		// Layers of one stack, or of another pull request's stack at i's head, do not hold one another.
 		return false, false
 	}
-	byRank = w.countsAgainstRun(q, i, x)
-	return byRank, byRank || w.queueEntry(q)
+	byRank = !w.inFlight(i) && w.countsAgainstRun(q, i, x)
+	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
 }
 
 // askQueueHead is whether subject i's layer x also asks about pull request q's last-read
@@ -675,6 +727,9 @@ func (w *window) judge(i int, a Answers) judgement {
 		return judgement{kind: GivesWay, unread: []string{w.s.Unread}, subjectUnread: true}
 	case w.s.Unread != "":
 		return judgement{kind: NotJudged, unread: []string{w.s.Unread}, subjectUnread: true}
+	case w.s.Bot != nil && w.s.Bot.Unread != "":
+		// Any pull request may be a member in flight, which holds at any rank.
+		return judgement{kind: NotJudged, unread: []string{w.s.Bot.Unread}, subjectUnread: true}
 	}
 	if !w.trunkKnown[i] || w.chain[i] == nil {
 		return judgement{kind: NotJudged, unread: []string{fmt.Sprintf("the stack of #%d", p.Number)}, subjectUnread: true}
@@ -704,19 +759,19 @@ func (w *window) judge(i int, a Answers) judgement {
 			if staleStack(answer) {
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number))
 			} else if w.stateUnread(q.q) {
-				unread.add(fmt.Sprintf("the state of #%d", other.Number))
+				unread.add(w.stateFact(q.q))
 			} else {
 				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number))
 			}
 		case answer.Verdict == conflicts.VerdictChangeConflictsBase:
 			baseConflict = true
 		case answer.Verdict == conflicts.VerdictConflict:
-			// A confirmed merge-queue holder holds at any rank, and a ready holder whose effective
-			// rank is above every rank the run is judged at holds it, by its head commit (never by
-			// an older QueueHead, whose queue place was not read); else a rank not read, or the
-			// holder's state not read, is what is missing.
+			// A confirmed merge-queue holder and a member of a group in flight hold at any rank, and
+			// a ready holder whose effective rank is above every rank the run is judged at holds it,
+			// by its head commit (never by an older QueueHead, whose queue place was not read); else
+			// a rank not read, or the holder's state not read, is what is missing.
 			ranks := w.runRanks(i, q.x)
-			if !q.queueHead && (w.queueHolder(q.q) || w.holder(q.q) && w.outranks(q.q, ranks)) {
+			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks)) {
 				holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
 				continue
 			}
@@ -725,7 +780,7 @@ func (w *window) judge(i int, a Answers) judgement {
 				w.addUnreadRanks(&unread, w.sources[q.q])
 			}
 			if w.stateUnread(q.q) {
-				unread.add(fmt.Sprintf("the state of #%d", other.Number))
+				unread.add(w.stateFact(q.q))
 			}
 		}
 	}

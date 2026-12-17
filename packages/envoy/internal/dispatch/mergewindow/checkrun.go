@@ -315,7 +315,11 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 		files = paths.String()
 	}
 	q := w.byNumber(h.Number)
-	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q), basisText(w.readiness[q]))
+	basis := basisText(w.readiness[q])
+	if w.inFlight(q) {
+		basis = "in a group the merge bot tests or merges"
+	}
+	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q), basis)
 	change := fmt.Sprintf("#%d would add a conflict to %s in %s.", p.Number, holder, files)
 	if w.headOfNumber(h.Layer) != p.Head {
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)

@@ -85,7 +85,7 @@ const (
 	// the check run's copy. Raise it on any change to them. A stamped build is a new identity at
 	// each release on its own (Evaluator.Build); an unstamped one, a test's or a build from a
 	// changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 8
+	verdictRules = 9
 )
 
 // A settling read must start after the last moment a write is sent and GitHub's work on it ends,
@@ -270,6 +270,11 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		m.owner, m.name, _ = strings.Cut(repo, "/")
 		m.token = e.cachedRepoToken(repo, &e.checkTokens)
 		e.classify(lease, m)
+		if m.fill {
+			if err := e.fillDecided(m.ctx, lease, repo, m.undecided, e.clock().Now()); err != nil {
+				m.log.Error("dispatch: merge window: fill the decision journal from the recorded decisions", "error", err)
+			}
+		}
 		members = append(members, m)
 	}
 	groups := e.installations(lease, members)
@@ -391,13 +396,24 @@ func admissionLog(admissions []Admission) []string {
 }
 
 // snapshot is the snapshot one repository's pass judges at now: Load's answer with the cap
-// QueueCaps gives the repository, the one place the setting's value reaches a pass.
+// QueueCaps gives the repository, the one place the setting's value reaches a pass, and the merge
+// bot's facts of it (BotView.Facts). Facts it could not read make the bot's facts unread as a
+// whole, which no fact of the snapshot's can stand in for.
 func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
 	s, err := e.Load(ctx, repo, now)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return e.QueueCaps.Apply(s), nil
+	s = e.QueueCaps.Apply(s)
+	if e.Bot != nil {
+		facts, err := e.Bot.Facts(ctx, s)
+		if err != nil {
+			e.log().Error("dispatch: merge window: read the merge bot's facts", "repository", repo, "error", err)
+			facts = &BotFacts{Unread: "the merge bot's groups, exclusions and issue results of " + repo}
+		}
+		s.Bot = facts
+	}
+	return s, nil
 }
 
 // classification is what classify found of a repository before the pass judges it.
@@ -446,6 +462,12 @@ type member struct {
 	// mintGiveWaySince is the start of the unread gap whose one give-way mint this pass may still
 	// make, and the zero time where that mint is spent or not wanted.
 	mintGiveWaySince time.Time
+	// undecided is the decision journal's rows of the repository no pass had decided when
+	// classify began, before it read the snapshot (Evaluator.undecided); fill is whether this pass
+	// fills them from the decisions recorded of the input it read, which did not change
+	// (fillDecided), rather than judging.
+	undecided []int64
+	fill      bool
 }
 
 // logPass writes m's pass line: what the pass did of the repository, and every GitHub request it
@@ -647,15 +669,23 @@ func (p *publication) deferSuccesses() {
 }
 
 // classify reads what the pass needs of m's repository before it judges it, and calls GitHub for
-// nothing: its snapshot (snapshot), its pass state (readPass) and then the runs published at the
-// heads whose queue move waits (published), from which it sets m's class, the snapshot as the pass
-// judges it (GiveWayUnreadSince), its fingerprint and its wake. The pass state comes first because
-// its watched_at gives a repository never read whole its give-way moment (giveWayAt): where a read
-// after the snapshot fails, m's wake is the give-way moment known by then, or a minute from now if
-// that is sooner.
+// nothing: the decision journal's rows no pass has decided (undecided), read first so that the
+// snapshot holds the facts of each of their events, its snapshot (snapshot), its pass state
+// (readPass) and then the runs published at the heads whose queue move waits (published), from
+// which it sets m's class, the snapshot as the pass judges it (GiveWayUnreadSince), its
+// fingerprint and its wake. The pass state comes first because its watched_at gives a repository
+// never read whole its give-way moment (giveWayAt): where a read after the snapshot fails, m's
+// wake is the give-way moment known by then, or a minute from now if that is sooner. A repository
+// with undecided rows that it would not judge has them filled from the decisions recorded of the
+// same input (fill), or is judged where those decisions are of another.
 func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	ctx, log := m.ctx, m.log
 	m.class, m.now = classUnread, e.clock().Now()
+	undecided, err := e.undecided(ctx, lease, m.repo)
+	if err != nil {
+		log.Error("dispatch: merge window: read the decision journal's undecided rows", "error", err)
+	}
+	m.undecided = undecided
 	s, err := e.snapshot(ctx, m.repo, m.now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
@@ -723,6 +753,14 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if state.pending != m.fingerprint {
 		state.failures = 0
 	}
+	if len(m.undecided) > 0 && (m.class == classCurrent || m.class == classHeld) {
+		switch {
+		case state.decided == m.fingerprint:
+			m.fill = true
+		case m.class == classCurrent:
+			m.class = classDue
+		}
+	}
 	m.state = state
 }
 
@@ -773,9 +811,18 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	carried := e.carry(workerCtx, started.Add(carryTimeout), m.repo, fetch, &s, &m.cost)
 	w := newWindow(s)
+	if takes := e.botTakes(workerCtx, s, w); takes != nil {
+		bot := *s.Bot
+		bot.Takes = takes
+		s.Bot = &bot
+		w = newWindow(s)
+	}
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
+	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
+		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
+	}
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
 		// Bot metadata is optional to the window. The single statement uses the already-held

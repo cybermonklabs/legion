@@ -2,7 +2,12 @@ package mergewindow
 
 import (
 	"context"
+	"sync"
 )
+
+// takesAtOnce is the most WouldTake calls one repository's pass has open at once: each reads the
+// pull request's issue results, a few queries of Dispatch's database.
+const takesAtOnce = 8
 
 // HeadRef is one pull request at one head.
 type HeadRef struct {
@@ -49,4 +54,36 @@ type BotFacts struct {
 type BotTake struct {
 	Take   bool
 	Unread string
+}
+
+// botTakes asks the merge bot whether it would take each pull request of w that may hold others by
+// rank (window.mayHoldByRank), takesAtOnce at a time, by number; nil where s has no bot facts, or
+// facts not read, since no pull request then holds by rank. s is the snapshot after the approval
+// carry, whose proofs Ready reads.
+func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
+	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
+		return nil
+	}
+	var asked []int
+	for i := range w.prs {
+		if w.mayHoldByRank(i) {
+			asked = append(asked, i)
+		}
+	}
+	answers := make([]BotTake, len(asked))
+	slots := make(chan struct{}, takesAtOnce)
+	var wg sync.WaitGroup
+	for k, i := range asked {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+		})
+	}
+	wg.Wait()
+	takes := make(map[int]BotTake, len(asked))
+	for k, i := range asked {
+		takes[w.prs[i].Number] = answers[k]
+	}
+	return takes
 }
