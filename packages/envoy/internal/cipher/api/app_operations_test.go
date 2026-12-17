@@ -40,10 +40,8 @@ import (
 )
 
 const (
-	// appDaemonAccount and appProofAccount are the ServiceAccounts BROKER_API_ACCOUNTS names as the
-	// daemons' caller and the answer-loop proof's.
+	// appDaemonAccount is the ServiceAccount BROKER_API_ACCOUNTS names as the daemons' caller.
 	appDaemonAccount = "system:serviceaccount:legion-system:example-daemond"
-	appProofAccount  = "system:serviceaccount:example-ns:example-answer-loop-proof"
 	// appSource is the stored github-app-kms (or github-app) secret every binding names, served
 	// through one profile of another name, as the deployment's App is; appID is the App its value
 	// names (policytest.TypeValue).
@@ -146,7 +144,7 @@ func (g *appGitHub) reset() {
 }
 
 // appOpsRig is the broker's API serving POST /v1/github/app-operations as cmd/cipherd wires it:
-// BROKER_API_ACCOUNTS listing Dispatch, the daemons, the answer-loop proof, the Envoy listener and
+// BROKER_API_ACCOUNTS listing Dispatch, the daemons, the Envoy listener and
 // the access review, each by its own ServiceAccount; the executor reading appSource from the live
 // policy and its store; and the GitHub App minter signing with a fake Cloud KMS, or with the key a
 // github-app value holds, and sending to the stand-in GitHub. A github-app-kms binding is checked
@@ -185,7 +183,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	bindings := setup.bindings
 	if bindings == nil {
 		bound := appops.Binding{Source: appSource, AppID: appID}
-		bindings = map[string]appops.Binding{"dispatch": bound, "legion-daemond": bound, "answer-loop-proof": bound}
+		bindings = map[string]appops.Binding{"dispatch": bound, "legion-daemond": bound}
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -223,7 +221,6 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		APIAccounts: map[identity.Account]api.Account{
 			inCluster(dispatchAccount):  ciphertest.Caller(t, "dispatch"),
 			inCluster(appDaemonAccount): daemon,
-			inCluster(appProofAccount):  ciphertest.Caller(t, "answer-loop-proof"),
 			inCluster(listenerAccount):  ciphertest.Caller(t, listenerCaller),
 			inCluster(reviewAccount):    ciphertest.Caller(t, reviewCaller),
 		},
@@ -435,15 +432,14 @@ func TestAppOperationsAreRefusedToEveryOtherAccount(t *testing.T) {
 	}
 }
 
-// TestAppOperationsGiveTheDaemonsAndTheProofTheFourReadsAlone: the daemons' account and the
-// answer-loop proof's are refused the App webhook's delivery list, a delivery and its redelivery,
-// with nothing sent to GitHub, and the control, each of the four reads, reaches GitHub as itself.
-// Named revert: give either account every operation (api's table of App operations), and its
-// redelivery reaches GitHub.
-func TestAppOperationsGiveTheDaemonsAndTheProofTheFourReadsAlone(t *testing.T) {
+// TestAppOperationsGiveTheDaemonsTheFourReadsAlone: the daemons' account is refused the App
+// webhook's delivery list, a delivery and its redelivery, with nothing sent to GitHub, and the
+// control, each of the four reads, reaches GitHub as itself. Named revert: give the daemons every
+// operation (api's table of App operations), and their redelivery reaches GitHub.
+func TestAppOperationsGiveTheDaemonsTheFourReadsAlone(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
-	for _, account := range []string{appDaemonAccount, appProofAccount} {
+	for _, account := range []string{appDaemonAccount} {
 		client := rig.client(t, account)
 		for _, operation := range []string{wire.AppOperationListHookDeliveries, wire.AppOperationGetHookDelivery, wire.AppOperationRedeliverHookDelivery} {
 			_, err := appCallNamed(t, operation).call(client)
@@ -735,8 +731,8 @@ func TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub(t *testing.T) {
 
 // TestAppOperationsHoldAScopedAccountToItsRepositories: the daemons' account, scoped to
 // acme/widgets and every repository of ada, reaches GitHub for those, letter case aside, and is
-// refused 403 APP_REPOSITORY_NOT_PERMITTED for acme/gadgets, with nothing signed or sent. Dispatch
-// and the answer-loop proof, whose accounts name no repositories, reach GitHub for acme/gadgets as
+// refused 403 APP_REPOSITORY_NOT_PERMITTED for acme/gadgets, with nothing signed or sent. Dispatch,
+// whose account names no repositories, reaches GitHub for acme/gadgets as
 // before. Named revert: drop the repository check from the route, and acme/gadgets reaches GitHub
 // for the daemons.
 func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
@@ -761,7 +757,7 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 		t.Fatalf("the refused acme/gadgets sent GitHub %v with %d new Cloud KMS signatures, want neither", sent, len(rig.kms.Asked())-signed)
 	}
 
-	for _, account := range []string{dispatchAccount, appProofAccount} {
+	for _, account := range []string{dispatchAccount} {
 		before := len(rig.github.requests())
 		if _, err := rig.client(t, account).GetRepositoryInstallation(testContext(), "acme", "gadgets"); err != nil {
 			t.Fatalf("%s, unscoped, asking for acme/gadgets = %v; want GitHub's answer", account, err)

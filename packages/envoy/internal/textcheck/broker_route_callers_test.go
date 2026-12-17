@@ -150,7 +150,7 @@ var routeCallers = []callerRow{
 	{
 		files: []string{"packages/envoy/cipherappops/cipherappops.go"},
 		tests: []namedTest{goTest("packages/envoy/cipherappops", "TestABrokerOutageKeepsItsRetryAfter")},
-		why:   "client: the GitHub App operations Dispatch, the daemons and the answer-loop proof ask the broker to make (Path)",
+		why:   "client: the GitHub App operations Dispatch and the daemons ask the broker to make (Path)",
 	},
 	{
 		files: []string{"packages/envoy/cmd/listener/edge_repositories.go"},

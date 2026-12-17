@@ -51,17 +51,15 @@ func callerHolding(p power) string {
 	return ""
 }
 
-// TestAppOperationsAreHeldByDispatchTheDaemonsAndTheProofAlone: of every caller name the broker
-// knows, the githubAppOperations power is Dispatch's, the daemons' and the answer-loop proof's
-// alone; Dispatch may name every App operation, the other two the four reads alone, and a name
-// without the power names none. Named revert: give the listener the power, or the daemons a
-// delivery operation, and this fails.
-func TestAppOperationsAreHeldByDispatchTheDaemonsAndTheProofAlone(t *testing.T) {
+// TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone: of every caller name the broker knows, the
+// githubAppOperations power is Dispatch's and the daemons' alone; Dispatch may name every App
+// operation, the daemons the four reads alone, and a name without the power names none. Named
+// revert: give the listener the power, or the daemons a delivery operation, and this fails.
+func TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
 	want := map[string][]string{
-		"dispatch":          appops.All,
-		"legion-daemond":    appops.Reads,
-		"answer-loop-proof": appops.Reads,
+		"dispatch":       appops.All,
+		"legion-daemond": appops.Reads,
 	}
 	for _, name := range KnownCallers() {
 		account, _ := AccountFor(name)

@@ -118,32 +118,29 @@ func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
 // person's decisions, reads tokens back and makes the GitHub App operations it needs; listener is
 // the Envoy listener, which reads a token back and relays no decision; access-review is the
 // identity a quarterly access review calls as, which reads the grant log and nothing else;
-// legion-daemond is the Legion daemons' service, and answer-loop-proof the CI run that proves the
-// answer loop, which each make the App operations that read the App and its installations and
-// nothing else. The review is a name of its own rather than another of Dispatch's powers because
-// Dispatch's server already holds approval authority over every person's secrets: giving the whole
-// audit trail to that same name would widen what one stolen token reads, while the review identity
-// decides nothing and so is safe to hand to whoever runs the review. A new caller is a deliberate
-// row here, since a name is an authority and not a label: a name this table does not know refuses
-// the broker's boot.
+// legion-daemond is the Legion daemons' service, which makes the App operations that read the App
+// and its installations and nothing else. The review is a name of its own rather than another of
+// Dispatch's powers because Dispatch's server already holds approval authority over every person's
+// secrets: giving the whole audit trail to that same name would widen what one stolen token reads,
+// while the review identity decides nothing and so is safe to hand to whoever runs the review. A
+// new caller is a deliberate row here, since a name is an authority and not a label: a name this
+// table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
-	"access-review":     readsGrantLog,
-	"answer-loop-proof": githubAppOperations,
-	"dispatch":          readsTokensBack | relaysDecisions | githubAppOperations,
-	"legion-daemond":    githubAppOperations,
-	"listener":          readsTokensBack,
+	"access-review":  readsGrantLog,
+	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
+	"legion-daemond": githubAppOperations,
+	"listener":       readsTokensBack,
 }
 
 // appOperations is, for each caller name holding githubAppOperations, the App operations it may
 // name (wire.AppOperationRequest): Dispatch every one, the App webhook's delivery list, a delivery
 // and its redelivery among them, since it sweeps the webhook's failed deliveries; the daemons'
-// account, legion-daemond, and the answer-loop proof's, answer-loop-proof, the four reads of the
-// App and its installations alone (appops.Reads), which a daemon's boot check and rate reading
-// need. No other name holds the power, and a name it holds is a row here.
+// account, legion-daemond, the four reads of the App and its installations alone (appops.Reads),
+// which a daemon's boot check and rate reading need. No other name holds the power, and a name it
+// holds is a row here.
 var appOperations = map[string][]string{
-	"answer-loop-proof": appops.Reads,
-	"dispatch":          appops.All,
-	"legion-daemond":    appops.Reads,
+	"dispatch":       appops.All,
+	"legion-daemond": appops.Reads,
 }
 
 // AppOperationsOf is the App operations the caller name may name, none for a name that does not
@@ -695,7 +692,7 @@ func routes() []apiRoute {
 		// listHookDeliveries (GET /app/hook/deliveries, per_page and an optional cursor),
 		// getHookDelivery and redeliverHookDelivery (delivery_id; the redelivery is POST
 		// /app/hook/deliveries/{id}/attempts, sent once). Dispatch may make every operation, the
-		// daemons (legion-daemond) and the answer-loop proof the four reads alone, and an account
+		// daemons (legion-daemond) the four reads alone, and an account
 		// BROKER_GITHUB_APP_REPOSITORIES scopes names only its repositories, else 403
 		// APP_REPOSITORY_NOT_PERMITTED. The broker signs the App's JSON Web Token itself, and no
 		// URL, App id, header, permission or payload to sign is taken from the body; a field it
