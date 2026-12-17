@@ -94,6 +94,8 @@ The writer asks for each target's loads alone for 5 minutes (`--load-budget`), t
 The budget is checked between queries, so one slow query can still run past it; the step's 10-minute limit then stops the writer, and the leg uploads no file.
 In run 49673117369 the step took 16 to 30 seconds.
 The file says `complete: false`, with the reason, where any of that could not be read; the bot then never lands the group on it.
+It also says `complete: false` where a failed test can fail from a state no input shows: a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), or gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`). The target stays in the file, so a member whose change reaches it still leaves.
+The format is version 2 (`FailedTargetsVersion` in `packages/envoy/cievidence`); the bot reads a version-1 file, whose `complete` held none of these limits, as incomplete.
 A failed target whose files did not read whole is left out of the file: the bot removes a member that a failed target names alone, and a file that does not read could hold the change of a second member that reaches it.
 The bot reads no file past 32 MiB (`FailedTargetsLimit` in `packages/envoy/cievidence`), and holds a larger one as a read error it retries.
 In run 49673117369 of 2026-12-15 each failed leg's file held one failed target and was 32 KB to 2.5 MB: the largest, a target of 35,462 inputs, was 2,553,616 bytes and its artifact 330,340, so a leg of about 13 such failures would pass the bound.

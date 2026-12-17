@@ -135,8 +135,14 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			c.Unknown = fmt.Sprintf("failed-target file %d: %v", i+1, err)
 			continue
 		}
-		if f.Version != cievidence.FailedTargetsVersion {
-			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, cievidence.FailedTargetsVersion)
+		switch f.Version {
+		case cievidence.FailedTargetsVersion:
+		case cievidence.FailedTargetsVersionOne:
+			// Its complete did not ask whether each failed test ran in Bazel's sandbox with no
+			// server the job's tests share, so a failure no member reaches may be the group's.
+			f.Complete = false
+		default:
+			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, cievidence.FailedTargetsVersionOne, cievidence.FailedTargetsVersion)
 			continue
 		}
 		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {

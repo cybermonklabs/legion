@@ -433,11 +433,34 @@ func failedTargets(s *bep.Stream, also []string, query func([]string) (*Graph, e
 					slices.Sort(files)
 					t.Inputs = slices.Compact(files)
 				}
+				if i, ok := g.byLabel[mainLabel(l)]; ok {
+					if found := undeclaredState(g.nodes[i]); len(found) > 0 {
+						why = append(why, fmt.Sprintf("%s can read a state no input shows (%s)", l, strings.Join(found, ", ")))
+					}
+				}
 			}
 			targets = append(targets, t)
 		}
 	}
 	return targets, strings.Join(why, "; ")
+}
+
+// undeclaredState names what lets a failed test fail from a state no input shows, so its failure
+// cannot show that a group whose members reach none of its inputs is not at fault: the tags
+// no-sandbox and local, and the rule's local = True, run it outside Bazel's sandbox;
+// requires-network lets it reach the network (bazel/go/services.bzl's SANDBOX_EXITS); and
+// job-service=<service> gives it a server the job's tests share (its JOB_SERVICE_TAG).
+func undeclaredState(n node) []string {
+	var found []string
+	if n.local {
+		found = append(found, "local = True")
+	}
+	for _, tag := range n.tags {
+		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" || strings.HasPrefix(tag, "job-service=") {
+			found = append(found, tag)
+		}
+	}
+	return found
 }
 
 // wholeLabel writes a main-repository label given in Bazel's short form, //a/b for //a/b:b, whole,

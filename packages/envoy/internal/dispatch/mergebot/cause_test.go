@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -100,7 +101,7 @@ func TestMergeBotRedGroupOneMemberReachingTheFailedTestLeaves(t *testing.T) {
 
 func TestFailedTargetsWithEmptyGlobalDirsCanNameALeavingMember(t *testing.T) {
 	t.Parallel()
-	const file = `{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`
+	const file = `{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`
 	cause := mergebot.FindCause(failureEntries([]byte(file)), []mergebot.MemberChange{
 		change(1, "b/b.go"), change(2, "a/a.go"),
 	})
@@ -137,9 +138,10 @@ func TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit(t *testing.T) {
 func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	t.Parallel()
 	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
-	wrongVersion := strings.Replace(string(failedTargets(t, true, aTest)), `"version":1`, `"version":2`, 1)
+	current := fmt.Sprintf(`"version":%d`, cievidence.FailedTargetsVersion)
+	wrongVersion := strings.Replace(string(failedTargets(t, true, aTest)), current, `"version":99`, 1)
 	if wrongVersion == string(failedTargets(t, true, aTest)) {
-		t.Fatal("the fixture holds no version 1 to replace")
+		t.Fatalf("the fixture holds no %s to replace", current)
 	}
 	for name, artifacts := range map[string][][]byte{
 		"no artifact":                         nil,
@@ -170,6 +172,25 @@ func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 	}
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 	c = mergebot.FindCause(failureEntries(failedTargets(t, false, aTest)), []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+}
+
+// A version-1 file said complete without asking whether each failed test ran in Bazel's sandbox
+// with no server the job's tests share, so the reader reads it as incomplete: a member that a
+// failed target names alone still leaves, and a failure no member reaches splits the group.
+func TestMergeBotRedGroupReadsAVersionOneFileAsIncomplete(t *testing.T) {
+	t.Parallel()
+	current := fmt.Sprintf(`"version":%d`, cievidence.FailedTargetsVersion)
+	one := []byte(strings.Replace(string(failedTargets(t, true, aTest)), current, `"version":1`, 1))
+	if cievidence.FailedTargetsVersion == 1 || !strings.Contains(string(one), `"version":1,`) {
+		t.Fatalf("the format is still version %d, so no version-1 file differs from a current one", cievidence.FailedTargetsVersion)
+	}
+	c := mergebot.FindCause(failureEntries(one), []mergebot.MemberChange{change(1, "b/b.go")})
+	if c.Unknown != "" || c.Complete {
+		t.Fatalf("cause %+v, want a known cause read as incomplete", c)
+	}
+	wantVerdict(t, c, mergebot.CauseSplits, nil)
+	c = mergebot.FindCause(failureEntries(one), []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
 }
 
@@ -301,12 +322,13 @@ func TestMergeBotRedGroupReadsTheFileTheStepWrites(t *testing.T) {
 	}
 }
 
-// testdata/writer-drill-failed-targets.json is a file CI's writer (tools/bazelci/cmd/failed-targets)
-// wrote and uploaded on a real merge-bot staging run of ci.yaml (run 49935708133, leg test-arm64 (6),
-// artifact bazel-failed-153911468091), on a throwaway commit whose one added test,
-// //tools/bazelci/cmd/failed-targets/testdata/drill:drill_test, fails on purpose. Its BUILD file
-// loads bazel/sh/defs.bzl. The member whose change reaches that test leaves, and with none reaching
-// it the group lands; a macro file no package of the test loads reaches nothing.
+// testdata/writer-drill-failed-targets.json is a version-1 file CI's writer
+// (tools/bazelci/cmd/failed-targets) wrote and uploaded on a real merge-bot staging run of ci.yaml
+// (run 49935708133, leg test-arm64 (6), artifact bazel-failed-153911468091), on a throwaway commit
+// whose one added test, //tools/bazelci/cmd/failed-targets/testdata/drill:drill_test, fails on
+// purpose. Its BUILD file loads bazel/sh/defs.bzl. The member whose change reaches that test
+// leaves; a version-1 file is incomplete, so with none reaching it the group splits, and a macro
+// file no package of the test loads reaches nothing.
 func TestMergeBotRedGroupReadsAFileCIsWriterWrote(t *testing.T) {
 	t.Parallel()
 	written, err := os.ReadFile("testdata/writer-drill-failed-targets.json")
@@ -321,14 +343,14 @@ func TestMergeBotRedGroupReadsAFileCIsWriterWrote(t *testing.T) {
 	}{
 		{"a change to the failed test's script", "tools/bazelci/cmd/failed-targets/testdata/drill/drill_test.sh", mergebot.CauseLeaves, []int{2}},
 		{"a change to a macro file the test's package loads", "bazel/sh/defs.bzl", mergebot.CauseLeaves, []int{2}},
-		{"a change to a macro file no package of the test loads", "packages/envoy/cmd/listener/test_groups.bzl", mergebot.CauseLands, nil},
-		{"a change the failure does not read", "docs/notes.md", mergebot.CauseLands, nil},
+		{"a change to a macro file no package of the test loads", "packages/envoy/cmd/listener/test_groups.bzl", mergebot.CauseSplits, nil},
+		{"a change the failure does not read", "docs/notes.md", mergebot.CauseSplits, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := mergebot.FindCause(failureEntries(written), []mergebot.MemberChange{change(1, "packages/daemon/x.go"), change(2, tc.path)})
-			if c.Unknown != "" || !c.Complete || len(c.Targets) != 1 || c.Targets[0].Label != "//tools/bazelci/cmd/failed-targets/testdata/drill:drill_test" {
-				t.Fatalf("cause %+v, want the drill test, the one failed target of a complete file", c)
+			if c.Unknown != "" || c.Complete || len(c.Targets) != 1 || c.Targets[0].Label != "//tools/bazelci/cmd/failed-targets/testdata/drill:drill_test" {
+				t.Fatalf("cause %+v, want the drill test, the one failed target of a version-1 file read as incomplete", c)
 			}
 			wantVerdict(t, c, tc.want, tc.leave)
 		})

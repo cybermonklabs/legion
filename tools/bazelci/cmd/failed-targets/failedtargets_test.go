@@ -146,7 +146,7 @@ func TestFailedInputsWritesTheCapturedFailedTest(t *testing.T) {
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
 	got := f.requireRun(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if got.Version != 1 || !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "defs.bzl", "fail_test.sh", "variant.bzl"}) ||
+	if got.Version != 2 || !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "defs.bzl", "fail_test.sh", "variant.bzl"}) ||
 		len(got.GlobalDirs) != 0 || !slices.Equal(got.Packages, []string{""}) ||
 		!slices.Equal(got.GlobalNames, []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}) ||
 		got.GlobalSuffixes == nil || len(got.GlobalSuffixes) != 0 {

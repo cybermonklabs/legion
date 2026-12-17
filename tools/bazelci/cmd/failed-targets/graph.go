@@ -37,6 +37,9 @@ type node struct {
 	kind  nodeKind
 	class string
 	tags  []string
+	// local is a rule's local = True, which runs its actions outside Bazel's sandbox as the local
+	// tag does.
+	local bool
 	// inputs are the labels the node depends on: a rule's ruleInput, a generated file's
 	// generating rule.
 	inputs []string
@@ -70,6 +73,7 @@ type queryTarget struct {
 		Attribute []struct {
 			Name            string   `json:"name"`
 			StringListValue []string `json:"stringListValue"`
+			BooleanValue    bool     `json:"booleanValue"`
 		} `json:"attribute"`
 	} `json:"rule"`
 	SourceFile *struct {
@@ -105,8 +109,11 @@ func ReadGraph(r io.Reader) (*Graph, error) {
 			g.Rules++
 			nd = node{label: mainLabel(t.Rule.Name), kind: kindRule, class: t.Rule.RuleClass, inputs: t.Rule.RuleInput}
 			for _, a := range t.Rule.Attribute {
-				if a.Name == "tags" {
+				switch a.Name {
+				case "tags":
 					nd.tags = a.StringListValue
+				case "local":
+					nd.local = a.BooleanValue
 				}
 			}
 			if pkg, _, ok := mainPackage(nd.label); ok {

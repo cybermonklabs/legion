@@ -34,6 +34,7 @@ go_test(
         "graph_test.go",
         "limit_test.go",
         "resolve_test.go",
+        "sandbox_test.go",
     ],
     data = [
         # Bazel's captured build events and query (testdata/bazel).
