@@ -833,7 +833,6 @@ describe("an item's delete and Undo before a peer retypes its list", () => {
   }
 });
 
-/** Bob's text carried into the item Alice's Tab moved; answers the unit's id. */
 /** Bob types KEPT after the first K and END at the end of the unit: a carry of two runs. */
 function typesKeptAndEnd(view: EditorView, unitId: string): void {
   typesKept(view, unitId);
@@ -841,12 +840,16 @@ function typesKeptAndEnd(view: EditorView, unitId: string): void {
   typeText(view, "END");
 }
 
-/** What Bob types before Alice's Tab, and what the unit then reads. */
+/**
+ * What Bob types before Alice's Tab, what the unit then reads, and what it reads once he types ON
+ * after the carry: right after the run his caret was in.
+ */
 const CARRIES = [
-  ["one run", typesKept, "KKEPTTARGET"],
-  ["two runs", typesKeptAndEnd, "KKEPTTARGETEND"],
+  ["one run", typesKept, "KKEPTTARGET", "KKEPTONTARGET"],
+  ["two runs", typesKeptAndEnd, "KKEPTTARGETEND", "KKEPTTARGETENDON"],
 ] as const;
 
+/** Bob's text carried into the item Alice's Tab moved; answers the unit's id. */
 async function carryATab(
   room: Room,
   delivery?: Delivery,
@@ -887,30 +890,18 @@ describe("one Undo removes the carried text, on the shared and on the local surf
 });
 
 describe("the caret follows the carried text", () => {
-  // The typist types on: the letters land right after the run the caret was in.
-  const ROWS = [
-    ["one run", typesKept, "KKEPTONTARGET"],
-    ["two runs", typesKeptAndEnd, "KKEPTTARGETENDON"],
-  ] as const;
-  for (const [runs, types, read] of ROWS) {
+  for (const [runs, types, carried, read] of CARRIES) {
     for (const delivery of DELIVERIES) {
       test(`${runs}, through ${delivery}`, async () => {
         await withRoom(
           TAB_LIST,
           { relay: delivery === "the sender relay" ? "sender" : "room" },
           async (room) => {
-            const { bob } = room;
-            const unitId = textblockId(bob.view.state.doc, "KTARGET");
-            if (delivery === "a reconnect") room.disconnect(bob);
-            types(bob.view, unitId);
-            alicePresses("Tab")(room, unitId);
-            room.sync();
-            if (delivery === "a reconnect") room.reconnect(bob);
-            await room.settle();
-            typeText(bob.view, "ON");
+            const unitId = await carryATab(room, delivery, types, carried);
+            typeText(room.bob.view, "ON");
             await room.settle();
             expectConverged(room);
-            for (const doc of [room.alice.doc, bob.doc, room.server]) {
+            for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
               expect(textOf(elementById(doc, unitId))).toBe(read);
             }
           }
@@ -921,11 +912,6 @@ describe("the caret follows the carried text", () => {
 });
 
 describe("a run another page carries into a text stays where the page's carry of two runs goes into that text too", () => {
-  /** Bob puts a hard break at `offset` of the unit. */
-  const breaksAt = (view: EditorView, unitId: string, offset: number): void => {
-    caretAt(view, positionIn(view.state.doc, unitId, offset));
-    view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.hardbreak.create()));
-  };
   for (const relay of ["sender", "room"] as const) {
     // Bob's page carries its two breaks and Carol's page her Z at once, each before the other's
     // carry reaches it.
@@ -935,8 +921,7 @@ describe("a run another page carries into a text stays where the page's carry of
         if (carol === undefined) throw new Error("the room has no third page");
         const unitId = textblockId(bob.view.state.doc, "abcd");
         alicePresses("Tab")(room, unitId);
-        breaksAt(bob.view, unitId, 4);
-        breaksAt(bob.view, unitId, 0);
+        bobEdits(["break", 4], ["break", 0])(bob.view, unitId);
         caretAt(carol.view, positionIn(carol.view.state.doc, unitId, 2));
         typeText(carol.view, "Z");
         room.send(bob);
@@ -4310,6 +4295,34 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return excused;
   }
 
+  /**
+   * Where a look reads past the trace and main but for the thirteenth case's copies of letters
+   * Carol deleted over Bob's rewrite: each surface whose letter reads more often than in the run
+   * with nothing replaced and those copies.
+   */
+  function pastOutlived(head: Played, bare: Played, main: Played): string[] {
+    const capped: string[] = [];
+    for (const [surface, read] of head.reads) {
+      const base = bare.reads.get(surface) ?? [];
+      const counts = lookCounts(read);
+      const atMain = lookCounts(main.reads.get(surface) ?? []);
+      for (const [look, copies] of head.outlived) {
+        const reads = counts.get(look) ?? 0;
+        const without = (head.most.get(look) ?? 0) - copies;
+        if (reads <= without || reads <= (atMain.get(look) ?? 0)) continue;
+        const letter = bareLook(look);
+        const count = (tokens: readonly Token[]) =>
+          tokens.filter((token) => bareLook(token.look) === letter).length;
+        if (count(read) > count(base) + copies) {
+          capped.push(
+            `(1) past the run with nothing replaced, and ${letter} reads more often than that run and the thirteenth case's ${copies} more allow: ${count(read)}, there ${count(base)}, on ${surface}`
+          );
+        }
+      }
+    }
+    return capped;
+  }
+
   const runs = Array.from({ length: SEEDS }, (_, index) => index + 1);
   for (const run of [...runs, ...STATED.filter((each) => each > SEEDS)]) {
     test(`seed ${run}`, async () => {
@@ -4397,28 +4410,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             letters += borrowed;
           }
         }
-        // Where a look reads past the trace and main but for the thirteenth case's copies of
-        // letters Carol deleted over Bob's rewrite, its letter reads no more often than in the run
-        // with nothing replaced and those copies.
-        const capped: string[] = [];
-        for (const [surface, read] of head.reads) {
-          const base = bare.reads.get(surface) ?? [];
-          const counts = lookCounts(read);
-          const atMain = lookCounts(main.reads.get(surface) ?? []);
-          for (const [look, copies] of head.outlived) {
-            const reads = counts.get(look) ?? 0;
-            const without = (head.most.get(look) ?? 0) - copies;
-            if (reads <= without || reads <= (atMain.get(look) ?? 0)) continue;
-            const letter = bareLook(look);
-            const count = (tokens: readonly Token[]) =>
-              tokens.filter((token) => bareLook(token.look) === letter).length;
-            if (count(read) > count(base) + copies) {
-              capped.push(
-                `(1) past the run with nothing replaced, and ${letter} reads more often than that run and the thirteenth case's ${copies} more allow: ${count(read)}, there ${count(base)}, on ${surface}`
-              );
-            }
-          }
-        }
+        const capped = pastOutlived(head, bare, main);
         const excused =
           capped.length === 0 &&
           blocking.length > 0 &&
@@ -4471,6 +4463,22 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       expect(worse.length > 0 ? [...head.failures, ...worse] : [], report.join("\n")).toEqual([]);
     });
   }
+
+  test("the thirteenth case's copies never let a letter read above the run with nothing replaced and them", async () => {
+    const head = await play(332, "the carry");
+    const bare = await play(332, "no structural edit");
+    const main = await play(332, "main");
+    expect(pastOutlived(head, bare, main)).toEqual([]);
+    // One copy more of the letter beside one of its look, on every surface.
+    const [look] = head.outlived.keys();
+    const reads = new Map(
+      [...head.reads].map(([surface, read]) => {
+        const at = read.findIndex((token) => token.look === look);
+        return [surface, [...read.slice(0, at + 1), read[at], ...read.slice(at + 1)]] as const;
+      })
+    );
+    expect(pastOutlived({ ...head, reads }, bare, main)).toHaveLength(head.reads.size);
+  });
 });
 
 describe("the carry deletes no letter another writer typed where it equals one Bob deleted", () => {
@@ -4728,7 +4736,7 @@ describe("the listener classifies each local transaction", () => {
         });
       });
 
-      test(`the one-shot marker is cleared without a write or after a throw, through ${writer}`, async () => {
+      test(`the marker's slot is cleared without a write or after a throw, through ${writer}`, async () => {
         await inRoom(padded(AZB_LIST), async (room) => {
           const { bob } = room;
           const carry = structuralCarryOf(bob.view);
