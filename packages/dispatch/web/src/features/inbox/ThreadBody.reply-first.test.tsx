@@ -149,7 +149,7 @@ for (const receipt of ["pending", "legacy"] as const) {
     readWithdrawnSend(false, {
       error,
       state: "failed",
-      write_receipt: receipt === "legacy" ? undefined : receipt,
+      ...(receipt === "legacy" ? {} : { write_receipt: receipt }),
     });
     await screen.findByText("Running it now.");
     expect(screen.getByText(`Failed: ${error}`)).toBeInTheDocument();

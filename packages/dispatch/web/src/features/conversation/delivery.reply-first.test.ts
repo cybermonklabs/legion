@@ -64,7 +64,7 @@ for (const receipt of ["pending", "legacy"] as const) {
       error: "The host refused this input.",
       state: "failed",
       withdrawn_at: withdrawnAt,
-      write_receipt: receipt === "legacy" ? undefined : receipt,
+      ...(receipt === "legacy" ? {} : { write_receipt: receipt }),
     });
     expect(attemptOutcome(deliveryOutcome(failed))).toBe("refused");
   });
@@ -73,7 +73,7 @@ for (const receipt of ["pending", "legacy"] as const) {
     const failed = row({
       error: "The host refused this input.",
       state: "failed",
-      write_receipt: receipt === "legacy" ? undefined : receipt,
+      ...(receipt === "legacy" ? {} : { write_receipt: receipt }),
     });
     expect(attemptOutcome(deliveryOutcome(failed))).toBe("refused");
   });
