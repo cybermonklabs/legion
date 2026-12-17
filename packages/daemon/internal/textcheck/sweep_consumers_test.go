@@ -35,7 +35,7 @@ var sweepConsumers = []string{
 // claimsReadNames are the reads of claims a consumer could take a list of its own from instead of
 // the sweep's: each read of the store and of the supervisor that answers claims.
 var claimsReadNames = []string{"LiveClaims", "LiveClaimsTx", "EveryClaimOfProject", "EveryClaimOfProjectTx", "IssueClaims",
-	"IssueClaimsTx", "IssuesClaims", "IssuesClaimsTx", "TreeLiveClaims", "ClaimsPage", "RecordClaimsTx", "Claims", "ClaimsTx"}
+	"IssueClaimsTx", "IssuesClaims", "IssuesClaimsTx", "TreeLiveClaims", "ShownClaims", "ShownClaimsTx", "ShownClaimsPage", "RecordClaimsTx", "Claims", "ClaimsTx"}
 
 // sweepWalk is what the walk of the sweep found: each consumer by its depth, and each call that
 // hands a consumer a list of claims read anew.

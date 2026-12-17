@@ -59,47 +59,56 @@ type githubReview struct {
 // nothing; facts apply one at a time (intake.ApplyFact), so the two copies never both pass that
 // order.
 //
-// ctx bounds the apply, and read the reads before it. It says whether the read must stop: ctx
-// ended, or GitHub answered the reviews read with its rate limit, which every later read on the
-// same installation meets. Any other failure is logged and applies nothing, and the next read of
-// the issue asks again.
-func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) bool {
+// ctx bounds the apply, and read the reads before it. It answers the id of the deciding review it
+// found that the record had not recorded and no read had applied, 0 for none, which the start read
+// names as a fact no event brought (readIssuesAtStart); whether it could not read the reviews -
+// GitHub's list of them failed, a review in it could not be judged, or whether that review was
+// applied already could not be read - so a deciding review may have gone unseen, which the start
+// read counts as failed (countStartRead); and whether the read must stop: ctx ended, or GitHub
+// answered the reviews read with its rate limit, which every later read on the same installation
+// meets. Each such failure is logged and applies nothing, and the next read of the issue asks
+// again.
+func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) (review int64, unread, stop bool) {
 	reviews, err := githubrest.GetPages[githubReview](read, github, fmt.Sprintf("/pulls/%d/reviews", pr.Number))
 	if err != nil {
 		if ctx.Err() != nil {
-			return true
+			return 0, false, true
 		}
-		return w.logReadFailure(err,
+		return 0, true, w.logReadFailure(err,
 			"read a pull request's reviews: GitHub's rate limit; this read asks GitHub no more",
 			"read a pull request's reviews; a decision its webhook never delivered stays unread until a later read of the issue reads it",
 			"repo", pr.Repo, "pullRequest", pr.Number)
 	}
-	review, ok, err := w.reviewToApply(read, github, pr, reviews)
+	deciding, ok, err := w.reviewToApply(read, github, pr, reviews)
 	if err != nil {
 		if ctx.Err() != nil {
-			return true
+			return 0, false, true
 		}
-		return w.logReadFailure(err,
+		return 0, true, w.logReadFailure(err,
 			"read what a pull request's listed reviews decide: GitHub's rate limit; this read asks GitHub no more",
 			"apply none of a pull request's reviews this read; a later read of the issue reads them again",
 			"repo", pr.Repo, "pullRequest", pr.Number)
 	}
 	if !ok {
-		return false
+		return 0, false, false
 	}
 	// A deciding review the pull request's record had not seen when this read looked it up: its
 	// webhook was lost, or is still on its way, and whichever copy comes second records nothing. A
 	// review an earlier read applied is not applied again.
-	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(review.ID, 10), clock(review.SubmittedAt))
-	if !w.unapplied(ctx, eventID) {
-		return false
+	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(deciding.ID, 10), clock(deciding.SubmittedAt))
+	fresh, err := w.unapplied(ctx, eventID)
+	if err != nil {
+		return 0, ctx.Err() == nil, ctx.Err() != nil
+	}
+	if !fresh {
+		return 0, false, false
 	}
 	w.log.Warn("workflow: GitHub holds a deciding review the daemon has not recorded; applying it as its webhook would",
-		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "review", review.ID, "author", review.Author, "state", review.State, "submitted_at", review.SubmittedAt)
-	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, review, w.handlers...); err != nil {
-		w.log.Warn("apply a review read from GitHub", "repo", pr.Repo, "pullRequest", pr.Number, "review", review.ID, "error", err)
+		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "review", deciding.ID, "author", deciding.Author, "state", deciding.State, "submitted_at", deciding.SubmittedAt)
+	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, deciding, w.handlers...); err != nil {
+		w.log.Warn("apply a review read from GitHub", "repo", pr.Repo, "pullRequest", pr.Number, "review", deciding.ID, "error", err)
 	}
-	return false
+	return deciding.ID, false, false
 }
 
 // reviewToApply is the review of reviews, GitHub's list of pr's, that the workflow would hold as
