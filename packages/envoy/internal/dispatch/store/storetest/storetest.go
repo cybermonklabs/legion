@@ -74,6 +74,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -510,14 +511,16 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 // closeThroughTheSharedWait does and for its reason: a stopped hub returns at once once its
 // goroutine runs, and only a hub that never returns reaches the guard.
 func runListenerHub(t testing.TB, pool *store.Pool) {
-	gate := &hubGate{}
-	hubGates.Store(pool, gate)
+	rig := &hubRig{}
+	hubRigs.Store(pool, rig)
 	hub := &pglisten.Hub{Owner: "storetest", Dial: func(ctx context.Context) (*pgx.Conn, error) {
-		if err := gate.pass(ctx); err != nil {
+		rig.dials.Add(1)
+		if err := rig.pass(ctx); err != nil {
 			return nil, err
 		}
 		return pool.Dedicated(ctx, ListenerHubApplication)
 	}}
+	rig.waitingForFirstChannel = hub.WaitingForFirstChannelForTest()
 	pool.SetListenerHub(hub)
 	ctx, cancel := context.WithCancel(context.Background())
 	ran := make(chan struct{})
@@ -527,7 +530,7 @@ func runListenerHub(t testing.TB, pool *store.Pool) {
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		hubGates.Delete(pool)
+		hubRigs.Delete(pool)
 		end, bounded := testdb.ConnectEnd(t)
 		if !bounded || time.Now().Before(end) {
 			testwait.Receive(t, "the test store's listener hub to stop", ran)
@@ -543,25 +546,32 @@ func runListenerHub(t testing.TB, pool *store.Pool) {
 	})
 }
 
-// hubGates holds the dial gate of each test store's listener hub, by the store's pool, for
-// DropListenerHub.
-var hubGates sync.Map
+// hubRigs holds the rig of each test store's listener hub, by the store's pool.
+var hubRigs sync.Map
 
-// hubGate holds a test store's listener hub's dials while a test holds it (DropListenerHub).
-type hubGate struct {
+// hubRig is what a test holds and reads of a test store's listener hub, beside the hub: its dial
+// gate (DropListenerHub, HoldListenerHubDial), its dials, and its Run's wait for a first channel,
+// the last two of which tell a hub that dials nothing from one whose dial has not landed yet.
+type hubRig struct {
 	mu sync.Mutex
 	// held is closed by the release; nil while nothing holds the gate.
 	held chan struct{}
 	// waiting is signalled each time a dial waits on held.
 	waiting chan struct{}
+
+	// dials counts every call of the hub's Dial, held or not.
+	dials atomic.Int64
+	// waitingForFirstChannel is closed once the hub's Run waits for its first channel
+	// (pglisten.Hub.WaitingForFirstChannelForTest).
+	waitingForFirstChannel <-chan struct{}
 }
 
 // pass returns at once while nothing holds the gate, and otherwise once the hold is released or
 // ctx ends, having signalled waiting.
-func (g *hubGate) pass(ctx context.Context) error {
-	g.mu.Lock()
-	held, waiting := g.held, g.waiting
-	g.mu.Unlock()
+func (r *hubRig) pass(ctx context.Context) error {
+	r.mu.Lock()
+	held, waiting := r.held, r.waiting
+	r.mu.Unlock()
 	if held == nil {
 		return nil
 	}
@@ -616,25 +626,25 @@ func HoldListenerHubDial(t testing.TB, database *store.Store) (release func()) {
 // channel the hub signals once it waits on the hold. caller names the helper in a refusal.
 func holdHubDial(t testing.TB, database *store.Store, caller string) (release func(), waiting <-chan struct{}) {
 	t.Helper()
-	value, ok := hubGates.Load(database.Pool)
+	value, ok := hubRigs.Load(database.Pool)
 	if !ok {
 		t.Fatalf("storetest: %s on a store storetest did not open", caller)
 	}
-	gate := value.(*hubGate)
-	gate.mu.Lock()
-	if gate.held != nil {
-		gate.mu.Unlock()
+	rig := value.(*hubRig)
+	rig.mu.Lock()
+	if rig.held != nil {
+		rig.mu.Unlock()
 		t.Fatalf("storetest: %s while the hub's dial is already held", caller)
 	}
 	held, signal := make(chan struct{}), make(chan struct{}, 1)
-	gate.held, gate.waiting = held, signal
-	gate.mu.Unlock()
+	rig.held, rig.waiting = held, signal
+	rig.mu.Unlock()
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
-			gate.mu.Lock()
-			gate.held, gate.waiting = nil, nil
-			gate.mu.Unlock()
+			rig.mu.Lock()
+			rig.held, rig.waiting = nil, nil
+			rig.mu.Unlock()
 			close(held)
 		})
 	}

@@ -94,6 +94,9 @@ type Hub struct {
 	// of this package sets them before Run.
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
+
+	// waitingForFirstChannel is nil unless a test asked for it (WaitingForFirstChannelForTest).
+	waitingForFirstChannel chan struct{}
 }
 
 // hubRoutes is the handlers and the wakes of each channel.
@@ -203,8 +206,12 @@ func (h *Hub) Run(ctx context.Context) {
 		h.listenable = make(chan struct{})
 		listenable = h.listenable
 	}
+	waitingForFirstChannel := h.waitingForFirstChannel
 	h.mu.Unlock()
 	if listenable != nil {
+		if waitingForFirstChannel != nil {
+			close(waitingForFirstChannel)
+		}
 		select {
 		case <-ctx.Done():
 			return

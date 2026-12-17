@@ -9,6 +9,7 @@ go_library(
     srcs = [
         "hub.go",
         "listener.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pglisten",
     visibility = ["//packages/envoy:__subpackages__"],
