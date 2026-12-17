@@ -6,8 +6,9 @@
  *   it ran on (`RunHead`);
  * - `run.json`, written by the spec: the mode, the seed, the cases, the browser and the node's and
  *   the run's own disk and processor pressure at each end of the timed presses (`RunShape`);
- * - `seed.json`: the seed (`PressSeed`), as `inbox-open-press-seed.ts` wrote it, with the reply IDs
- *   of each answered ask as the API read them once seeded (`RecordedSeed`);
+ * - `seed.json`: the seed (`PressSeed`), as `inbox-open-press-seed.ts` wrote it, with its sizing
+ *   figures and their provenance, and the reply IDs of each answered ask, and of each row whose
+ *   known thread figure names no members, as the API read them once seeded (`RecordedSeed`);
  * - `rum.json`: every custom RUM action the proxy's receiver took, as the SDK sent it
  *   (`RumActionEvent`);
  * - `<layout>/<kind>/<sequence>-<index>.json`, one per press (`PressRecord`), with a screenshot
@@ -129,8 +130,64 @@ export interface ListSize {
   readonly roots: number;
 }
 
-/** What one list grows to: in each unit it names, at least production's largest. */
-export type ListTarget = Partial<ListSize>;
+/** A unit a sizing figure counts in: one of a list's (`ListSize`), a thread's replies, or a
+ *  generated document's sections or text bytes. */
+export type SizingUnit = keyof ListSize | "replies" | "sections" | "text";
+
+/** How sure a figure is: `measured`, a logged value or a whole read of the route; `reconstructed`,
+ *  today's data cut back to an earlier time; `lower bound`, reads that cover only part of what
+ *  exists; `unknown`, no figure, with the reason. */
+export const SIZING_LABELS = ["measured", "reconstructed", "lower bound", "unknown"] as const;
+export type SizingLabel = (typeof SIZING_LABELS)[number];
+
+/** The only reads a sizing figure may come from, each read-only and with the reader's own
+ *  access: no other identity and no person's grant. */
+export const SIZING_READS = {
+  "request log": "the deployment's request log, read with the implementer's own grant",
+  "Dispatch read": "a GET of a Dispatch route with the reading session's own Dispatch credential",
+} as const;
+export type SizingRead = keyof typeof SIZING_READS;
+
+/** The read a figure came from: which permitted read (`SIZING_READS`), what it read (the log's
+ *  query or the route's method and path template, never a production identifier), with whose
+ *  access (`own`, the reader's own), the unit it measured, and how it ended. */
+export interface SizingSource {
+  readonly read: SizingRead;
+  readonly request: string;
+  readonly credential: "own";
+  readonly unit: SizingUnit;
+  readonly ended: "complete" | "refused" | "partial";
+}
+
+/** One production figure the production seed is held to, with its provenance: its label, its
+ *  value (none where unknown, with the reason), its source, the Dispatch comment that records it
+ *  (`record`), when the figure stood, the body's encoding and display trees, the read's scope and
+ *  the figure's limits. A figure still to be measured has no source and no provenance, so it
+ *  holds coverage until it is. The judge reads each field of a stored figure as possibly
+ *  missing. */
+export interface SizingFigure {
+  readonly label: SizingLabel;
+  readonly value?: number;
+  readonly reason?: string;
+  readonly source?: SizingSource;
+  readonly record?: string;
+  readonly time?: string;
+  readonly encoding?: string;
+  readonly scope?: string;
+  readonly limits?: string;
+}
+
+/** What one list grows to: in each unit it names, at least production's figure, where the figure
+ *  is known. */
+export type ListTarget = Partial<Record<keyof ListSize, SizingFigure>>;
+
+/** How many conversations alice's read of hers with the session keeps whatever their read state
+ *  (`listAgentMessages`): the newest by activity. An older one stands in the read only while it
+ *  holds a reply she has not read. */
+export const AGENT_READ_WINDOW = 50;
+
+/** How near each end of a generated document one of its anchored threads stands, in sections. */
+export const ANCHOR_REACH = 2;
 
 export const PRESS_KINDS = [
   "issue-comment",
@@ -165,6 +222,31 @@ export const COMMENT_KINDS: Readonly<Record<PressKind, boolean>> = {
   "unanchored-document-comment": true,
 };
 
+/** The kinds whose history is one thread, each held to a figure of production's longest such
+ *  thread in replies: the long issue comment thread and agent conversation, the answered ask's
+ *  thread, and the kinds production gave no figure for until one is measured. A comment kind on a
+ *  document, or on the issue's spec, is held to its owner's list. */
+export const THREAD_FIGURE_KINDS = [
+  "issue-comment",
+  "agent",
+  "answered-ask",
+  "decision",
+  "decision-reply",
+  "retired-decision",
+  "open-ask",
+  "approval",
+  "issue-message",
+] as const satisfies readonly PressKind[];
+export type ThreadFigureKind = (typeof THREAD_FIGURE_KINDS)[number];
+
+/** The kinds whose longest thread production gives a figure for on the wire as well, which the
+ *  seed's second row of the kind is held to in its ask's read. */
+export const WIRE_FIGURE_KINDS = [
+  "approval",
+  "decision",
+  "decision-reply",
+] as const satisfies readonly ThreadFigureKind[];
+
 /** One pressable row: its Inbox row id and the selector its drawn result matches in the pane. */
 export interface PressRow {
   readonly row: string;
@@ -182,13 +264,48 @@ export interface PressSeed {
    *  message the thread holds, its root first, each as its result's `data-inbox-thread-turn`; for
    *  a decision-reply row, its ask's replies, which have no root. */
   readonly members: Readonly<Record<string, readonly string[]>>;
-  /** Each list the seed grew, as it measured it once grown, beside what it grew it to. */
+  /** Each list the seed grew, as it measured it once grown, beside the figures it grew it to. */
   readonly lists: Readonly<
     Record<
       "issueComments" | "documentComments" | "messages" | "agents" | "ask",
       { readonly size: ListSize; readonly target: ListTarget }
     >
   >;
+  /** For each kind of `THREAD_FIGURE_KINDS`: the row whose thread its figure counts, the kind's
+   *  second, beside the figure in replies (none in a small seed). The report counts that row's
+   *  replies from `members`, or, for an ask's row with none, from the ask's replies `seed.json`
+   *  holds (`askThreads`). Where production's longest such thread has a figure in wire bytes too,
+   *  `wire` holds it beside the bytes of the row's own read on the wire, as the seed measured it. */
+  readonly threads: Readonly<
+    Record<
+      ThreadFigureKind,
+      {
+        readonly row: string;
+        readonly figure?: SizingFigure;
+        readonly wire?: { readonly figure: SizingFigure; readonly size: number };
+      }
+    >
+  >;
+  /** The sections each generated document holds and the bytes of each one's text as the seed
+   *  wrote it, beside production's largest spec and decision document in sections and in text
+   *  bytes (none in a small seed); the retired decisions' document is a decision document. */
+  readonly documents: {
+    readonly sections: number;
+    readonly text: Readonly<Record<"spec" | "decisions" | "retiredDecisions", number>>;
+    readonly figures: Readonly<
+      Partial<Record<"spec" | "decisions" | "specText" | "decisionsText", SizingFigure>>
+    >;
+  };
+  /** The section, counted from 0, that each anchored row's thread is anchored in, by document. */
+  readonly anchors: Readonly<Record<"spec" | "projectDocument", Readonly<Record<string, number>>>>;
+  /** Alice's read of her conversations with the session as `lists.agents` measured it: how many
+   *  of its roots come before her older unread conversation, the second agent row, in its
+   *  activity order (null where it holds none), and whether that is `AGENT_READ_WINDOW` or more,
+   *  which puts that conversation outside the newest the read keeps whatever their read state. */
+  readonly agentWindow: {
+    readonly newerRoots: number | null;
+    readonly olderOutsideNewest: boolean;
+  };
 }
 
 /** The presses of each sequence of a case that the Verification's `c-open` counts. */
@@ -353,7 +470,105 @@ export interface ResultSnapshot {
   /** Only collected after the application's mark computation, never in the profile probe. */
   readonly thread?: ThreadView | null;
   readonly standIns?: number;
+  /** At the page's mark alone (`MARK_END_SCRIPT`): every element entry Chromium reported since
+   *  the page's navigation whose element was, at the mark, still in the page under the entry's
+   *  identifier, in view and demanded (the shared rules), and was painted in view. Absent from a
+   *  record made before the page kept them. */
+  readonly ending?: readonly MarkEndEntry[];
 }
+
+/** One element entry the page kept at its mark: its identifier and paint time (page clock), its
+ *  element's tag and first words, the part of `INBOX_OPEN_HOLDER_KINDS` whose candidate selector
+ *  names the element (null where none does, as for a header, which the application never times),
+ *  and whether the element stands in a header. */
+export interface MarkEndEntry {
+  readonly identifier: string;
+  readonly renderTime: number;
+  readonly tag: string;
+  readonly words: string;
+  readonly holder: string | null;
+  readonly header: boolean;
+}
+
+/** The selection generation of an Inbox open's identifier (`inboxOpenPrefix`), NaN for any other
+ *  identifier. */
+export function openGeneration(identifier: string): number {
+  return isInboxOpenIdentifier(identifier) ? Number(identifier.split(":")[1]) : Number.NaN;
+}
+
+/**
+ * Installs `window.__markEnd()` in `page`, which the recorder calls at each of the page's marks.
+ * From the page's navigation it observes every element entry and keeps it, since element entries
+ * are not on the timeline and their buffer holds 150, fewer than a repeated sequence's opens
+ * paint; at a mark it gives each kept entry whose element is still in the page under that
+ * identifier, in view and demanded by the shared rules (`shown`, `demanded`) and painted in view,
+ * with the holder kind `holders` names (the candidate's selectors) and whether it stands in a
+ * header, wherever in the page it stands: an element carrying the open's identifier outside the
+ * result would end the open as surely. It drops the entries of elements no longer in the page.
+ * It reads the page alone, so it adds no eligibility and no paint entry. Serialized into the
+ * page, so it names nothing outside itself and its arguments.
+ */
+function installMarkEnd(
+  page: Window & typeof globalThis,
+  holders: readonly { readonly part: string; readonly selector: string }[],
+  shown: (element: Element) => boolean,
+  demanded: (element: Element) => boolean
+): void {
+  let kept: {
+    readonly element: Element;
+    readonly identifier: string;
+    readonly renderTime: number;
+    readonly painted: boolean;
+  }[] = [];
+  const take = (list: PerformanceEntryList) => {
+    for (const entry of list as (PerformanceEntry & {
+      element: Element | null;
+      identifier: string;
+      intersectionRect: DOMRectReadOnly;
+      loadTime: number;
+      renderTime: number;
+    })[]) {
+      if (entry.element === null) continue;
+      kept.push({
+        element: entry.element,
+        identifier: entry.identifier,
+        painted: entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0,
+        renderTime: entry.renderTime || entry.loadTime,
+      });
+    }
+  };
+  const observer = new page.PerformanceObserver((list) => take(list.getEntries()));
+  observer.observe({ buffered: true, type: "element" });
+  const markEnd = (): MarkEndEntry[] => {
+    take(observer.takeRecords());
+    kept = kept.filter(({ element }) => element.isConnected);
+    return kept.flatMap(({ element, identifier, painted, renderTime }) =>
+      painted &&
+      element.getAttribute("elementtiming") === identifier &&
+      shown(element) &&
+      demanded(element)
+        ? [
+            {
+              header: element.closest("header") !== null,
+              holder: holders.find(({ selector }) => element.matches(selector))?.part ?? null,
+              identifier,
+              renderTime,
+              tag: element.localName,
+              words: (element.textContent ?? "").trim().slice(0, 40),
+            },
+          ]
+        : []
+    );
+  };
+  Object.assign(page, { __markEnd: markEnd });
+}
+
+/** The source text that installs `window.__markEnd` (`installMarkEnd`) with the candidate's holder
+ *  selectors and the shared in-view and demand rules, for an init script, which runs before the
+ *  page's own scripts. */
+export const MARK_END_SCRIPT = `(${installMarkEnd.toString()})(window, ${JSON.stringify(
+  INBOX_OPEN_HOLDER_KINDS.map(({ candidate, part }) => ({ part, selector: candidate }))
+)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()});`;
 
 /** What the pane showed at the bound, for a press with no measured mark. A record from before the
  *  bound kept its card evidence has neither `card` nor `cardInView`. */
@@ -553,7 +768,8 @@ export async function drainResponseBodies(reads: (() => Promise<void>)[]): Promi
   while (reads.length > 0) await Promise.all(reads.splice(0).map((read) => read()));
 }
 
-/** The seed as `seed.json` holds it: beside the seed, the reply IDs of each answered ask's row as
+/** The seed as `seed.json` holds it: beside the seed, the reply IDs of each answered ask's row,
+ *  and of each row of a known thread figure (`PressSeed.threads`) that names no members, as
  *  `GET /api/v1/asks/{id}` answered them once the seed was written, oldest first. */
 export type RecordedSeed = PressSeed & {
   readonly askThreads: Readonly<Record<string, readonly string[]>>;
@@ -945,19 +1161,16 @@ export function insertionProbeEnd(
     ({ identifier }) =>
       isInboxOpenIdentifier(identifier) || identifier.startsWith(INSERTION_PROBE_IDENTIFIER)
   );
-  // An application identifier is `inbox-open:<generation>:<thread>:<part>` (`inboxOpenPrefix`),
-  // and the press minted the newest generation the result carries. The page names no thread the
-  // probe could read, and every scope of the selected result names its one thread.
-  const generationOf = (identifier: string) =>
-    isInboxOpenIdentifier(identifier) ? Number(identifier.split(":")[1]) : Number.NaN;
+  // The press minted the newest generation the result carries (`openGeneration`). The page names
+  // no thread the probe could read, and every scope of the selected result names its one thread.
   const newest = Math.max(
     ...[...inView, ...entries]
-      .map(({ identifier }) => generationOf(identifier))
+      .map(({ identifier }) => openGeneration(identifier))
       .filter(Number.isFinite)
   );
   const ours = (identifier: string) =>
     (identifier.startsWith(prefix) && identifier.length > prefix.length) ||
-    generationOf(identifier) === newest;
+    openGeneration(identifier) === newest;
   const inserted = new Map<number, number[]>();
   for (const { element, at } of insertions) {
     inserted.set(element, [...(inserted.get(element) ?? []), at]);

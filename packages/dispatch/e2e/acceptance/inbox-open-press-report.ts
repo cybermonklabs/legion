@@ -35,16 +35,28 @@
  *   before the press (`expectedThread`, `threadViewProblems`): each reply drawn carries the read's
  *   ID and words at its place, the fold is the base's, every reply not drawn has a stand-in that
  *   is out of view and stands below the view, and no body in view waits on its Markdown or is
- *   drawn as raw Markdown. A missing read, row, seed or thread is a failure. A frame estimate, or
- *   a mark the production reader reads no timing from, has no element paint: a missing
- *   observation, counted with unknown time, never dropped.
+ *   drawn as raw Markdown. A missing read, row, seed or thread is a failure. The element that
+ *   ended the mark (`endingOf`), the latest paint among the entries the page kept at the mark of
+ *   the open's own generation, is one a holder kind names: a mark that ended on a header, or on
+ *   any element no holder kind names, fails, and so does one whose page kept no such entry. A
+ *   frame estimate, or a mark the production reader reads no timing from, has no element paint:
+ *   a missing observation, counted with unknown time, never dropped.
+ * - `membership`: a comment read that holds any comment of the selected thread holds no other,
+ *   whether the page made it from the press's input or before it.
  * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
  *   pane's state at the bound or a press that lasted the bound) is late content, a missing paint
  *   observation, or unknown from its evidence; an unknown one is unexplained and fails, and on
  *   the candidate so does late content with no recorded cause (`candidateBoundCause`), each
  *   naming the evidence it lacked (`boundOffence`). Late content ranks above every time; the
  *   others have unknown time.
- * - `membership`: a comment read that holds any comment of the selected thread holds no other.
+ * - `coverage` (`coverageOf`), of a production seed alone: each list at production's figure in
+ *   each unit, each kind's longest thread at its figure in replies, and the generated documents
+ *   at the largest spec's and decision document's sections, wherever the figure is known; every
+ *   figure carries its label and provenance, from a permitted read-only read in its own unit
+ *   (`figureProblems`), and an unknown one gives its reason and is never a target or a maximum;
+ *   the spec and the project document each hold an anchored row within `ANCHOR_REACH` sections of
+ *   each end; and alice's read of her conversations with the session holds more roots than it
+ *   keeps whatever their read state, her older unread conversation outside them.
  * - `driver`: the press selected the row it pressed. A press that did not is judged by this gate
  *   alone, with unknown time. A repeated sequence with enough samples must contain dispatched
  *   pointer and keyboard opens; a requested keyboard mode that fell back to clicks is insufficient.
@@ -108,6 +120,8 @@ import {
   TIMING_MARK,
 } from "../../web/src/lib/timing-contract";
 import {
+  AGENT_READ_WINDOW,
+  ANCHOR_REACH,
   BOUND_MS,
   COMMENT_KINDS,
   COMMENT_READ,
@@ -117,7 +131,9 @@ import {
   LAYOUT_NAMES,
   type Layout,
   type ListSize,
+  type MarkEndEntry,
   type Mode,
+  openGeneration,
   PRESS_KINDS,
   type PressKind,
   type PressRecord,
@@ -128,12 +144,19 @@ import {
   REQUIRED_PRESSES,
   type RecordedSeed,
   type ResourceEntry,
+  type ResultSnapshot,
   type RumActionEvent,
   type RunHead,
   type RunShape,
   SEQUENCES,
   type Sequence,
+  SIZING_LABELS,
+  SIZING_READS,
+  type SizingFigure,
+  type SizingUnit,
+  THREAD_FIGURE_KINDS,
   threadViewProblems,
+  WIRE_FIGURE_KINDS,
 } from "../inbox-open-press-record";
 import type { Placement } from "./timing-record-check";
 
@@ -158,7 +181,16 @@ type BoundClass = "late content" | "missing paint observation" | "unknown";
  *  result's element paint, `estimate` a duration to a frame estimate, `bound` a run over the
  *  bound, `invalid` no timing. */
 type MarkClass = "native" | "estimate" | "bound" | "invalid";
-type Readiness = "ready" | "mark before the complete result" | "no element paint";
+/** A native mark's readiness: `ready`, or why not. A mark whose ending element (`endingOf`) no
+ *  holder kind names ended on what the application never times, a header where it stands in one;
+ *  one whose page kept no entry of its open at the mark shows no element that ended it. */
+type Readiness =
+  | "ready"
+  | "mark before the complete result"
+  | "no element paint"
+  | "mark ended on a header"
+  | "mark ended on an untimed element"
+  | "no kept ending entry";
 
 interface PressJudgement {
   readonly layout: Layout;
@@ -193,6 +225,10 @@ interface PressJudgement {
    *  probe run, a repeated press that found nothing in view put in for its open. */
   readonly noFigure: string | null;
   readonly native: Readiness | null;
+  /** The element that ended a native mark, among the entries the page kept at it (`endingOf`):
+   *  one no holder kind names where such a one ended it; null where the page kept none, or the
+   *  mark is not native. */
+  readonly endedOn: MarkEndEntry | null;
   /** Why the thread is not proved complete at the mark; missing evidence is not an observation
    *  of zero turns or pending bodies. */
   readonly completeness: readonly string[];
@@ -319,35 +355,44 @@ interface GateFailure {
   readonly detail: string;
 }
 
-/** A list the production seed left under its target in one unit, or whose size in that unit it
- *  did not measure (`size` null): an unknown size never meets a target. */
-interface CoverageShortfall {
+/** Where a production seed fails coverage, in one unit of one list (`issueComments`), thread
+ *  figure (`threads.<kind>`), document figure (`documents.<spec or decisions>`), document's
+ *  anchors (`anchors.<document>`) or the agent read's shape (`agents`): a shortfall under its
+ *  figure (`size` null where the seed measured none, since an unknown size never meets a figure),
+ *  or a `problem`: a figure whose provenance cannot stand, or a shape the seed must have. */
+interface CoverageFailure {
   readonly list: string;
-  readonly unit: keyof ListSize;
-  readonly size: number | null;
-  readonly target: number;
+  readonly unit: SizingUnit;
+  readonly size?: number | null;
+  readonly target?: number;
+  readonly problem?: string;
 }
 
 export interface Judgement {
   readonly verdict: Decision;
   readonly exitCode: 0 | 1 | 3;
   readonly failures: readonly GateFailure[];
-  /** The `coverage` gate: every unit of every list of a production seed at least its target. A
-   *  small seed is held to none. */
-  readonly coverage: readonly CoverageShortfall[];
+  /** The `coverage` gate (`coverageOf`): a production seed at every known figure, each with its
+   *  provenance, and in the shapes the check names. A small seed is held to none. */
+  readonly coverage: readonly CoverageFailure[];
   readonly sequences: readonly SequenceJudgement[];
   readonly presses: readonly PressJudgement[];
   /** The opens of the run counted above the target by their lower bound. */
   readonly byLowerBound: number;
 }
 
+/** A seed recorded before the seed kept its thread and document figures, its anchors and the agent
+ *  read's shape has none of them, which fails a production seed's coverage. */
+type JudgedSeed = Pick<PressSeed, "size" | "members" | "lists"> &
+  Partial<Pick<PressSeed, "threads" | "documents" | "anchors" | "agentWindow">> &
+  Partial<Pick<RecordedSeed, "askThreads">>;
+
 export interface RunInput {
   /** A run named without a mode is a gate run, and one named without a probe setting ran none. */
   readonly run: Pick<RunShape, "layouts" | "kinds"> &
     Partial<Pick<RunShape, "mode" | "probe">> &
     SideOf;
-  readonly seed: Pick<PressSeed, "size" | "members" | "lists"> &
-    Partial<Pick<RecordedSeed, "askThreads">>;
+  readonly seed: JudgedSeed;
   readonly rum: readonly RumActionEvent[];
   readonly presses: readonly PressRecord[];
 }
@@ -441,11 +486,27 @@ function boundClassOf({ atBound, inputAt, probe }: PressRecord): BoundClass {
   return inView ? "unknown" : "late content";
 }
 
+/** The element that ended a native mark: among the entries the page kept at it of the newest
+ *  selection generation they carry, which the press minted (`openGeneration`), the latest paint,
+ *  by the shared end rule; of several painted together, one no holder kind names. Null where the
+ *  page kept no entry of an Inbox open. */
+function endingOf(atMark: ResultSnapshot): MarkEndEntry | null {
+  const opens = (atMark.ending ?? []).filter(({ identifier }) =>
+    Number.isFinite(openGeneration(identifier))
+  );
+  const newest = Math.max(...opens.map(({ identifier }) => openGeneration(identifier)));
+  const own = opens.filter(({ identifier }) => openGeneration(identifier) === newest);
+  const end = Math.max(...own.map(({ renderTime }) => renderTime));
+  const ending = own.filter(({ renderTime }) => renderTime === end);
+  return ending.find(({ holder }) => holder === null) ?? ending[0] ?? null;
+}
+
 function readinessOf(
   { atMark }: PressRecord,
   markClass: MarkClass | null,
   thread: readonly string[] | undefined,
-  completeness: readonly string[]
+  completeness: readonly string[],
+  endedOn: MarkEndEntry | null
 ): Readiness | null {
   if (markClass === "estimate" || markClass === "invalid") return "no element paint";
   if (markClass !== "native") return null;
@@ -456,7 +517,10 @@ function readinessOf(
       atMark.thread != null ||
       (atMark.turns.every((turn) => thread.includes(turn)) &&
         atMark.turns.length + atMark.folded === thread.length));
-  return complete ? "ready" : "mark before the complete result";
+  if (!complete) return "mark before the complete result";
+  if (endedOn === null) return "no kept ending entry";
+  if (endedOn.holder !== null) return "ready";
+  return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
 }
 
 /** A whole view keeps the original seed-order path only if it observed no deferred or incomplete
@@ -832,6 +896,7 @@ function judgePress(
     : null;
   const { completeness, thread } =
     markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
+  const endedOn = markClass === "native" && press.atMark !== null ? endingOf(press.atMark) : null;
   const probe = probed ? probeJudgementOf(press, mark, cannotComplete) : null;
   const noFigure =
     cannotComplete !== undefined
@@ -854,6 +919,7 @@ function judgePress(
     boundOffence: boundOffence(press, mark, boundClass, boundCause, base),
     byLowerBound: missingObservation && bound?.kept_view === true && bound.ms > GATE_P90_MS,
     completeness,
+    endedOn,
     index: press.index,
     kind: press.kind,
     landed: press.landed,
@@ -873,7 +939,7 @@ function judgePress(
             : markClass === "native"
               ? (mark?.elapsed ?? null)
               : null,
-    native: readinessOf(press, markClass, seed.members[press.row.row], completeness),
+    native: readinessOf(press, markClass, seed.members[press.row.row], completeness, endedOn),
     noFigure,
     outcome: driverError
       ? "driver error"
@@ -943,18 +1009,16 @@ function judgeSequence(
           : `${url}: ${error}`,
       ])
     ),
-    native: counted.flatMap((press) =>
-      press.native !== null && press.native !== "ready"
-        ? [
-            [
-              press,
-              press.completeness.length === 0
-                ? press.native
-                : `${press.native}: ${press.completeness.join("; ")}`,
-            ],
-          ]
-        : []
-    ),
+    native: counted.flatMap((press): [PressJudgement, string][] => {
+      if (press.native === null || press.native === "ready") return [];
+      const why = [
+        ...press.completeness,
+        ...(press.endedOn?.holder === null
+          ? [`${press.endedOn.tag} ${JSON.stringify(press.endedOn.words)}`]
+          : []),
+      ];
+      return [[press, why.length === 0 ? press.native : `${press.native}: ${why.join("; ")}`]];
+    }),
     ambiguous: counted.flatMap((press) =>
       press.ambiguousScroll === null
         ? []
@@ -1123,6 +1187,186 @@ function judgeSequence(
   };
 }
 
+/** Whether `value` is text with something in it. */
+const written = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+/** Why a stored sizing figure in `unit` cannot stand as a coverage figure, each a problem; none
+ *  where it can. Every figure, whatever its label, names its source and its provenance: the read
+ *  that gave it, read-only, permitted (`SIZING_READS`) and with the reader's own access, in the
+ *  figure's own unit, so no count or ratio is taken from another unit, and how that read ended,
+ *  which a figure labelled measured needs complete, and the Dispatch comment that records it; an
+ *  unknown figure holds no value and gives its reason. */
+function figureProblems(stored: unknown, unit: SizingUnit): string[] {
+  if (stored === null || typeof stored !== "object") return ["no figure"];
+  const { label, value, reason, source, record, time, encoding, scope, limits } =
+    stored as Partial<SizingFigure>;
+  const problems: string[] = [];
+  if (!SIZING_LABELS.some((known) => known === label)) problems.push("no label");
+  if (label === "unknown") {
+    if (value !== undefined) problems.push(`an unknown figure holds the value ${value}`);
+    if (!written(reason)) problems.push("an unknown figure with no reason");
+  } else if (typeof value !== "number" || !Number.isFinite(value)) {
+    problems.push("no value");
+  }
+  const provenance: [string, unknown][] = [
+    ["record", record],
+    ["time", time],
+    ["encoding", encoding],
+    ["read scope", scope],
+    ["limits", limits],
+  ];
+  for (const [name, field] of provenance) if (!written(field)) problems.push(`no ${name}`);
+  if (source === null || typeof source !== "object") return [...problems, "no source"];
+  const { read, request, credential, ended } = source as Partial<Record<string, unknown>>;
+  if (!written(read)) problems.push("its source names no read");
+  else if (!Object.hasOwn(SIZING_READS, read)) {
+    problems.push(`its source's read ${read} is not a permitted read`);
+  }
+  if (!written(request)) problems.push("its source names no request");
+  else if (read === "Dispatch read" && !request.startsWith("GET ")) {
+    problems.push(`its read ${request} is not read-only`);
+  }
+  if (credential !== "own") {
+    problems.push(
+      `its read used ${written(credential) ? credential : "no named access"}, not the reader's own access`
+    );
+  }
+  if (source.unit !== unit)
+    problems.push(`its read measured ${source.unit ?? "no unit"}, not ${unit}`);
+  if (ended !== "complete" && ended !== "refused" && ended !== "partial") {
+    problems.push("its source says not how its read ended");
+  } else if (label === "measured" && ended !== "complete") {
+    problems.push(`a ${ended} read labelled measured`);
+  }
+  return problems;
+}
+
+/** The coverage of one figure, `list` in `unit`: each provenance problem, else, for a known figure,
+ *  a shortfall where the seed's size `measured` is under it or unknown. */
+function figureCoverage(
+  list: string,
+  unit: SizingUnit,
+  figure: SizingFigure | undefined,
+  measured: unknown
+): CoverageFailure[] {
+  const problems = figureProblems(figure, unit);
+  if (problems.length > 0) return problems.map((problem) => ({ list, problem, unit }));
+  if (figure?.label === "unknown" || figure?.value === undefined) return [];
+  const target = figure.value;
+  if (typeof measured !== "number" || !Number.isFinite(measured)) {
+    return [{ list, size: null, target, unit }];
+  }
+  return measured < target ? [{ list, size: measured, target, unit }] : [];
+}
+
+/** The replies the seed recorded of a thread figure's row: its members past its root (a
+ *  decision-reply's members are its ask's replies alone), or, for an ask's row with no members,
+ *  the ask's replies `seed.json` holds; null where it recorded neither. */
+function recordedReplies(seed: JudgedSeed, kind: PressKind, row: string): number | null {
+  const members = seed.members[row];
+  if (members !== undefined) return members.length - (kind === "decision-reply" ? 0 : 1);
+  return seed.askThreads?.[row]?.length ?? null;
+}
+
+/** The `coverage` gate over a production seed: each list at every known figure of its units, each
+ *  kind's thread at its figure in replies, the generated documents at the largest spec and
+ *  decision documents' sections, each figure with its provenance (`figureProblems`); an anchored
+ *  row of the spec and of the project document within `ANCHOR_REACH` sections of each end; and
+ *  alice's read of her conversations with the session holding more than `AGENT_READ_WINDOW` roots,
+ *  her older unread conversation outside the newest of them, so that neither a display fold nor a
+ *  read capped at that many covers the seed whole. */
+function coverageOf(seed: JudgedSeed): CoverageFailure[] {
+  if (seed.size !== "production") return [];
+  const failures: CoverageFailure[] = [];
+  for (const [list, { size, target }] of Object.entries(seed.lists)) {
+    for (const unit of Object.keys(target) as (keyof ListSize)[]) {
+      failures.push(...figureCoverage(list, unit, target[unit], size[unit]));
+    }
+  }
+  for (const kind of THREAD_FIGURE_KINDS) {
+    const thread = seed.threads?.[kind];
+    failures.push(
+      ...figureCoverage(
+        `threads.${kind}`,
+        "replies",
+        thread?.figure,
+        thread === undefined ? null : recordedReplies(seed, kind, thread.row)
+      )
+    );
+  }
+  for (const kind of WIRE_FIGURE_KINDS) {
+    const wire = seed.threads?.[kind]?.wire;
+    failures.push(...figureCoverage(`threads.${kind}`, "wire", wire?.figure, wire?.size));
+  }
+  for (const document of ["spec", "decisions"] as const) {
+    failures.push(
+      ...figureCoverage(
+        `documents.${document}`,
+        "sections",
+        seed.documents?.figures?.[document],
+        seed.documents?.sections
+      )
+    );
+  }
+  const text = seed.documents?.text;
+  for (const [list, figure, size] of [
+    ["documents.spec", "specText", text?.spec],
+    ["documents.decisions", "decisionsText", text?.decisions],
+    ["documents.retiredDecisions", "decisionsText", text?.retiredDecisions],
+  ] as const) {
+    failures.push(...figureCoverage(list, "text", seed.documents?.figures?.[figure], size));
+  }
+  const sections = seed.documents?.sections;
+  for (const document of ["spec", "projectDocument"] as const) {
+    const list = `anchors.${document}`;
+    const anchored = seed.anchors?.[document];
+    if (anchored === undefined || typeof sections !== "number") {
+      failures.push({ list, problem: "the seed recorded no anchored sections", unit: "sections" });
+      continue;
+    }
+    const at = Object.values(anchored).sort((left, right) => left - right);
+    const where = `anchored at sections ${at.join(", ")} of ${sections}`;
+    if (!at.some((section) => section < ANCHOR_REACH)) {
+      failures.push({
+        list,
+        problem: `no anchored row in its first ${ANCHOR_REACH} sections (${where})`,
+        unit: "sections",
+      });
+    }
+    if (!at.some((section) => section >= sections - ANCHOR_REACH)) {
+      failures.push({
+        list,
+        problem: `no anchored row in its last ${ANCHOR_REACH} sections (${where})`,
+        unit: "sections",
+      });
+    }
+  }
+  const roots: unknown = seed.lists.agents.size.roots;
+  if (typeof roots !== "number" || !(roots > AGENT_READ_WINDOW)) {
+    failures.push({
+      list: "agents",
+      problem: `the read holds ${typeof roots === "number" ? roots : "an unknown number of"} roots, no more than the newest ${AGENT_READ_WINDOW} it keeps whatever their read state, so a read capped there covers it whole`,
+      unit: "roots",
+    });
+  }
+  const window = seed.agentWindow;
+  if (window === undefined) {
+    failures.push({
+      list: "agents",
+      problem: "the seed recorded no shape of the agent read",
+      unit: "roots",
+    });
+  } else if (window.olderOutsideNewest !== true) {
+    failures.push({
+      list: "agents",
+      problem: `alice's older unread conversation stands inside the newest ${AGENT_READ_WINDOW} of the read, ${window.newerRoots === null ? "or not in the read at all" : `after ${window.newerRoots} roots`}`,
+      unit: "roots",
+    });
+  }
+  return failures;
+}
+
 /** The gates of `c-open` over a stored run, for each case the run names or holds presses of. */
 export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
   const taken = new Set<number>();
@@ -1166,20 +1410,7 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
     }
   }
   const undecided = sequences.some((entry) => entry.gates.p90 === "not decided");
-  const coverage =
-    seed.size === "production"
-      ? Object.entries(seed.lists).flatMap(([list, { size, target }]) =>
-          (Object.keys(target) as (keyof ListSize)[]).flatMap((unit) => {
-            const wanted = target[unit];
-            if (wanted === undefined) return [];
-            const measured: unknown = size[unit];
-            if (typeof measured !== "number" || !Number.isFinite(measured)) {
-              return [{ list, size: null, target: wanted, unit }];
-            }
-            return measured < wanted ? [{ list, size: measured, target: wanted, unit }] : [];
-          })
-        )
-      : [];
+  const coverage = coverageOf(seed);
   const [verdict, exitCode]: [Decision, Judgement["exitCode"]] =
     failures.length > 0 || coverage.length > 0
       ? ["fail", 1]
@@ -1287,7 +1518,7 @@ export function verdictLines(judgement: Judgement, pressure: TimedPhasePressure)
 interface StoredRun {
   readonly head: RunHead;
   readonly run: RunShape & SideOf;
-  readonly seed: PressSeed & Partial<Pick<RecordedSeed, "askThreads">>;
+  readonly seed: JudgedSeed;
   readonly rum: readonly RumActionEvent[];
   readonly presses: readonly PressRecord[];
 }
@@ -1343,10 +1574,9 @@ function field(line: string, name: string): string | undefined {
   return match[1].startsWith('"') ? (JSON.parse(match[1]) as string) : match[1];
 }
 
-function accessLines(out: string): AccessLine[] {
-  const path = join(out, "server.log");
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
+/** The access log's lines of the run's presses, from the text of `server.log`. */
+function accessLinesOf(log: string): AccessLine[] {
+  return log
     .split("\n")
     .filter(
       (line) => line.includes('msg="dispatch: request"') && line.includes("inbox-open-press/")
@@ -1364,9 +1594,16 @@ function accessLines(out: string): AccessLine[] {
     }));
 }
 
-/** The access line of each request the press made from its input: by the timing ID of its
- *  response, else by the press's user agent, the path and the press's time. Responses pair with
- *  the press's resources, those before the input first, by URL in order. */
+/** The text of the run's access log, empty where the run kept none. */
+function serverLog(out: string): string {
+  const path = join(out, "server.log");
+  return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
+
+/** The access line of each request the press made, before its input and from it: by the timing
+ *  ID of its response, else by the press's user agent, the path and the request's time, around the
+ *  read itself for one before the input and from the press to past its bound for one after.
+ *  Responses pair with the press's resources, those before the input first, by URL in order. */
 function pressLines(
   press: PressRecord,
   access: readonly AccessLine[],
@@ -1380,8 +1617,10 @@ function pressLines(
     timingIds.set(resource, responses[at]?.timingId ?? null);
     responses.splice(at, 1);
   }
+  // A read's page-clock time on the driver's clock, where the input stands just after `clickedAt`.
+  const epoch = (at: number) => press.clickedAt + at - (press.inputAt ?? at);
   const lines = new Map<ResourceEntry, AccessLine>();
-  for (const resource of press.resources) {
+  const joinLine = (resource: ResourceEntry, from: number, to: number) => {
     const timingId = timingIds.get(resource);
     const path = new URL(resource.name).pathname;
     const line =
@@ -1391,12 +1630,18 @@ function pressLines(
           !used.has(entry) &&
           entry.userAgent === press.userAgent &&
           entry.path === path &&
-          Date.parse(entry.time) >= press.clickedAt - 1_000 &&
-          Date.parse(entry.time) <= press.clickedAt + BOUND_MS + 5_000
+          Date.parse(entry.time) >= from &&
+          Date.parse(entry.time) <= to
       );
-    if (line === undefined) continue;
+    if (line === undefined) return;
     used.add(line);
     lines.set(resource, line);
+  };
+  for (const resource of press.prePress) {
+    joinLine(resource, epoch(resource.startTime) - 1_000, epoch(resource.responseEnd) + 1_000);
+  }
+  for (const resource of press.resources) {
+    joinLine(resource, press.clickedAt - 1_000, press.clickedAt + BOUND_MS + 5_000);
   }
   return lines;
 }
@@ -1414,18 +1659,25 @@ interface PressUsage {
   readonly joined: number;
 }
 
-function usageOf(press: PressRecord, lines: Map<ResourceEntry, AccessLine>): PressUsage {
+/** The requests `resources` of `press` came to: their count, their wire (encoded) and decoded body
+ *  bytes, and the handler time of those the access log joins (`lines`). */
+function usageOf(
+  press: PressRecord,
+  resources: readonly ResourceEntry[],
+  lines: ReadonlyMap<ResourceEntry, AccessLine>
+): PressUsage {
   const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+  const joined = resources.flatMap((resource) => lines.get(resource) ?? []);
   return {
-    decodedBytes: sum(press.resources.map((resource) => resource.decodedBodySize)),
-    handlerMs: sum([...lines.values()].map((line) => line.elapsedMs)),
+    decodedBytes: sum(resources.map((resource) => resource.decodedBodySize)),
+    encodedBytes: sum(resources.map((resource) => resource.encodedBodySize)),
+    handlerMs: sum(joined.map((line) => line.elapsedMs)),
     index: press.index,
-    joined: lines.size,
+    joined: joined.length,
     kind: press.kind,
     layout: press.layout,
-    requests: press.resources.length,
+    requests: resources.length,
     sequence: press.sequence,
-    encodedBytes: sum(press.resources.map((resource) => resource.encodedBodySize)),
   };
 }
 
@@ -1885,17 +2137,113 @@ function headLines({ head, run, seed }: StoredRun): string[] {
   return [
     `- Commit \`${head.commit}\`; runner class ${head.runnerClass ?? "not recorded"}, ${head.gvisor ? "under gVisor" : "not under gVisor"}, ${head.cpus} CPUs; image ${head.image === null ? "not recorded" : `\`${head.image}\``}.`,
     `- Chromium ${run.chromium}; Element Timing ${run.elementTiming ? "supported" : "not supported"}; viewports ${viewports}.`,
-    `- Seed ${seed.size}; each list as grown, against its target (wire: gzip with display trees; decoded; plain: neither):`,
-    ...Object.entries(seed.lists).map(
-      ([name, { size, target }]) =>
-        `  - ${name}: ${(Object.keys(size) as (keyof ListSize)[])
-          .map(
-            (unit) =>
-              `${unit} ${size[unit]}${target[unit] === undefined ? "" : ` (at least ${target[unit]})`}`
-          )
-          .join(", ")}`
-    ),
+    `- Seed ${seed.size}, its sizes beside production's figures under "Sizing".`,
     `- Mode ${run.mode}; insertion probe ${run.probe === "insertion" ? "on" : "off"}; samples ${run.samples}; server processes ${run.processes}; Playwright workers ${run.workers}; from ${run.startedAt} to ${run.endedAt}.`,
+  ];
+}
+
+/** The units of a list, in the order the report prints them. */
+const LIST_UNITS: readonly (keyof ListSize)[] = ["wire", "decoded", "plain", "items", "roots"];
+
+/** A figure as the report prints it beside a size: its value and its label, or, for an unknown
+ *  one, its reason and what is then not proved (`unproved`), never a value. */
+function figureText(figure: SizingFigure | undefined, unproved: string): string {
+  if (figure === undefined) return "no figure";
+  if (figure.label === "unknown") return `unknown (${figure.reason ?? "no reason"}): ${unproved}`;
+  return `${figure.value ?? "no value"} ${figure.label ?? "no label"}`;
+}
+
+/** A table cell of `value`, a dash where there is none. */
+function cell(value: unknown): string {
+  return value === undefined || value === null || value === ""
+    ? "—"
+    : String(value).replaceAll("|", "\\|");
+}
+
+/** The seed's sizes beside production's figures: each list in each unit, each kind's longest
+ *  thread, the generated documents, where the anchored rows stand and the shape of alice's read
+ *  of her conversations, then each figure with its provenance. An unknown figure prints as
+ *  unknown, with its reason and what it leaves unproved. */
+export function sizingLines(seed: JudgedSeed): string[] {
+  const shown = (value: unknown) => (typeof value === "number" ? String(value) : "unknown");
+  const lists = Object.entries(seed.lists).map(([list, { size, target }]) => {
+    const units = LIST_UNITS.filter((unit) => unit in size || unit in target).map((unit) => {
+      const figure = target[unit];
+      const measured = `${unit} ${shown(size[unit])}`;
+      return figure === undefined
+        ? `${measured}, no figure`
+        : `${measured} against ${figureText(figure, `this list's largest ${unit} is not proved`)}`;
+    });
+    return `- ${list}: ${units.join("; ")}`;
+  });
+  const threads = THREAD_FIGURE_KINDS.map((kind) => {
+    const thread = seed.threads?.[kind];
+    if (thread === undefined) return `- ${kind}: no figure`;
+    const replies = recordedReplies(seed, kind, thread.row);
+    return `- ${kind} (row \`${thread.row}\`): ${replies === null ? "replies unknown" : `${replies} replies`}, against ${figureText(thread.figure, "this case's largest count is not proved")}`;
+  });
+  const sectionsUnproved = "the largest document's sections are not proved";
+  const anchored = (["spec", "projectDocument"] as const).map((document) => {
+    const at = Object.values(seed.anchors?.[document] ?? {}).sort((left, right) => left - right);
+    return `${document === "spec" ? "spec" : "project document"} at sections ${at.join(", ") || "none"}`;
+  });
+  const window = seed.agentWindow;
+  const figures: [string, SizingUnit, SizingFigure | undefined][] = [
+    ...Object.entries(seed.lists).flatMap(([list, { target }]) =>
+      LIST_UNITS.filter((unit) => target[unit] !== undefined).map(
+        (unit): [string, SizingUnit, SizingFigure | undefined] => [list, unit, target[unit]]
+      )
+    ),
+    ...THREAD_FIGURE_KINDS.map((kind): [string, SizingUnit, SizingFigure | undefined] => [
+      `threads.${kind}`,
+      "replies",
+      seed.threads?.[kind]?.figure,
+    ]),
+    ...WIRE_FIGURE_KINDS.map((kind): [string, SizingUnit, SizingFigure | undefined] => [
+      `threads.${kind}`,
+      "wire",
+      seed.threads?.[kind]?.wire?.figure,
+    ]),
+    ...(["spec", "decisions"] as const).map(
+      (document): [string, SizingUnit, SizingFigure | undefined] => [
+        `documents.${document}`,
+        "sections",
+        seed.documents?.figures?.[document],
+      ]
+    ),
+    ...(["specText", "decisionsText"] as const).map(
+      (document): [string, SizingUnit, SizingFigure | undefined] => [
+        `documents.${document}`,
+        "text",
+        seed.documents?.figures?.[document],
+      ]
+    ),
+  ];
+  return [
+    "Each list as the seed grew it, each unit against production's figure (wire: gzip with display trees; decoded: that body decompressed; plain: neither):",
+    ...lists,
+    "",
+    "Each kind's longest thread as seeded, its second row, against production's figure:",
+    ...threads,
+    "",
+    `- Documents: ${shown(seed.documents?.sections)} sections; the largest spec ${figureText(seed.documents?.figures?.spec, sectionsUnproved)}; the largest decision document ${figureText(seed.documents?.figures?.decisions, sectionsUnproved)}.`,
+    `- Document text: the spec ${shown(seed.documents?.text?.spec)} B against ${figureText(seed.documents?.figures?.specText, "the largest spec's text is not proved")}; the decisions document ${shown(seed.documents?.text?.decisions)} B and the retired decisions document ${shown(seed.documents?.text?.retiredDecisions)} B against ${figureText(seed.documents?.figures?.decisionsText, "the largest decision document's text is not proved")}.`,
+    `- Threads on the wire: ${WIRE_FIGURE_KINDS.map((kind) => `${kind} ${shown(seed.threads?.[kind]?.wire?.size)} B against ${figureText(seed.threads?.[kind]?.wire?.figure, "its largest is not proved")}`).join("; ")}.`,
+    `- Anchored rows: ${seed.anchors === undefined ? "not recorded" : `${anchored.join("; ")}, of ${shown(seed.documents?.sections)} sections each`}.`,
+    `- Alice's read of her conversations with the session: ${shown(seed.lists.agents.size.roots)} roots; ${window === undefined ? "its shape not recorded" : `${window.newerRoots ?? "none"} of them before her older unread conversation, which stands ${window.olderOutsideNewest ? "outside" : "inside"} the newest ${AGENT_READ_WINDOW}`}.`,
+    "",
+    "| Figure | Unit | Value | Label | Read | Request | Credential | Unit read | Ended | Record | Time | Encoding | Scope | Limits | Reason |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...figures.map(([name, unit, figure]) => {
+      const value =
+        figure?.value === undefined
+          ? figure?.label === "unknown"
+            ? "unknown"
+            : "—"
+          : figure.value;
+      const source = figure?.source;
+      return `| ${name} | ${unit} | ${value} | ${cell(figure?.label)} | ${cell(source?.read)} | ${cell(source?.request)} | ${cell(source?.credential)} | ${cell(source?.unit)} | ${cell(source?.ended)} | ${cell(figure?.record)} | ${cell(figure?.time)} | ${cell(figure?.encoding)} | ${cell(figure?.scope)} | ${cell(figure?.limits)} | ${cell(figure?.reason)} |`;
+    }),
   ];
 }
 
@@ -1954,6 +2302,9 @@ function attemptLines(
             : `${press.mark}, ${press.markClass}`;
       const content = [
         press.native ?? "—",
+        ...(press.endedOn?.holder === null
+          ? [`ended on ${press.endedOn.tag} ${JSON.stringify(press.endedOn.words)}`]
+          : []),
         ...(press.thread === null
           ? []
           : [
@@ -2101,20 +2452,29 @@ export function likeForLikeLines(cells: readonly LikeForLikeCell[]): string[] {
   ];
 }
 
-/** A read of comments or messages: before the press, one shows an owner-wide preload. */
-const isThreadRead = (url: string) =>
-  /\/(comments|messages)(\/[^/]+)?$/.test(new URL(url).pathname);
-
-function prePressLines(stored: StoredRun): string[] {
-  return stored.presses.flatMap((press) => {
-    const reads = press.prePress.filter((resource) => isThreadRead(resource.name));
-    return reads.length === 0
-      ? []
-      : [
-          `- ${press.layout}/${press.kind}/${press.sequence}-${press.index}: ${reads
-            .map((read) => `\`${read.name}\` ${read.decodedBodySize} B`)
-            .join("; ")}`,
-        ];
+/** Every `/api/` read each press's page made before its input, since the press before it (or the
+ *  page's start): their count, wire (encoded) and decoded body bytes and handler time, then each
+ *  read's own, joined to the access log `log` as the press's own reads are (`pressLines`), so an
+ *  owner-wide preload shows; `membership` holds the comments such a read answered to the thread. */
+export function prePressLines(presses: readonly PressRecord[], log: string): string[] {
+  const access = accessLinesOf(log);
+  const used = new Set<AccessLine>();
+  return presses.flatMap((press) => {
+    const lines = pressLines(press, access, used);
+    if (press.prePress.length === 0) return [];
+    const { decodedBytes, encodedBytes, handlerMs, joined, requests } = usageOf(
+      press,
+      press.prePress,
+      lines
+    );
+    const reads = press.prePress.map((read) => {
+      const url = new URL(read.name);
+      const line = lines.get(read);
+      return `\`${url.pathname}${url.search}\` wire ${read.encodedBodySize} B, decoded ${read.decodedBodySize} B, handler ${line === undefined ? "not joined" : `${line.elapsedMs.toFixed(0)} ms`}`;
+    });
+    return [
+      `- ${press.layout}/${press.kind}/${press.sequence}-${press.index}: ${requests} ${requests === 1 ? "read" : "reads"}, wire ${encodedBytes} B, decoded ${decodedBytes} B, handler ${handlerMs.toFixed(0)} ms (${joined} of ${requests} joined): ${reads.join("; ")}`,
+    ];
   });
 }
 
@@ -2177,13 +2537,16 @@ function renderReport(
   stored: StoredRun,
   judgement: Judgement,
   usage: readonly PressUsage[],
-  parts: readonly PressParts[]
+  parts: readonly PressParts[],
+  prePress: readonly string[]
 ): string {
   const failed = [
-    ...judgement.coverage.map(({ list, unit, size, target }) =>
-      size === null
-        ? `- \`coverage\` ${list}: ${unit} unknown, which never meets its target of ${target}`
-        : `- \`coverage\` ${list}: ${unit} ${size}, under its target of ${target}`
+    ...judgement.coverage.map(({ list, unit, size, target, problem }) =>
+      problem !== undefined
+        ? `- \`coverage\` ${list} ${unit}: ${problem}`
+        : size === null || size === undefined
+          ? `- \`coverage\` ${list}: ${unit} unknown, which never meets its figure of ${target}`
+          : `- \`coverage\` ${list}: ${unit} ${size}, under its figure of ${target}`
     ),
     ...judgement.failures.map(
       (failure) =>
@@ -2201,7 +2564,6 @@ function renderReport(
         `- ${press.layout}/${press.kind}/${press.sequence}-${press.index}: \`${url}\` held ${foreign} comments of other threads.`
     )
   );
-  const prePress = prePressLines(stored);
   return [
     "# Inbox open press",
     "",
@@ -2212,6 +2574,10 @@ function renderReport(
     "## Run",
     "",
     ...headLines(stored),
+    "",
+    "## Sizing",
+    "",
+    ...sizingLines(stored.seed),
     "",
     "## Failed gates",
     "",
@@ -2244,7 +2610,7 @@ function renderReport(
       ? ["No comment read held another thread's comments beside the selected one."]
       : membership),
     "",
-    "## Comment and message reads before each press",
+    "## Reads before each press",
     "",
     ...(prePress.length === 0 ? ["None."] : prePress),
     "",
@@ -2318,10 +2684,13 @@ if (import.meta.main) {
     );
     process.exit(changed.length === 0 ? 0 : 1);
   }
-  const access = accessLines(out);
+  const log = serverLog(out);
+  const access = accessLinesOf(log);
   const used = new Set<AccessLine>();
   const lines = new Map(stored.presses.map((press) => [press, pressLines(press, access, used)]));
-  const usage = stored.presses.map((press) => usageOf(press, lines.get(press) ?? new Map()));
+  const usageAt = (press: PressRecord, resources: readonly ResourceEntry[]) =>
+    usageOf(press, resources, lines.get(press) ?? new Map());
+  const usage = stored.presses.map((press) => usageAt(press, press.resources));
   const parts = dist === undefined ? [] : await attributePresses(out, dist, stored.presses, lines);
   writeFileSync(
     join(out, "report.json"),
@@ -2329,6 +2698,7 @@ if (import.meta.main) {
       {
         ...judgement,
         attribution: parts,
+        prePressUsage: stored.presses.map((press) => usageAt(press, press.prePress)),
         pressure: timedPhasePressure(stored.head, stored.run),
         usage,
       },
@@ -2336,7 +2706,7 @@ if (import.meta.main) {
       1
     )
   );
-  console.log(renderReport(stored, judgement, usage, parts));
+  console.log(renderReport(stored, judgement, usage, parts, prePressLines(stored.presses, log)));
   for (const failure of judgement.failures) {
     console.error(
       `${failure.gate} failed: ${failure.layout}/${failure.kind} ${failure.sequence}: ${failure.detail}`

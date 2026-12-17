@@ -3,16 +3,19 @@
  * each kind the Inbox opens, on owners as large as the largest that production holds.
  *
  * Each list a press reads grows, through the API, until it is at least as large as production's
- * largest in each unit `SHAPES` names (`ListSize`): its bytes on the wire as the browser reads it,
- * the same body decoded, the body read with neither display trees nor gzip, and the comments or
- * messages and threads it holds. The issue's comment list and the project document's, the issue's
- * message list, alice's read of her conversations with the session, and the thread of one
- * answered ask grow so; one comment thread and one conversation of alice's are as long as
- * production's longest. Every comment and message carries made-up words (`prose`), so that a list
- * compresses on the wire about as people's text does, and its size on the wire follows its size
- * decoded. The issue's spec, the project document and two decision documents, one later retired,
- * are long documents of generated sections, since an anchored thread and a decision block open
- * inside their document; the second thread of each document is anchored near its end.
+ * largest in each unit `SIZING` gives a figure for (`ListSize`): its bytes on the wire as the
+ * browser reads it, the same body decoded, the body read with neither display trees nor gzip, and
+ * the comments or messages and threads it holds. The issue's comment list and the project
+ * document's, the issue's message list, alice's read of her conversations with the session, and
+ * the thread of one answered ask grow so; the second row of each kind whose history is one thread
+ * is as long as production's longest such thread, where `SIZING` knows it. Every figure carries
+ * its provenance into `seed.json`, and a figure still to be measured stands there as unknown.
+ * Every comment and message carries made-up words (`prose`), so that a list compresses on the
+ * wire about as people's text does, and its size on the wire follows its size decoded. The
+ * issue's spec, the project document and two decision documents, one later retired, are long
+ * documents of generated sections, since an anchored thread and a decision block open inside their
+ * document; the first anchored thread of the spec and of the project document stands near the
+ * document's start and the second near its end.
  *
  * The kinds, each with two rows so that a context can press a second row of the same owner:
  * - `issue-comment`: a comment thread on the issue's Conversation;
@@ -65,6 +68,8 @@ import {
   withOpenedAsk,
 } from "./api";
 import {
+  AGENT_READ_WINDOW,
+  ANCHOR_REACH,
   type ListSize,
   type ListTarget,
   type PressKind,
@@ -72,6 +77,12 @@ import {
   type PressSeed,
   pressResultSelector,
   type SeedSize,
+  type SizingFigure,
+  type SizingLabel,
+  type SizingSource,
+  type SizingUnit,
+  THREAD_FIGURE_KINDS,
+  type ThreadFigureKind,
 } from "./inbox-open-press-record";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
@@ -92,6 +103,365 @@ import { signIn } from "./users";
 
 const PROJECT = "PRESS";
 
+/** What one read gave its figures with: how it ended and what it read, the Dispatch comment that
+ *  records it, when the figures stood, the body's encoding and display trees, the read's scope
+ *  and the figures' limits. Each names no production identifier: this repository is public. */
+type Read = Required<Pick<SizingFigure, "time" | "encoding" | "scope" | "limits">> &
+  Pick<SizingFigure, "record"> & {
+    readonly source: Omit<SizingSource, "unit">;
+  };
+
+/** The recorder's sizing table, which records each figure whose read names no record of its own. */
+const SIZING_TABLE = "dispatch://LINUX-3826/comment/4b751560-872d-4ed1-bd5c-33191808fe3a";
+/** The sizing of the kinds the table gave no figure, and of the largest documents' sections. */
+const KIND_SIZING = "dispatch://LINUX-3826/comment/9c498caa-41c6-4526-bbf5-b79a9ee6c597";
+
+/** The figure `value` in `unit`, labelled `label`, as `read` gave it. */
+function from(read: Read, unit: SizingUnit, label: SizingLabel, value: number): SizingFigure {
+  return { record: SIZING_TABLE, ...read, label, source: { ...read.source, unit }, value };
+}
+
+/** No figure in `unit`, for `reason`: `read`, made, gave none. */
+function unknownFrom(read: Read, unit: SizingUnit, reason: string): SizingFigure {
+  return {
+    record: SIZING_TABLE,
+    ...read,
+    label: "unknown",
+    reason,
+    source: { ...read.source, unit },
+  };
+}
+
+const COUNTED = "not recorded; a count does not change with the body's encoding";
+const OPEN_ASKS: Read = {
+  encoding: COUNTED,
+  limits: "The asks open at that moment; an ask answered earlier was open before.",
+  record: KIND_SIZING,
+  scope: "every open ask of the 25 projects the credential lists, 206 asks, each read whole",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/asks/{id} of each ask GET /api/v1/asks/open?project={key} names",
+  },
+  time: "2026-12-17T14:12:29Z to 14:13:41Z",
+};
+const ANSWERED_ASKS: Read = {
+  encoding: COUNTED,
+  limits:
+    "An ask answered only under 10 KB on the wire is not read; the request log holds nothing before 2026-11-17. The largest approval answer on the wire was 235,026 B, with 16 replies; the approval with the most replies answered 195,171 B, and the decision with the most, 447,305 B.",
+  record: KIND_SIZING,
+  scope:
+    "the 2,067 distinct asks whose answers the request log holds at 10 KB or more on the wire, 2026-11-17 to 2026-12-17 (1,609 questions, 356 of them on a document's block, and 458 approvals), each read whole for its kind and replies",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/asks/{id} of each ask the request log's answers name",
+  },
+  time: "2026-12-17, about 14:10Z",
+};
+const RETIRED_DECISIONS: Read = {
+  ...ANSWERED_ASKS,
+  limits:
+    "A document retired before 2026-11-17 is outside the request log, so production's largest retired decision is not proved; a deleted document is absent from its issue's list too.",
+  scope:
+    "the 356 decisions above, each one's document checked against its issue's document list (a retired document is in none), and every pre-mortem conversion, the one path that retires a document, in the request log's window",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/artifacts of each decision's issue",
+  },
+};
+const ANSWERED_ASKS_ON_THE_WIRE: Read = {
+  ...ANSWERED_ASKS,
+  encoding:
+    "as served: gzip where the caller took it, which the request log's bytes count just outside compression, never decoded",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "request log",
+    request: "bytes of GET /api/v1/asks/{id}",
+  },
+};
+const MESSAGE_THREADS: Read = {
+  encoding: COUNTED,
+  limits: "An issue outside those 150 is not read.",
+  record: KIND_SIZING,
+  scope:
+    "every message thread of the 150 issues with the largest message-list answers in the request log, every page",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/messages?order=activity&limit=100",
+  },
+  time: "2026-12-17, about 14:10Z",
+};
+const SPECS: Read = {
+  encoding: "the document's Markdown text",
+  limits:
+    "A spec read only under 100 KB on the wire, or only by id outside the 400 largest documents, is not read. The section is the seed's (a `## ` heading outside code); the largest spec's text, 1,010,766 B, is larger than the seed's.",
+  record: KIND_SIZING,
+  scope:
+    "every spec read through its issue at 100 KB or more on the wire in the request log's window (399), and the 400 largest documents of any kind read by id",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/artifacts/spec/text",
+  },
+  time: "2026-12-17, about 14:10Z",
+};
+const DECISION_DOCUMENTS: Read = {
+  ...SPECS,
+  limits:
+    "A decision document none of whose decisions answered at 10 KB or more is not read. The section is the seed's; the largest decision document's text, 726,820 B, is larger than the seed's.",
+  scope: "the 276 documents that hold the 356 decisions above",
+  source: { ...SPECS.source, request: "GET /api/v1/issues/{key}/artifacts/{slug}/text" },
+};
+const BROWSER_FORM = "gzip with display trees (Dispatch-Trees: 1), as a browser reads it";
+const LOG_QUOTA =
+  "the request log's reads stopped at the project's logging quota, so a larger one they missed is not ruled out";
+const ISSUE_LIST: Read = {
+  encoding: BROWSER_FORM,
+  limits: `That issue's browser read in the request log was 5,074,880 B on 2026-12-06T21:11:37Z, and the list has grown since; ${LOG_QUOTA}.`,
+  scope:
+    "one issue's whole comment list, unpaged, read once: the issue whose browser read of its comment list was the largest the request log showed",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/comments",
+  },
+  time: "2026-12-13T07:32Z",
+};
+const PLANNER_ISSUE_LISTS: Read = {
+  encoding: BROWSER_FORM,
+  limits: `The request log's newest 5,000 browser reads only; ${LOG_QUOTA}.`,
+  scope:
+    "the whole comment lists of the two issues with the largest browser reads among the request log's newest 5,000: the larger count of the two, and the longest thread of either",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/comments",
+  },
+  time: "2026-12-13, before 07:02Z",
+};
+const DOCUMENT_LIST: Read = {
+  record: "dispatch://LINUX-3826/comment/e4e61d6f-2b93-47cd-a007-6077862bfa47",
+  encoding: BROWSER_FORM,
+  limits:
+    "That sample's read of the list was 128,873 B, by the dispatch CLI in another projection, and is not a figure; no browser read of a document's comments reached 1,000,000 B on the log days covered, and the log's wider coverage is partial.",
+  scope:
+    "one project document's whole comment list, unpaged, read once: the document whose comment list was the largest read in the request-log sample of 2026-12-12 22:16:50Z to 24:00Z",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/artifacts/{id}/comments",
+  },
+  time: "2026-12-13T07:51:27Z",
+};
+const MESSAGE_LIST: Read = {
+  encoding: BROWSER_FORM,
+  limits:
+    "The largest browser read of a message list in the request log was 292,153 B; this list was read whole in browser form.",
+  scope: "one issue's whole message list, unpaged, read once",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/messages",
+  },
+  time: "2026-12-13, before 07:37Z",
+};
+const MESSAGE_PLAIN: Read = {
+  encoding: "identity, no display trees: the form callers other than the web app read",
+  limits: "A logged size of the list as it stood when read; it may have grown since.",
+  scope: "the request log's reads of that issue's message list by callers other than the web app",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "request log",
+    request: "bytes of GET /api/v1/issues/{key}/messages",
+  },
+  time: "logged before 2026-12-13, when the request log was read",
+};
+const MESSAGE_COUNT: Read = {
+  encoding: "not recorded; a count does not change with the body's encoding",
+  limits: "All 1,022 messages are roots.",
+  scope:
+    "the whole message list of the issue a curl read in the request log of 2026-11-25 named, counted as it stood when read",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/messages",
+  },
+  time: "2026-12-13, before 07:37Z",
+};
+const AGENT_WIRE: Read = {
+  encoding: BROWSER_FORM,
+  limits: "The log counts wire bytes alone: no decoded size or count is taken from it.",
+  scope:
+    "the request log's 630 browser reads of the route from 2026-12-06T00:00Z, its whole window",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "request log",
+    request: "bytes of browser reads of GET /api/v1/agents/{session_id}/messages",
+  },
+  time: "2026-12-08T20:20:25.844Z",
+};
+const AGENT_PLAIN: Read = {
+  encoding: "identity, no display trees: a browser read from before the web app took both",
+  limits: "A read of 2026-11-14: the conversations may have grown since.",
+  scope: "one browser read of the route in the request log",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "request log",
+    request: "bytes of browser reads of GET /api/v1/agents/{session_id}/messages",
+  },
+  time: "2026-11-14T18:58:48.742Z",
+};
+const AGENT_THREADS: Read = {
+  encoding: "not recorded; a count does not change with the body's encoding",
+  limits:
+    "The reads found 375 messages in 37 conversations; 10 messages the session sent were found by none, and at most 47 conversations were possible.",
+  scope: "each of the session's conversation threads the reads found, read whole",
+  source: {
+    credential: "own",
+    ended: "partial",
+    read: "Dispatch read",
+    request: "GET of each conversation thread of the session the reads found",
+  },
+  time: "2026-12-13, before 07:37Z",
+};
+const LONGEST_CONVERSATION: Read = {
+  ...AGENT_THREADS,
+  limits:
+    "The reads found 375 of the session's at least 385 messages, so a longer conversation among the rest is not ruled out.",
+  scope:
+    "the longest conversation thread the reads of the session's conversations found, read whole",
+  source: { ...AGENT_THREADS.source, ended: "complete" },
+};
+const AGENT_LIST: Read = {
+  encoding: BROWSER_FORM,
+  limits: "No decoded size is taken from the wire or the plain figure.",
+  scope:
+    "the conversations read of the session whose browser read of it was the largest the request log showed",
+  source: {
+    credential: "own",
+    ended: "refused",
+    read: "Dispatch read",
+    request: "GET /api/v1/agents/{session_id}/messages",
+  },
+  time: "2026-12-13, before 07:02Z",
+};
+const ASK_THREAD: Read = {
+  encoding: BROWSER_FORM,
+  limits:
+    "The request log was read to its newest 13,000 browser reads, its oldest time not recorded; a larger ask thread earlier is not ruled out.",
+  scope:
+    "one ask's whole thread, read once: the ask whose browser read was the largest among the request log's newest 13,000 browser reads",
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/asks/{id}",
+  },
+  time: "2026-12-13, before 07:02Z",
+};
+
+/**
+ * Production's figures, the one table the production seed grows to: each list in each unit, the
+ * longest thread of each kind whose history is one thread, in replies, and the largest spec and
+ * decision document, in sections and in text bytes, each with its provenance; one a read could not
+ * give is unknown with that read and its reason, and is never a target. The seed writes each
+ * kind's second row to its known figures, and its documents to the larger of 120 sections and
+ * either document figure, each to its text figure in bytes.
+ */
+const SIZING = {
+  documents: {
+    decisions: from(DECISION_DOCUMENTS, "sections", "measured", 22),
+    decisionsText: from(DECISION_DOCUMENTS, "text", "measured", 726_820),
+    spec: from(SPECS, "sections", "measured", 84),
+    specText: from(SPECS, "text", "measured", 1_010_766),
+  },
+  lists: {
+    agents: {
+      decoded: unknownFrom(
+        AGENT_LIST,
+        "decoded",
+        "the route answered 403 OAUTH_SCOPE_REQUIRED to the session's own Dispatch credential: it needs a person's scope, and no other identity or person's grant may be used"
+      ),
+      items: from(AGENT_THREADS, "items", "lower bound", 385),
+      plain: from(AGENT_PLAIN, "plain", "measured", 329_033),
+      roots: from(AGENT_THREADS, "roots", "reconstructed", 47),
+      wire: from(AGENT_WIRE, "wire", "measured", 291_381),
+    },
+    ask: {
+      decoded: from(ASK_THREAD, "decoded", "measured", 1_626_528),
+      items: from(ASK_THREAD, "items", "measured", 335),
+      wire: from(ASK_THREAD, "wire", "measured", 284_686),
+    },
+    documentComments: {
+      decoded: from(DOCUMENT_LIST, "decoded", "measured", 1_118_449),
+      items: from(DOCUMENT_LIST, "items", "measured", 231),
+      roots: from(DOCUMENT_LIST, "roots", "measured", 77),
+      wire: from(DOCUMENT_LIST, "wire", "measured", 183_297),
+    },
+    issueComments: {
+      decoded: from(ISSUE_LIST, "decoded", "measured", 46_619_145),
+      items: from(PLANNER_ISSUE_LISTS, "items", "measured", 2_593),
+      roots: from(PLANNER_ISSUE_LISTS, "roots", "measured", 902),
+      wire: from(ISSUE_LIST, "wire", "measured", 9_233_450),
+    },
+    messages: {
+      decoded: from(MESSAGE_LIST, "decoded", "measured", 3_189_897),
+      items: from(MESSAGE_COUNT, "items", "measured", 1_022),
+      plain: from(MESSAGE_PLAIN, "plain", "measured", 1_473_161),
+      roots: from(MESSAGE_COUNT, "roots", "measured", 1_022),
+      wire: from(MESSAGE_LIST, "wire", "measured", 633_116),
+    },
+  },
+  threads: {
+    agent: from(LONGEST_CONVERSATION, "replies", "measured", 91),
+    "answered-ask": from(ASK_THREAD, "replies", "measured", 335),
+    approval: from(ANSWERED_ASKS, "replies", "measured", 47),
+    decision: from(ANSWERED_ASKS, "replies", "measured", 299),
+    "decision-reply": from(ANSWERED_ASKS, "replies", "measured", 299),
+    "issue-comment": from(PLANNER_ISSUE_LISTS, "replies", "measured", 84),
+    "issue-message": from(MESSAGE_THREADS, "replies", "measured", 857),
+    "open-ask": from(OPEN_ASKS, "replies", "measured", 11),
+    "retired-decision": unknownFrom(
+      RETIRED_DECISIONS,
+      "replies",
+      "no decision among the 356 found is on a retired document, the window holds one retirement, of a document with no decision block, and a retirement before 2026-11-17 is outside the request log, so the read that would answer it is unavailable"
+    ),
+  },
+  /** The wire bytes of a kind's longest thread read, where production gives a figure for it. */
+  threadWire: {
+    approval: from(ANSWERED_ASKS_ON_THE_WIRE, "wire", "measured", 235_026),
+    decision: from(ANSWERED_ASKS_ON_THE_WIRE, "wire", "measured", 447_305),
+    "decision-reply": from(ANSWERED_ASKS_ON_THE_WIRE, "wire", "measured", 447_305),
+  },
+} as const satisfies {
+  readonly documents: Record<"spec" | "decisions" | "specText" | "decisionsText", SizingFigure>;
+  readonly lists: Record<keyof PressSeed["lists"], ListTarget>;
+  readonly threads: Record<ThreadFigureKind, SizingFigure>;
+  readonly threadWire: Partial<Record<ThreadFigureKind, SizingFigure>>;
+};
+
+/** The larger of `otherwise`, what the seed writes with no figure, and `figure`'s value. */
+function atLeast(figure: SizingFigure | undefined, otherwise: number): number {
+  return Math.max(otherwise, figure?.value ?? 0);
+}
+
 interface Shape {
   /** The sections of each generated document: a heading, a paragraph and a three-item list. */
   readonly sections: number;
@@ -103,40 +473,42 @@ interface Shape {
   /** Alice's read of her conversations with the session. */
   readonly agents: ListTarget;
   /** The session's earlier conversations with alice, each taken as a live turn, so none is a
-   *  row: more than the 50 that alice's read of them keeps whatever their read state
-   *  (`listAgentMessages`), so that one of her two threads is older than all of them and the read
-   *  holds it only while it is unread. */
+   *  row: more than the `AGENT_READ_WINDOW` that alice's read of them keeps whatever their read
+   *  state (`listAgentMessages`), so that one of her two threads is older than all of them and the
+   *  read holds it only while it is unread. */
   readonly earlierConversations: number;
   /** The second answered ask's thread, as `GET /api/v1/asks/{id}` answers it. */
   readonly ask: ListTarget;
-  /** The session's replies in the second issue comment thread, and in alice's older
-   *  conversation with the session: production's longest of each. */
-  readonly longThread: number;
-  readonly longConversation: number;
+  /** Each kind's figure of its longest thread, which its second row is written to. */
+  readonly threads: Partial<Record<ThreadFigureKind, SizingFigure>>;
+  /** Each kind's figure of its longest thread read on the wire, where production gives one. */
+  readonly threadWire: Partial<Record<ThreadFigureKind, SizingFigure>>;
+  /** The largest spec's and decision document's figures, in sections and in text bytes. */
+  readonly documents: Partial<
+    Record<"spec" | "decisions" | "specText" | "decisionsText", SizingFigure>
+  >;
 }
 
 const SHAPES: Readonly<Record<SeedSize, Shape>> = {
   production: {
-    agents: { items: 385, plain: 329_033, roots: 47, wire: 291_381 },
-    ask: { decoded: 1_626_528, items: 335, wire: 284_686 },
-    documentComments: { decoded: 1_118_449, items: 231, roots: 77, wire: 183_297 },
+    ...SIZING.lists,
+    documents: SIZING.documents,
     earlierConversations: 55,
-    issueComments: { decoded: 46_619_145, items: 2_593, roots: 902, wire: 9_233_450 },
-    longConversation: 91,
-    longThread: 84,
-    messages: { decoded: 3_189_897, items: 1_022, plain: 1_473_161, roots: 1_022, wire: 633_116 },
-    sections: 120,
+    sections: atLeast(SIZING.documents.decisions, atLeast(SIZING.documents.spec, 120)),
+    threadWire: SIZING.threadWire,
+    threads: SIZING.threads,
   },
   small: {
     agents: {},
     ask: {},
     documentComments: {},
+    documents: {},
     earlierConversations: 2,
     issueComments: {},
-    longConversation: 2,
-    longThread: 1,
     messages: {},
     sections: 12,
+    threadWire: {},
+    threads: {},
   },
 };
 
@@ -189,27 +561,40 @@ function anchorText(tag: string, section: number): string {
 }
 
 /** A long document: `sections` sections of a heading, a paragraph that holds the section's anchor
- *  text, and a list with inline code, with `middle` (if given) after the middle section. */
+ *  text, made-up words (`prose`) where the document must reach `bytes` of text, and a list with
+ *  inline code, with `middle` (if given) after the middle section. */
 function longDocument(
   title: string,
   tag: string,
   sections: number,
-  middle: readonly string[] = []
+  middle: readonly string[] = [],
+  bytes = 0
 ): string {
-  const blocks = [`# ${title}`];
-  for (let section = 0; section < sections; section += 1) {
-    blocks.push(
-      `## Part ${section + 1}`,
-      `${anchorText(tag, section)}. ${nth(SENTENCES, section)} ${nth(SENTENCES, section + 3)}`,
-      [
-        `- \`bun run build:web\` passes with ${(section % 7) + 2} warnings that were there before.`,
-        `- The read answers in ${100 + (section % 9) * 25} ms, against ${300 + (section % 5) * 50} ms before.`,
-        `- The [run log](https://example.com/runs/${section}) names no new failure.`,
-      ].join("\n")
-    );
-    if (section === Math.floor(sections / 2) && middle.length > 0) blocks.push(middle.join("\n"));
+  const written = (words: number) => {
+    const blocks = [`# ${title}`];
+    for (let section = 0; section < sections; section += 1) {
+      blocks.push(
+        `## Part ${section + 1}`,
+        `${anchorText(tag, section)}. ${nth(SENTENCES, section)} ${nth(SENTENCES, section + 3)}`,
+        ...(words === 0 ? [] : [prose(section, words)]),
+        [
+          `- \`bun run build:web\` passes with ${(section % 7) + 2} warnings that were there before.`,
+          `- The read answers in ${100 + (section % 9) * 25} ms, against ${300 + (section % 5) * 50} ms before.`,
+          `- The [run log](https://example.com/runs/${section}) names no new failure.`,
+        ].join("\n")
+      );
+      if (section === Math.floor(sections / 2) && middle.length > 0) blocks.push(middle.join("\n"));
+    }
+    return `${blocks.join("\n\n")}\n`;
+  };
+  let words = 0;
+  let text = written(words);
+  // Each round adds about what is left, at a few bytes a made-up word, so it ends in a few rounds.
+  while (Buffer.byteLength(text) < bytes) {
+    words += Math.ceil((bytes - Buffer.byteLength(text)) / sections / 12) + 1;
+    text = written(words);
   }
-  return `${blocks.join("\n\n")}\n`;
+  return text;
 }
 
 /** A comment or message body: an opening sentence, `paragraphs` paragraphs of about 1,100
@@ -306,15 +691,15 @@ async function measure(
   };
 }
 
-/** The units in which `size` is under `target`. */
+/** The units in which `size` is under `target`'s known figure. */
 function short(size: ListSize, target: ListTarget): string[] {
   return (Object.keys(target) as (keyof ListSize)[]).filter(
-    (unit) => size[unit] < (target[unit] ?? 0)
+    (unit) => size[unit] < (target[unit]?.value ?? 0)
   );
 }
 
-/** Writes `round` after round of filler until the list at `path` is at least `target` in each
- *  unit it names, measuring it after each round (`prepare` runs before each measurement). */
+/** Writes `round` after round of filler until the list at `path` is at least `target`'s known
+ *  figure in each unit, measuring it after each round (`prepare` runs before each measurement). */
 async function grow(
   path: string,
   cookie: string,
@@ -331,8 +716,9 @@ async function grow(
   let list = await measured();
   for (let number = 0; short(list.size, target).length > 0; number += 1) {
     if (number >= ROUNDS) {
+      const figures = Object.entries(target).map(([unit, figure]) => `${unit} ${figure?.value}`);
       throw new Error(
-        `${number} rounds leave ${path} at ${JSON.stringify(list.size)}, under ${JSON.stringify(target)} in ${short(list.size, target).join(", ")}`
+        `${number} rounds leave ${path} at ${JSON.stringify(list.size)}, under ${figures.join(", ")} in ${short(list.size, target).join(", ")}`
       );
     }
     await round(number);
@@ -423,21 +809,43 @@ export async function seedInboxOpenPress(
     .join("; ");
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: PROJECT, name: "Inbox open press" });
+  const specText = longDocument(
+    "Press spec",
+    "spec",
+    shape.sections,
+    [],
+    atLeast(shape.documents.specText, 0)
+  );
   const issue = await createIssue({
     assignee: "alice",
     force: true,
     project: PROJECT,
-    spec: longDocument("Press spec", "spec", shape.sections),
+    spec: specText,
     title: "An issue as large as the largest pressed in production",
   });
+  /** Each kind's growth under its ask `id`: the session's replies, more at a time and longer than
+   *  a thread reply, until the ask's read holds `kind`'s figures in replies and on the wire. */
+  const growAsk = (id: string, kind: ThreadFigureKind, base: number) =>
+    grow(
+      `/api/v1/asks/${id}`,
+      cookie,
+      baseURL,
+      askCount,
+      { items: shape.threads[kind], wire: shape.threadWire[kind] },
+      (round) =>
+        tenAtATime(20, (index) =>
+          createComment(
+            issue.key,
+            { ask_id: id, body: commentBody(base + round * 20 + index, 3) },
+            asSession()
+          )
+        )
+    );
   const key = issue.key;
   const onIssue = (input: CommentInput, asAgent: boolean) =>
     createComment(key, input, asAgent ? asSession() : {});
-  // The anchored threads of a document: one in its first half, one near its end.
-  const anchoredSections = (first: number) => [
-    Math.min(first, Math.floor(shape.sections / 4)),
-    shape.sections - 2,
-  ];
+  // The anchored threads of a document: one near its start, one near its end.
+  const anchoredSections = [ANCHOR_REACH - 1, shape.sections - ANCHOR_REACH];
 
   // Alice's own threads first, so the filler after them is newer, as a busy issue's is.
   const issueThreads = [
@@ -445,11 +853,13 @@ export async function seedInboxOpenPress(
     await aliceThread(
       onIssue,
       commentBody(9_001),
-      Array.from({ length: shape.longThread }, (_, index) => commentBody(60_000 + index))
+      Array.from({ length: atLeast(shape.threads["issue-comment"], 1) }, (_, index) =>
+        commentBody(60_000 + index)
+      )
     ),
   ];
   const specThreads = await Promise.all(
-    anchoredSections(30).map((section) =>
+    anchoredSections.map((section) =>
       aliceThread(onIssue, commentBody(9_100 + section), [`Reply on part ${section + 1}.`], {
         artifact: "spec",
         quote: anchorText("spec", section),
@@ -475,12 +885,13 @@ export async function seedInboxOpenPress(
   const messageThreads: string[][] = [];
   for (const index of [0, 1]) {
     const root = await createMessage(key, { body: commentBody(9_200 + index) });
-    const reply = await createMessage(
-      key,
-      { body: `Message reply ${index + 1}.`, in_reply_to: root.id },
-      asSession()
-    );
-    messageThreads.push([root.id, reply.id]);
+    const thread = [root.id];
+    const replies = index === 0 ? 1 : atLeast(shape.threads["issue-message"], 1);
+    for (let reply = 0; reply < replies; reply += 1) {
+      const body = reply === 0 ? `Message reply ${index + 1}.` : commentBody(80_000 + reply);
+      thread.push((await createMessage(key, { body, in_reply_to: root.id }, asSession())).id);
+    }
+    messageThreads.push(thread);
   }
   const messages = await grow(
     `/api/v1/issues/${encodeURIComponent(key)}/messages`,
@@ -509,10 +920,16 @@ export async function seedInboxOpenPress(
         },
         asSession()
       );
-      await createComment(
-        key,
-        { ask_id: opened.id, body: commentBody(9_300 + index) },
-        asSession()
+      const comments = index === 0 ? 1 : atLeast(shape.threads["open-ask"], 1);
+      await tenAtATime(comments, (comment) =>
+        createComment(
+          key,
+          {
+            ask_id: opened.id,
+            body: commentBody(comment === 0 ? 9_300 + index : 90_000 + comment),
+          },
+          asSession()
+        )
       );
       return opened.id;
     })
@@ -556,7 +973,7 @@ export async function seedInboxOpenPress(
   const onDocument = (input: CommentInput, asAgent: boolean) =>
     createArtifactComment(documentId, input, asAgent ? asSession() : {});
   const documentThreads = await Promise.all(
-    anchoredSections(40).map((section) =>
+    anchoredSections.map((section) =>
       aliceThread(onDocument, commentBody(9_400 + section), [`Runbook reply ${section + 1}.`], {
         artifact: slug,
         quote: anchorText("runbook", section),
@@ -606,7 +1023,7 @@ export async function seedInboxOpenPress(
         commentBody(32_000 + index * 1_000 + reply)
       ),
     });
-  const olderConversation = await conversation(1, shape.longConversation);
+  const olderConversation = await conversation(1, atLeast(shape.threads.agent, 2));
   const earlier = await tenAtATime(shape.earlierConversations, (index) =>
     seedAcceptedSend({ body: commentBody(30_000 + index), reply: commentBody(31_000 + index) })
   );
@@ -635,17 +1052,39 @@ export async function seedInboxOpenPress(
       }
     }
   );
+  // Her older conversation's place in that read, which orders its roots by their last activity:
+  // past the newest `AGENT_READ_WINDOW`, the read holds it only while it is unread.
+  const olderAt = (agents.body as { message: { id: string } }[]).findIndex(
+    (entry) => entry.message.id === olderConversation
+  );
+  const agentWindow = {
+    newerRoots: olderAt === -1 ? null : olderAt,
+    olderOutsideNewest: olderAt >= AGENT_READ_WINDOW,
+  };
   const conversations = [await conversation(0, 2), olderConversation];
+
+  /** The session's `count` replies under the ask `id`, for a kind whose rows name no members:
+   *  `seed.json` holds such a row's replies as the API reads them (`askThreads`). */
+  const repliesUnder = (id: string, count: number, base: number) =>
+    tenAtATime(count, (index) =>
+      createComment(key, { ask_id: id, body: commentBody(base + index) }, asSession())
+    );
+  /** The wire bytes of each grown kind's second row's ask read, as the seed measured it. */
+  const threadWire: Partial<Record<ThreadFigureKind, number>> = {};
 
   // The approval request of the spec, and a decision block in a long document of the issue.
   const approval = withOpenedAsk(
     await requestApproval(issue.primary_artifact_id, { summary: "The press spec." }, asSession())
   ).ask.id;
+  threadWire.approval = (await growAsk(approval, "approval", 92_000)).size.wire;
   // Four decision blocks: the first two stay open as question rows; alice answers the last two,
   // and the session's reply under each makes a Reply row on a decision-block ask.
   const decisions = ["press-first", "press-second", "press-reply-first", "press-reply-second"];
-  await createIssueArtifact(key, {
-    content: longDocument("Press decisions", "decisions", shape.sections, [
+  const decisionsText = longDocument(
+    "Press decisions",
+    "decisions",
+    shape.sections,
+    [
       ...decisionBlock(nth(decisions, 0), "Which reading ships first?", ["The list", "The thread"]),
       ...decisionBlock(nth(decisions, 1), "Which reading ships second?", [
         "The list",
@@ -653,10 +1092,12 @@ export async function seedInboxOpenPress(
       ]),
       ...decisionBlock(nth(decisions, 2), "Which list ships first?", ["The short", "The long"]),
       ...decisionBlock(nth(decisions, 3), "Which list ships second?", ["The short", "The long"]),
-    ]),
-    name: "press-decisions.md",
-  });
+    ],
+    atLeast(shape.documents.decisionsText, 0)
+  );
+  await createIssueArtifact(key, { content: decisionsText, name: "press-decisions.md" });
   const decisionAsks = await awaitDecisionAsks(decisions);
+  threadWire.decision = (await growAsk(nth(decisionAsks, 1), "decision", 93_000)).size.wire;
   const answeredDecisions = decisionAsks.slice(2);
   const decisionReplies = new Map<string, string[]>();
   for (const [index, id] of answeredDecisions.entries()) {
@@ -666,7 +1107,19 @@ export async function seedInboxOpenPress(
       { ask_id: id, body: `Noted, list ${index + 1} ships short.` },
       asSession()
     );
-    decisionReplies.set(id, [reply.id]);
+    if (index === 0) {
+      decisionReplies.set(id, [reply.id]);
+      continue;
+    }
+    // The thread as its read answers it, oldest first, which replies written many at a time need
+    // for their order.
+    const grown = await growAsk(id, "decision-reply", 94_000);
+    threadWire["decision-reply"] = grown.size.wire;
+    const read = grown.body as { replies?: { id: string }[] };
+    decisionReplies.set(
+      id,
+      (read.replies ?? []).map((each) => each.id)
+    );
   }
   // The approval request of the spec makes a second approval-request row impossible on one
   // document; the second row of the kind is the same row, pressed again after another.
@@ -678,8 +1131,11 @@ export async function seedInboxOpenPress(
   // The asks open before the retirement, since the block index writes nothing for a retired
   // document.
   const retiredDecisions = ["press-retired-first", "press-retired-second"];
-  const retiredDocument = await createIssueArtifact(key, {
-    content: longDocument("Press retired decisions", "retired-decisions", shape.sections, [
+  const retiredText = longDocument(
+    "Press retired decisions",
+    "retired-decisions",
+    shape.sections,
+    [
       "## Verdict",
       "",
       "Retained questions must open without a live document room.",
@@ -707,10 +1163,19 @@ export async function seedInboxOpenPress(
         "The list",
         "The thread",
       ]),
-    ]),
+    ],
+    atLeast(shape.documents.decisionsText, 0)
+  );
+  const retiredDocument = await createIssueArtifact(key, {
+    content: retiredText,
     name: "press-retired-questions.md",
   });
   const retiredDecisionAsks = await awaitDecisionAsks(retiredDecisions);
+  await repliesUnder(
+    nth(retiredDecisionAsks, 1),
+    atLeast(shape.threads["retired-decision"], 0),
+    96_000
+  );
   // Each decision's result by its own block, so the base's question is part of it from the
   // block's insertion, before the card portals in.
   const blockOf = new Map([
@@ -817,9 +1282,22 @@ export async function seedInboxOpenPress(
     replyRowId(decoyRoot),
     ...Object.values(rows).flatMap((entries) => entries.map((entry) => entry.row)),
   ]);
+  const anchors = (kind: "spec-comment" | "document-comment") =>
+    Object.fromEntries(rows[kind].map(({ row }, index) => [row, nth(anchoredSections, index)]));
   return {
+    agentWindow,
+    anchors: { projectDocument: anchors("document-comment"), spec: anchors("spec-comment") },
     decoy: { drawn: threadDrawn(decoyRoot), row: replyRowId(decoyRoot) },
     documentId,
+    documents: {
+      figures: shape.documents,
+      sections: shape.sections,
+      text: {
+        decisions: Buffer.byteLength(decisionsText),
+        retiredDecisions: Buffer.byteLength(retiredText),
+        spec: Buffer.byteLength(specText),
+      },
+    },
     issue: key,
     lists: {
       agents: { size: agents.size, target: shape.agents },
@@ -831,6 +1309,18 @@ export async function seedInboxOpenPress(
     members,
     rows,
     size,
+    threads: Object.fromEntries(
+      THREAD_FIGURE_KINDS.map((kind) => [
+        kind,
+        {
+          figure: shape.threads[kind],
+          row: rows[kind][1].row,
+          ...(shape.threadWire[kind] === undefined || threadWire[kind] === undefined
+            ? {}
+            : { wire: { figure: shape.threadWire[kind], size: threadWire[kind] } }),
+        },
+      ])
+    ) as PressSeed["threads"],
   };
 }
 

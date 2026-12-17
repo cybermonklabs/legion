@@ -30,15 +30,18 @@
  * Each context's user agent is `inbox-open-press/<layout>/<kind>/first/<index>` or
  * `inbox-open-press/<layout>/<kind>/repeated`, so the server's access log lines of each press are
  * found by it. The page keeps, from its first script on, each trusted input's event time, every
- * `/api/` Resource Timing entry, its long tasks, and each `dispatch.inbox.open` mark the page
- * makes, with what the selected result showed at that mark (the RUM SDK's `addAction` is wrapped
- * to note it, after the page computed the mark). Where the result holds a thread, what it
- * showed includes each reply drawn outside the fold with its ID and the start of its text, the
- * fold, and the stand-ins, pending bodies and raw Markdown in view (`drawnThread`,
- * `inbox-open-press-record.ts`). The driver keeps the ID of every comment each comment read
- * answered, each read of a thread (an ask, a comment thread, an issue message or an Agent
- * conversation), and, from each `GET /api/v1/me/replies`, the reader's row of each seeded thread;
- * `seed.json` holds each answered ask's reply IDs as the API read them once seeded. A press that
+ * `/api/` Resource Timing entry, its long tasks, every element entry Chromium reports, and each
+ * `dispatch.inbox.open` mark the page makes, with what the selected result showed at that mark
+ * (the RUM SDK's `addAction` is wrapped to note it, after the page computed the mark). What it
+ * showed includes the element entries kept since navigation whose elements stood in view and
+ * demanded there (`MARK_END_SCRIPT`), from which the report finds the element that ended the mark.
+ * Where the result holds a thread, what it showed includes each reply drawn outside the fold
+ * with its ID and the start of its text, the fold, and the stand-ins, pending bodies and raw
+ * Markdown in view (`drawnThread`, `inbox-open-press-record.ts`). The driver keeps the ID of
+ * every comment each comment read answered, each read of a thread (an ask, a comment thread, an
+ * issue message or an Agent conversation), and, from each `GET /api/v1/me/replies`, the reader's
+ * row of each seeded thread; `seed.json` holds the reply IDs of each answered ask, and of each
+ * thread figure's row that names no members, as the API read them once seeded. A press that
  * reaches the bound keeps the pane's state and a screenshot.
  *
  * `INBOX_OPEN_PRESS_MODE=gate` adds nothing else to the page. `profile` adds a CPU profile and a
@@ -84,6 +87,8 @@ import {
   LAYOUT_NAMES,
   LAYOUTS,
   type Layout,
+  MARK_END_SCRIPT,
+  type MarkEndEntry,
   type Mode,
   PANE_HEAD,
   PANE_HEAD_TIMED,
@@ -106,6 +111,7 @@ import {
   readProxyBody,
   type SeedSize,
   type Sequence,
+  THREAD_FIGURE_KINDS,
   type ThreadRowSeen,
   type ThreadView,
   threadReadsOf,
@@ -199,6 +205,8 @@ declare global {
     __drawnThread: (result: Element, every: boolean) => ThreadView | null;
     __visible: (element: Element) => boolean;
     __resultShown: (results: readonly Element[], visible: (element: Element) => boolean) => boolean;
+    /** Installed by `MARK_END_SCRIPT`, from the page's navigation. */
+    __markEnd: () => MarkEndEntry[];
     __probe:
       | {
           found: number | null;
@@ -344,7 +352,10 @@ function instrument(measureJson: boolean): void {
           window.__insertionProbe?.decide(at);
           state.marks.push({
             at,
-            atMark: state.target === null ? null : window.__snapshot(state.target, true),
+            atMark:
+              state.target === null
+                ? null
+                : { ...window.__snapshot(state.target, true), ending: window.__markEnd() },
             context: JSON.parse(JSON.stringify(context ?? {})),
           });
         }
@@ -529,6 +540,7 @@ async function openSession(
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript({ content: RESULT_SHOWN_SCRIPT });
+  await context.addInitScript({ content: MARK_END_SCRIPT });
   if (probeSide !== null) {
     await context.addInitScript({ content: insertionProbeScript(probeSide) });
   }
@@ -1056,23 +1068,30 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
   await seedContext.close();
   const marks: ReaderMarks = await readerMarks();
   // Each answered ask's replies as the API reads them, which each press's own read of the ask is
-  // held to: the seed hands back the ask's ID alone (`seedAskThread`).
+  // held to, and those of each row whose known thread figure the report counts by them, a row
+  // that names no members: the seed hands back an ask's ID alone (`seedAskThread`).
+  const askRows = new Set([
+    ...seed.rows["answered-ask"].map(({ row }) => row),
+    ...THREAD_FIGURE_KINDS.flatMap((kind) => {
+      const { figure, row } = seed.threads[kind];
+      return figure?.value === undefined || seed.members[row] !== undefined ? [] : [row];
+    }),
+  ]);
   const recorded: RecordedSeed = {
     ...seed,
     askThreads: Object.fromEntries(
       await Promise.all(
-        seed.rows["answered-ask"].map(
-          async ({ row }): Promise<[string, string[]]> => [
-            row,
-            ((await getAsk(row.slice(REPLY_ROW.length))).replies ?? []).map(({ id }) => id),
-          ]
-        )
+        [...askRows].map(async (row): Promise<[string, string[]]> => {
+          const ask = row.startsWith(REPLY_ROW) ? row.slice(REPLY_ROW.length) : row;
+          return [row, ((await getAsk(ask)).replies ?? []).map(({ id }) => id)];
+        })
       )
     ),
   };
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "seed.json"), JSON.stringify(recorded, null, 1));
-  console.log(`inbox-open-press seed (${seedSize}): ${JSON.stringify(seed.lists)}`);
+  const sizes = Object.entries(seed.lists).map(([list, { size }]) => [list, size]);
+  console.log(`inbox-open-press seed (${seedSize}): ${JSON.stringify(Object.fromEntries(sizes))}`);
   const probe = await browser.newPage();
   const elementTiming = await probe.evaluate(() =>
     PerformanceObserver.supportedEntryTypes.includes("element")

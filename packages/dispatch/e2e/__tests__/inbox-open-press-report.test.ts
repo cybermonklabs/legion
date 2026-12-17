@@ -5,6 +5,9 @@ import {
   judgeRun,
   likeForLike,
   likeForLikeLines,
+  prePressLines,
+  type RunInput,
+  sizingLines,
   timedPhasePressure,
   verdictLines,
 } from "../acceptance/inbox-open-press-report";
@@ -17,6 +20,7 @@ import {
   LAYOUTS,
   type Layout,
   type ListSize,
+  type MarkEndEntry,
   type Mode,
   type PressKind,
   type PressRecord,
@@ -33,6 +37,8 @@ import {
   SEQUENCES,
   type SeedSize,
   type Sequence,
+  type SizingFigure,
+  type SizingUnit,
   type ThreadRowSeen,
   type ThreadView,
 } from "../inbox-open-press-record";
@@ -141,7 +147,21 @@ function threadRead(row: string, extra: readonly string[] = []) {
   };
 }
 
-/** One press of `kind` whose page marked `context` (null: no mark), with its receiver's copy. */
+/** The paint of the selected result's body at `at` that ended its open, as the page kept it at
+ *  the mark: an element in view carrying the open's identifier, of generation `generation`. */
+function bodyEnd(row: string, at: number, generation = 1): MarkEndEntry {
+  return {
+    header: false,
+    holder: "markdown",
+    identifier: `inbox-open:${generation}:${row}:body-1`,
+    renderTime: at,
+    tag: "p",
+    words: "Turn 0: the ledger stays at its own place.",
+  };
+}
+
+/** One press of `kind` whose page marked `context` (null: no mark), with its receiver's copy. A
+ *  mark ends on its body's paint unless `changes` names what the page kept at it. */
 function open(
   layout: Layout,
   kind: Kind,
@@ -158,12 +178,14 @@ function open(
   const inputAt = 1_000 + index * 2_000;
   const ms = typeof context?.duration_ms === "number" ? context.duration_ms : 0;
   const thread = members[row.row] ?? [];
+  const marked =
+    changes.atMark !== undefined
+      ? changes.atMark
+      : context === null || context.over_bound_ms !== undefined
+        ? null
+        : { at: inputAt + ms, folded: 1, turns: thread.slice(0, -1), visible: true };
   const press: PressRecord = {
     atBound: null,
-    atMark:
-      context === null || context.over_bound_ms !== undefined
-        ? null
-        : { at: inputAt + ms, folded: 1, turns: thread.slice(0, -1), visible: true },
     clickedAt: startedAt + inputAt,
     endedAt: inputAt + ms + 50,
     index,
@@ -190,6 +212,10 @@ function open(
         ? `inbox-open-press/${layout}/${kind}/first/${index}`
         : `inbox-open-press/${layout}/${kind}/repeated`,
     ...changes,
+    atMark:
+      marked === null || marked.ending !== undefined
+        ? marked
+        : { ...marked, ending: [bodyEnd(row.row, marked.at)] },
   };
   const event: RumActionEvent = {
     action: { target: { name: "dispatch.inbox.open" }, type: "custom" },
@@ -243,16 +269,120 @@ function replace(opens: readonly Open[], ...next: readonly Open[]): Open[] {
   return opens.map((entry) => byKey.get(key(entry)) ?? entry);
 }
 
-/** Every list the seed grew, each as large as its target in each unit the target names. */
+/** A figure of `value` in `unit`, measured by one whole Dispatch read in browser form. */
+function measured(
+  value: number,
+  unit: SizingUnit,
+  changes: Partial<SizingFigure> = {}
+): SizingFigure {
+  return {
+    encoding: "gzip with display trees (Dispatch-Trees: 1), as a browser reads it",
+    label: "measured",
+    limits:
+      "the largest list of the request log's sample; a larger one outside it is not ruled out",
+    scope: "the whole list, unpaged, read once",
+    source: {
+      credential: "own",
+      ended: "complete",
+      read: "Dispatch read",
+      request: "GET /api/v1/issues/{key}/comments",
+      unit,
+    },
+    record: "dispatch://EXAMPLE-1/comment/00000000-0000-4000-8000-00000000000c",
+    time: "2026-01-01T07:32:00Z",
+    value,
+    ...changes,
+  };
+}
+
+const AGENT_REFUSAL =
+  "GET /api/v1/agents/{session_id}/messages answered 403 OAUTH_SCOPE_REQUIRED to the session's own credential";
+
+/** An unknown figure in `unit`, with its reason, whose read the route refused. */
+function refused(unit: SizingUnit, reason = AGENT_REFUSAL): SizingFigure {
+  const { value: _value, source, ...figure } = measured(0, unit);
+  return {
+    ...figure,
+    label: "unknown",
+    reason,
+    source: {
+      credential: "own",
+      ended: "refused",
+      read: "Dispatch read",
+      request: "GET /api/v1/agents/{session_id}/messages",
+      unit,
+    },
+  };
+}
+
+/** Every list the seed grew, each as large as its figure in each unit the figure names; the
+ *  agent read holds more roots than the newest 50 it keeps whatever their read state. */
 const grownLists = Object.fromEntries(
   (["issueComments", "documentComments", "messages", "agents", "ask"] as const).map((list) => [
     list,
     {
-      size: { decoded: 5_000, items: 40, plain: 900, roots: 12, wire: 1_200 },
-      target: { decoded: 5_000, items: 40, wire: 1_200 },
+      size: {
+        decoded: 5_000,
+        items: 40,
+        plain: 900,
+        roots: list === "agents" ? 51 : 12,
+        wire: 1_200,
+      },
+      target: {
+        decoded: measured(5_000, "decoded"),
+        items: measured(40, "items"),
+        wire: measured(1_200, "wire"),
+      },
     },
   ])
 ) as PressSeed["lists"];
+
+/** Each kind's thread figure: the long comment thread, the long conversation, the answered ask's
+ *  thread and the decision's reply at their rows' lengths, and the kinds no read could size. */
+const threads: PressSeed["threads"] = {
+  agent: { figure: measured(1, "replies"), row: rows.agent.row },
+  "answered-ask": { figure: measured(335, "replies"), row: rows["answered-ask"].row },
+  approval: {
+    figure: refused("replies"),
+    row: "approval-row",
+    wire: { figure: measured(1_200, "wire"), size: 1_200 },
+  },
+  decision: {
+    figure: refused("replies"),
+    row: rows.decision.row,
+    wire: { figure: measured(1_200, "wire"), size: 1_200 },
+  },
+  "decision-reply": {
+    figure: measured(1, "replies"),
+    row: rows["decision-reply"].row,
+    wire: { figure: measured(1_200, "wire"), size: 1_200 },
+  },
+  "issue-comment": { figure: measured(2, "replies"), row: rows["issue-comment"].row },
+  "issue-message": { figure: refused("replies"), row: "issue-message-row" },
+  "open-ask": { figure: refused("replies"), row: "open-ask-row" },
+  "retired-decision": { figure: refused("replies"), row: rows["retired-decision"].row },
+};
+
+/** The rest of a production seed beside its lists: 12 sections a document, each document anchored
+ *  near both ends, and alice's older unread conversation behind the newest 50 of her read. */
+const seedShape: Pick<PressSeed, "threads" | "documents" | "anchors" | "agentWindow"> = {
+  agentWindow: { newerRoots: 50, olderOutsideNewest: true },
+  anchors: {
+    projectDocument: { "reply:runbook-0": 0, "reply:runbook-11": 11 },
+    spec: { "reply:spec-1": 1, "reply:spec-10": 10 },
+  },
+  documents: {
+    figures: {
+      decisions: refused("sections"),
+      decisionsText: measured(9_000, "text"),
+      spec: measured(12, "sections"),
+      specText: measured(12_000, "text"),
+    },
+    sections: 12,
+    text: { decisions: 9_000, retiredDecisions: 9_100, spec: 12_000 },
+  },
+  threads,
+};
 
 function judge(
   opens: readonly Open[],
@@ -263,6 +393,8 @@ function judge(
     lists?: PressSeed["lists"];
     askThreads?: RecordedSeed["askThreads"];
     members?: PressSeed["members"];
+    /** The seed's other fields in place of `seedShape`'s. */
+    shape?: Partial<RunInput["seed"]>;
     mode?: Mode;
     probe?: ProbeSetting;
     /** The side the run's Job built, as its placement records it. */
@@ -281,10 +413,12 @@ function judge(
       ...(options.side === undefined ? {} : { placement: { side: options.side } }),
     },
     seed: {
+      ...seedShape,
       askThreads: options.askThreads ?? askThreads,
       lists: options.lists ?? grownLists,
       members: options.members ?? members,
       size: options.size ?? "production",
+      ...options.shape,
     },
   });
 }
@@ -556,6 +690,124 @@ test("a native mark made before the result held its whole thread fails native re
   ]);
 });
 
+/** The mark of the issue comment thread's fifth first press, with every turn drawn by it. */
+const markedAt = 1_000 + 4 * 2_000 + 108;
+
+/** That press, whose page kept `ending` at its mark; with no `ending`, its record holds none at
+ *  all, as one made before the page kept them. */
+function keptAtMark(ending?: readonly MarkEndEntry[]): Open {
+  const { press, rum } = open("desktop", "issue-comment", "first", 4, native(108));
+  if (press.atMark === null) throw new Error("the fixture made no mark");
+  const { ending: _kept, ...atMark } = press.atMark;
+  return {
+    press: { ...press, atMark: ending === undefined ? atMark : { ...atMark, ending } },
+    rum,
+  };
+}
+
+for (const [what, element, readiness] of [
+  [
+    "the thread's header",
+    {
+      header: true,
+      holder: null,
+      tag: "header",
+      words: "PRESS-1 An issue as large as the largest",
+    },
+    "mark ended on a header",
+  ],
+  [
+    "an element no holder kind names",
+    { header: false, holder: null, tag: "div", words: "Open in the issue" },
+    "mark ended on an untimed element",
+  ],
+] as const) {
+  test(`a native mark that ended on ${what} fails native readiness, though every turn was drawn by it`, () => {
+    const end = {
+      ...element,
+      identifier: "inbox-open:1:issue-comment-row:head",
+      renderTime: markedAt,
+    };
+    const judgement = judge(
+      replace(
+        caseOf("desktop", "issue-comment"),
+        keptAtMark([bodyEnd("issue-comment-row", markedAt - 30), end])
+      )
+    );
+
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+      endedOn: end,
+      native: readiness,
+    });
+    expect(failed(judgement)).toEqual([
+      { gate: "native", kind: "issue-comment", layout: "desktop", sequence: "first" },
+    ]);
+    expect(judgement.failures[0]?.detail).toBe(
+      `first-4 (${readiness}: ${element.tag} "${element.words}")`
+    );
+  });
+}
+
+test("a native mark ends on the latest paint of its own open: a header painted before the body, an earlier selection's header, or a byline in a turn's head leaves it ready", () => {
+  const head = {
+    header: true,
+    holder: null,
+    identifier: "inbox-open:1:issue-comment-row:head",
+    tag: "header",
+    words: "PRESS-1",
+  };
+  for (const ending of [
+    [{ ...head, renderTime: markedAt - 40 }, bodyEnd("issue-comment-row", markedAt)],
+    [{ ...head, renderTime: markedAt }, bodyEnd("issue-comment-row", markedAt - 20, 2)],
+    [
+      bodyEnd("issue-comment-row", markedAt - 20),
+      {
+        header: true,
+        holder: "byline",
+        identifier: "inbox-open:1:issue-comment-row:byline-1",
+        renderTime: markedAt,
+        tag: "span",
+        words: "Planner",
+      },
+    ],
+  ]) {
+    const judgement = judge(replace(caseOf("desktop", "issue-comment"), keptAtMark(ending)));
+
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 4).native).toBe("ready");
+    expect(failed(judgement)).toEqual([]);
+  }
+});
+
+for (const [kept, ending] of [
+  ["no entries at all, as a record made before the page kept them", undefined],
+  ["no entry", []],
+  [
+    "only the insertion probe's entries",
+    [
+      {
+        header: false,
+        holder: "markdown",
+        identifier: "inbox-open-probe:desktop/issue-comment/first-4:1",
+        renderTime: markedAt,
+        tag: "p",
+        words: "Turn 0: the ledger stays at its own place.",
+      },
+    ],
+  ],
+] as const) {
+  test(`a native mark whose page kept ${kept} at it fails native readiness: nothing shows the element that ended it`, () => {
+    const judgement = judge(replace(caseOf("desktop", "issue-comment"), keptAtMark(ending)));
+
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+      endedOn: null,
+      native: "no kept ending entry",
+    });
+    expect(failed(judgement)).toEqual([
+      { gate: "native", kind: "issue-comment", layout: "desktop", sequence: "first" },
+    ]);
+  });
+}
+
 test("a completed open with no mark fails the marks gate", () => {
   const judgement = judge(
     replace(caseOf("phone", "agent"), open("phone", "agent", "first", 11, null))
@@ -790,6 +1042,74 @@ test("a comment read of another thread alone holds no member and passes membersh
   expect(failed(judgement)).toEqual([]);
 });
 
+const ownerList = "http://press.example.test/api/v1/issues/PRESS-1/comments";
+
+test("a comment read the page made before the press that holds the selected owner's whole list fails membership", () => {
+  const inputAt = 1_000 + 2 * 2_000;
+  const own = threadRead("issue-comment-row");
+  const ownerWide = {
+    ...threadRead("issue-comment-row", ["unrelated-1", "unrelated-2"]),
+    url: ownerList,
+  };
+  const preloaded = open("desktop", "issue-comment", "first", 2, native(102), {
+    prePress: [resource(ownerList, inputAt, -800)],
+    resources: [resource(own.url, inputAt)],
+    responses: [ownerWide, own],
+  });
+  const judgement = judge(replace(caseOf("desktop", "issue-comment"), preloaded));
+
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 2).membership).toEqual([
+    { foreign: 2, url: ownerList },
+  ]);
+  expect(failed(judgement)).toEqual([
+    { gate: "membership", kind: "issue-comment", layout: "desktop", sequence: "first" },
+  ]);
+});
+
+/** A line of the stack's access log, as `server.log` holds it. */
+function accessLine(fields: Record<string, string | number>): string {
+  return `time=${fields.time} level=INFO msg="dispatch: request" method=GET ${Object.entries(fields)
+    .filter(([name]) => name !== "time")
+    .map(([name, value]) => `${name}=${value}`)
+    .join(" ")}`;
+}
+
+test("the reads before each press show each read's wire and decoded bytes and its handler time from the access log, and say which the log does not join", () => {
+  const inputAt = 1_000 + 2 * 2_000;
+  const { press } = open("desktop", "issue-comment", "first", 2, native(102), {
+    prePress: [
+      resource(ownerList, inputAt, -800),
+      resource("http://press.example.test/api/v1/me/replies?state=inbox", inputAt, -400),
+    ],
+  });
+  const log = [
+    accessLine({
+      bytes: 600,
+      db_calls: 2,
+      db_ms: 11,
+      db_wait_ms: 0,
+      elapsed_ms: 37,
+      path: "/api/v1/issues/PRESS-1/comments",
+      time: new Date(press.clickedAt - 770).toISOString(),
+      user_agent: press.userAgent,
+    }),
+    accessLine({
+      bytes: 600,
+      elapsed_ms: 99,
+      path: "/api/v1/issues/PRESS-1/comments",
+      time: new Date(press.clickedAt - 770).toISOString(),
+      user_agent: "inbox-open-press/desktop/issue-comment/first/3",
+    }),
+  ].join("\n");
+
+  expect(prePressLines([press], log)).toEqual([
+    "- desktop/issue-comment/first-2: 2 reads, wire 1200 B, decoded 4000 B, handler 37 ms (1 of 2 joined): `/api/v1/issues/PRESS-1/comments` wire 600 B, decoded 2000 B, handler 37 ms; `/api/v1/me/replies?state=inbox` wire 600 B, decoded 2000 B, handler not joined",
+  ]);
+  expect(
+    prePressLines([open("desktop", "issue-comment", "first", 3, native(103)).press], log)
+  ).toEqual([]);
+});
+
 test("an open that landed on another row is a driver error", () => {
   const wrong = open("phone", "agent", "repeated", 12, native(112), { landed: "decoy-row" });
   const judgement = judge(replace(caseOf("phone", "agent"), wrong));
@@ -925,7 +1245,7 @@ test("a list under its target in one unit fails coverage, whatever its other uni
     ...grownLists,
     issueComments: {
       size: { decoded: 9_000, items: 90, plain: 900, roots: 12, wire: 1_199 },
-      target: { decoded: 5_000, items: 40, wire: 1_200 },
+      target: grownLists.issueComments.target,
     },
   };
   const judgement = judge(caseOf("desktop", "agent"), { lists: underTheWire });
@@ -944,7 +1264,7 @@ test("a small seed is held to no production target", () => {
       ...grownLists,
       messages: {
         size: { decoded: 1, items: 1, plain: 1, roots: 1, wire: 1 },
-        target: { items: 1_022 },
+        target: { items: measured(1_022, "items") },
       },
     },
     size: "small",
@@ -978,6 +1298,416 @@ test.each([
     expect(judgement.exitCode).toBe(1);
   }
 );
+
+/** The seed's lists with the agent read's figure in `unit` put as `figure`, and its size in that
+ *  unit `size`. */
+function withAgentFigure(
+  unit: keyof ListSize,
+  figure: unknown,
+  size: number = grownLists.agents.size[unit]
+): PressSeed["lists"] {
+  return {
+    ...grownLists,
+    agents: {
+      size: { ...grownLists.agents.size, [unit]: size },
+      target: { ...grownLists.agents.target, [unit]: figure as SizingFigure },
+    },
+  };
+}
+
+/** `figure` with its field `field` removed, as a stored copy of a seed with it cut out. */
+function without(figure: SizingFigure, field: keyof SizingFigure): Partial<SizingFigure> {
+  const { [field]: _removed, ...rest } = figure;
+  return rest;
+}
+
+/** A measured figure in `unit` whose source has `changes`. */
+function sourcedBy(
+  unit: SizingUnit,
+  changes: Record<string, unknown>,
+  label: SizingFigure["label"] = "measured"
+): SizingFigure {
+  const figure = measured(5_000, unit, { label });
+  return { ...figure, source: { ...figure.source, ...changes } as SizingFigure["source"] };
+}
+
+for (const [shape, unit, figure, problem] of [
+  [
+    "with its source removed",
+    "decoded",
+    without(measured(5_000, "decoded"), "source"),
+    "no source",
+  ],
+  ["with its label removed", "decoded", without(measured(5_000, "decoded"), "label"), "no label"],
+  [
+    "whose source names no read",
+    "decoded",
+    sourcedBy("decoded", { read: "" }),
+    "its source names no read",
+  ],
+  [
+    "whose read is a write route",
+    "decoded",
+    sourcedBy("decoded", { request: "POST /api/v1/agents/{session_id}/messages" }),
+    "its read POST /api/v1/agents/{session_id}/messages is not read-only",
+  ],
+  [
+    "read with another identity",
+    "decoded",
+    sourcedBy("decoded", { credential: "another session's credential" }),
+    "its read used another session's credential, not the reader's own access",
+  ],
+  [
+    "read with a person's grant",
+    "decoded",
+    sourcedBy("decoded", { credential: "a person's grant" }),
+    "its read used a person's grant, not the reader's own access",
+  ],
+  [
+    "from a read-only source not on the permitted list",
+    "decoded",
+    sourcedBy("decoded", { read: "a copy of the production database" }),
+    "its source's read a copy of the production database is not a permitted read",
+  ],
+  [
+    "counting items from a wire-byte read",
+    "items",
+    sourcedBy("items", { unit: "wire" }),
+    "its read measured wire, not items",
+  ],
+  [
+    "reconstructed, counting items from a wire-byte read",
+    "items",
+    sourcedBy("items", { unit: "wire" }, "reconstructed"),
+    "its read measured wire, not items",
+  ],
+  [
+    "with its limits removed",
+    "decoded",
+    without(measured(5_000, "decoded"), "limits"),
+    "no limits",
+  ],
+  ["with its time removed", "decoded", without(measured(5_000, "decoded"), "time"), "no time"],
+  [
+    "with its record removed",
+    "decoded",
+    without(measured(5_000, "decoded"), "record"),
+    "no record",
+  ],
+  [
+    "with its encoding removed",
+    "decoded",
+    without(measured(5_000, "decoded"), "encoding"),
+    "no encoding",
+  ],
+  [
+    "with its read scope removed",
+    "decoded",
+    without(measured(5_000, "decoded"), "scope"),
+    "no read scope",
+  ],
+  [
+    "labelled measured from a refused read",
+    "decoded",
+    sourcedBy("decoded", { ended: "refused" }),
+    "a refused read labelled measured",
+  ],
+  [
+    "labelled measured from a partial read",
+    "decoded",
+    sourcedBy("decoded", { ended: "partial" }),
+    "a partial read labelled measured",
+  ],
+  [
+    "labelled unknown with its reason removed",
+    "decoded",
+    without(refused("decoded"), "reason"),
+    "an unknown figure with no reason",
+  ],
+  [
+    "labelled unknown that gains decoded: 2000000",
+    "decoded",
+    { ...refused("decoded"), value: 2_000_000 },
+    "an unknown figure holds the value 2000000",
+  ],
+] as const) {
+  test(`an agent read's figure ${shape} fails coverage, naming why`, () => {
+    const judgement = judge(caseOf("desktop", "agent"), { lists: withAgentFigure(unit, figure) });
+
+    expect(judgement.coverage).toEqual([{ list: "agents", problem, unit }]);
+    expect(judgement.exitCode).toBe(1);
+  });
+}
+
+test("an unknown figure from a refused read, with its reason, holds no target: a list of any size in that unit passes coverage", () => {
+  const judgement = judge(caseOf("desktop", "agent"), {
+    lists: withAgentFigure("decoded", refused("decoded"), 1),
+  });
+
+  expect(judgement.coverage).toEqual([]);
+  expect(judgement.exitCode).toBe(0);
+});
+
+/** A source that covered only part of what exists, as the agent read's thread reads did. */
+const partly = {
+  credential: "own",
+  ended: "partial",
+  read: "Dispatch read",
+  request: "GET /api/v1/messages/{id}",
+} as const;
+
+test("the report prints each figure beside its label and its source, and an unknown one as unknown with its reason, never as a maximum", () => {
+  const lists: PressSeed["lists"] = {
+    ...grownLists,
+    agents: {
+      size: { ...grownLists.agents.size, decoded: 2_513_231, items: 400 },
+      target: {
+        decoded: refused("decoded"),
+        items: measured(385, "items", {
+          label: "lower bound",
+          source: { ...partly, unit: "items" },
+        }),
+        roots: measured(47, "roots", {
+          label: "reconstructed",
+          source: { ...partly, unit: "roots" },
+        }),
+        wire: measured(1_200, "wire"),
+      },
+    },
+  };
+  const text = sizingLines({ ...seedShape, askThreads, lists, members, size: "production" }).join(
+    "\n"
+  );
+
+  expect(text).toContain(
+    `- agents: wire 1200 against 1200 measured; decoded 2513231 against unknown (${AGENT_REFUSAL}): this list's largest decoded is not proved; plain 900, no figure; items 400 against 385 lower bound; roots 51 against 47 reconstructed`
+  );
+  expect(text).toContain(
+    `| agents | decoded | unknown | unknown | Dispatch read | GET /api/v1/agents/{session_id}/messages | own | decoded | refused | dispatch://EXAMPLE-1/comment/00000000-0000-4000-8000-00000000000c | 2026-01-01T07:32:00Z | gzip with display trees (Dispatch-Trees: 1), as a browser reads it | the whole list, unpaged, read once | the largest list of the request log's sample; a larger one outside it is not ruled out | ${AGENT_REFUSAL} |`
+  );
+  expect(text).toContain(
+    "| agents | items | 385 | lower bound | Dispatch read | GET /api/v1/messages/{id} | own | items | partial |"
+  );
+  expect(text).not.toContain("at least");
+  expect(judge(caseOf("desktop", "agent"), { lists }).coverage).toEqual([]);
+});
+
+test("a kind with no figure prints its reason and that its largest count is not proved, and holds no target", () => {
+  const seed = {
+    ...seedShape,
+    askThreads,
+    lists: grownLists,
+    members,
+    size: "production",
+  } as const;
+  const text = sizingLines(seed).join("\n");
+
+  expect(text).toContain(
+    `- decision (row \`decision-row\`): replies unknown, against unknown (${AGENT_REFUSAL}): this case's largest count is not proved`
+  );
+  expect(text).toContain(
+    "- issue-comment (row `issue-comment-row`): 2 replies, against 2 measured"
+  );
+  expect(text).toContain(
+    `- Documents: 12 sections; the largest spec 12 measured; the largest decision document unknown (${AGENT_REFUSAL}): the largest document's sections are not proved`
+  );
+  expect(text).not.toContain("at least");
+  expect(judge(caseOf("desktop", "agent")).coverage).toEqual([]);
+});
+
+for (const [kind, value, changes, size] of [
+  ["issue-comment", 84, {}, 2],
+  ["agent", 91, {}, 1],
+  [
+    "answered-ask",
+    335,
+    { askThreads: { [rows["answered-ask"].row]: askReplies.slice(0, 40).map(({ id }) => id) } },
+    40,
+  ],
+] as const) {
+  test(`a long ${kind} thread under its figure in replies, counted from the seed's own record of that thread, fails coverage`, () => {
+    const judgement = judge(caseOf("desktop", "agent"), {
+      ...changes,
+      shape: {
+        threads: { ...threads, [kind]: { ...threads[kind], figure: measured(value, "replies") } },
+      },
+    });
+
+    expect(judgement.coverage).toEqual([
+      { list: `threads.${kind}`, size, target: value, unit: "replies" },
+    ]);
+    expect(judgement.exitCode).toBe(1);
+  });
+}
+
+test("a measured thread figure whose row the seed recorded no thread of fails coverage, its size unknown", () => {
+  const judgement = judge(caseOf("desktop", "agent"), {
+    shape: {
+      threads: { ...threads, decision: { ...threads.decision, figure: measured(3, "replies") } },
+    },
+  });
+
+  expect(judgement.coverage).toEqual([
+    { list: "threads.decision", size: null, target: 3, unit: "replies" },
+  ]);
+});
+
+test("generated documents of fewer sections than a measured largest spec fail coverage", () => {
+  const judgement = judge(caseOf("desktop", "agent"), {
+    shape: {
+      documents: {
+        ...seedShape.documents,
+        figures: { ...seedShape.documents.figures, spec: measured(20, "sections") },
+      },
+    },
+  });
+
+  expect(judgement.coverage).toEqual([
+    { list: "documents.spec", size: 12, target: 20, unit: "sections" },
+  ]);
+});
+
+for (const [document, text] of [
+  ["spec", { decisions: 9_000, retiredDecisions: 9_100, spec: 11_999 }],
+  ["decisions", { decisions: 8_999, retiredDecisions: 9_100, spec: 12_000 }],
+  ["retiredDecisions", { decisions: 9_000, retiredDecisions: 8_999, spec: 12_000 }],
+] as const) {
+  test(`a ${document} document whose text the seed wrote under its figure in bytes fails coverage`, () => {
+    const judgement = judge(caseOf("desktop", "agent"), {
+      shape: { documents: { ...seedShape.documents, text } },
+    });
+
+    expect(judgement.coverage).toEqual([
+      {
+        list: `documents.${document}`,
+        size: text[document],
+        target: document === "spec" ? 12_000 : 9_000,
+        unit: "text",
+      },
+    ]);
+  });
+}
+
+for (const kind of ["approval", "decision", "decision-reply"] as const) {
+  test(`a ${kind} thread whose read on the wire is under its figure in wire bytes fails coverage, whatever its replies reach`, () => {
+    const judgement = judge(caseOf("desktop", "agent"), {
+      shape: {
+        threads: {
+          ...threads,
+          [kind]: { ...threads[kind], wire: { figure: measured(1_200, "wire"), size: 1_199 } },
+        },
+      },
+    });
+
+    expect(judgement.coverage).toEqual([
+      { list: `threads.${kind}`, size: 1_199, target: 1_200, unit: "wire" },
+    ]);
+  });
+}
+
+test("a production seed recorded before it kept its thread and document figures, its anchors and its agent read's shape fails coverage on each", () => {
+  const judgement = judgeRun({
+    presses: caseOf("desktop", "agent").map(({ press }) => press),
+    rum: caseOf("desktop", "agent").flatMap(({ rum }) => rum),
+    run: { kinds: ["agent"], layouts: ["desktop"] },
+    seed: { askThreads, lists: grownLists, members, size: "production" },
+  });
+
+  expect(judgement.coverage.map(({ list, problem }) => `${list}: ${problem}`)).toEqual([
+    "threads.issue-comment: no figure",
+    "threads.agent: no figure",
+    "threads.answered-ask: no figure",
+    "threads.decision: no figure",
+    "threads.decision-reply: no figure",
+    "threads.retired-decision: no figure",
+    "threads.open-ask: no figure",
+    "threads.approval: no figure",
+    "threads.issue-message: no figure",
+    "threads.approval: no figure",
+    "threads.decision: no figure",
+    "threads.decision-reply: no figure",
+    "documents.spec: no figure",
+    "documents.decisions: no figure",
+    "documents.spec: no figure",
+    "documents.decisions: no figure",
+    "documents.retiredDecisions: no figure",
+    "anchors.spec: the seed recorded no anchored sections",
+    "anchors.projectDocument: the seed recorded no anchored sections",
+    "agents: the seed recorded no shape of the agent read",
+  ]);
+  expect(judgement.exitCode).toBe(1);
+});
+
+test("an agent read whose conversations number 50 or fewer fails coverage, whatever its other units reach", () => {
+  const capped = withAgentFigure("roots", measured(47, "roots"), 50);
+  const judgement = judge(caseOf("desktop", "agent"), { lists: capped });
+
+  expect(judgement.coverage).toEqual([
+    {
+      list: "agents",
+      problem:
+        "the read holds 50 roots, no more than the newest 50 it keeps whatever their read state, so a read capped there covers it whole",
+      unit: "roots",
+    },
+  ]);
+  expect(judgement.exitCode).toBe(1);
+});
+
+test("an agent read whose older unread conversation stands inside its newest 50 fails coverage", () => {
+  const judgement = judge(caseOf("desktop", "agent"), {
+    shape: { agentWindow: { newerRoots: 12, olderOutsideNewest: false } },
+  });
+
+  expect(judgement.coverage).toEqual([
+    {
+      list: "agents",
+      problem:
+        "alice's older unread conversation stands inside the newest 50 of the read, after 12 roots",
+      unit: "roots",
+    },
+  ]);
+});
+
+for (const items of [2, 40]) {
+  test(`an answered ask's thread cut to ${items} replies, as a display fold shows it, fails coverage through its count`, () => {
+    const folded: PressSeed["lists"] = {
+      ...grownLists,
+      ask: {
+        size: { ...grownLists.ask.size, items },
+        target: { ...grownLists.ask.target, items: measured(335, "items") },
+      },
+    };
+    const judgement = judge(caseOf("desktop", "agent"), { lists: folded });
+
+    expect(judgement.coverage).toEqual([{ list: "ask", size: items, target: 335, unit: "items" }]);
+  });
+}
+
+for (const [document, end, anchored] of [
+  ["spec", "first", { "reply:spec-30": 30, "reply:spec-118": 118 }],
+  ["projectDocument", "last", { "reply:runbook-1": 1, "reply:runbook-60": 60 }],
+] as const) {
+  test(`a ${document} whose anchored rows sit at sections ${Object.values(anchored).join(" and ")} of 120, none in its ${end} 2, fails coverage`, () => {
+    const judgement = judge(caseOf("desktop", "agent"), {
+      shape: {
+        anchors: {
+          projectDocument: { "reply:runbook-0": 0, "reply:runbook-118": 118 },
+          spec: { "reply:spec-1": 1, "reply:spec-118": 118 },
+          [document]: anchored,
+        },
+        documents: { ...seedShape.documents, sections: 120 },
+      },
+    });
+
+    expect(judgement.coverage).toEqual([
+      {
+        list: `anchors.${document}`,
+        problem: `no anchored row in its ${end} 2 sections (anchored at sections ${Object.values(anchored).join(", ")} of 120)`,
+        unit: "sections",
+      },
+    ]);
+  });
+}
 
 /** A press of the long answered ask whose mark found `view` of its thread, over the reader's
  *  unread row, with the context's read of the ask holding all 335 replies. */
@@ -1331,6 +2061,7 @@ test("a whole-drawn base-shaped comment record keeps its original strict turn an
         ...press,
         atMark: {
           at: press.mark.at,
+          ending: [bodyEnd("issue-comment-row", press.mark.at)],
           folded: 0,
           turns: ["root-1", "reply-1", "reply-2"],
           visible: true,
