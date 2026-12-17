@@ -96,6 +96,11 @@
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one
 #      binary.
+#      The worker image builds for linux/arm64 too, and pins each of those downloads' arm64 build
+#      in an `_ARM64_` ARG beside the amd64 one: the `jj-aarch64` row's `primary_digest` is that
+#      file's `ARG JJ_ARM64_SHA256`, the `bazelisk-aarch64` row's `digest` is its
+#      `ARG BAZELISK_ARM64_SHA256`, and the `bazel-aarch64` row's `digest` is its
+#      `ARG BAZEL_ARM64_SHA256`, so the arm64 jobs and the arm64 image install one tool too.
 #      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, nats-server
 #      (each version's rows), shellcheck, actionlint, squawk, jq and docker-compose-2.12.2 rows
 #      are their own pins. The lean rows answer to
@@ -434,6 +439,9 @@ ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
 ARG_BAZELISK_SHA256 = re.compile(r"^ARG\s+BAZELISK_SHA256=(\S+)\s*$")
 ARG_BAZEL_VERSION = re.compile(r"^ARG\s+BAZEL_VERSION=(\S+)\s*$")
 ARG_BAZEL_SHA256 = re.compile(r"^ARG\s+BAZEL_SHA256=(\S+)\s*$")
+ARG_JJ_ARM64_SHA256 = re.compile(r"^ARG\s+JJ_ARM64_SHA256=(\S+)\s*$")
+ARG_BAZELISK_ARM64_SHA256 = re.compile(r"^ARG\s+BAZELISK_ARM64_SHA256=(\S+)\s*$")
+ARG_BAZEL_ARM64_SHA256 = re.compile(r"^ARG\s+BAZEL_ARM64_SHA256=(\S+)\s*$")
 # Any `ARG <name>=<value>` line, for the line of a Dockerfile that holds a declined URL's digest.
 ARG_LINE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$")
 # The Go constant the live programs pin the docker provider plugin at, read as the Dockerfile's
@@ -846,6 +854,7 @@ def is_dockerfile(path: Path) -> bool:
 
 jj_tool = jj_sha256 = uv_version = uv_sha256 = ""
 bazelisk_version = bazelisk_sha256 = bazel_version = bazel_sha256 = ""
+jj_arm64_sha256 = bazelisk_arm64_sha256 = bazel_arm64_sha256 = ""
 if worker_text is not None:
     jj_tool = last_arg(ARG_JJ_TOOL, worker_text)
     jj_sha256 = last_arg(ARG_JJ_SHA256, worker_text)
@@ -855,6 +864,9 @@ if worker_text is not None:
     bazelisk_sha256 = last_arg(ARG_BAZELISK_SHA256, worker_text)
     bazel_version = last_arg(ARG_BAZEL_VERSION, worker_text)
     bazel_sha256 = last_arg(ARG_BAZEL_SHA256, worker_text)
+    jj_arm64_sha256 = last_arg(ARG_JJ_ARM64_SHA256, worker_text)
+    bazelisk_arm64_sha256 = last_arg(ARG_BAZELISK_ARM64_SHA256, worker_text)
+    bazel_arm64_sha256 = last_arg(ARG_BAZEL_ARM64_SHA256, worker_text)
     for declared, name in (
         (jj_tool, "ARG JJ_TOOL"),
         (uv_version, "ARG UV_VERSION"),
@@ -1041,6 +1053,27 @@ for row in readable:
                 f"{WORKER_DOCKERFILE} pins ARG {sha256_arg}={arg_sha256}. Both check the same "
                 f"release binary, so one of the two admits bytes the other refuses: move this "
                 f"row's digest to the ARG's value, or the ARG to the row's."
+            )
+    # The arm64 builds of the same three downloads, which the image's linux/arm64 build checks
+    # against its _ARM64_ ARGs and the jobs on ubuntu-24.04-arm against these rows.
+    for tool, field, arg_sha256, sha256_arg, bytes_of in (
+        ("jj-aarch64", "primary_digest", jj_arm64_sha256, "JJ_ARM64_SHA256",
+         "the release tarball the arm64 jj binary is taken out of"),
+        ("bazelisk-aarch64", "digest", bazelisk_arm64_sha256, "BAZELISK_ARM64_SHA256",
+         "the release binary bazelisk-linux-arm64"),
+        ("bazel-aarch64", "digest", bazel_arm64_sha256, "BAZEL_ARM64_SHA256",
+         "the release binary bazel-<version>-linux-arm64"),
+    ):
+        if name != tool or not arg_sha256:
+            continue
+        held = str(row.get(field) or "").strip()
+        if held != arg_sha256:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, field)}: the {tool} row's {field} is "
+                f"{one_line(held) or 'empty'} and {WORKER_DOCKERFILE} pins "
+                f"ARG {sha256_arg}={arg_sha256}. Both check {bytes_of}, so one of the two admits "
+                f"bytes the other refuses: move this row's {field} to the ARG's value, or the ARG "
+                f"to the row's."
             )
     if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
         base_name = name[: -len(ARM64_SUFFIX)]

@@ -1677,6 +1677,25 @@ check "exits 1" "$(is "$status" 1)"
 check "names the fetch and the target" \
   "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for //packages/daemon:worker_image")"
 
+new_case "prepare fetches HEAD's history where the part holds the worker image's arm64 target"
+select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image_arm64"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says which target it fetches for" "$(has "$out" "  //packages/daemon:worker_image_arm64")"
+check "fetches HEAD's whole history without its files, once" \
+  "$(is "$git_calls" "rev-parse --is-shallow-repository
+fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+
+new_case "a part that holds both of the worker image's targets fetches once for the two"
+select_leg test-arm64 1 '["//packages/daemon:worker_image", "//packages/daemon:worker_image_arm64"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "fetches once" "$(is "$(count "$git_calls" "fetch ")" 1)"
+check "names both targets it fetches for" \
+  "$(is "$(has "$out" "  //packages/daemon:worker_image") $(has "$out" "  //packages/daemon:worker_image_arm64")" "true true")"
+
 new_case "prepare needs no host PostgreSQL client for api_group2_test"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all

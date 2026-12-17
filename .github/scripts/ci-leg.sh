@@ -128,7 +128,7 @@
 #             of the part, or the inner test
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
-#             //packages/daemon:worker_image, whose wrapper sets the build's
+#             //packages/daemon:worker_image or //packages/daemon:worker_image_arm64, whose wrapper sets the build's
 #             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
 #             failing the leg by name when the fetch fails, which scripts/daemon-contract-order.sh
 #             reads (origin/main stays the change base);
@@ -472,15 +472,18 @@ cmd_prepare() {
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
   # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
-  # it; and the worker image's target, whose wrapper runs it for the build's LEGION_CONTRACT_ORDER
-  # (packages/daemon/worker-image.sh). One fetch serves them all, before any test runs.
-  local stamped readers
+  # it; and the worker image's two targets, one per architecture, whose wrapper runs it for the
+  # build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh). One fetch serves them all,
+  # before any test runs.
+  local stamped readers image
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
   readers=$stamped
-  if holds //packages/daemon:worker_image; then
-    readers=$(printf '%s\n' "$stamped" //packages/daemon:worker_image | sed '/^$/d')
-  fi
+  for image in //packages/daemon:worker_image //packages/daemon:worker_image_arm64; do
+    if holds "$image"; then
+      readers=$(printf '%s\n' "$readers" "$image" | sed '/^$/d')
+    fi
+  done
   if [ -n "$readers" ]; then
     fetch_history "$readers"
   fi

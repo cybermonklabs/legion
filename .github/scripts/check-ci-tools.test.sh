@@ -528,6 +528,78 @@ check "fails" "$(is "$status" 1)"
 check "names the file and the ARG it lacks" \
   "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG BAZEL_SHA256=<value>")"
 
+# arm64_arg <root> <ARG name> <value>: adds an `_ARM64_` ARG to the fixture's worker Dockerfile, as
+# the image declares one beside each amd64 digest of a download that differs by architecture.
+arm64_arg() {
+  sed -i "/^FROM scratch$/i ARG $2=$3" "$1/packages/daemon/docker/worker.Dockerfile"
+}
+
+echo "case: rule 2 — the bazelisk-aarch64 row's digest and ARG BAZELISK_ARM64_SHA256 agree"
+root=$(fixture pin-bazelisk-arm64-agrees bazelisk)
+arm64_row "$root" bazelisk-aarch64 1.0.0
+arm64_arg "$root" BAZELISK_ARM64_SHA256 "$SOLO"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — the bazelisk-aarch64 row's digest and ARG BAZELISK_ARM64_SHA256 disagree"
+root=$(fixture pin-bazelisk-arm64-digest bazelisk)
+arm64_row "$root" bazelisk-aarch64 1.0.0
+arm64_arg "$root" BAZELISK_ARM64_SHA256 "$TOOL"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazelisk-aarch64 row's digest is $SOLO and packages/daemon/docker/worker.Dockerfile pins ARG BAZELISK_ARM64_SHA256=$TOOL.")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — the bazel-aarch64 row's digest and ARG BAZEL_ARM64_SHA256 disagree"
+root=$(fixture pin-bazel-arm64-digest bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+arm64_arg "$root" BAZEL_ARM64_SHA256 "$TOOL"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel-aarch64 row's digest is $SOLO and packages/daemon/docker/worker.Dockerfile pins ARG BAZEL_ARM64_SHA256=$TOOL.")"
+
+# jj_arm64_row <root> <primary_digest>: appends the jj row's arm64 build, a tarball whose ./jj
+# member is the binary, as the manifest's jj-aarch64 row takes it.
+jj_arm64_row() {
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: jj-aarch64
+    version: 5.5.5
+    digest: $SOLO
+    digest_of: the binary inside the release tarball
+    primary_source: github-release
+    primary: https://github.com/example/jj/releases/download/v5.5.5/jj-v5.5.5-aarch64.tar.gz
+    primary_digest: $2
+    primary_digest_of: the release tarball, whole
+    primary_member: ./jj
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/jj/releases/download/v5.5.5/jj-v5.5.5-aarch64.tar.gz
+    mirror_member: ./jj
+YAML
+}
+
+echo "case: rule 2 — the jj-aarch64 row's primary_digest and ARG JJ_ARM64_SHA256 agree"
+root=$(fixture pin-jj-arm64-agrees)
+jj_arm64_row "$root" "$UV_ARCHIVE"
+arm64_arg "$root" JJ_ARM64_SHA256 "$UV_ARCHIVE"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — the jj-aarch64 row's primary_digest and ARG JJ_ARM64_SHA256 disagree"
+root=$(fixture pin-jj-arm64-digest)
+jj_arm64_row "$root" "$UV_ARCHIVE"
+arm64_arg "$root" JJ_ARM64_SHA256 "$JJ_ARCHIVE"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the jj-aarch64 row's primary_digest is $UV_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG JJ_ARM64_SHA256=$JJ_ARCHIVE.")"
+check "and says which to move" "$(contains "$out" "move this row's primary_digest to the ARG's value, or the ARG to the row's")"
+
 echo "case: rule 2 — the bun aarch64 row answers to .bun-version, not to a base row"
 # bun-linux-aarch64 has no bun-linux row beside it, by the naming Bun's own assets use, and the
 # clause above leaves it to the .bun-version one: a bun row at the pinned version is no orphan.

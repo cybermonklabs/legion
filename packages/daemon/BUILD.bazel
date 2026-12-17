@@ -46,6 +46,49 @@ rig_binaries(
 # data hold only files the build reads. merge-group-placement: the build ran only in the merge
 # group and the daily run before the graph chose CI's work, as the image job of the suite whose
 # tests need an image built at the head, and keeps that placement, which is no hold.
+# :worker_image_arm64 below is the same build for linux/arm64.
+_WORKER_IMAGE_DATA = [
+    "docker/worker.Dockerfile",
+    # packages/daemon, its docker/ directory among it.
+    ":context_tree",
+    "//:.dockerignore",
+    "//:.omp-pin",
+    # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
+    # workspace manifest the install stage copies.
+    "//:bun_install_inputs",
+    "//:go.work",
+    "//:go.work.sum",
+    "//packages/cipher-client:tree",
+    "//packages/claude-envoy:tree",
+    "//packages/contracts:context_files",
+    "//packages/envoy:context_tree",
+    "//packages/envoy-client:tree",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-legion:context_tree",
+    "//packages/pi-shared:tree",
+    "//scripts:bundled-dependencies.ts",
+    "//scripts:assemble-third-party-notices.sh",
+    "//scripts:daemon-contract.sh",
+    "//scripts:go-third-party-notices.sh",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
+    "//skills:tree",
+    "//tools:go.mod",
+    "//tools:go.sum",
+    # tools/moves/cmd and tools/moves/internal, which the go-source stage copies for
+    # legion-carry, by the context_files of each package the .dockerignore keeps: not
+    # internal/testrepo or internal/splittest, the test-only packages it drops.
+    "//tools/moves/cmd/legion-carry:context_files",
+    "//tools/moves/internal/carry:context_files",
+    "//tools/moves/internal/check:context_files",
+    "//tools/moves/internal/gitx:context_files",
+    "//tools/moves/internal/manifest:context_files",
+    "//tools/moves/internal/refuse:context_files",
+    "//tools/moves/internal/transform:context_files",
+    "//tools/moves/internal/tsbridge:context_files",
+    "//tools/moves/internal/vcs:context_files",
+]
+
 # keep
 step_test(
     name = "worker_image",
@@ -71,47 +114,7 @@ step_test(
         "PI_ENVOY_VERSION",
         ".",
     ],
-    data = [
-        "docker/worker.Dockerfile",
-        # packages/daemon, its docker/ directory among it.
-        ":context_tree",
-        "//:.dockerignore",
-        "//:.omp-pin",
-        # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
-        # workspace manifest the install stage copies.
-        "//:bun_install_inputs",
-        "//:go.work",
-        "//:go.work.sum",
-        "//packages/cipher-client:tree",
-        "//packages/claude-envoy:tree",
-        "//packages/contracts:context_files",
-        "//packages/envoy:context_tree",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:context_tree",
-        "//packages/pi-shared:tree",
-        "//scripts:bundled-dependencies.ts",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:daemon-contract.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:pi-plugin-prepack.sh",
-        "//scripts:third-party-notices.ts",
-        "//skills:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
-        # tools/moves/cmd and tools/moves/internal, which the go-source stage copies for
-        # legion-carry, by the context_files of each package the .dockerignore keeps: not
-        # internal/testrepo or internal/splittest, the test-only packages it drops.
-        "//tools/moves/cmd/legion-carry:context_files",
-        "//tools/moves/internal/carry:context_files",
-        "//tools/moves/internal/check:context_files",
-        "//tools/moves/internal/gitx:context_files",
-        "//tools/moves/internal/manifest:context_files",
-        "//tools/moves/internal/refuse:context_files",
-        "//tools/moves/internal/transform:context_files",
-        "//tools/moves/internal/tsbridge:context_files",
-        "//tools/moves/internal/vcs:context_files",
-    ],
+    data = _WORKER_IMAGE_DATA,
     deadline = 3600,
     env_inherit = [
         "HOME",
@@ -127,8 +130,54 @@ step_test(
     deps = [":worker_image_build"],
 )
 
-# The wrapper of //packages/daemon:worker_image, which sets the Dockerfile's four build arguments
-# and runs its build, and the merge-order script the wrapper runs.
+# Job test-arm64: the linux/arm64 build of the worker image, which worker-image.yaml's arm64 leg
+# publishes on an ubuntu-24.04-arm runner (.github/ci-notes/ci-job-worker-image.md, "Why each
+# architecture builds on a runner of its own"). The same build, data and wrapper as :worker_image
+# above, with --platform linux/arm64 and without the x86_64 tag, so the test-arm64 legs run it on an
+# arm64 runner, with no emulation; a change that breaks either architecture fails its own target.
+# merge-group-placement as :worker_image.
+# keep
+step_test(
+    name = "worker_image_arm64",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "packages/daemon/worker-image.sh",
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        "packages/daemon/docker/worker.Dockerfile",
+        "--platform",
+        "linux/arm64",
+        "--provenance=false",
+        "--build-arg",
+        "LEGION_REVISION",
+        "--build-arg",
+        "LEGION_CONTRACT_ORDER",
+        "--build-arg",
+        "PI_LEGION_VERSION",
+        "--build-arg",
+        "PI_ENVOY_VERSION",
+        ".",
+    ],
+    data = _WORKER_IMAGE_DATA,
+    deadline = 3600,
+    env_inherit = [
+        "HOME",
+        "PI_ENVOY_VERSION",
+        "PI_LEGION_VERSION",
+    ],
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+    deps = [":worker_image_build"],
+)
+
+# The wrapper of //packages/daemon:worker_image and :worker_image_arm64, which sets the
+# Dockerfile's four build arguments and runs its build, and the merge-order script the wrapper runs.
 # keep
 sh_library(
     name = "worker_image_build",

@@ -70,7 +70,7 @@
 #     call that leaves such an input out gets its default, "", a dispatch that sets no value
 #     gets "", and a run of a trigger with no inputs (`push`, `pull_request`) has it null,
 #     which GitHub compares equal to '' (both coerce to 0), so the build runs on every run
-#     whose starter leaves the input out. worker-image.yaml's build job runs only on
+#     whose starter leaves the input out. worker-image.yaml's leg job runs only on
 #     `inputs.attest_digest == ''`, so release.yaml's attest-only call, which sets
 #     attest_digest, skips it. The caller picks that value, not the change, and every caller's
 #     triggers and gates are traced below as triggers of this workflow anyway. That shape is
@@ -642,7 +642,7 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # where it is not. An entry that excuses no gate fails this check rather than rotting into an
 # exemption nobody reviews again.
 #
-# THE SOLE EXCEPTION is .github/workflows/worker-image.yaml's build entry. Its term is a
+# THE SOLE EXCEPTION is .github/workflows/worker-image.yaml's leg entry. Its term is a
 # tag-ownership rule, not a provenance proof. Its argument must prove instead that:
 #   * a release build keeps an image only after verifying main's attestation for the built
 #     commit under the consumers' policy and the image's version label against the release;
@@ -686,12 +686,16 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     ),
     (
         ".github/workflows/worker-image.yaml",
-        "build",
+        "leg",
         "steps.kept.outputs.digest == ''",
-        "the term reads the digest the build job's kept step writes, which "
+        "the term reads the digest the leg job's kept step writes, which "
         ".github/scripts/worker-image-keep-tag.sh writes only where the registry already holds "
-        "the tag this build would push, $IMAGE:sha-<12 hex of BUILT_SHA> (the meta step's "
-        "tags). A non-release run keeps that digest without reading attestations or labels, and "
+        "the tag this run would push, $IMAGE:sha-<12 hex of BUILT_SHA> (the meta step's "
+        "tags). Each leg, one per architecture, reads that tag; the build job reads it again "
+        "with the same script under the commit's concurrency group before it makes the index, "
+        "and keeps what that read finds, so a tag found by the leg is found by the build job "
+        "too and a leg's skipped build hands on no digest. "
+        "A non-release run keeps that digest without reading attestations or labels, and "
         "attests nothing. Only a release build verifies the consumers' terms: signed by this "
         "workflow at refs/heads/main, for source ref refs/heads/main and source digest BUILT_SHA, "
         "on a GitHub-hosted runner, with org.opencontainers.image.version equal to the release's "
@@ -738,7 +742,7 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
     ),
     (
         ".github/workflows/worker-image.yaml",
-        "build",
+        "leg",
         "scripts/daemon-contract-order.sh",
         "that job's contract_order step runs this file over the built commit's history and "
         "hands what it prints to the build as LEGION_CONTRACT_ORDER, which the Dockerfile's go "
@@ -1756,7 +1760,7 @@ BUILD_PLUMBING = {
 BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     # (workflow file, job id, step id, the step's exact commands, why it is the build's plumbing)
     (
-        ".github/workflows/worker-image.yaml", "build", "image",
+        ".github/workflows/worker-image.yaml", "leg", "image",
         (
             'image=$(.github/scripts/repo-paths.sh worker_image)',
             'echo "IMAGE=$image" >> "$GITHUB_ENV"',
@@ -1767,7 +1771,7 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         "so the step justifies no breadth of the trigger",
     ),
     (
-        ".github/workflows/worker-image.yaml", "build", "meta",
+        ".github/workflows/worker-image.yaml", "leg", "meta",
         (
             'short="${BUILT_SHA::12}"',
             'version_label="sha-$short"',
@@ -1789,31 +1793,7 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         "at all",
     ),
     (
-        ".github/workflows/worker-image.yaml", "build", "record",
-        (
-            'test -n "$DIGEST"',
-            'REF="${IMAGE}@${DIGEST}"',
-            '{',
-            'echo "image=$IMAGE"',
-            'echo "digest=$DIGEST"',
-            'echo "ref=$REF"',
-            '} >> "$GITHUB_OUTPUT"',
-            '{',
-            'echo "### Worker image"',
-            'echo',
-            'echo "\\`$REF\\`"',
-            'echo',
-            'echo "Tag: \\`$TAG\\`"',
-            'echo',
-            'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
-            '} >> "$GITHUB_STEP_SUMMARY"',
-        ),
-        "publishes the digest the build step pushed, or the one the kept step read under the "
-        "commit's tag where the build skipped, as this job's outputs and as the run's summary: "
-        "it reads earlier steps' outputs and no file at all",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "contract_order",
+        ".github/workflows/worker-image.yaml", "leg", "contract_order",
         (
             "if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then",
             'echo "stamp=" >> "$GITHUB_OUTPUT"',
