@@ -1309,7 +1309,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # alone suite runs it with a worker count of 4. browser: the alone targets' browser image, in
 # which the layout budget's reading was taken. e2e-project: the identity ci-ok's browser row
 # reader owes its blob report and row count under. exclusive runs it alone in its leg.
-# merge-group-placement: it runs longer than ten minutes, so pull requests leave it out.
+# slow: its one attempt measured above 600 s, so pull requests leave it out.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
@@ -1338,8 +1338,8 @@ step_test(
         "cpu:4",
         "e2e-project:" + _LAYOUT_PROJECT,
         "exclusive",
-        "merge-group-placement",
         "no-sandbox",
+        "slow",
     ],
 )
 

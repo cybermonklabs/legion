@@ -173,9 +173,6 @@ jobs:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    # The browser step's 15 minutes; 440 s for the steps without a budget (the alone job's 433 s,
-    # with the shard job's four-copy PostgreSQL reading, 10 s, for alone's one-copy 3 s); the
-    # contracts build's 2 s; the three Bazel steps at 32 + 32 + 296 s.
     timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

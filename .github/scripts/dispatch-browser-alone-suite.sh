@@ -106,13 +106,14 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # `-alone` leg is green with or without the flag today; what the flag adds is that the leg stays
 # one worker wide if that default ever moves. A wider count is refused rather than measured: `packages/dispatch/e2e/main-thread-hold.ts#refuseASharedRun` fails every row that calls `measureDraw` when
 # `config.workers` is above one, printing the one-worker command that fixes it. So the
-# guard is what makes the reading honest, and this line is what says what the run is:
-# one project, one row at a time, on a machine with nothing else on it.
+# guard is what makes the reading honest, and this line is what says what an `-alone` leg's run
+# is: one project, one row at a time, on a machine with nothing else on it. The layout target's
+# rows call no `measureDraw`, so its four workers are no shared reading.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
 # read from the list reporter's `Running N tests using M workers` line, which the merge
 # job reports against the merged report's own count. No `--shard`: these projects are
-# not sharded, which is the whole reason they have a job.
+# not sharded, so each leg runs its whole project.
 #
 # `./e2e/failure-reporter.ts` beside them, named here for the reason dispatch-browser-shard-suite.sh
 # gives: a `--reporter` on the command line replaces the config's list, so a leg that did not

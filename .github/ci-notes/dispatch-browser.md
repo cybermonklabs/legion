@@ -137,7 +137,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   job                    browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard                  1,599 s                31 min     34   2,832 s, 47 min 12 s        56, 528 s left for 2 unread steps
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
-  layout                   681 s                14 min     15    1,702 s, 28 min 22 s        29, 38 s left
+  layout                   743 s                15 min     15    1,702 s, 28 min 22 s        29, 38 s left
   multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
   multiprocess-witness   1,079 s                21 min     21   2,115 s, 35 min 15 s        37, 105 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
@@ -149,7 +149,7 @@ A job's `bun install` step, which the publish replaced, stays inside the figure 
 The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
-The layout row is the nesting-layout target's, whose 681 s, its one attempt in run 50108911372, [its section](#layout-budget) reads with the 62 s Bazel spent before that leg's first attempt; the target's own deadline is 14 minutes of its attempt.
+The layout row is the nesting-layout target's: its browser step's longest is read as its 681 s attempt in run 50108911372 and the 62 s Bazel spent before that leg's first attempt ([its section](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
 The multiprocess, two-process witness and embedder steps pass HOME too, and the verified GitHub target inherits it: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -1058,7 +1058,7 @@ that would see the file ignores it, and the project carries `default: false`.
 Why a leg of this job and not a shard leg. A shard leg runs a lane's ten projects in one run,
 which that refusal turns down, and its four stacks would need four buses; a leg of this job
 runs one project on one stack
-(`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers=1`), which is the
+(`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers="$workers"`, one worker unless the layout target gives four), which is the
 whole of what the bus project asks. Its rows read no clock. Like the three clock projects, it
 takes the binaries and the dashboard from Bazel, builds the contracts, and starts one stack's Postgres
 without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
@@ -1119,7 +1119,7 @@ The browser step's body, its command, flags and sampler included, is .github/scr
 
 One stack here, not four: it is one per Playwright worker, and this leg runs one
 worker, which the command of .github/scripts/dispatch-browser-alone-suite.sh says in
-`--workers=1` rather than leaning on the
+`--workers="$workers"`, 1 unless the layout target gives another, rather than leaning on the
 configuration's own default of the same number (`workers: 1`,
 e2e/playwright.config.ts). These projects' rows are read from the wall clock, and
 three other stacks on the machine would be in the reading. That stack is a harness and
@@ -1205,7 +1205,7 @@ The project sets `retries: 0`.
 No file store runs, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
 The script names its blob report `report-alone-chromium-layout.zip` and its row count `rows/alone-chromium-layout.txt`, the files ci-ok's browser row accounting owes a project target (`packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts`).
 
-In ci.yaml every merge group, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)), and pull requests leave it out: it carries `merge-group-placement`, since it runs longer than the ten minutes after which a suite leaves pull requests ([slow tests and placements](ci-job-targets.md#slow-tests-and-placements); [its reading](#layout-budget)).
+In ci.yaml every merge group, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)), and pull requests leave it out: it carries `slow`, since it runs longer than the ten minutes after which a suite leaves pull requests ([slow tests and placements](ci-job-targets.md#slow-tests-and-placements); [its reading](#layout-budget)).
 `.github/ci/test-times.json` holds that reading as the target's `uncached_seconds`, so the packing weighs its leg by it rather than by the job's 90th percentile.
 `exclusive` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 
@@ -1216,9 +1216,7 @@ The merge job needs it and its verdict reads its result; it carries no `continue
 ## Layout budget
 
 The budget follows this file's rule, from the one completed reading of the target on CI's runners.
-The old job's readings do not carry: its setup and browser step were another job's.
-
-The reading is pull-request run 50108911372 at 06f0e5898d00, before the target carried `merge-group-placement`: in its `test-browser (2)` leg (job 154504851854), on the alone targets' browser image `ci@sha256:16a42335`, the BEP records `testAttemptDurationMillis` 681251 for `//packages/dispatch:e2e_layout`, one attempt of 681.251 s (17:21:24Z to 17:32:46Z), 46 rows passed and 2 failed.
+The reading is pull-request run 50108911372 at 06f0e5898d00, before the target carried `slow`: in its `test-browser (2)` leg (job 154504851854), on the alone targets' browser image `ci@sha256:16a42335`, the BEP records `testAttemptDurationMillis` 681251 for `//packages/dispatch:e2e_layout`, one attempt of 681.251 s (17:21:24Z to 17:32:46Z), 46 rows passed and 2 failed.
 The two failed rows are the shallow parts that met two corpus documents the server refuses; they ran every other document of their parts, and the refused documents are left out of every run, so the reading holds the work a passing run does.
 681.251 s is above 600 s, so the target leaves pull requests.
 681.251 x 1.15 = 783.4 s, rounded up to 14 minutes: the target's `deadline` is 840 s, which takes Bazel's `long` timeout of 900 s.

@@ -15,8 +15,8 @@
 # neither uploads a blob report, a failure of either fails the nightly workflow that calls this
 # one, and reading three names it. Each result is `success`, `skipped`, `failure` or
 # `cancelled`, and `failure` and `cancelled` are what this script fails on, by job name. A lane
-# whose jobs all skipped reaches no verdict: the merge job runs only where a shard or an alone
-# leg ran, and reading one fails a leg that owed a blob report and uploaded none.
+# whose jobs all skipped reaches no verdict: the merge job runs only where a shard, an alone leg or
+# the layout job ran, and reading one fails a leg that owed a blob report and uploaded none.
 #
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget

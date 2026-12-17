@@ -10,6 +10,7 @@ import {
   duplicateRows,
   type ListedRow,
   listedProjects,
+  nestingLayoutProjectName,
   nestingLayoutSpecs,
   outOfDefaultProjectNames,
   projectConfigurations,
@@ -175,7 +176,7 @@ test(
       expect(
         [...new Set(layoutRows.map((row) => row.project))],
         "the complete nesting-layout specs run in their separate Chromium project alone"
-      ).toEqual(["chromium-layout"]);
+      ).toEqual([nestingLayoutProjectName]);
     }
 
     // The config as it stands has no repeat - that is what this run found when it was first
