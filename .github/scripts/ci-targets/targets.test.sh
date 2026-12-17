@@ -150,6 +150,8 @@ FAKE_BAZEL = textwrap.dedent(r'''
             print('        <list name="tags">' + "".join(f'<string value={quoteattr(t)}/>' for t in rule["tags"]) + '</list>')
         if rule.get("data"):
             print('        <list name="data">' + "".join(f'<label value={quoteattr(d)}/>' for d in rule["data"]) + '</list>')
+        if rule.get("srcs"):
+            print('        <list name="srcs">' + "".join(f'<label value={quoteattr(s)}/>' for s in rule["srcs"]) + '</list>')
         if rule.get("env_inherit"):
             print('        <list name="env_inherit">' + "".join(f'<string value={quoteattr(t)}/>' for t in rule["env_inherit"]) + '</list>')
         print('    </rule>')
@@ -721,6 +723,21 @@ class QueryFailures(unittest.TestCase):
         self.assertEqual(control.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"]).returncode, 0,
                          control.stderr)
 
+    def test_a_deleted_label_a_filegroup_lists_in_its_srcs_is_named_as_its_srcs(self):
+        # The walk follows a filegroup's srcs as its data, so a deleted label one lists there
+        # fails the walk's set(...) query too; the refusal says where the filegroup lists it.
+        fixture = dict(GRAPH)
+        gone = "//gone:fixture_c"
+        fixture["//p:inputs"] = {"kind": "filegroup", "srcs": [gone], "missing_data": [gone]}
+        fixture["//p:delivery_test"] = {"kind": "go_test", "data": ["//p:inputs"]}
+        graph = Graph(fixture)
+        result = graph.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"])
+        self.assertEqual(result.returncode, 1, graph.stderr)
+        line = self.error_line(graph)
+        self.assertIn(f"no such target '{gone}'", line)
+        self.assertIn(f"; //p:inputs lists {gone} in its data or srcs", line)
+        self.assertNotIn("//p:delivery_test lists", line)
+
     def test_the_real_jobs_stderr_names_the_rule_that_lists_the_label(self):
         # Job 153098762465's stderr, replayed through the data walk over delivery_test's data at
         # b1308d64: the refusal names the label Bazel named and delivery_test, which Bazel did not.
@@ -1057,6 +1074,42 @@ class Legs(unittest.TestCase):
         for entry in mixed.selection()["legs"]["test-x86_64"].values():
             self.assertEqual(entry["dispatch_build_cache"], bool(set(entry["labels"]) & set(consumers)), entry)
 
+    def test_env_inherit_holds_every_variable_the_parts_tests_and_their_data_rules_declare(self):
+        # ci-leg.sh restores installs a tool a test reads from a variable only where this list holds
+        # the variable. A wrapper takes its inner's environment: a timed_service_test declares no
+        # env_inherit and passes on its service's (bazel/sh/defs.bzl), as
+        # //packages/daemon/internal/daemon:daemon_step_models_chain_test does with Oh My Pi's
+        # variable, so the list holds what the rules a test's data reaches declare too.
+        fixture = {
+            "//x:claude_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_CLAUDE", "HOME"]},
+            "//x:uv_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_UV", "HOME"],
+                            "data": ["//x:inner"]},
+            "//x:plain_test": {"kind": "sh_test", "tags": ["x86_64"]},
+            "//x:timed_test": {"kind": "timed_service_test", "tags": ["x86_64"], "data": ["//x:timed_test_service"]},
+            "//x:timed_test_service": {"kind": "service_test", "tags": ["manual", "ci-service-inner"],
+                                       "env_inherit": ["LEGION_TEST_OMP"], "data": ["//x:timed_test_run"]},
+            "//x:timed_test_run": {"kind": "sh_test", "tags": ["manual", "ci-inner"], "env_inherit": ["LEGION_TEST_CLAUDE"]},
+            "//x:inner": {"kind": "sh_test", "tags": ["ci-inner"], "env_inherit": ["ENVOY_INFRA_DOCKER_PLUGIN"]},
+        }
+        public = ["//x:claude_test", "//x:uv_test", "//x:plain_test", "//x:timed_test"]
+        alone = {"targets": {label: {"uncached_seconds": 600} for label in public}}
+        graph = Graph(graph=fixture, table=alone)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:claude_test")["env_inherit"], ["HOME", "LEGION_TEST_CLAUDE"])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:uv_test")["env_inherit"],
+                         ["ENVOY_INFRA_DOCKER_PLUGIN", "HOME", "LEGION_TEST_UV"])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:plain_test")["env_inherit"], [])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:timed_test")["env_inherit"],
+                         ["LEGION_TEST_CLAUDE", "LEGION_TEST_OMP"])
+        self.assertEqual(graph.selection()["legs"]["test-arm64"]["1"]["env_inherit"], [])
+
+        together = Graph(graph=fixture)
+        self.assertEqual(together.select("group", event="merge_group").returncode, 0, together.stderr)
+        entries = list(together.selection()["legs"]["test-x86_64"].values())
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["env_inherit"],
+                         ["ENVOY_INFRA_DOCKER_PLUGIN", "HOME", "LEGION_TEST_CLAUDE", "LEGION_TEST_OMP", "LEGION_TEST_UV"])
+
     def test_namespace_preparation_follows_new_target_tag(self):
         label = "//new:namespace_test"
         for tags, expected in ((["requires-userns"], True), ([], False)):
@@ -1098,6 +1151,43 @@ class Legs(unittest.TestCase):
                         self.assertFalse(entry[other])
                         # No e2e data in its graph: the contracts bundle's fact stays false.
                         self.assertFalse(entry["playwright"])
+
+    def test_contracts_fact_follows_a_filegroups_srcs(self):
+        # The alone job's four targets reach e2e_data only through :e2e_harness_data, a filegroup
+        # that holds it in its srcs, not its data. A change that selects them alone (#9923's: a
+        # harness script no spec imports) put them in a test-browser leg of their own, and a leg
+        # that read no e2e_data built no contracts bundle, so each failed at once: "Cannot find
+        # module .../@legion/contracts/dist/index.js" (run 49843628146). The control is a browser
+        # target whose filegroups hold no e2e_data, which needs no bundle.
+        harness = "//packages/dispatch:e2e_harness_data"
+        shared = "//packages/dispatch:e2e_shared_inputs"
+        alone = [f"//packages/dispatch:e2e_{project.replace('-', '_')}"
+                 for project in ("chromium-alone", "chromium-bus", "firefox-alone", "webkit-alone")]
+        control = "//packages/dispatch:e2e_no_contracts"
+        fixture = {
+            E2E_DATA: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e_group_inputs"]},
+            "//packages/dispatch:e2e_group_inputs": {"kind": "filegroup", "srcs": ["//packages/dispatch:package.json"]},
+            harness: {"kind": "filegroup", "srcs": [E2E_DATA, shared, "//packages/dispatch:web_dist"]},
+            shared: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e/own-network.sh"]},
+            "//packages/dispatch:web_dist": {"kind": "dispatch_web_dist"},
+            "//packages/dispatch:control_inputs": {"kind": "filegroup", "srcs": [shared]},
+            control: {"kind": "sh_test", "tags": ["browser", "e2e-project:no-contracts", "exclusive"],
+                      # A test rule's own srcs, its script, is no input the bundle walk follows.
+                      "srcs": [harness], "data": ["//packages/dispatch:control_inputs"]},
+        }
+        for label in alone:
+            project = label.split(":e2e_")[1].replace("_", "-")
+            fixture[label] = {"kind": "sh_test", "tags": ["browser", f"e2e-project:{project}", "exclusive"],
+                              "data": [harness, "//.github/scripts:dispatch-browser-alone-suite.sh"]}
+        # Each test measured at LEG_SECONDS takes a leg of its own, so no flag is a neighbour's.
+        table = {"targets": {label: {"uncached_seconds": 600} for label in alone + [control]}}
+        graph = Graph(graph=fixture, table=table)
+        result = graph.select("pull_request", impacted=alone + [control])
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        self.assertEqual(len(graph.selection()["legs"]["test-browser"]), len(alone) + 1)
+        for label in alone:
+            self.assertTrue(self.leg_of(graph, "test-browser", label)["playwright"], label)
+        self.assertFalse(self.leg_of(graph, "test-browser", control)["playwright"], control)
 
     def expected_minutes(self, leg, setup=15, deadline_seconds=0):
         """The limit targets.py gives a leg the table names none for: its setup, twice its estimated

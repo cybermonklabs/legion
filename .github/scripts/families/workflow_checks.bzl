@@ -3,6 +3,7 @@
 Each is a target of //.github/scripts: its BUILD.bazel calls workflow_checks_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
 # 10, 12 to 14, 18 and 19 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
@@ -36,14 +37,15 @@ def workflow_checks_targets():
     )
 
     # Job test-arm64: the workflow boundary harness, with the size and call limits' boundary
-    # controls.
-    harness_test(
+    # controls, which reads the workflows with the declared PyYAML.
+    tool_harness_test(
         name = "check_workflow_files_test",
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the workflow file check's rules 12 to 14, 18 and 19, ci_workflow_rules.py's,
