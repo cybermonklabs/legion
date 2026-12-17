@@ -74,6 +74,7 @@ TOOLS = {
         files = {
             "LEGION_GO_CACHE": "@go_build_cache//:build_cache",
             "LEGION_GO_CC_ID": "@go_build_cache//:cc_id.txt",
+            "LEGION_GO_CC_ID_SCRIPT": "//bazel/go:cc-id.sh",
             "LEGION_GO_PROXY": "@go_module_proxy//:proxy",
         },
         data = ["//:go_work"],

@@ -28,10 +28,11 @@ static/trace_viewer_full.html, so it does not build here.
 
 go keys a cgo package (net, os/user, runtime/cgo, and through them most of the networked packages
 the tree holds) by the C compiler's version line, which no other input of the action holds. The
-repository's cc_id.txt is that line and the digest of the compiler proper (cc-id.sh, run when
-Bazel fetches the repository, and again when gcc or cc1 changes), an input of the action, which
-prints the identity again and refuses to build when it differs: a runner with another compiler
-gets a tree of its own, built with its compiler.
+repository's cc_id.txt is that line and the digest of the compiler proper, or the line alone where
+gcc names no cc1 file (cc-id.sh, run when Bazel fetches the repository, and again when gcc or cc1
+changes, or a gcc appears on a PATH that had none), an input of the action, which prints the
+identity again and refuses to build when it differs, naming the command that fetches the
+repository again: a runner with another compiler gets a tree of its own, built with its compiler.
 
 go keys a standard package by its import path, its sources and the toolchain, and a package of a
 module also by its directory. So the action and the go tool extract modules into the one
@@ -67,6 +68,7 @@ trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 here=$(bash "$cc_id_script")
 if [ "$here" != "$(cat "$cc_id")" ]; then
   printf 'go_build_cache: the C compiler here is not the one this action is keyed on (%s):\\n%s\\nkeyed on:\\n%s\\n' "$cc_id" "$here" "$(cat "$cc_id")" >&2
+  printf 'Fetch the repository again with `bazel fetch --force --repo=@go_build_cache`. Where it still refuses, the PATH of actions (--action_env=PATH, --incompatible_strict_action_env) finds another gcc than the PATH it was fetched with.\\n' >&2
   exit 1
 fi
 export HOME="$tmp" GOROOT="$goroot" GOCACHE="$out" GOMODCACHE="${modcache:-$tmp/mod}" \\
@@ -167,12 +169,19 @@ def _go_build_cache_repository_impl(rctx):
     rctx.file("cc_id.txt", result.stdout)
 
     # The repository is fetched again when the compiler changes: a new release, or a rebuild of one.
+    # Where PATH has no gcc, each place on PATH that would hold one is watched, whether or not it
+    # exists, so a gcc installed there later is fetched for. Where gcc names no cc1 file (Apple's
+    # clang installed as gcc prints a bare `cc1`), the version line alone keys the cache.
     gcc = rctx.which("gcc")
     if gcc:
         rctx.watch(gcc)
         cc1 = rctx.execute([gcc, "-print-prog-name=cc1"], environment = {"LC_ALL": "C"}).stdout.strip()
-        if cc1:
+        if cc1.startswith("/") and rctx.path(cc1).exists:
             rctx.watch(cc1)
+    else:
+        for directory in rctx.os.environ.get("PATH", "").split(":"):
+            if directory.startswith("/"):
+                rctx.watch(directory.rstrip("/") + "/gcc")
     rctx.file("BUILD.bazel", """load("@@//bazel/go:build_cache.bzl", "go_build_cache")
 
 exports_files(["cc_id.txt"])

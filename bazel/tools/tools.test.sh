@@ -19,10 +19,11 @@
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own, the module
-#   cache empty before its downloads; harness.sh's copy of the main runfiles holds no entry of the
-#   shared build cache; the C compiler the cache is keyed on is this test's gcc; and its GOCACHE,
-#   seeded from that cache, serves net/http (and pgxpool, where the module cache is the cache's
-#   own /tmp/legion-go-modcache) with no compile, while the same build with other flags compiles;
+#   cache empty before its downloads, and /tmp/legion-go-modcache wherever LEGION_TEST_SANDBOX
+#   is set, as CI sets it; harness.sh's copy of the main runfiles holds no entry of the shared
+#   build cache; the C compiler the cache is keyed on is this test's (bazel/go/cc-id.sh); and its
+#   GOCACHE, seeded from that cache, serves net/http (and pgxpool, where the module cache is that
+#   path) with no compile, while the same build with other flags compiles;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
@@ -268,6 +269,13 @@ case $tool in
     held=$(ls -A "$modcache")
     [ -z "$held" ] || fail "the module cache $modcache held files before this test's downloads, so they may not come from the declared tree: $held"
     echo "tools.test.sh $tool: the module cache is $modcache, empty before this test's downloads"
+    # CI sets LEGION_TEST_SANDBOX for every test (.github/actions/setup-bazel/sandbox-rc.sh), whose
+    # linux-sandbox gives it a /tmp of its own. There the module cache must be the shared cache's,
+    # whatever with-tools.sh's detection chose, or every module package loses its hit.
+    sandboxed=${LEGION_TEST_SANDBOX:-}
+    if [ -n "$sandboxed" ] && [ "$modcache" != /tmp/legion-go-modcache ]; then
+      fail "LEGION_TEST_SANDBOX is $sandboxed, and the module cache is $modcache, not /tmp/legion-go-modcache: with-tools.sh did not see this test's /tmp as its own, so the shared build cache serves no module package"
+    fi
     [ "$(go env GOTOOLCHAIN)" = local ] || fail "go env GOTOOLCHAIN is $(go env GOTOOLCHAIN), not local"
     # Every module of the workspace, and of one module built alone, comes from the tree.
     go mod download || fail "go mod download of the workspace failed against the declared tree"
@@ -298,22 +306,21 @@ case $tool in
     [ -z "$copied" ] || fail "harness.sh copied the shared build cache into its tree: $copied"
     echo "tools.test.sh $tool: harness.sh's tree holds no entry of the shared build cache"
     # The cache is keyed on the C compiler it was built with, the one go keys each cgo package by:
-    # the version line of `gcc -### -x c -c -` (LEGION_GO_CC_ID, bazel/go/cc-id.sh).
-    keyed=$(sed -n 's/^gcc version line: //p' "$LEGION_GO_CC_ID")
-    here=$(LC_ALL=C gcc -### -x c -c - </dev/null 2>&1 | awk '{
-      for (i = 1; i < NF; i++) {
-        if ($i ~ /:$/) break
-        if ($i == "version" && $(i + 1) ~ /^[0-9]/) { print; exit }
-      }
-    }')
+    # the identity bazel/go/cc-id.sh prints (LEGION_GO_CC_ID_SCRIPT), which @go_build_cache wrote
+    # into LEGION_GO_CC_ID.
+    keyed=$(cat "$LEGION_GO_CC_ID")
+    here=$(bash "$LEGION_GO_CC_ID_SCRIPT") || fail "cc-id.sh failed here: $here"
     [ -n "$keyed" ] && [ "$keyed" = "$here" ] ||
-      fail "the shared build cache was keyed on the C compiler '$keyed' ($LEGION_GO_CC_ID), and this test's gcc is '$here': its cgo packages compile here again"
+      fail "the shared build cache was keyed on the C compiler '$keyed' ($LEGION_GO_CC_ID), and this test's is '$here': its cgo packages compile here again"
+    echo "tools.test.sh $tool: the shared build cache is keyed on this test's C compiler: ${here%%$'\n'*}"
     # The shared build cache serves the standard library, and, where the module cache is the one it
-    # was built with, a package of another module the workspace imports: go -x prints each compile
-    # it runs, and runs none. The same build with other compiler flags, which the cache holds no
-    # entry for, compiles: the check sees a compile.
+    # was built with, always so under LEGION_TEST_SANDBOX, a package of another module the
+    # workspace imports: go -x prints each compile it runs, and runs none. The same build with other
+    # compiler flags, which the cache holds no entry for, compiles: the check sees a compile.
     served=net/http
-    [ "$modcache" != /tmp/legion-go-modcache ] || served="$served github.com/jackc/pgx/v5/pgxpool"
+    if [ -n "$sandboxed" ] || [ "$modcache" = /tmp/legion-go-modcache ]; then
+      served="$served github.com/jackc/pgx/v5/pgxpool"
+    fi
     for package in $served; do
       out=$(go build -x "$package" 2>&1) || fail "go build $package failed: $out"
       compiles=$(grep -c '/compile ' <<<"$out" || true)
