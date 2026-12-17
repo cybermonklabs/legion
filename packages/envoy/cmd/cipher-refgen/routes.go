@@ -93,9 +93,9 @@ func readRoutes(src *source, funcs funcTable) ([]route, error) {
 			}
 			call = inner
 		}
-		// The handler is the adapter's last argument: the two account adapters take the power
-		// the row declares before it (routes_table.go), and every other adapter takes the
-		// handler alone.
+		// The handler is the adapter's last argument: the two account adapters, accountAuth and
+		// introspectorAuth, take the power the row declares before it (routes_table.go), and every
+		// other adapter takes the handler alone.
 		wrapper, ok := call.Fun.(*ast.Ident)
 		handler, ok2 := call.Args[len(call.Args)-1].(*ast.SelectorExpr)
 		if !ok || !ok2 {
@@ -158,6 +158,7 @@ var credentialLabels = map[string]string{
 	"launcherAuth":     "Machine credential",
 	"launcherEndAuth":  "Machine credential, a held person's too",
 	"accountAuth":      "Caller ServiceAccount token",
+	"introspectorAuth": "Caller ServiceAccount token, answered for its account",
 	"serviceAuth":      "Service login ServiceAccount token",
 	"edgeListenerAuth": "Edge listener identity token",
 	"signInAuth":       "Broker sign-in session",
