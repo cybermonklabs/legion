@@ -534,10 +534,11 @@ const heldElsewhere = "dispatch delivery: NATS consumer held by another process;
 // otherwise. duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's
 // token is read first (duty.HoldToken), in the read that says how long the hold has left. The read
 // and the take are bounded together by intakeHoldRenew on the hold's clock (holdClock), the clock
-// the try runs on.
+// the try runs on, or by a test process's deadline in its place (intakeTuning.holdTry). A read
+// that fails is logged at ERROR and tried again at the next poll.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	holdName := intakeHoldName(d.name)
-	bounded, cancel := d.holdClock.WithTimeout(ctx, intakeHoldRenew)
+	bounded, cancel := d.tuning.holdTry.WithTimeout(d.holdClock, ctx, intakeHoldRenew)
 	defer cancel()
 	token, left, err := duty.HoldToken(bounded, d.leases, holdName)
 	switch {

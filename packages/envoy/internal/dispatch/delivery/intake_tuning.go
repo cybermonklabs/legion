@@ -38,6 +38,12 @@ type intakeTuning struct {
 	// stopBudget is the one deadline of the intake's stop, counted on the intake's clock from the
 	// moment Run's context ends (stopContext): intakeStopBudget.
 	stopBudget time.Duration
+	// holdTry is the end of each try an intake makes for its durable's hold, the read of the
+	// hold's token and the take after it (heldDurable.takeHold): its zero value is production's,
+	// intakeHoldRenew on the hold's clock from the try's start. A test process sets the moment its
+	// own waits give up (WithHoldTryDeadline), so a try a starved machine makes slow is answered,
+	// not ended at that bound and logged as a failed read.
+	holdTry clock.Deadline
 	// clock is the time every intake built with this tuning runs its own deadlines and waits on
 	// (heldDurable.clock, which newHeldDurable sets to it), and the settings cache built with it
 	// arms its retry on (newSettingsCache): clock.Real, unless a test sets a clocktest.Fake it moves
@@ -152,4 +158,24 @@ func newIntakeTuning() *intakeTuning {
 
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 	return js.AddConsumer(bus.Stream, config, opts...)
+}
+
+// IntakeOption sets a part of an intake's tuning a caller outside this package may set:
+// StartIntakes and NewHeldDurable take them.
+type IntakeOption func(*intakeTuning)
+
+// WithHoldTryDeadline ends each try for the durable's hold at deadline in place of intakeHoldRenew
+// from the try's start (intakeTuning.holdTry). Only a test process sets it
+// (DISPATCH_TEST_INTAKE_HOLD_DEADLINE in cmd/dispatch), to the moment its own waits give up.
+func WithHoldTryDeadline(deadline clock.Deadline) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.holdTry = deadline }
+}
+
+// tunedBy is production's tuning (newIntakeTuning) with options applied.
+func tunedBy(options []IntakeOption) *intakeTuning {
+	tuning := newIntakeTuning()
+	for _, option := range options {
+		option(tuning)
+	}
+	return tuning
 }

@@ -159,6 +159,11 @@ type bootConfig struct {
 	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
 	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
 	CIReconcilePassDeadline clock.Deadline
+	// IntakeHoldDeadline replaces the bound of each try the delivery and Legion state intakes make
+	// for their durables' holds, intakeHoldRenew from the try's start, with a test's give-up moment
+	// (delivery.WithHoldTryDeadline). Its zero value keeps production's bound. Only
+	// DISPATCH_TEST_INTAKE_HOLD_DEADLINE, under the test hooks, sets it.
+	IntakeHoldDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
