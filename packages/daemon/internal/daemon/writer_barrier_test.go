@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // barrierRig is one cloned database whose pool's transactions take testpg.Project's barrier, with
@@ -72,6 +73,13 @@ func onBarrierRig(name string, setup func(*testing.T, *barrierRig), write func(c
 		}
 		return rig.pool, func(ctx context.Context) error { return write(ctx, rig) }
 	}}
+}
+
+// withWorkflowEngine gives rig's workflow runtime an engine: recoverLateCounts opens no transaction
+// without one, and waitHolds' body calls it once the barrier is taken.
+func withWorkflowEngine(_ *testing.T, rig *barrierRig) {
+	rig.w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 }
 
 // onOwner is the row of an owner of success work (commit_outcome_owners_test.go), run once over
@@ -363,6 +371,10 @@ var writerRows = []writerRow{
 	onBarrierRig("supervise loop: the start authorization", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.CheckLaunch(ctx, barrierClaim)
 	}),
+	onBarrierRig("supervise loop: the end of a declared wait at a send (waitHolds)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
+		_, err := rig.w.waitHolds(ctx, barrierClaim, supervise.Delivery{})
+		return err
+	}),
 	onBarrierRig("timer: the backstop pass's PodBackstopDue", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "backstop", "barrier-backstop", intake.PodBackstopDue{})
 		return err
@@ -500,6 +512,9 @@ var writerRows = []writerRow{
 	}),
 	onBarrierRig("boot: RepairOpenChecks", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.repairOpenChecks(ctx)
+	}),
+	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.recoverLateCounts(ctx, time.Minute)
 	}),
 	{name: "boot: the reconcile", prepare: reconciled},
 }
