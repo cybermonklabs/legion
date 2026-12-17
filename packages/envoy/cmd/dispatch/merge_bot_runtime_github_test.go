@@ -487,15 +487,16 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 				if request.Variables["head"] != p.Head || p.BaseRef != "main" || slices.ContainsFunc(h.queue, func(e runtimeQueueEntry) bool { return e.Number == number }) {
 					return http.StatusOK, []byte(`{"errors":[{"message":"head, base or queue mismatch"}]}`)
 				}
-				h.queue = append(h.queue, runtimeQueueEntry{Number: number, Head: p.Head})
-				entry := map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": p.Head}}
+				queued := newRuntimeQueueEntry(number, p.Head, true)
+				h.queue = append(h.queue, queued)
+				entry := map[string]any{"id": queued.ID, "enqueuedAt": queued.EnqueuedAt, "position": len(h.queue), "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": p.Head}}
 				data = map[string]any{"enqueuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": entry}}
 			} else {
 				index := slices.IndexFunc(h.queue, func(e runtimeQueueEntry) bool { return e.Number == number })
 				if index < 0 {
 					return http.StatusOK, []byte(`{"errors":[{"message":"not queued"}]}`)
 				}
-				entry := map[string]any{"position": index + 1, "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": h.queue[index].Head}}
+				entry := map[string]any{"id": h.queue[index].ID, "enqueuedAt": h.queue[index].EnqueuedAt, "position": index + 1, "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": h.queue[index].Head}}
 				h.queue = slices.Delete(h.queue, index, index+1)
 				data = map[string]any{"dequeuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": entry}}
 			}
@@ -511,7 +512,11 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 			if q.Group != "" {
 				state, commit = "AWAITING_CHECKS", map[string]any{"oid": q.Group}
 			}
-			nodes = append(nodes, map[string]any{"position": i + 1, "state": state, "headCommit": commit, "pullRequest": map[string]any{"number": q.Number, "headRefOid": q.Head}})
+			enqueuer := map[string]any{"__typename": "User", "login": "octocat"}
+			if q.ByApp {
+				enqueuer = map[string]any{"__typename": "Bot", "login": "runtime"}
+			}
+			nodes = append(nodes, map[string]any{"id": q.ID, "enqueuedAt": q.EnqueuedAt, "enqueuer": enqueuer, "position": i + 1, "state": state, "headCommit": commit, "pullRequest": map[string]any{"number": q.Number, "headRefOid": q.Head}})
 		}
 		repository["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]any{"oid": h.base}}
 		repository["mergeQueue"] = map[string]any{"entries": map[string]any{"pageInfo": page, "nodes": nodes}}

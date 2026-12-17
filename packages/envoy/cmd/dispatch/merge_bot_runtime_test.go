@@ -1048,7 +1048,7 @@ func (h *mergeBotRuntime) makeMergeGroups(different bool) []runtimeQueueEntry {
 		}
 		sha := strings.TrimSpace(string(out))
 		h.origin.Push(h.t, oracle, sha)
-		groups = append(groups, runtimeQueueEntry{p.Number, p.Head, sha})
+		groups = append(groups, runtimeQueueEntry{Number: p.Number, Head: p.Head, Group: sha})
 		parent = sha
 	}
 	return groups
@@ -1073,6 +1073,15 @@ func (h *mergeBotRuntime) awaitCheck(head string, ready func(runtimeCheck) bool)
 
 func (h *mergeBotRuntime) publishMergeGroups(groups []runtimeQueueEntry) {
 	h.mu.Lock()
+	// GitHub builds merge groups on the entries already queued: each keeps its identity.
+	for i, g := range groups {
+		if index := slices.IndexFunc(h.queue, func(e runtimeQueueEntry) bool { return e.Number == g.Number }); index >= 0 {
+			groups[i].ID, groups[i].EnqueuedAt, groups[i].ByApp = h.queue[index].ID, h.queue[index].EnqueuedAt, h.queue[index].ByApp
+		} else {
+			entry := newRuntimeQueueEntry(g.Number, g.Head, false)
+			groups[i].ID, groups[i].EnqueuedAt = entry.ID, entry.EnqueuedAt
+		}
+	}
 	h.queue = groups
 	h.mu.Unlock()
 	for _, p := range h.pulls {

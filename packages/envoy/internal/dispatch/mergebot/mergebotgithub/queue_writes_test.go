@@ -37,20 +37,14 @@ func TestQueueWritesUseExpectedHeadAndRejectMismatch(t *testing.T) {
 				if mismatch {
 					answerHead = other
 				}
-				_, _ = fmt.Fprintf(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, answerHead)
+				_, _ = fmt.Fprintf(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"id":"MQE_1","enqueuedAt":"2026-12-17T18:00:01Z","position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, answerHead)
 			})
-			writer, ok := any(mergebotgithub.NewLandWrites(client, nil)).(interface {
-				Enqueue(context.Context, string, string, string, string) (int, error)
-			})
-			if !ok {
-				t.Fatal("queue writer has no enqueue operation")
-			}
-			position, err := writer.Enqueue(t.Context(), repo, "PR_7", head, "intent")
+			entry, err := mergebotgithub.NewLandWrites(client, nil).Enqueue(t.Context(), repo, "PR_7", head, "intent")
 			if mismatch && err == nil {
 				t.Fatal("accepted a response at the wrong head")
 			}
-			if !mismatch && (err != nil || position != 1) {
-				t.Fatalf("enqueue = %d, %v", position, err)
+			if want := (mergebot.QueueEntry{Head: head, Position: 1, ID: "MQE_1", EnqueuedAt: time.Date(2026, 12, 17, 18, 0, 1, 0, time.UTC)}); !mismatch && (err != nil || entry != want) {
+				t.Fatalf("enqueue = %+v, %v; want %+v", entry, err, want)
 			}
 		})
 	}
@@ -61,9 +55,9 @@ func TestQueueWritesDequeueAndRejectAnotherAnswer(t *testing.T) {
 		name, answer string
 		refused      bool
 	}{
-		{"accepted", fmt.Sprintf(`{"data":{"dequeuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, head), false},
+		{"accepted", fmt.Sprintf(`{"data":{"dequeuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"id":"MQE_2","enqueuedAt":"2026-12-17T18:00:02Z","position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, head), false},
 		{"unprocessable", `{"errors":[{"type":"UNPROCESSABLE","message":"refused"}]}`, true},
-		{"other-pull", fmt.Sprintf(`{"data":{"dequeuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_8","number":8,"headRefOid":%q}}}}}`, head), true},
+		{"other-pull", fmt.Sprintf(`{"data":{"dequeuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"id":"MQE_2","enqueuedAt":"2026-12-17T18:00:02Z","position":1,"pullRequest":{"id":"PR_8","number":8,"headRefOid":%q}}}}}`, head), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -79,10 +73,10 @@ func TestQueueWritesDequeueAndRejectAnotherAnswer(t *testing.T) {
 				}
 				_, _ = fmt.Fprint(w, tc.answer)
 			})
-			position, err := mergebotgithub.NewLandWrites(client, nil).Dequeue(t.Context(), repo, "PR_7", head, "intent")
+			entry, err := mergebotgithub.NewLandWrites(client, nil).Dequeue(t.Context(), repo, "PR_7", head, "intent")
 			var refusal *mergebot.QueueRefusal
-			if tc.refused != errors.As(err, &refusal) || !tc.refused && (err != nil || position != 1) {
-				t.Fatalf("dequeue = %d, %v; want a refusal: %t", position, err, tc.refused)
+			if tc.refused != errors.As(err, &refusal) || !tc.refused && (err != nil || entry.ID != "MQE_2" || entry.Position != 1) {
+				t.Fatalf("dequeue = %+v, %v; want a refusal: %t", entry, err, tc.refused)
 			}
 		})
 	}
@@ -125,7 +119,7 @@ func TestQueueWritesRefuseOnlyOnGitHubsRefusal(t *testing.T) {
 		{"no-data", http.StatusOK, `{}`, false, false},
 		{"no-payload", http.StatusOK, `{"data":{"enqueuePullRequest":null}}`, false, false},
 		{"no-entry", http.StatusOK, `{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":null}}}`, false, false},
-		{"other-intent", http.StatusOK, fmt.Sprintf(`{"data":{"enqueuePullRequest":{"clientMutationId":"another","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, head), false, true},
+		{"no-entry-identity", http.StatusOK, fmt.Sprintf(`{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, head), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handle := func(w http.ResponseWriter, r *http.Request) {

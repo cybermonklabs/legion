@@ -78,27 +78,44 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 				return b.failLandingFor(ctx, store, reads, writes, s, member, "a queued head changed")
 			}
 			if merged {
+				// The merge is the entry's removal; the timeline names it once (settleGoneEntry).
+				action, _ := queueAction(actions, member, "enqueue")
+				action, identified, err := identifyEntry(ctx, store, queue, member, action)
+				if err != nil {
+					return err
+				}
+				if _, present := ownedEntry(queue, action); identified && !present {
+					dequeue, attempted := queueAction(actions, member, "dequeue")
+					if err := b.settleGoneEntry(ctx, store, reads, s, member, actions, action, dequeue, attempted); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			allMerged = false
 			if closed {
 				return b.failLandingFor(ctx, store, reads, writes, s, member, "a queued pull request closed")
 			}
-			index := slices.IndexFunc(queue, func(entry QueueEntry) bool { return entry.Number == member.Number })
-			if index >= 0 {
-				if queue[index].Head != member.Head {
-					return b.failLandingFor(ctx, store, reads, writes, s, member, "a queued head changed")
-				}
-				continue
-			}
 			action, _ := queueAction(actions, member, "enqueue")
-			state, _, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(action.IntendedAt))
+			action, identified, err := identifyEntry(ctx, store, queue, member, action)
 			if err != nil {
-				return b.failLanding(ctx, store, reads, writes, s, "queue timeline cannot be read in full")
+				return err
 			}
-			if state == "added" {
-				// GitHub has the entry between the queue and the merge; read again next pass.
-				return nil
+			if identified {
+				if _, present := ownedEntry(queue, action); present {
+					continue
+				}
+				removal, err := reads.EntryRemoval(ctx, s.Repo, member.Number, action.EnqueuedAt)
+				if err != nil {
+					return b.failLanding(ctx, store, reads, writes, s, "queue timeline cannot be read in full")
+				}
+				if removal.State == "none" {
+					// GitHub has the entry between the queue and the merge; read again next pass.
+					return nil
+				}
+				if removal.State == "removed" && strings.EqualFold(removal.Event.Reason, "merged") {
+					continue
+				}
 			}
 			// GitHub can report the removal before the pull request reads as merged.
 			_, _, _, _, mergedNow, err := reads.QueuePull(ctx, s.Repo, member.Number)
@@ -174,49 +191,26 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 		if exists && action.Failure != "" {
 			return b.failLanding(ctx, store, reads, writes, s, action.Failure)
 		}
-		if exists && !action.ConfirmedAt.IsZero() {
-			if i >= len(queue) {
+		if exists {
+			action, identified, err := identifyEntry(ctx, store, queue, member, action)
+			if err != nil {
+				return err
+			}
+			if !identified {
+				// An enqueue whose answer was lost and whose entry no read can adopt is never sent again.
+				return b.failLanding(ctx, store, reads, writes, s, "an unanswered queue entry is not the merge bot's")
+			}
+			if i >= len(queue) || !sameEntry(queue[i], action) {
 				return b.failLanding(ctx, store, reads, writes, s, "a confirmed queue entry disappeared")
 			}
 			continue
 		}
-		if exists {
-			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(action.IntendedAt))
-			if err != nil {
-				return b.failLanding(ctx, store, reads, writes, s, "queue timeline cannot be read in full")
-			}
-			switch state {
-			case "added":
-				if i >= len(queue) {
-					return b.failLanding(ctx, store, reads, writes, s, "accepted entry is no longer queued")
-				}
-				if err := store.ConfirmQueueActionAt(ctx, action.ID, queueReceipt(i+1), at); err != nil {
-					return err
-				}
-				continue
-			case "removed":
-				if i < len(queue) || at.IsZero() {
-					return b.failLanding(ctx, store, reads, writes, s, "removed queue entry was re-entered or lacks its event time")
-				}
-				if err := store.ConfirmQueueActionAt(ctx, action.ID, `{"observed":"timeline"}`, at); err != nil {
-					return err
-				}
-				return b.failLanding(ctx, store, reads, writes, s, "an accepted queue entry was removed")
-			case "none":
-				if i < len(queue) {
-					return b.failLanding(ctx, store, reads, writes, s, "queue entry has no attributable timeline event")
-				}
-			default:
-				return b.failLanding(ctx, store, reads, writes, s, "queue timeline is removed or ambiguous")
-			}
-		} else {
-			if i < len(queue) {
-				return b.failLanding(ctx, store, reads, writes, s, "queue entry has no journal intent")
-			}
-			action.ID, err = store.IntendQueueAction(ctx, s.Repo, s.ID, member.Number, member.Head, "enqueue")
-			if err != nil {
-				return err
-			}
+		if i < len(queue) {
+			return b.failLanding(ctx, store, reads, writes, s, "queue entry has no journal intent")
+		}
+		action.ID, err = store.IntendQueueAction(ctx, s.Repo, s.ID, member.Number, member.Head, "enqueue")
+		if err != nil {
+			return err
 		}
 		// Facts can change while GitHub handles the preceding member.
 		input, err = b.Stagings.StagingWindowInput(ctx, s.Repo)
@@ -236,7 +230,7 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 		if head != member.Head || base != seen.snapshot.DefaultBranch || closed || merged {
 			return b.failLandingFor(ctx, store, reads, writes, s, member, "member changed before queue entry")
 		}
-		position, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10))
+		entry, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10))
 		if err != nil {
 			var refusal *QueueRefusal
 			if !errors.As(err, &refusal) {
@@ -247,13 +241,15 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			}
 			return b.failLanding(ctx, store, reads, writes, s, refusal.Error())
 		}
-		if err := store.ConfirmQueueAction(ctx, action.ID, queueReceipt(position)); err != nil {
+		entry.Number = member.Number
+		if err := store.ConfirmQueueAction(ctx, action.ID, queueReceipt(entry)); err != nil {
 			return err
 		}
-		if position != i+1 {
+		if entry.Position != i+1 {
 			return b.failLanding(ctx, store, reads, writes, s, "GitHub accepted an unexpected queue position")
 		}
-		queue = append(queue, QueueEntry{Number: member.Number, Head: member.Head, Position: position})
+		entry.ByApp = true
+		queue = append(queue, entry)
 	}
 	return nil
 }
@@ -305,8 +301,15 @@ func queueAction(actions []QueueAction, member Member, operation string) (QueueA
 	return QueueAction{}, false
 }
 
-func queueReceipt(position int) string {
-	return `{"position":` + strconv.Itoa(position) + `}`
+// queueReceipt is the journal's receipt of a queue write or adoption: the entry's place and GitHub's
+// identity of it (QueueAction.Entry and EnqueuedAt read it back).
+func queueReceipt(entry QueueEntry) string {
+	receipt, _ := json.Marshal(struct {
+		Position   int    `json:"position"`
+		Entry      string `json:"entry"`
+		EnqueuedAt string `json:"enqueued_at"`
+	}{entry.Position, entry.ID, entry.EnqueuedAt.UTC().Format(time.RFC3339Nano)})
+	return string(receipt)
 }
 
 func (b *Bot) failLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, reason string) error {
@@ -333,11 +336,9 @@ const drainReason = "drain: the merge bot enters nothing new, and its entries le
 
 // drainLanding is drain's handling of s, a landing in flight (spec "The handover"): the bot enters
 // nothing new and fails nothing, so s's checks stay posted and GitHub may still merge its head, and
-// it removes s's entries from the tail, one per queue read. A removal is confirmed only from a read
-// that shows the entry gone (settleGoneDequeue), and the next entry waits for that read; until
-// then the entry still counts as the bot's, so the foreign sweep keeps it. queue is the read after
-// that sweep. Once no entry of s is queued, s ends: as landed when every member merged, else
-// discarded.
+// it removes s's entries from the tail, one per queue read. queue is the read after the foreign
+// sweep, and an entry is s's only by the identity its enqueue holds (ownedEntry). Once no entry of
+// s is queued, s ends: as landed when every member merged, else discarded.
 func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, actions []QueueAction, queue []QueueEntry) error {
 	for i := len(s.Members) - 1; i >= 0; i-- {
 		member := s.Members[i]
@@ -345,75 +346,36 @@ func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueRea
 		if !entered || enqueue.Failure != "" {
 			continue
 		}
-		index := slices.IndexFunc(queue, func(e QueueEntry) bool { return e.Number == member.Number && e.Head == member.Head })
-		dequeue, attempted := queueAction(actions, member, "dequeue")
-		if index < 0 {
-			if _, journalled := queueAction(actions, member, "removed"); journalled {
-				continue
-			}
-			if attempted && dequeue.ConfirmedAt.IsZero() {
-				if err := b.settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
-					return err
-				}
-			} else if !attempted && !enqueue.ConfirmedAt.IsZero() {
-				if _, err := observeQueueRemoval(ctx, store, reads, s, member, enqueue); err != nil {
-					return err
-				}
-			}
+		enqueue, identified, err := identifyEntry(ctx, store, queue, member, enqueue)
+		if err != nil {
+			return err
+		}
+		if !identified {
 			continue
 		}
-		added := false
-		if enqueue.ConfirmedAt.IsZero() {
-			// An entry whose enqueue answer was lost: the timeline proves it the bot's.
-			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
-			if err != nil || state != "added" {
-				return errors.New("drain cannot attribute an unconfirmed queue entry")
-			}
-			if err := store.ConfirmQueueActionAt(ctx, enqueue.ID, queueReceipt(queue[index].Position), at); err != nil {
+		dequeue, attempted := queueAction(actions, member, "dequeue")
+		if _, present := ownedEntry(queue, enqueue); !present {
+			if err := b.settleGoneEntry(ctx, store, reads, s, member, actions, enqueue, dequeue, attempted); err != nil {
 				return err
 			}
-			added = true
+			continue
 		}
 		if attempted {
 			if dequeue.Failure != "" {
 				return fmt.Errorf("drain: GitHub refused the removal of #%d: %s", member.Number, dequeue.Failure)
 			}
-			// No read shows the last removal done. Send it again only where GitHub's timeline holds
-			// no removal since the intent, a request that never arrived; else wait for the read.
-			state, _, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
-			if err != nil || state != "none" {
-				return err
+			if !dequeue.ConfirmedAt.IsZero() {
+				// GitHub answered that it removed this entry; wait for a read that shows it.
+				return nil
 			}
 		} else {
-			if !added {
-				reentered, err := journalReentry(ctx, store, reads, s, member, enqueue)
-				if err != nil || reentered {
-					return err
-				}
-			}
 			id, err := store.IntendDrainDequeue(ctx, s.Repo, s.ID, member.Number, member.Head)
 			if err != nil {
 				return err
 			}
 			dequeue.ID = id
 		}
-		node, head, _, _, _, err := reads.QueuePull(ctx, s.Repo, member.Number)
-		if err != nil {
-			return err
-		}
-		if head != member.Head {
-			return errors.New("drain: a queued head changed")
-		}
-		if _, err := writes.Dequeue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(dequeue.ID, 10)); err != nil {
-			var refusal *QueueRefusal
-			if errors.As(err, &refusal) {
-				if recordErr := store.RefuseQueueAction(ctx, dequeue.ID, refusal.Error()); recordErr != nil {
-					return recordErr
-				}
-			}
-			return err
-		}
-		return nil
+		return b.removeOwnEntry(ctx, store, reads, writes, s, member, enqueue, dequeue)
 	}
 	for _, member := range s.Members {
 		_, _, _, _, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
@@ -432,6 +394,10 @@ func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueRea
 	return err
 }
 
+// rollbackLanding removes s's own entries from the tail, each by the identity its enqueue holds,
+// and ends s once none is queued. Any other entry of a member's pull request is not s's: in land
+// and drain the foreign sweep removes it, and in stage, where the roles still enter the queue, it
+// stays.
 func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, reason string) error {
 	actions, err := store.QueueActions(ctx, s.Repo, s.ID)
 	if err != nil {
@@ -443,90 +409,40 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 	}
 	for i := len(s.Members) - 1; i >= 0; i-- {
 		member := s.Members[i]
-		index := slices.IndexFunc(queue, func(e QueueEntry) bool { return e.Number == member.Number })
-		enqueue, exists := queueAction(actions, member, "enqueue")
-		dequeue, attempted := queueAction(actions, member, "dequeue")
-		if index < 0 {
-			if _, journalled := queueAction(actions, member, "removed"); journalled {
-				continue
-			}
-			if attempted && dequeue.ConfirmedAt.IsZero() {
-				if err := b.settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
-					return err
-				}
-			} else if exists && !enqueue.ConfirmedAt.IsZero() && !attempted {
-				observed, err := observeQueueRemoval(ctx, store, reads, s, member, enqueue)
-				if err != nil {
-					return err
-				}
-				if !observed {
-					b.log().Warn("dispatch: merge bot: confirmed queue entry left with no readable removal", "repo", s.Repo, "number", member.Number, "head", member.Head)
-				}
-			}
+		enqueue, entered := queueAction(actions, member, "enqueue")
+		if !entered || enqueue.Failure != "" {
 			continue
 		}
-		entry := queue[index]
-		if entry.Head != member.Head || !exists {
-			return errors.New("cannot attribute a queue entry during rollback")
+		enqueue, identified, err := identifyEntry(ctx, store, queue, member, enqueue)
+		if err != nil {
+			return err
 		}
-		added := false
-		if enqueue.ConfirmedAt.IsZero() {
-			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
-			if err != nil || state != "added" {
-				return errors.New("cannot attribute an unconfirmed queue entry")
-			}
-			if err := store.ConfirmQueueActionAt(ctx, enqueue.ID, queueReceipt(entry.Position), at); err != nil {
+		if !identified {
+			continue
+		}
+		dequeue, attempted := queueAction(actions, member, "dequeue")
+		if _, present := ownedEntry(queue, enqueue); !present {
+			if err := b.settleGoneEntry(ctx, store, reads, s, member, actions, enqueue, dequeue, attempted); err != nil {
 				return err
 			}
-			added = true
-		}
-		if attempted && !dequeue.ConfirmedAt.IsZero() {
-			return errors.New("a confirmed removal is queued again")
+			continue
 		}
 		if attempted && dequeue.Failure != "" {
 			return fmt.Errorf("dequeue was refused: %s", dequeue.Failure)
 		}
-		if attempted {
-			state, _, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
-			if err != nil || state != "none" {
-				return errors.New("pending dequeue history is ambiguous")
-			}
-		} else {
-			if !added {
-				if _, err := journalReentry(ctx, store, reads, s, member, enqueue); err != nil {
-					return err
-				}
-			}
-			dequeue.ID, err = store.IntendQueueAction(ctx, s.Repo, s.ID, member.Number, member.Head, "dequeue")
-			if err != nil {
+		if attempted && !dequeue.ConfirmedAt.IsZero() {
+			// GitHub answered that it removed this entry; wait for a read that shows it.
+			return nil
+		}
+		if !attempted {
+			if dequeue.ID, err = store.IntendQueueAction(ctx, s.Repo, s.ID, member.Number, member.Head, "dequeue"); err != nil {
 				return err
 			}
 		}
-		node, head, _, _, _, err := reads.QueuePull(ctx, s.Repo, member.Number)
-		if err != nil {
+		if err := b.removeOwnEntry(ctx, store, reads, writes, s, member, enqueue, dequeue); err != nil {
 			return err
 		}
-		if head != member.Head {
-			return errors.New("head changed during rollback")
-		}
-		position, err := writes.Dequeue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(dequeue.ID, 10))
-		if err != nil {
-			var refusal *QueueRefusal
-			if errors.As(err, &refusal) {
-				if recordErr := store.RefuseQueueAction(ctx, dequeue.ID, refusal.Error()); recordErr != nil {
-					return recordErr
-				}
-			}
-			return err
-		}
-		if err := store.ConfirmQueueAction(ctx, dequeue.ID, queueReceipt(position)); err != nil {
-			return err
-		}
-		if position != entry.Position {
-			return errors.New("dequeue returned an unexpected position")
-		}
-		queue, err = reads.QueueSnapshot(ctx, s.Repo)
-		if err != nil {
+		if queue, err = reads.QueueSnapshot(ctx, s.Repo); err != nil {
 			return err
 		}
 	}
@@ -534,100 +450,148 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 	return err
 }
 
-// journalReentry reads member's queue timeline from its confirmed enqueue before the bot removes the
-// queued entry. Where that timeline no longer reads added, someone removed the bot's entry and
-// entered it again: their removal is journalled (observeQueueRemoval), so the bot's later read of
-// its own removal does not meet two removals it cannot tell apart, and the queued entry counts as
-// foreign.
-func journalReentry(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue QueueAction) (bool, error) {
-	state, _, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
-	if err != nil || state == "added" {
-		return false, err
+// ownedEntry is the entry of queue that enqueue's answer named (sameEntry).
+func ownedEntry(queue []QueueEntry, enqueue QueueAction) (QueueEntry, bool) {
+	for _, entry := range queue {
+		if sameEntry(entry, enqueue) {
+			return entry, true
+		}
 	}
-	_, err = observeQueueRemoval(ctx, store, reads, s, member, enqueue)
-	return true, err
+	return QueueEntry{}, false
 }
 
-// queueClockSkew covers GitHub's event clock lagging Dispatch's database clock,
-// so an event for an intent is never filtered out as earlier than the intent.
-const queueClockSkew = time.Minute
-
-func historySince(intended time.Time) time.Time {
-	return intended.Add(-queueClockSkew)
+// sameEntry is whether entry is the one enqueue's answer named: the same GitHub entry id and the
+// same enqueuedAt. A re-entry of the same pull request, even at the same head or with a reused id,
+// is another entry.
+func sameEntry(entry QueueEntry, enqueue QueueAction) bool {
+	return enqueue.Entry != "" && entry.ID == enqueue.Entry && entry.EnqueuedAt.Equal(enqueue.EnqueuedAt)
 }
 
-// settleGoneDequeue settles the unconfirmed dequeue of a member the queue no longer holds from
-// GitHub's own state, since the rollback wants the entry out of the queue, whoever took it out:
-// the App's removal after the intent confirms it; a merge (GitHub can merge the entry while the
-// dequeue is refused or its answer is lost) confirms it as observed merged; and one removal by
-// anyone else after the intent is journalled as removed, with the actor GitHub's timeline names
-// or unknown, and a warning. Such a removal confirms the dequeue as observed only when GitHub made
-// it; a manual one leaves the dequeue unconfirmed, so the writer check still sees a removal the
-// bot did not make. A timeline that shows no removal, or more than one, settles nothing.
-func (b *Bot) settleGoneDequeue(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, dequeue QueueAction) error {
-	state, at, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
+// identifyEntry is enqueue with the identity of its entry: the one its answer named, or, for an
+// enqueue whose answer was lost or names no entry, an entry of queue the bot adopts for it, recorded
+// in the journal. The bot adopts an entry of the member's pull request at its head only where the
+// App entered it and GitHub enqueued it no earlier than the intent less queueClockSkew, the one
+// clock comparison left; identified is false where queue holds no such entry, which is then no
+// entry of the bot's.
+func identifyEntry(ctx context.Context, store QueueStore, queue []QueueEntry, member Member, enqueue QueueAction) (QueueAction, bool, error) {
+	if enqueue.Entry != "" {
+		return enqueue, true, nil
+	}
+	index := slices.IndexFunc(queue, func(e QueueEntry) bool {
+		return e.Number == member.Number && e.Head == member.Head && e.ByApp && !e.EnqueuedAt.Before(enqueue.IntendedAt.Add(-queueClockSkew))
+	})
+	if index < 0 {
+		return enqueue, false, nil
+	}
+	entry := queue[index]
+	if err := store.AdoptQueueEntry(ctx, enqueue.ID, queueReceipt(entry), entry.EnqueuedAt); err != nil {
+		return enqueue, false, err
+	}
+	if enqueue.ConfirmedAt.IsZero() {
+		enqueue.ConfirmedAt = entry.EnqueuedAt
+	}
+	enqueue.Entry, enqueue.EnqueuedAt = entry.ID, entry.EnqueuedAt
+	return enqueue, true, nil
+}
+
+// removeOwnEntry sends dequeue, journalled before, for the member whose own entry the last read
+// holds. GitHub's mutation removes whatever entry the pull request has and names it: the bot's
+// entry confirms dequeue; another entry was a re-entry of someone else's, which the removal took out
+// instead, so it is journalled as a foreign removal and the bot's own entry is settled as gone.
+func (b *Bot) removeOwnEntry(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, member Member, enqueue, dequeue QueueAction) error {
+	node, head, _, _, _, err := reads.QueuePull(ctx, s.Repo, member.Number)
 	if err != nil {
 		return err
 	}
-	if state == "removed" {
-		return store.ConfirmQueueActionAt(ctx, dequeue.ID, queueReceipt(0), at)
+	if head != member.Head {
+		return errors.New("a queued head changed")
 	}
-	_, _, _, _, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+	removed, err := writes.Dequeue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(dequeue.ID, 10))
+	if err != nil {
+		var refusal *QueueRefusal
+		if errors.As(err, &refusal) {
+			if recordErr := store.RefuseQueueAction(ctx, dequeue.ID, refusal.Error()); recordErr != nil {
+				return recordErr
+			}
+		}
+		return err
+	}
+	if sameEntry(removed, enqueue) {
+		return store.ConfirmQueueAction(ctx, dequeue.ID, queueReceipt(removed))
+	}
+	issue := b.issueKeyOf(s.Repo, member.Number)
+	id, err := store.IntendForeignDequeue(ctx, s.Repo, member.Number, member.Head, issue)
 	if err != nil {
 		return err
 	}
-	if merged {
-		return store.ConfirmQueueAction(ctx, dequeue.ID, `{"observed":"merged"}`)
-	}
-	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
-	if err != nil {
+	if err := store.ConfirmForeignDequeue(ctx, id, queueReceipt(removed)); err != nil {
 		return err
 	}
-	if !found {
-		return errors.New("cannot prove a pending dequeue completed")
-	}
-	actor := cmp.Or(event.Actor, "unknown")
-	recorded, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, actor, event.At)
-	if err != nil {
-		return err
-	}
-	if !recorded {
-		return errors.New("observed removal has no confirmed enqueue")
-	}
-	b.log().Warn("dispatch: merge bot: another actor removed a queue entry the rollback was dequeuing",
-		"repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "actor", actor, "reason", event.Reason)
-	if strings.EqualFold(event.Reason, "manual") {
+	b.log().Warn("dispatch: merge bot: a removal took out another entry of a member's pull request",
+		"repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "entry", removed.ID, "issue", issue)
+	return b.settleEntryRemoval(ctx, store, reads, s, member, enqueue, dequeue, true)
+}
+
+// settleGoneEntry settles the member's own entry, which the last read no longer holds. A removal
+// GitHub answered, or one already journalled, needs no read; otherwise the timeline names who
+// removed it (settleEntryRemoval).
+func (b *Bot) settleGoneEntry(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, actions []QueueAction, enqueue, dequeue QueueAction, attempted bool) error {
+	if attempted && !dequeue.ConfirmedAt.IsZero() {
 		return nil
 	}
-	receipt, err := json.Marshal(map[string]string{"observed": "removed", "reason": event.Reason})
-	if err != nil {
-		return err
+	if _, journalled := queueAction(actions, member, "removed"); journalled {
+		return nil
 	}
-	return store.ConfirmQueueActionAt(ctx, dequeue.ID, string(receipt), event.At)
+	return b.settleEntryRemoval(ctx, store, reads, s, member, enqueue, dequeue, attempted)
 }
 
-// observeQueueRemoval journals the removal of member's confirmed entry that GitHub's timeline names
-// once the queue no longer holds it. A manual removal is journalled as a removed row with the actor
-// the timeline names, so the enqueue it ends no longer counts as the bot's: an entry of the same
-// pull request at the same head that anyone enters later is foreign (R7).
-func observeQueueRemoval(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue QueueAction) (bool, error) {
-	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
-	if err != nil || !found {
-		return false, err
+// unattributedRemoval is the reason the journal gives a removal the timeline names no remover for.
+const unattributedRemoval = "unattributed"
+
+// settleEntryRemoval journals who removed the member's own entry, as GitHub's timeline names it
+// (EntryRemoval): a merge is journalled as removed with reason merged, the row the writer check
+// matches GitHub's removal to, and confirms a dequeue pending for it as observed merged; the App's
+// removal confirms a dequeue pending for it; and any other removal is journalled as removed with
+// its actor and reason. Three
+// facts stay apart: the bot asked for a removal, the entry left, and who removed it. A timeline
+// that names no removal of this entry, or cannot be read in full, is logged and journalled as
+// unattributed, which confirms nothing, tells no issue and matches no event of GitHub's. Neither
+// holds the caller.
+func (b *Bot) settleEntryRemoval(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue, dequeue QueueAction, attempted bool) error {
+	pending := attempted && dequeue.ConfirmedAt.IsZero()
+	removal, err := reads.EntryRemoval(ctx, s.Repo, member.Number, enqueue.EnqueuedAt)
+	if err != nil || removal.State != "removed" {
+		b.log().Warn("dispatch: merge bot: a queue entry left with no removal its timeline names", "repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "timeline", removal.State, "error", err)
+		_, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, unattributedRemoval, "unknown", time.Now().UTC())
+		return err
 	}
-	if strings.EqualFold(event.Reason, "manual") {
-		actor := cmp.Or(event.Actor, "unknown")
-		if _, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, actor, event.At); err != nil {
-			return false, err
+	event := removal.Event
+	switch {
+	case strings.EqualFold(event.Reason, "merged"):
+		// First: a merge's removal can name the App as its actor.
+		if pending {
+			if err := store.ConfirmQueueAction(ctx, dequeue.ID, `{"observed":"merged"}`); err != nil {
+				return err
+			}
 		}
-		return true, nil
+		_, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, cmp.Or(event.Actor, "unknown"), event.At)
+		return err
+	case removal.ByApp && pending:
+		receipt, err := json.Marshal(map[string]string{"observed": "removed", "entry": enqueue.Entry})
+		if err != nil {
+			return err
+		}
+		return store.ConfirmQueueActionAt(ctx, dequeue.ID, string(receipt), event.At)
 	}
-	recorded, err := store.RecordQueueRemoval(ctx, s.Repo, member.Number, member.Head, event.Reason, event.At)
-	if err != nil {
-		return false, err
+	actor := cmp.Or(event.Actor, "unknown")
+	if _, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, cmp.Or(event.Reason, "unknown"), actor, event.At); err != nil {
+		return err
 	}
-	if !recorded {
-		return false, errors.New("observed removal has no confirmed enqueue")
-	}
-	return true, nil
+	b.log().Warn("dispatch: merge bot: another actor removed a queue entry of a landing",
+		"repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "actor", actor, "reason", event.Reason)
+	return nil
 }
+
+// queueClockSkew covers GitHub's event clock lagging Dispatch's database clock: an entry GitHub
+// enqueued for an intent is stamped no earlier than the intent less this.
+const queueClockSkew = time.Minute

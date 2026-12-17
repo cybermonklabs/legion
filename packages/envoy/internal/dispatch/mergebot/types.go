@@ -212,11 +212,16 @@ type QueueGroup struct {
 }
 
 // QueueEntry is one entry of a merge queue: the pull request it names, at the head it names, and
-// its place in the queue as GitHub numbers it.
+// its place in the queue as GitHub numbers it. ID and EnqueuedAt are GitHub's identity of the entry
+// (MergeQueueEntry.id and enqueuedAt); ByApp is that the App that writes the bot's entries entered
+// it. A re-entry of the same pull request is another entry, with its own enqueuedAt.
 type QueueEntry struct {
-	Number   int
-	Head     string
-	Position int
+	Number     int
+	Head       string
+	Position   int
+	ID         string
+	EnqueuedAt time.Time
+	ByApp      bool
 }
 
 // Store keeps the group and outcome records the bot's print loop reads and writes.

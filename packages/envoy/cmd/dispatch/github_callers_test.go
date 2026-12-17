@@ -124,9 +124,8 @@ import (
 //     delivery reads they make (merge_bot_reads.go among them), the staging read of a cancelled
 //     job's annotations (listAttemptJobs) after its jobs' listing, land_writes.go's check writes
 //     (Bot.Writes) after the token mint on the context checksWrite tags, and queue_writes.go's
-//     queue entry and removal after the queue token's mint (RepositoryQueueToken). QueueHistory
-//     stands for QueueRemovalHistory and QueueRemovalObservation, which read the same timeline,
-//     and Enqueue for Dequeue, which send the same mutation's shape on the same mint.
+//     queue entry and removal after the queue token's mint (RepositoryQueueToken). Enqueue stands
+//     for Dequeue, which sends the same mutation's shape on the same mint.
 //     CheckRunsByExternalID and Confirmed hand their context to TreeCheckRuns and Read, which tag
 //     it. Bot.Tokens (cmd/dispatch/merge_bot.go) tags its one mint, and a row drives it.
 //     api/gate_results.go and api/results_ci.go,
@@ -598,8 +597,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_queue_pull", "the merge bot's read of a pull request before its queue entry (Bot.GitHub's QueuePull)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _, _, _, _, _ = bot.GitHub.(mergebot.QueueReads).QueuePull(t.Context(), "acme/bot-queue-pull", 38)
 		}},
-		{"merge_bot_queue_history", "the merge bot's read of a pull request's queue timeline (Bot.GitHub's QueueHistory)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _, _ = bot.GitHub.(mergebot.QueueReads).QueueHistory(t.Context(), "acme/bot-queue-history", 39, time.Now().Add(-time.Hour))
+		{"merge_bot_entry_removal", "the merge bot's read of a pull request's queue timeline (Bot.GitHub's EntryRemoval)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.GitHub.(mergebot.QueueReads).EntryRemoval(t.Context(), "acme/bot-entry-removal", 39, time.Now().Add(-time.Hour))
 		}},
 		{"merge_bot_enqueue", "the merge bot's queue entry (Bot.Writes' Enqueue)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.(mergebot.QueueWrites).Enqueue(t.Context(), "acme/bot-enqueue", "PR_node", fmt.Sprintf("%040d", 40), "intent")

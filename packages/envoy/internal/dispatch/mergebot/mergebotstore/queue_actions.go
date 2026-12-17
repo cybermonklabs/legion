@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -78,6 +77,24 @@ func (s *Store) ConfirmQueueActionAt(ctx context.Context, id int64, response str
 	return nil
 }
 
+// AdoptQueueEntry records, for an enqueue whose answer was lost or holds no entry, the identity of
+// the entry a queue read adopted for it (receipt names it), and confirms the enqueue at enqueuedAt
+// where it is unconfirmed. An enqueue whose receipt already names another entry is refused.
+func (s *Store) AdoptQueueEntry(ctx context.Context, id int64, receipt string, enqueuedAt time.Time) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_queue_actions set confirmed_at=coalesce(confirmed_at,$3::timestamptz),
+		response=coalesce(response,'{}'::jsonb) || $2::jsonb
+		where id=$1 and action='enqueue' and failure='' and (response is null or response->>'entry' is null or
+			(response->>'entry'=$2::jsonb->>'entry' and (response->>'enqueued_at')::timestamptz=($2::jsonb->>'enqueued_at')::timestamptz))`,
+		id, receipt, enqueuedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("queue action %d is absent or names another entry", id)
+	}
+	return nil
+}
+
 func (s *Store) RefuseQueueAction(ctx context.Context, id int64, reason string) error {
 	if reason == "" {
 		return errors.New("queue refusal needs a reason")
@@ -108,16 +125,20 @@ func (s *Store) HeadChecksState(ctx context.Context, repo string, staging uuid.U
 }
 
 func (s *Store) QueueActions(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.QueueAction, error) {
-	rows, err := s.pool.Query(ctx, `select id,number,head,action,intended_at,confirmed_at,failure from merge_bot_queue_actions where repo=$1 and staging=$2 order by id`, repo, staging)
+	rows, err := s.pool.Query(ctx, `select id,number,head,action,intended_at,confirmed_at,failure,coalesce(response->>'entry',''),(response->>'enqueued_at')::timestamptz
+		from merge_bot_queue_actions where repo=$1 and staging=$2 order by id`, repo, staging)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.QueueAction, error) {
 		var action mergebot.QueueAction
-		var confirmed *time.Time
-		err := row.Scan(&action.ID, &action.Number, &action.Head, &action.Action, &action.IntendedAt, &confirmed, &action.Failure)
+		var confirmed, enqueued *time.Time
+		err := row.Scan(&action.ID, &action.Number, &action.Head, &action.Action, &action.IntendedAt, &confirmed, &action.Failure, &action.Entry, &enqueued)
 		if confirmed != nil {
 			action.ConfirmedAt = *confirmed
+		}
+		if enqueued != nil {
+			action.EnqueuedAt = enqueued.UTC()
 		}
 		return action, err
 	})
@@ -173,25 +194,6 @@ func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUI
 		and s.verdict in ('passed','lands') and jsonb_array_length(s.members) =
 		(select count(*) from merge_bot_queue_actions a where a.repo=s.repo and a.staging=s.id and a.action='enqueue' and a.confirmed_at is not null)`, repo, staging)
 	return tag.RowsAffected() == 1, err
-}
-
-func (s *Store) RecordQueueRemoval(ctx context.Context, repo string, number int, head, reason string, at time.Time) (bool, error) {
-	if repo == "" || number <= 0 || head == "" || reason == "" || strings.EqualFold(reason, "manual") || at.IsZero() {
-		return false, errors.New("automatic removal needs a repository, head, non-manual reason and event time")
-	}
-	var id int64
-	err := s.pool.QueryRow(ctx, `insert into merge_bot_queue_actions(repo,staging,number,head,action,reason,intended_at,confirmed_at)
-		select e.repo,e.staging,e.number,e.head,'removed',$4,$5,$5
-		from merge_bot_queue_actions e
-		where e.repo=$1 and e.number=$2 and e.head=$3 and e.action='enqueue' and e.confirmed_at is not null and e.intended_at - interval '1 minute' <= $5
-		order by e.intended_at desc,e.id desc limit 1
-		on conflict(repo,staging,number,head,action) do update set reason=excluded.reason
-		where merge_bot_queue_actions.reason=excluded.reason and merge_bot_queue_actions.confirmed_at=excluded.confirmed_at
-		returning id`, repo, number, head, reason, at).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 func (s *Store) RecordObservedRemoval(ctx context.Context, repo string, staging uuid.UUID, number int, head, reason, actor string, at time.Time) (bool, error) {

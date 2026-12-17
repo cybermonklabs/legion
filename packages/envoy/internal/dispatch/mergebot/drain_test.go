@@ -1,12 +1,10 @@
 package mergebot_test
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -225,106 +223,345 @@ func TestMergeBotDrainRemovesItsEntriesFromTheTail(t *testing.T) {
 	})
 }
 
-// timelineRemovals answers QueueRemovalObservation as mergebotgithub.Reads does: every removal on
-// the pull request's timeline since the given time counts, and more than one is ambiguous.
-type timelineRemovals struct{ *landingGitHub }
-
-func (g *timelineRemovals) QueueRemovalObservation(_ context.Context, repo string, number int, since time.Time) (mergebot.RemovalEvent, bool, error) {
-	matches := 0
-	var event mergebot.RemovalEvent
-	for _, e := range g.timeline[number] {
-		if e.Added || e.At.Before(since) {
-			continue
-		}
-		matches++
-		event = mergebot.RemovalEvent{At: e.At, Reason: "MANUAL", Actor: "alice"}
-	}
-	if matches > 1 {
-		return mergebot.RemovalEvent{}, false, fmt.Errorf("multiple removals of %s#%d are ambiguous", repo, number)
-	}
-	return event, matches == 1, nil
+// removalOrder is one order of queue events around a landing's tail entry, E: the architect's
+// matrix of #10011's removal-attribution design, cases 0 to 7.
+type removalOrder struct {
+	name string
+	// beforeLanding is a hand entry of E's pull request in the queue when the landing reads it.
+	beforeLanding bool
+	// queued runs once the group is queued, before the first step in the mode under test, and
+	// afterFirst after that step.
+	queued, afterFirst func(t *testing.T, read *landingGitHub, writes *landingWrites, tail mergebot.Member)
+	// reentered is that a re-entry of E's pull request is queued once E is gone: the sweep removes
+	// it in land and drain, and stage keeps it.
+	reentered bool
+	// ownDequeue is that the bot sends its own removal of E.
+	ownDequeue bool
+	// removedBy and reason name the removal of E the journal holds, "" for none.
+	removedBy, reason string
 }
 
-// A person removes the landing's tail entry during the drain and enters it again at the same head;
-// the sweep removes the new entry as foreign, so GitHub's timeline then shows two removals. The
-// first is already journalled, and neither the drain nor a later rollback in stage mode reads it
-// again, so both still empty the queue and end the landing. A reader that shows the one journalled
-// removal is the control.
-func TestMergeBotDrainAndRollbackEndAfterARemovedEntryIsEnteredAgain(t *testing.T) {
-	for _, end := range []string{mergebot.ModeDrain, mergebot.ModeStage} {
-		for _, timeline := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/timeline_reader=%t", end, timeline), func(t *testing.T) {
-				r, read, writes := queueWholeGroup(t)
-				if timeline {
-					r.b.StagingGitHub = &timelineRemovals{read}
-				}
-				r.b.Modes[stagingRepo] = mergebot.ModeDrain
-				members := r.group.Members
-				subject := members[len(members)-1]
-				read.queue = read.queue[:len(read.queue)-1]
-				read.removals[subject.Number] = mergebot.RemovalEvent{Reason: "MANUAL", Actor: "alice", At: recordEvent(t, read, subject.Number, mergebot.QueueEvent{})}
-				r.step(t)
-				if removedRows(t, r, subject.Number) != 1 {
-					t.Fatalf("setup: removed rows of #%d = %d, want 1; logs: %s", subject.Number, removedRows(t, r, subject.Number), r.logs.String())
-				}
-				read.queue = append(read.queue, mergebot.QueueEntry{Number: subject.Number, Head: subject.Head, Position: len(read.queue) + 1})
-				recordEvent(t, read, subject.Number, mergebot.QueueEvent{Added: true})
-				r.step(t)
-				if writes.dequeues[subject.Number] != 1 {
-					t.Fatalf("setup: the sweep removed #%d %d times, want once as foreign; queue %+v", subject.Number, writes.dequeues[subject.Number], read.queue)
-				}
-				r.b.Modes[stagingRepo] = end
-				for range len(members) + 1 {
-					r.step(t)
-				}
-				if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
-					t.Fatalf("%s after a same-head entry was removed as foreign: staging ended %t, queue %+v, dequeues %v; logs: %s",
-						end, !s.EndedAt.IsZero(), read.queue, writes.dequeues, r.logs.String())
-				}
-			})
+var removalOrders = []removalOrder{
+	{name: "0 control", ownDequeue: true},
+	{name: "1 a foreign entry swept, then E entered", beforeLanding: true, ownDequeue: true},
+	{name: "1 then E's removal applied, its answer lost", beforeLanding: true, ownDequeue: true,
+		queued: func(_ *testing.T, _ *landingGitHub, writes *landingWrites, tail mergebot.Member) {
+			writes.loseDequeue = tail.Number
+		}},
+	{name: "2 a person removes E", removedBy: "alice", reason: "MANUAL",
+		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+		}},
+	{name: "2 a person removes E, timeline unreadable", removedBy: "unknown", reason: "unattributed",
+		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+			read.unreadable[tail.Number] = true
+		}},
+	{name: "2 a person removes E, timeline lagging", removedBy: "unknown", reason: "unattributed",
+		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+			read.lagging[tail.Number] = true
+		}},
+	{name: "3 a person removes and enters E again in one second", reentered: true, removedBy: "alice", reason: "MANUAL",
+		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
+			spacing := read.spacing
+			read.spacing = 0
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+			handEnter(t, read, tail.Number, tail.Head)
+			read.spacing = spacing
+		}},
+	{name: "4 the removal answered, then a re-entry", reentered: true, ownDequeue: true,
+		queued: func(_ *testing.T, _ *landingGitHub, writes *landingWrites, tail mergebot.Member) {
+			writes.reenterAfterDequeue = tail.Number
+		}},
+	{name: "5 the removal applied, its answer lost, then a re-entry", reentered: true, ownDequeue: true,
+		queued: func(_ *testing.T, _ *landingGitHub, writes *landingWrites, tail mergebot.Member) {
+			writes.reenterAfterDequeue, writes.loseDequeue = tail.Number, tail.Number
+		}},
+	{name: "6 the removal request lost, then a removal and re-entry", reentered: true, ownDequeue: true, removedBy: "alice", reason: "MANUAL",
+		queued: func(_ *testing.T, _ *landingGitHub, writes *landingWrites, tail mergebot.Member) {
+			writes.dropDequeue = tail.Number
+		},
+		afterFirst: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+			handEnter(t, read, tail.Number, tail.Head)
+		}},
+	{name: "7 case 3, then the re-entry removed", removedBy: "alice", reason: "MANUAL",
+		queued: func(t *testing.T, read *landingGitHub, _ *landingWrites, tail mergebot.Member) {
+			handRemove(t, read, tail.Number, "alice", "MANUAL")
+			handEnter(t, read, tail.Number, tail.Head)
+			handRemove(t, read, tail.Number, "bob", "MANUAL")
+		}},
+}
+
+// endAfterRemovalOrder runs order in mode: land ends the landing by failing it (a member closes,
+// and the rollback removes the landing's entries, with the sweep beside it), drain removes them
+// from the tail, and stage rolls the landing back with no sweep. Each run ends the staging; leaves
+// queued only a re-entry stage keeps; sends exactly the expected removals; journals exactly the
+// expected removal of E, by its actor; and tells E's issue of a removal exactly when the sweep
+// removed a re-entry.
+func endAfterRemovalOrder(t *testing.T, mode string, order removalOrder) {
+	t.Helper()
+	r, read, writes := newLandingRig(t)
+	teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
+	r.b.Teller = teller
+	members := r.group.Members
+	tail := members[len(members)-1]
+	if order.beforeLanding {
+		handEnter(t, read, tail.Number, tail.Head)
+	}
+	r.step(t)
+	if len(read.queue) != len(members) || slices.ContainsFunc(read.queue, func(e mergebot.QueueEntry) bool { return !e.ByApp }) {
+		t.Fatalf("setup: the landing did not enter its group: queue %+v", read.queue)
+	}
+	if order.queued != nil {
+		order.queued(t, read, writes, tail)
+	}
+	r.b.Modes[stagingRepo] = mode
+	if mode == mergebot.ModeLand {
+		p := read.pull[members[0].Number]
+		p.Closed = true
+		read.pull[members[0].Number] = p
+	}
+	r.step(t)
+	if order.afterFirst != nil {
+		order.afterFirst(t, read, writes, tail)
+	}
+	for range len(members) + 3 {
+		r.step(t)
+	}
+	swept := order.reentered && mode != mergebot.ModeStage
+	count := func(b bool) int { return map[bool]int{false: 0, true: 1}[b] }
+	if s := r.first(t); s.EndedAt.IsZero() {
+		t.Fatalf("%s left the landing in flight: queue %+v dequeues %v; logs: %s", mode, read.queue, writes.dequeues, r.logs.String())
+	}
+	if keep := order.reentered && !swept; len(read.queue) != count(keep) || keep && (read.queue[0].Number != tail.Number || read.queue[0].ByApp) {
+		t.Fatalf("%s left queued %+v, want a re-entry of #%d: %t", mode, read.queue, tail.Number, keep)
+	}
+	for _, m := range members[:len(members)-1] {
+		if writes.dequeues[m.Number] != 1 {
+			t.Fatalf("%s removed #%d %d times, want once; dequeues %v", mode, m.Number, writes.dequeues[m.Number], writes.dequeues)
+		}
+	}
+	if want := count(order.beforeLanding) + count(order.ownDequeue) + count(swept); writes.dequeues[tail.Number] != want {
+		t.Fatalf("%s removed #%d %d times, want %d; dequeues %v; logs: %s", mode, tail.Number, writes.dequeues[tail.Number], want, writes.dequeues, r.logs.String())
+	}
+	var removals []string
+	rows, err := r.p.Query(t.Context(), `select reason || ' by ' || coalesce(response->>'actor','') from merge_bot_queue_actions where repo=$1 and number=$2 and action='removed'`, stagingRepo, tail.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var removal string
+		if err := rows.Scan(&removal); err != nil {
+			t.Fatal(err)
+		}
+		removals = append(removals, removal)
+	}
+	if rows.Err() != nil {
+		t.Fatal(rows.Err())
+	}
+	if want := order.reason + " by " + order.removedBy; (order.removedBy == "" && len(removals) != 0) || (order.removedBy != "" && (len(removals) != 1 || removals[0] != want)) {
+		t.Fatalf("%s journalled removals of #%d %q, want %q", mode, tail.Number, removals, map[bool]string{true: want}[order.removedBy != ""])
+	}
+	if want := count(order.beforeLanding) + count(swept); teller.removalsToldOf(tail.Number) != want {
+		t.Fatalf("%s told #%d's issue of %d foreign removals, want %d", mode, tail.Number, teller.removalsToldOf(tail.Number), want)
+	}
+}
+
+// Drain and a stage rollback end the landing after every order of removals and re-entries around
+// its tail entry, settling each entry by GitHub's identity of it.
+func TestMergeBotDrainEndsAfterEachRemovalOrder(t *testing.T) {
+	for _, mode := range []string{mergebot.ModeDrain, mergebot.ModeStage} {
+		for _, order := range removalOrders {
+			t.Run(mode+"/"+order.name, func(t *testing.T) { endAfterRemovalOrder(t, mode, order) })
 		}
 	}
 }
 
-// A person removes the landing's tail entry and enters it again at the same head within the minute
-// before the bot removes it, so GitHub's timeline from that removal's intent holds two removals.
-// Drain journals the person's removal instead of taking the entry as its own, and the sweep removes
-// the new entry as foreign and tells its issue; a rollback in stage mode whose removal answer is
-// lost journals it the same way before it removes the entry. Both still empty the queue and end the
-// landing. The rows with no hand removal are the controls.
-func TestMergeBotDrainAndRollbackEndAfterAHandReentryJustBeforeTheirRemoval(t *testing.T) {
+// A hand entry of a member's pull request swept just before the landing enters that member is not
+// the bot's entry; the bot's own entry, which nobody touches after, stays its own through a drain
+// or a rollback: no removal of it is journalled and its issue hears of no foreign removal of it.
+// The rows with no hand entry are the controls.
+func TestMergeBotDrainAndRollbackKeepTheirOwnEntryAfterSweepingAForeignOneJustBefore(t *testing.T) {
 	for _, end := range []string{mergebot.ModeDrain, mergebot.ModeStage} {
-		for _, hand := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/hand_reentry=%t", end, hand), func(t *testing.T) {
-				r, read, writes := queueWholeGroup(t)
+		for _, foreignFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/foreign_entry_before_enqueue=%t", end, foreignFirst), func(t *testing.T) {
+				r, read, writes := newLandingRig(t)
 				teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
 				r.b.Teller = teller
-				r.b.StagingGitHub = &timelineRemovals{read}
 				members := r.group.Members
 				tail := members[len(members)-1]
-				if hand {
-					recordEvent(t, read, tail.Number, mergebot.QueueEvent{})
-					recordEvent(t, read, tail.Number, mergebot.QueueEvent{Added: true})
+				if foreignFirst {
+					handEnter(t, read, tail.Number, tail.Head)
 				}
+				r.step(t)
+				if len(read.queue) != len(members) {
+					t.Fatalf("setup: the landing did not enter its group: queue %+v dequeues %v logs %s", read.queue, writes.dequeues, r.logs.String())
+				}
+				toldBefore := teller.removalsToldOf(tail.Number)
 				r.b.Modes[stagingRepo] = end
-				if end == mergebot.ModeStage {
-					writes.loseDequeue = tail.Number
-				}
 				for range len(members) + 2 {
 					r.step(t)
 				}
 				if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
-					t.Fatalf("%s with hand re-entry %t: staging ended %t, queue %+v, dequeues %v; logs: %s",
-						end, hand, !s.EndedAt.IsZero(), read.queue, writes.dequeues, r.logs.String())
+					t.Fatalf("setup: %s did not finish: queue %+v", end, read.queue)
 				}
-				if want := map[bool]int{false: 0, true: 1}[hand]; removedRows(t, r, tail.Number) != want {
-					t.Fatalf("%s journalled %d removals of #%d, want %d", end, removedRows(t, r, tail.Number), tail.Number, want)
-				}
-				if told, want := len(teller.toldOf(tail.Number)) > 0, hand && end == mergebot.ModeDrain; told != want {
-					t.Fatalf("%s told #%d's issue of a foreign removal: %t, want %t", end, tail.Number, told, want)
+				if removed, told := removedRows(t, r, tail.Number), teller.removalsToldOf(tail.Number)-toldBefore; removed != 0 || told != 0 {
+					t.Fatalf("%s journalled %d removals of the bot's own entry of #%d that nobody made, and told its issue of %d foreign removals", end, removed, tail.Number, told)
 				}
 			})
 		}
+	}
+}
+
+// Drain's removal of E reaches GitHub after a person removed E and entered the pull request again
+// at its head: GitHub's answer names the re-entry, with a new id or with E's id at a new
+// enqueuedAt, and neither is E. That removal is journalled as a foreign removal, the bot's own
+// removal of E stays unconfirmed, and E's removal is journalled as the person's; the drain still
+// ends. The control row has no re-entry.
+func TestMergeBotDrainJournalsARemovalThatTookAReentryInstead(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		reenter, reuseID bool
+	}{
+		{name: "a re-entry with a new id", reenter: true},
+		{name: "a re-entry with E's id at a new enqueuedAt", reenter: true, reuseID: true},
+		{name: "control: no re-entry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, read, writes := queueWholeGroup(t)
+			r.b.Teller = &foreignTeller{stagingTeller: stagingTeller{r.p}}
+			r.b.Modes[stagingRepo] = mergebot.ModeDrain
+			members := r.group.Members
+			tail := members[len(members)-1]
+			if tc.reenter {
+				writes.reenterBeforeDequeue, writes.reenterReusesID = tail.Number, tc.reuseID
+			}
+			r.step(t)
+			var confirmed bool
+			var foreign int
+			if err := r.p.QueryRow(t.Context(), `select coalesce((select bool_or(confirmed_at is not null) from merge_bot_queue_actions where repo=$1 and number=$2 and action='dequeue'),false),
+				(select count(*) from merge_bot_foreign_dequeues where repo=$1 and number=$2 and confirmed_at is not null)`, stagingRepo, tail.Number).Scan(&confirmed, &foreign); err != nil {
+				t.Fatal(err)
+			}
+			var removed []string
+			rows, err := r.p.Query(t.Context(), `select reason || ' by ' || coalesce(response->>'actor','') from merge_bot_queue_actions where repo=$1 and number=$2 and action='removed'`, stagingRepo, tail.Number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var removal string
+				if err := rows.Scan(&removal); err != nil {
+					t.Fatal(err)
+				}
+				removed = append(removed, removal)
+			}
+			if rows.Err() != nil {
+				t.Fatal(rows.Err())
+			}
+			if wantRemoved := map[bool][]string{true: {"MANUAL by alice"}}[tc.reenter]; confirmed == tc.reenter || foreign != map[bool]int{false: 0, true: 1}[tc.reenter] || !slices.Equal(removed, wantRemoved) {
+				t.Fatalf("%s: own dequeue confirmed %t, foreign removals %d, removals of E %q; want confirmed %t, foreign %d, removals %q; dequeues %v",
+					tc.name, confirmed, foreign, removed, !tc.reenter, map[bool]int{false: 0, true: 1}[tc.reenter], wantRemoved, writes.dequeues)
+			}
+			for range len(members) + 3 {
+				r.step(t)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
+				t.Fatalf("%s: the drain did not end: staging ended %t, queue %+v", tc.name, !s.EndedAt.IsZero(), read.queue)
+			}
+		})
+	}
+}
+
+// Drain removes the landing's tail entry, and before its next queue read a person enters the same
+// pull request again at the same head. That read still lets the drain go on: the person's entry is
+// foreign, and the bot's removal is done. The control row has no re-entry.
+func TestMergeBotDrainGoesOnAfterAReentryRightAfterItsRemoval(t *testing.T) {
+	for _, reenter := range []bool{true, false} {
+		t.Run(fmt.Sprintf("reentry=%t", reenter), func(t *testing.T) {
+			r, read, writes := queueWholeGroup(t)
+			r.b.Teller = &foreignTeller{stagingTeller: stagingTeller{r.p}}
+			r.b.Modes[stagingRepo] = mergebot.ModeDrain
+			members := r.group.Members
+			tail := members[len(members)-1]
+			r.step(t)
+			if writes.dequeues[tail.Number] != 1 {
+				t.Fatalf("setup: the first drain read removed %v, want #%d", writes.dequeues, tail.Number)
+			}
+			if reenter {
+				handEnter(t, read, tail.Number, tail.Head)
+			}
+			for range len(members) + 2 {
+				r.step(t)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
+				t.Fatalf("drain with re-entry %t: staging ended %t, queue %+v, dequeues %v; logs: %s", reenter, !s.EndedAt.IsZero(), read.queue, writes.dequeues, r.logs.String())
+			}
+		})
+	}
+}
+
+// Someone enters a member of the tested group by hand just before the landing; the landing's sweep
+// removes that entry as foreign and then enters the member itself. A later drain still takes the
+// bot's own entry as the bot's: it journals no removal of it and tells its issue nothing more. The
+// control row has no hand entry before the landing.
+func TestMergeBotDrainKeepsItsOwnEntryAfterSweepingAForeignOneOfTheSameMember(t *testing.T) {
+	for _, hand := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hand_entry=%t", hand), func(t *testing.T) {
+			r, read, writes := newLandingRig(t)
+			teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
+			r.b.Teller = teller
+			first := r.group.Members[0]
+			if hand {
+				handEnter(t, read, first.Number, first.Head)
+			}
+			r.step(t)
+			if len(read.queue) != len(r.group.Members) {
+				t.Fatalf("setup: queue %+v, want the tested group entered; dequeues %v", read.queue, writes.dequeues)
+			}
+			swept := teller.removalsToldOf(first.Number)
+			r.b.Modes[stagingRepo] = mergebot.ModeDrain
+			for range len(r.group.Members) + 2 {
+				r.step(t)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 0 {
+				t.Fatalf("setup: the drain did not finish: staging ended %t, queue %+v", !s.EndedAt.IsZero(), read.queue)
+			}
+			if removed, told := removedRows(t, r, first.Number), teller.removalsToldOf(first.Number)-swept; removed != 0 || told != 0 {
+				t.Fatalf("hand entry %t: the drain journalled %d removals of the bot's own entry of #%d and told its issue of %d more foreign removals; dequeues %v", hand, removed, first.Number, told, writes.dequeues)
+			}
+		})
+	}
+}
+
+// A stage rollback whose removal of the tail entry is lost, its answer or its request, while a
+// person removes that entry and enters the pull request again, still ends; the person's entry is
+// not the bot's, so it stays queued.
+func TestMergeBotLandingRollbackEndsAfterAHandReentryWhenItsRemovalIsLost(t *testing.T) {
+	for _, lose := range []string{"answer", "request"} {
+		t.Run(lose, func(t *testing.T) {
+			r, read, writes := queueWholeGroup(t)
+			members := r.group.Members
+			tail := members[len(members)-1]
+			r.b.Modes[stagingRepo] = mergebot.ModeStage
+			if lose == "answer" {
+				writes.loseDequeue = tail.Number
+			} else {
+				writes.dropDequeue = tail.Number
+			}
+			r.step(t)
+			if lose == "request" {
+				handRemove(t, read, tail.Number, "alice", "MANUAL")
+			}
+			handEnter(t, read, tail.Number, tail.Head)
+			for range len(members) + 3 {
+				r.step(t)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || len(read.queue) != 1 || read.queue[0].Number != tail.Number || read.queue[0].ByApp {
+				t.Fatalf("lost %s: staging ended %t, queue %+v, dequeues %v; want ended with the person's entry alone; logs: %s", lose, !s.EndedAt.IsZero(), read.queue, writes.dequeues, r.logs.String())
+			}
+		})
 	}
 }
 
