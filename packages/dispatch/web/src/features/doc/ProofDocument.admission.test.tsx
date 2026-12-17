@@ -197,9 +197,11 @@ test("a reload onto a deleted document's page shows the input the page kept as i
     const view = renderDeletedPage(document);
     const page = await screen.findByTestId("deleted-document");
 
-    await waitFor(
-      () => expect(within(page).getAllByTestId("kept-edit")).toHaveLength(1),
-      "the reloaded deleted page shows the input kept as the page went"
+    await waitFor(() =>
+      expect(
+        within(page).queryAllByTestId("kept-edit"),
+        "the reloaded deleted page shows the input kept as the page went"
+      ).toHaveLength(1)
     );
     expect(keptUnloadKeys()).toEqual([]);
     view.unmount();

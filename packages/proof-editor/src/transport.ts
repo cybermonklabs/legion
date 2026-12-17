@@ -28,7 +28,10 @@ import type { UnloadRow } from "./unload-fallback";
 /** Shows each of `rows`, input a page kept as it went that the store would not take, as unsaved
  *  input of its document, with its text (`showUnsavedInput`). */
 export function showKeptInputNotSaved(rows: readonly UnloadRow[]): void {
-  for (const [artifactId, kept] of Map.groupBy(rows, (row) => row.artifactId)) {
+  const byDocument = new Map<string, UnloadRow[]>();
+  for (const row of rows)
+    byDocument.set(row.artifactId, [...(byDocument.get(row.artifactId) ?? []), row]);
+  for (const [artifactId, kept] of byDocument) {
     showUnsavedInput(artifactId, unsavedEntriesOfRows(kept));
   }
 }

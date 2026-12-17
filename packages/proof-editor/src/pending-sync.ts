@@ -227,13 +227,13 @@ function unsavedEntries(
 export function unsavedEntriesOfRows(
   rows: readonly { at: number; clientId: number; update: Uint8Array }[]
 ): UnsavedEntry[] {
-  const byClient = Map.groupBy(rows, (row) => row.clientId);
-  return [...byClient].flatMap(([clientId, edits]) =>
-    unsavedEntries(
-      clientId,
-      edits.map((edit, index) => ({ at: edit.at, ordinal: index + 1, update: edit.update }))
-    )
-  );
+  const byClient = new Map<number, { at: number; ordinal: number; update: Uint8Array }[]>();
+  for (const { at, clientId, update } of rows) {
+    const edits = byClient.get(clientId) ?? [];
+    edits.push({ at, ordinal: edits.length + 1, update });
+    byClient.set(clientId, edits);
+  }
+  return [...byClient].flatMap(([clientId, edits]) => unsavedEntries(clientId, edits));
 }
 
 export function startPendingSync({
