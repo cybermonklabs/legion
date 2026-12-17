@@ -2769,8 +2769,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   // neighbour on the other side when Bob deleted it, or her copies of both those neighbours; then
   // exactly one of it and her copy of that letter stands, but where a letter of its look, her own,
   // stands beside the place, both stand. Every case is read from the trace.
-  // Bob's page may carry again a kept letter a hard break he inserted wrote again (c), and a hard
-  // break he inserted, anywhere; and a page may carry again, between those around it in its
+  // A page may carry again a kept letter an editor rewrite wrote again, a break Bob inserted or
+  // deleted or texts Carol merged across a break (c, v34's thirteenth case), once, in its look,
+  // between those around it in that writer's view; Bob's page may carry a hard break he inserted,
+  // anywhere; and a page may carry again, between those around it in its
   // writer's view, a letter that writer wrote which Alice copied, where her copy holds its look
   // twice or more (repeated letters, v33's third case). Each letter's count, by look, must lie
   // within what that allows on every page and the server, the order must fit, and they converge.
@@ -3059,6 +3061,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const carolAround = { after: [] as string[], before: [] as string[] };
       let carolView: string[] = [];
       let carolTyped = 0;
+      // The letters y-prosemirror wrote again with new ids in Carol's edit, where it merged two
+      // texts across a break she typed or pasted over, read from her page's own update.
+      const carolRewritten = new Set<string>();
       const carolEdits = (page: Page): void => {
         const { view } = page;
         carolView = [...(carolSawBob ? bobView : seedView)];
@@ -3132,6 +3137,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           for (const source of typedSources) movedLetters.add(source);
         }
         expect(after.length).toBe(carolView.length);
+        // Each letter outside what she typed that the edit wrote again pairs with the last gone
+        // letter equal to it, from the end, as Bob's rewrites do.
+        const was = new Set(tokens.map(({ id }) => id));
+        const now = new Set(after.map(({ id }) => id));
+        const gone = tokens.filter(({ id, letter }) => letter !== undefined && !now.has(id));
+        let paired = gone.length - 1;
+        for (let at = after.length - 1; at >= 0; at--) {
+          const token = after[at];
+          if ((at >= k && at < k + text.length) || token.letter === undefined || was.has(token.id))
+            continue;
+          while (paired >= 0 && gone[paired].letter !== token.letter) paired--;
+          if (paired < 0) break;
+          carolRewritten.add(carolView[at]);
+          paired--;
+        }
         for (const [j, source] of typedSources.entries()) {
           letters.set(source, text[j]);
           looks.set(source, after[k + j].look);
@@ -3415,9 +3435,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       });
       // What carries may write besides: each letter of Carol's Alice never saw, between the
       // tokens around it in Carol's view, unless a case lets it go; each letter Bob's Undo
-      // restored that Alice's copy lacks, between the tokens around it in his view; and
-      // anywhere, a kept letter a hard break of Bob's wrote again (c), and a hard break Bob
-      // inserted.
+      // restored that Alice's copy lacks, between the tokens around it in his view; v34's
+      // thirteenth case (c), one more copy of a kept letter that an editor rewrite wrote again
+      // (a break Bob inserted or deleted, or texts Carol merged by typing or pasting over a
+      // break), in its own look, between the tokens around it in that writer's view; and
+      // anywhere, a hard break Bob inserted.
       const anchor = (around: readonly string[], fallback: number) => {
         for (const source of around) {
           const index = aliceModel.indexOf(source);
@@ -3489,10 +3511,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             needed: lost === undefined,
           };
         }),
-        ...[...bobs.rewritten]
-          .filter((source) => !bobs.deleted.has(source))
-          .map((source) => ({
-            ...anywhere,
+        ...[
+          ...[...bobs.breakWritten].map((source) => [source, bobView] as const),
+          ...[...carolRewritten].map((source) => [source, carolView] as const),
+        ]
+          .filter(([source, view]) => !gone(source) && view.includes(source))
+          .map(([source, view]) => ({
+            ...between(view, view.indexOf(source)),
             look: looks.get(source) ?? "",
             named: "c" as const,
             needed: false,
