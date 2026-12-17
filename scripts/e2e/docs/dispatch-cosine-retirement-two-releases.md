@@ -11,7 +11,7 @@ It tests the release order and the retirement, not a production rollout or a pro
 Run from a checkout with no uncommitted tracked change and no untracked file under `packages/envoy`, so the head stamp names the source the build compiles.
 The checkout must hold the Git objects of all three commits; the script fetches nothing and changes no checkout.
 
-- `--base-commit` names the earlier reader: a commit whose search at a past time still finds documents and comments by meaning, such as `47db61791228a58a99b917bcb3a630bedf5d3ede`.
+- `--base-commit` names the earlier reader: a commit whose search at a past time still finds documents and comments by meaning. Use the build production serves, so the proof runs against the reader that must end before the retirement deploys: `281715fbc079c761e5693c66eb2d1224a2c099be` (F0) since 2026-12-17.
 - `RETIREMENT_TWO_RELEASES_READER_COMMIT` names the reader release: a descendant of the base and an ancestor of `HEAD`, whose search at a past time finds documents and comments by their words alone, and which retires no index.
 - `HEAD` is the retirement release: it holds `internal/dispatch/store/retired_indexes.go`.
 
@@ -20,7 +20,7 @@ DATABASE_URL='postgres://<user>:<password>@127.0.0.1:<port>/<disposable-database
 TMPDIR='<scratch-directory-outside-the-checkout>' \
 RETIREMENT_TWO_RELEASES_READER_COMMIT=<reader release commit> \
 bash scripts/e2e/dispatch-cosine-retirement-two-releases.sh \
-  --base-commit 47db61791228a58a99b917bcb3a630bedf5d3ede
+  --base-commit 281715fbc079c761e5693c66eb2d1224a2c099be
 ```
 
 The database must be disposable and reserved for this run alone: the shared [two-build harness](lib/two-builds.md) refuses a non-loopback `DATABASE_URL` and empties the database's `public` schema, keeping its extensions, before any build starts.
