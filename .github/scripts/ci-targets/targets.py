@@ -953,7 +953,7 @@ def no_test_selection(out, route):
         for part in (out / "parts").glob(f"{job}-*.txt"):
             part.unlink()
         (out / "parts" / f"{job}-1.txt").write_text("")
-        limit, setup = limit_minutes(table, job)
+        limit, setup = limit_minutes(table, job, False)  # a pull request's run is never the daily pair
         timeouts[f"{job}-1"] = leg_minutes(limit, setup, 0)
     selection.update({"route": route, "started": [], "complete": True, "legs": legs})
     manifest.write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")

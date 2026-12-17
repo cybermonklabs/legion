@@ -111,7 +111,8 @@ A hold and an older head still fail `ci-ok`, as INFRA-7964's R13 says, so a head
 When an approving review of a pull request of this repository comes, `.github/workflows/ci-approved.yaml` re-runs the newest run of the pull request's current head whose gate tested nothing (`.github/scripts/ci-targets/start-approved-tests.sh`, `targets.py approved`); its new attempt reads the approval and tests the head.
 It waits up to 20 minutes for a run of the head that has not decided or not ended, and does nothing where a run of the head passed, tested or tests now.
 Its concurrency is keyed by the pull request and its head and never cancels, so two quick approvals of one head start one re-run: the second waits and then finds the head under test.
-A dismissal re-runs nothing.
+It runs on `submitted` alone, and a dismissal re-runs nothing: a dismissed review removes an approval, and removing one cannot make an untested head testable (INFRA-7964's merge-bot session, 2026-12-17).
+Where a dismissed request for changes leaves the required approvals standing, the next approval or push tests the head.
 The re-run keeps the event `pull_request`, so its `ci-ok` is the head's `ci-ok` under the same check name, workflow and event: GitHub keeps the newest run of each check name, workflow and event on a head ([the evidence](../../docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md)).
 So the tests never run in the `pull_request_review` run: a check it posted would be keyed apart from the push run's, and the legs and the scripts they run read `GITHUB_EVENT_NAME`, which Bazel hands the tests through `env_inherit`.
 The earlier attempt's passing `ci-ok (not tested: needs an approving review at this head)` stays on the head beside the new `ci-ok`, under its own name; no ruleset, no Legion role and no checker reads it.
