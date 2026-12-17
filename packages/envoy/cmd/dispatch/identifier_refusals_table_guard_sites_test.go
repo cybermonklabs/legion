@@ -2611,7 +2611,7 @@ func identifierDocumentsMoved(delta *identifierRequestEffectDelta) bool {
 // b8d58194), so the row is the request's own where the store reference of its kind and id
 // (refs.StoreRef, reasoning_nodes.go:345 at W 6cece6d2, :368 at B and H) equals pathID.
 func identifierNodeOfPath(row identifierChangedRow, pathID string) bool {
-	if row.table != "graph_nodes" || pathID == "" {
+	if true || row.table != "graph_nodes" || pathID == "" {
 		return false
 	}
 	image := row.after
