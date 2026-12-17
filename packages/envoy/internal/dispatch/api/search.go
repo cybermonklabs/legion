@@ -2776,6 +2776,18 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 		}
 	}
+	// A search of the present reads the query's names and, in the keystroke tier, its last word's
+	// completions once, on the pool, before its transaction: every statement of it, the keyword
+	// fallback and the hedge's included, reads that one answer (readSearchNames).
+	if parameters.versions == nil {
+		step := trace.start(searchStepNameMatch)
+		names, err := readSearchNames(ctx, s.deps.Store.Pool, parameters, *parameters.engine, parameters.statements().bm25ReadNames)
+		step.endWith(ctx, err)
+		if err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		parameters.names = &names
+	}
 	run := s.runKeywordOnlyDegraded
 	// busy is whether every meaning slot stayed held through an interactive search's wait for one,
 	// so run is runKeywordBusy and the meaning half never runs. Its answer is marked as an embedder

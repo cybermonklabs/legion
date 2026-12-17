@@ -1,0 +1,300 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// prefixSearch is GET /api/v1/search for values as login.
+func prefixSearch(t *testing.T, handler http.Handler, login string, values url.Values) displaymodel.SearchResponse {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?"+values.Encode(), nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/search?%s as %s: status=%d body=%s", values.Encode(), login, response.Code, response.Body.String())
+	}
+	return decodeBody[displaymodel.SearchResponse](t, response)
+}
+
+// prefixHits is each hit of body as "<kind> <id>", in its order.
+func prefixHits(body displaymodel.SearchResponse) []string {
+	hits := make([]string, 0, len(body.Results))
+	for _, result := range body.Results {
+		hits = append(hits, result.Kind+" "+result.ID)
+	}
+	return hits
+}
+
+// refreshVocabulary writes every project's word counts, as the server's refresh does at boot and
+// every SearchTermStatsInterval, and drains the search items queue, so a search reads every
+// fixture item and every word of them.
+func refreshVocabulary(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	drainSearchItems(t, ctx, database)
+	RefreshEverySearchTermStats(ctx, database.Pool)
+}
+
+// The keystroke tier reads the last word of a query of plain words as the start of a word, in
+// the text of an item and in its name, and every other word whole, as Elasticsearch's
+// match_bool_prefix does: `comman` finds the issue titled Command bar, and `unified inb` ranks
+// the comment that holds `unified inbox` above twelve that hold `unified` alone, though its text
+// is the longest. The whole search reads the last word whole, so both answer there as they answer
+// on main: no Command bar, and a shorter `unified` comment first. That is the control that the
+// prefix is the keystroke tier's alone.
+//
+// Negative control: a read that takes the last word whole (completions dropped from the words
+// the read ranks by, and the name's last word whole) finds nothing for `comman` and ranks a
+// shorter `unified` comment first; seen failing so on main, in both tiers.
+func TestTheKeystrokeTierReadsTheLastWordAsTheStartOfAWord(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXW")
+	command := createSearchIssue(t, handler, "PFXW", "Command bar", "Opens on a key press.")
+	holder := createSearchIssue(t, handler, "PFXW", "Ledger survey", "Notes for the ledger.")
+	for _, body := range []string{"A unified pipeline.", "A unified view.", "A unified ledger.", "A unified form.",
+		"A unified list.", "A unified page.", "A unified chart.", "A unified grid.", "A unified menu.",
+		"A unified panel.", "A unified table.", "A unified sheet."} {
+		createThreadComment(t, handler, holder, map[string]any{"body": body}, "alice")
+	}
+	inbox := createThreadComment(t, handler, holder, map[string]any{
+		"body": "Our unified inbox gathers every notice from every project of the deployment in one place for each reader.",
+	}, "alice")
+	refreshVocabulary(t, ctx, database)
+
+	for _, keywordsOnly := range []bool{true, false} {
+		tier := url.Values{"keywords_only": {strconv.FormatBool(keywordsOnly)}}
+		found := prefixSearch(t, handler, "alice", withValues(tier, url.Values{"q": {"comman"}}))
+		if (searchResultOf(found, "issue", command) != nil) != keywordsOnly {
+			t.Errorf("keywords_only=%t: q=comman answered %v; want the issue %s titled Command bar in the keystroke tier alone",
+				keywordsOnly, prefixHits(found), command)
+		}
+		ranked := prefixSearch(t, handler, "alice", withValues(tier, url.Values{"q": {"unified inb"}, "kind": {"comment"}}))
+		if first := len(ranked.Results) > 0 && ranked.Results[0].ID == inbox.ID; first != keywordsOnly {
+			t.Errorf("keywords_only=%t: q=%q answered %v; want the comment %s, which holds unified inbox, first in the keystroke tier alone",
+				keywordsOnly, "unified inb", prefixHits(ranked), inbox.ID)
+		}
+	}
+}
+
+// withValues is base with every value of more added.
+func withValues(base, more url.Values) url.Values {
+	values := url.Values{}
+	for _, from := range []url.Values{base, more} {
+		for key, list := range from {
+			values[key] = append(values[key], list...)
+		}
+	}
+	return values
+}
+
+// A search finds a document by its file name: the query read as a name is written
+// (store.SearchNameWords), with a trailing extension left out as a document's name leaves it out,
+// so `world-class-search.md` finds the document of that name, whose text holds none of its words,
+// in both tiers. In the keystroke tier a name match finds it whatever the query writes:
+// `world class search` and `World_Class_Search`, and `world-class-sea`, whose last word is the
+// start of a word of the name. The whole search of a query that writes no file name holds a name
+// match to a word of the item's text, as on main, so those three find no document there.
+//
+// Negative control: the title list reading the name with its extension (`md` a word every name
+// must hold), or holding a name match to a word of the text, answers nothing for the file name;
+// seen failing so on main, where all four answer no document in either tier.
+func TestASearchFindsADocumentByItsFileName(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXF")
+	document := createProjectDocument(t, handler, "PFXF", "world-class-search.md", "# Ranking\n\nNotes on ranking quality.\n")
+	createProjectDocument(t, handler, "PFXF", "other.md", "# Other\n\nNotes on ranking.\n")
+	refreshVocabulary(t, ctx, database)
+	for _, c := range []struct {
+		q     string
+		whole bool
+	}{{"world-class-search.md", true}, {"world class search", false}, {"World_Class_Search", false}, {"world-class-sea", false}} {
+		for _, keywordsOnly := range []bool{true, false} {
+			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.q}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+			if found, want := searchResultOf(body, "document", document.ID) != nil, keywordsOnly || c.whole; found != want {
+				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s named world-class-search.md: %t",
+					keywordsOnly, c.q, prefixHits(body), document.ID, want)
+			}
+		}
+	}
+}
+
+// A document a search matches by its name is on the first page of eight of a document search,
+// though more than eight other documents hold the words of its name in their text: `baseline.md`
+// pages the document named baseline.md in both tiers, and `baseline` in the keystroke tier, among
+// ten documents whose text holds baseline twice and whose names do not.
+//
+// Negative control: the title list holding only names whose item's vector holds a word of the
+// query leaves the document out, since its text names no baseline; seen failing so on main.
+func TestANameMatchPutsTheDocumentOnTheFirstPage(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXB")
+	for n := range 10 {
+		createProjectDocument(t, handler, "PFXB", "run-"+string(rune('a'+n))+".md",
+			"# Run\n\nThe baseline numbers of this run, set against the baseline.\n")
+	}
+	baseline := createProjectDocument(t, handler, "PFXB", "baseline.md", "# Measured\n\nValues from the first run.\n")
+	refreshVocabulary(t, ctx, database)
+	for _, c := range []struct {
+		q            string
+		keywordsOnly bool
+	}{{"baseline", true}, {"baseline.md", true}, {"baseline.md", false}} {
+		body := prefixSearch(t, handler, "alice", url.Values{"q": {c.q}, "kind": {"document"}, "limit": {"8"},
+			"keywords_only": {strconv.FormatBool(c.keywordsOnly)}})
+		if searchResultOf(body, "document", baseline.ID) == nil {
+			t.Errorf("keywords_only=%t: q=%q paged %v; want the document %s named baseline.md on the first page of 8",
+				c.keywordsOnly, c.q, prefixHits(body), baseline.ID)
+		}
+	}
+}
+
+// The last word of a keystroke tier's query matches the start of a word of a name, and each other
+// word a whole word: `picker-rou` matches the name picker-and-route-design.md and gives
+// picker-design.md no name match, so of the two documents, whose texts are the same, the first
+// ranks above the second, which the query still finds by the word picker in its text. The whole
+// search, which reads the last word whole, matches neither name and ranks the shorter text first,
+// as on main.
+//
+// Negative control: a title list that reads the last word whole matches neither name, and the
+// shorter text then ranks picker-design.md first; seen failing so on main.
+func TestTheLastWordOfANameMatchesTheStartOfANameWord(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXR")
+	route := createProjectDocument(t, handler, "PFXR", "picker-and-route-design.md", "# Design\n\nNotes on the picker.\n")
+	plain := createProjectDocument(t, handler, "PFXR", "picker-design.md", "# Design\n\nNotes on the picker.\n")
+	refreshVocabulary(t, ctx, database)
+	for _, keywordsOnly := range []bool{true, false} {
+		body := prefixSearch(t, handler, "alice", url.Values{"q": {"picker-rou"}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+		hits := prefixHits(body)
+		at, below := slices.Index(hits, "document "+route.ID), slices.Index(hits, "document "+plain.ID)
+		if at < 0 || below < 0 || (at < below) != keywordsOnly {
+			t.Errorf("keywords_only=%t: q=picker-rou answered %v; want both, %s (picker-and-route-design.md) above %s (picker-design.md) in the keystroke tier alone",
+				keywordsOnly, hits, route.ID, plain.ID)
+		}
+	}
+}
+
+// A renamed document is found by its new name at the next search, and a word only its old name
+// held no longer finds it: the search items worker rewrites its name on the rename. The search
+// for the old word before the rename is the positive control.
+//
+// Negative control: a name match that reads a name the rename did not rewrite answers the old
+// word after the rename and not the new one; seen failing so on main, where neither name matches.
+func TestARenamedDocumentIsFoundByItsNewName(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXN")
+	document := createProjectDocument(t, handler, "PFXN", "draft-plan.md", "# Steps\n\nRollout steps.\n")
+	refreshVocabulary(t, ctx, database)
+	found := func(q string) bool {
+		body := prefixSearch(t, handler, "alice", url.Values{"q": {q}, "kind": {"document"}, "keywords_only": {"true"}})
+		return searchResultOf(body, "document", document.ID) != nil
+	}
+	if !found("draft") {
+		t.Fatalf("q=draft before the rename found no document %s named draft-plan.md", document.ID)
+	}
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID,
+		map[string]any{"name": "zephyr-rollout.md"}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("rename: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if !found("zephyr") || !found("zephyr-roll") {
+		t.Errorf("after the rename to zephyr-rollout.md, q=zephyr or q=zephyr-roll found no document %s", document.ID)
+	}
+	if found("draft") {
+		t.Errorf("after the rename to zephyr-rollout.md, q=draft still found the document %s, whose old name alone held draft", document.ID)
+	}
+}
+
+// A prefix or name match is held to every narrowing a match in the text is held to: the reader's
+// visibility, the project, author and updated_since filters, and the query's operators, which
+// read no prefix. `lodest` finds lodestone-atlas.md in the public project for bob, and not
+// lodestone-vault.md in the private project he is not on; alice, who owns it, finds both, the
+// positive control. The project filter, an author who wrote neither, a date after both and the
+// quoted `"lodest"` each find neither.
+//
+// Negative control: a name scan without searchBM25Filters answers the private document to bob and
+// both documents under every filter.
+func TestPrefixAndNameMatchesKeepEveryNarrowing(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXO")
+	createSuggestionProject(t, handler, "PFXV")
+	atlas := createProjectDocument(t, handler, "PFXO", "lodestone-atlas.md", "# Charts\n\nThe charts.\n")
+	vault := createProjectDocument(t, handler, "PFXV", "lodestone-vault.md", "# Charts\n\nThe charts.\n")
+	seedMember(t, database, deps, "bob", "full", "")
+	accessWrite(t, database, "make PFXV private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "PFXV", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "PFXV", model.ProjectPrivate, by)
+		return err
+	})
+	refreshVocabulary(t, ctx, database)
+	search := func(login string, values url.Values) []string {
+		values.Set("kind", "document")
+		values.Set("keywords_only", "true")
+		return prefixHits(prefixSearch(t, handler, login, values))
+	}
+	atlasHit, vaultHit := "document "+atlas.ID, "document "+vault.ID
+	if hits := search("alice", url.Values{"q": {"lodest"}}); !slices.Contains(hits, atlasHit) || !slices.Contains(hits, vaultHit) {
+		t.Fatalf("alice: q=lodest answered %v; want both %s and %s", hits, atlas.ID, vault.ID)
+	}
+	if hits := search("bob", url.Values{"q": {"lodest"}}); !slices.Contains(hits, atlasHit) || slices.Contains(hits, vaultHit) {
+		t.Errorf("bob: q=lodest answered %v; want %s and not %s, of a private project he is not on", hits, atlas.ID, vault.ID)
+	}
+	for _, values := range []url.Values{
+		{"q": {"lodest"}, "author": {"bob"}},
+		{"q": {"lodest"}, "updated_since": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}},
+		{"q": {`"lodest"`}},
+	} {
+		if hits := search("alice", values); slices.Contains(hits, atlasHit) || slices.Contains(hits, vaultHit) {
+			t.Errorf("alice: %v answered %v; want neither document", values, hits)
+		}
+	}
+	if hits := search("alice", url.Values{"q": {"lodest"}, "project": {"PFXO"}}); !slices.Contains(hits, atlasHit) || slices.Contains(hits, vaultHit) {
+		t.Errorf("alice: q=lodest in PFXO answered %v; want %s alone", hits, atlas.ID)
+	}
+}
+
+// A search of the present records its names statement as a step of its own, `names`, ok, before
+// the bm25 read, in the keystroke tier and in the whole search: the step that reads the query's
+// names through the index of the names' words and the last word's completions.
+//
+// Negative control: a runSearch that reads the names inside the bm25 read records no names step;
+// seen failing so on main, whose records hold none.
+func TestASearchRecordsItsNamesStep(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createSuggestionProject(t, handler, "PFXS")
+	createProjectDocument(t, handler, "PFXS", "harbour-plan.md", "# Plan\n\nThe harbour plan.\n")
+	for _, keywordsOnly := range []bool{true, false} {
+		body := prefixSearch(t, handler, "alice", url.Values{"q": {"harbour-pl"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+		served.detached.Wait()
+		record := oneSearchRecord(t, database, "id = $1::uuid", body.SearchID)
+		steps := searchStepNames(record.Steps)
+		names, read := slices.Index(steps, "names"), slices.Index(steps, searchStepBM25Read)
+		if names < 0 || read < names || record.Steps[names].Outcome != searchOutcomeOK {
+			t.Errorf("keywords_only=%t: the record's steps are %+v; want names, ok, before %s", keywordsOnly, record.Steps, searchStepBM25Read)
+		}
+	}
+}

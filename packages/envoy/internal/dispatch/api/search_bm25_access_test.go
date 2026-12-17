@@ -36,10 +36,10 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parameters := searchParameters{text: tc.text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-			statement := parameters.kinds.statements().bm25Read
 			if tc.rankedTitle {
-				statement = rankedTitleScansAlone(t, statement, parameters)
+				parameters = rankedTitleScansAlone(t, ctx, f.database, parameters)
 			}
+			statement := parameters.kinds.statements().bm25Read
 			without := bm25ReadWithoutOwnerFilter(t, statement)
 			control := bm25ReadAnswerOf(t, ctx, f.database, without, parameters)
 			got := bm25ReadAnswerOf(t, ctx, f.database, statement, parameters)

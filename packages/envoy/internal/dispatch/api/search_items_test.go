@@ -171,7 +171,7 @@ func expectedSearchItems(t *testing.T, database *store.Store, where string, args
 		case "issue":
 			state.name = store.SearchNameOfIssue(first, second)
 		case "document":
-			state.name = store.SearchNameOfDocument(first, second)
+			state.name = store.SearchNameOfDocument(first)
 		}
 		expected[key] = state
 	}

@@ -255,14 +255,23 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
 	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR as alternatives, requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
-	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"the answer's query names the forms it read. An issue's or a document's name - an issue's key and title, a "+
+	"document's name with its file extension left out - matches a q whose words it holds, each as typed or as "+
+	"stemmed, the q's words read as a name writes them, apart at a dash, an underscore and a dot, with a trailing "+
+	"file extension left out, so world-class-search.md matches the document of that name: such an item takes a "+
+	"place on a list of names beside the keyword list, and for a q that writes a file name it matches whatever its "+
+	"text holds. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
+	"degraded. It also reads the last word of a q that writes no operator and no file name as the start of a "+
+	"word, as Elasticsearch's match_bool_prefix reads it: a name matches where a word of it starts with that word, "+
+	"and the keyword list ranks by the q's words and by the most frequent words that start with it, so comman "+
+	"finds an item holding command; and a name match matches whatever the item's text holds. Without it a search "+
+	"reads the last word whole and also runs its available meaning legs wherever an embedder is configured. %s A search of "+
 	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
 	"and with none answers by keywords alone, unmarked. For a search at a past time, use GET /api/v1/search/results with as_of. "+
 	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+

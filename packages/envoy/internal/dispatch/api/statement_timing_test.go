@@ -261,7 +261,8 @@ func TestStatementTimings(t *testing.T) {
 		t.Fatalf("the pairs measure a scoped search of the present, but afterParameters names no project")
 	}
 	countWorkMem := []string{searchCountWorkMem}
-	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames),
+	names := namesForTest(t, context.Background(), database.Pool, afterParameters, engine)
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, names, present.bm25ReadNames),
 		Setup: afterParameters.readScan(nil)}
 	readReset := []string{searchBM25ReadPlanReset}
 	runner.PairSeries(t, "searchQuery, keywords only",

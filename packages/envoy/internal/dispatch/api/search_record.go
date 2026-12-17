@@ -46,6 +46,10 @@ const (
 	searchStepKeys = "keys"
 	// searchStepNumnode is the check that the query holds a lexeme, for a query naming no key.
 	searchStepNumnode = "numnode"
+	// searchStepNameMatch is the names statement of a search of the present (readSearchNames): the
+	// query's name read through the index of the names' words, and in the keystroke tier its last
+	// word's completions.
+	searchStepNameMatch = "names"
 	// searchStepMeaningSlot is an interactive search's wait for a meaning slot, listed only where
 	// every slot was held when it came (meaningSlots.waitInteractive): ok where a slot came free
 	// within its wait (meaningSlotWaitBound), timed_out where none did and the search ran its
