@@ -282,8 +282,10 @@ export interface LegionDaemonClient {
   readonly suspendAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `resume_agent`: a suspended agent's session is relaunched, the effect
-   * `legion claims resume` runs for an operator, but never over the operator's own suspension
+  /** `resume_agent`, the controller's or the issue's owning architect's (the daemon refuses an
+   * architect that does not own the issue, `ISSUE_NOT_OWNED`): a suspended agent's session is
+   * relaunched, the effect `legion claims resume` runs for an operator, but never over the
+   * operator's own suspension
    * (`SUSPENDED_BY_OPERATOR`); an agent whose claim is stored working is refused
    * (`CLAIM_IN_A_TURN`), and so is every agent while the project is paused (`PROJECT_PAUSED`): an
    * agent the pause stopped is the project's resume's to bring back. A stop and a suspension still

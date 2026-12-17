@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -213,15 +214,16 @@ func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 // podActor is who acts on an issue's pod through the two pod routes, replace_pod's
-// (issuePodUpdate) and confirm_pod_release's (issuePodReleaseConfirmation): by, the caller as a
-// confirmation records it, and architect, the claim of the architect that acts, empty where the
-// controller or the operator acts.
+// (issuePodUpdate) and confirm_pod_release's (issuePodReleaseConfirmation), and on an agent of the
+// issue through the resume (agentDoor): by, the caller as a confirmation records it, and
+// architect, the claim of the architect that acts, empty where the controller or the operator acts.
 type podActor struct {
 	by        store.PauseActor
 	architect claim.Token
 }
 
-// The codes of the pod routes' refusals of their caller. Each records nothing.
+// The codes of the refusals of the caller of the pod routes and of the resume. Each records
+// nothing.
 const (
 	// controllerOrArchitectRequired is a grant that is neither a controller's nor an architect's:
 	// a phase worker's.
@@ -230,16 +232,23 @@ const (
 	issueNotOwned = "ISSUE_NOT_OWNED"
 )
 
-// podActorOf redeems grantID for an act on an issue's pod and answers who acts through it: for a
-// controller grant, the controller or the operator (controllerGrantActor); for an architect's
-// grant, the architect, naming its claim and the session its claim registered. It refuses any
-// other grant 403 CONTROLLER_OR_ARCHITECT_REQUIRED, with refusal as the sentence. An architect acts
-// only on the pod of an issue it owns, which podOwner judges once the route has read the issue.
+// podActorOf redeems grantID for an act on an issue's pod and answers who acts through it
+// (actorOfGrant).
 func (s *server) podActorOf(w http.ResponseWriter, r *http.Request, grantID, refusal string) (podActor, bool) {
 	grant, ok := s.redeem(w, r, grantID)
 	if !ok {
 		return podActor{}, false
 	}
+	return s.actorOfGrant(w, r, grant, refusal)
+}
+
+// actorOfGrant is who acts through grant, a redeemed grant, on an issue's pod or on an agent of
+// the issue (the resume, agentDoor): for a controller grant, the controller or the operator
+// (controllerGrantActor); for an architect's grant, the architect, naming its claim and the
+// session its claim registered. It refuses any other grant 403 CONTROLLER_OR_ARCHITECT_REQUIRED,
+// with refusal as the sentence. An architect acts only on an issue it owns, which podOwner judges
+// once the route has read the issue.
+func (s *server) actorOfGrant(w http.ResponseWriter, r *http.Request, grant credential.Grant, refusal string) (podActor, bool) {
 	if grant.Controller {
 		return podActor{by: controllerGrantActor(grant)}, true
 	}
@@ -255,15 +264,16 @@ func (s *server) podActorOf(w http.ResponseWriter, r *http.Request, grantID, ref
 	return podActor{by: store.PauseActor{Kind: store.PodReleaseByArchitect, Session: machine.Claim().Session}, architect: grant.Claim}, true
 }
 
-// podOwner refuses an architect's act on the pod of an issue it does not own now, and says whether
-// actor may act. The owner is the architect claim the owner walk from issue ends at, over the
-// claims the store records (issueOwner): the issue's own architect while its claim holds its role,
-// else the nearest one above it whose claim does, else the tree root's. That is the walk the
-// daemon's pod notices take (its noticeArchitect, from the issue itself), so the architect a pod
-// notice reaches is the one that may act on that pod. The controller and the operator act on the
-// pod of any issue of the project. An issue the daemon records nothing of is refused 404
-// ISSUE_NOT_FOUND, and an issue another architect owns 403 ISSUE_NOT_OWNED, naming that architect;
-// act is what an architect does, and nothing ends each sentence.
+// podOwner refuses an architect's act on the pod, or on an agent, of an issue it does not own now,
+// and says whether actor may act. The owner is the architect claim the owner walk from issue ends
+// at, over the claims the store records (issueOwner): the issue's own architect while its claim
+// holds its role, else the nearest one above it whose claim does, else the tree root's. That is
+// the walk the daemon's pod notices take (its noticeArchitect, from the issue itself), so the
+// architect a pod notice reaches is the one that may act on that pod and resume that issue's
+// agents (agentDoor). The controller and the operator act on the pod of any issue of the project.
+// An issue the daemon records nothing of is refused 404 ISSUE_NOT_FOUND, and an issue another
+// architect owns 403 ISSUE_NOT_OWNED, naming that architect; act is what an architect does, and
+// nothing ends each sentence.
 func (s *server) podOwner(w http.ResponseWriter, r *http.Request, actor podActor, issue, act, nothing string) bool {
 	if actor.architect == "" {
 		return true
@@ -281,7 +291,7 @@ func (s *server) podOwner(w http.ResponseWriter, r *http.Request, actor podActor
 	default:
 		return true
 	}
-	s.log.Info("api: refused an architect's act on the pod of an issue it does not own", "issue", issue, "architect", actor.architect,
+	s.log.Info("api: refused an architect's act on an issue it does not own", "issue", issue, "architect", actor.architect,
 		"owner", owner, "recorded", recorded)
 	return false
 }

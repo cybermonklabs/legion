@@ -10,13 +10,14 @@ import (
 )
 
 // AgentActionResponse is what four of the agent door's six agent actions answer — the
-// controller's stop, retry, suspend and resume (stopAgent, retryAgent, suspendAgent, resumeAgent):
-// the claim's state after the request, read from its machine's published view as every operator
-// request on an agent reads it (claimRequest).
+// controller's stop, retry, suspend and resume, the resume the owning architect's too (stopAgent,
+// retryAgent, suspendAgent, resumeAgent): the claim's state after the request, read from its
+// machine's published view as every operator request on an agent reads it (claimRequest).
 //
 // SuspendedBy and SuspensionHeldBy say who holds a suspension over the agent: `controller` for
-// one the controller placed, which its own resume lifts, and `operator` for the operator's, which
-// only the operator lifts (suspendedByOperator). These four routes are the one session-facing
+// one the controller placed, which its own resume, and that of the architect that owns the issue,
+// lift, and `operator` for the operator's, which only the operator lifts (suspendedByOperator).
+// These four routes are the one session-facing
 // surface that names a suspender. The state does not, and must not: a session parses the state
 // with the schema of its own plugin's contract, and a key added there refuses the whole state in
 // every pod whose plugin predates the stranded-claim reading (StrandedClaim). Only a plugin at the
@@ -112,7 +113,9 @@ var (
 		did:            "resumed",
 		refusesATurn:   true,
 		startsTheAgent: true,
-		reaches:        "A resume reaches a suspended agent: the controller's every one but one the operator's own suspension holds",
+		architectOwns:  true,
+		ownAct:         "resumes the agents",
+		reaches:        "A resume reaches a suspended agent: the controller's, and that of the architect that owns the issue, every one but one the operator's own suspension holds",
 	}
 )
 
@@ -158,10 +161,12 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 // resumeAgent is the agent door's `legion claims resume` (resumeEvent): the suspended agent starts
 // again in the session its claim records. The controller's resume_agent lifts every suspension
 // but the operator's own, which only the operator lifts (agentDoor, supervise.RequestResume.By,
-// supervise.Claim.HeldAgainst). While the project is paused its event builder refuses it
-// PROJECT_PAUSED, before the event is posted, and nothing of the claim changes
-// (refusedWhilePaused), as the operator's resume is (resumeEvent): an agent the pause stopped is
-// the pause's to bring back at the project's resume, and no agent action undoes the pause.
+// supervise.Claim.HeldAgainst), and so does the resume_agent of the architect that owns the issue,
+// which asks with the controller's source (agentAction.architectOwns). While the project is paused
+// its event builder refuses it PROJECT_PAUSED, before the event is posted, and nothing of the
+// claim changes (refusedWhilePaused), as the operator's resume is (resumeEvent): an agent the
+// pause stopped is the pause's to bring back at the project's resume, and no agent action undoes
+// the pause.
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
 		if s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
@@ -261,7 +266,7 @@ func (s *server) refuseAgentAction(w http.ResponseWriter, r *http.Request, targe
 	var refused *supervise.RefusedError
 	switch {
 	case holdRefusal(err):
-		s.refuseHold(w, r, target.token, op, target.by, err, nothingChanged)
+		s.refuseHoldOf(w, r, target.token, op, target.caller(), err, nothingChanged)
 	case op.refusesATurn && errors.As(err, &refused) && refused.State == supervise.StateWorking:
 		s.refuseClaimInATurn(w, r, target.token, op)
 	default:
@@ -279,23 +284,30 @@ func holdRefusal(err error) bool {
 }
 
 // refuseHold is the refusal of a request of the controller's (by) that a suspension it may not get
-// past stands in the way of, err being the machine's word for which (holdRefusal): the operator's
-// own (suspendedByOperator). The sentence names who lifts the suspension, in the words
-// holdSentences gives it, and outcome says what the request did to the agent (nothingChanged,
-// itsSuspensionTakenOver). An error it does not know is no hold it can name: it is logged and
-// answered 500 in its own words, as the daemon's own failure, rather than given the words of a
-// hold it may not be.
+// past stands in the way of (refuseHoldOf).
 func (s *server) refuseHold(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, by supervise.SuspendSource,
+	err error, outcome string) {
+	s.refuseHoldOf(w, r, token, op, callerName(by), err, outcome)
+}
+
+// refuseHoldOf is the refusal of a request of caller's, in the words its refusals name it by
+// (claimTarget.caller), that a suspension it may not get past stands in the way of, err being the
+// machine's word for which (holdRefusal): the operator's own (suspendedByOperator). The sentence
+// names who lifts the suspension, in the words holdSentences gives it, and outcome says what the
+// request did to the agent (nothingChanged, itsSuspensionTakenOver). An error it does not know is
+// no hold it can name: it is logged and answered 500 in its own words, as the daemon's own
+// failure, rather than given the words of a hold it may not be.
+func (s *server) refuseHoldOf(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, caller string,
 	err error, outcome string) {
 	code, heldBy, lifts, held := holdSentences(token, err)
 	if !held {
 		s.logFailure("api: a refusal of a hold that no answer of the agent door decides", "claim", token, "error", err)
 		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf(
-			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err))
+			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, caller, token, err))
 		return
 	}
 	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-		"%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts))
+		"%s is %s, so %s by %s %s. %s", token, heldBy, op.name, caller, outcome, lifts))
 }
 
 // holdSentences is how the refusals of a suspension a caller may not get past name it, from the
@@ -342,7 +354,7 @@ func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, targe
 	if view.State == supervise.StateSuspended {
 		answer.SuspendedBy = string(view.SuspendedBy)
 	}
-	s.log.Info("api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
+	s.log.Info("api: "+target.caller()+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
 		"state", answer.State, "suspendedBy", answer.SuspendedBy, "suspensionHeldBy", answer.SuspensionHeldBy, "status", status,
 		"phaseNotRestarted", notRestarted)
 	s.writeAnswer(w, r, AnswerAgentAction, status, answer)

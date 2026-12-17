@@ -80,12 +80,12 @@ export interface LegionControllerToolSession {
 
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
 
-/** The controller's actions on one agent of its project, each naming the agent by `issue` and
- * `role`: the two recoveries and the four the operator runs as `legion claims` commands, which the
- * daemon serves the controller alone, on routes of their own. Declared before every other list of
- * the tool's operations, which take them from here: an agent action added to this list is offered
- * to the controller, takes the agent's two fields, and reaches its own branch of `execute`, so
- * none can fall through into another operation's. */
+/** The actions on one agent of a project, each naming the agent by `issue` and `role`: the two
+ * recoveries and the four the operator runs as `legion claims` commands, which the daemon serves
+ * the controller on routes of their own, and `resume_agent` also the architect that owns the
+ * issue. Declared before every other list of the tool's operations, which take them from here: an
+ * agent action added to this list is offered to the controller, takes the agent's two fields, and
+ * reaches its own branch of `execute`, so none can fall through into another operation's. */
 const AGENT_ACTIONS = [
   "fresh_session",
   "compact",
@@ -107,9 +107,9 @@ const AGENT_FIELDS = ["issue", "role"] as const;
  * (`@legion/pi-shared/legion-phase-ops`) are an architect's too, and `read_build` is every
  * session's: the controller holds a claim like any other role and reads its own build the same
  * way. An operation two kinds hold is one `op` value, listed once (`toolSchema`). `report_defect`
- * is a phase op, which the architect lists beside its `withdraw_defect`. `replace_pod` and
- * `confirm_pod_release` are the architect's and the controller's: the daemon takes the
- * architect's grant for the pod of an issue that architect owns. */
+ * is a phase op, which the architect lists beside its `withdraw_defect`. `replace_pod`,
+ * `confirm_pod_release` and `resume_agent` are the architect's and the controller's: the daemon
+ * takes the architect's grant for the pod, and for an agent, of an issue that architect owns. */
 const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
@@ -133,6 +133,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_build",
     "replace_pod",
     "confirm_pod_release",
+    "resume_agent",
   ],
   "phase-worker": [
     "request_backward_move",
@@ -236,6 +237,22 @@ async function confirmPodRelease(
     }
     throw error;
   }
+}
+
+/** The agent an agent action names, by its issue and its role, validated whole before its grant
+ * is minted; the controller's own claim, which holds no issue, is no step role. */
+function namedAgent(
+  parameters: Record<string, unknown>,
+  operation: AgentAction
+): { readonly issue: string; readonly role: LegionStepRole } {
+  const issue = requiredString(parameters, operation, "issue");
+  const role = parameters.role;
+  if (typeof role !== "string" || !isStepRole(role)) {
+    throw new Error(
+      `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
+    );
+  }
+  return { issue, role };
 }
 
 /** Posts one agent action, its grant minted, and answers the daemon's answer whole. */
@@ -1066,10 +1083,10 @@ export function createLegionTool(deps: {
     // after that contract the shared sentences on request_backward_move (an architect's names
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
     // shared sentence on read_build, then the architect's register_gate
-    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off, its replace_pod
-    // and confirm_pod_release, and the controller's operations. tools.test.ts holds two things of
-    // this text and no other word of it: every phase worker is given this one description, which
-    // names the `verdict` field and
+    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off, its replace_pod,
+    // confirm_pod_release and resume_agent, and the controller's operations. tools.test.ts holds
+    // two things of this text and no other word of it: every phase worker is given this one
+    // description, which names the `verdict` field and
     // pass|fail, and the description carries the rules for ending a child and the sentence after
     // them. Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
     // daemon's record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The
@@ -1103,7 +1120,8 @@ export function createLegionTool(deps: {
         "decided as you did: a retry writes it into the restarted worker's task and the daemon's own log line for the release, " +
         "and an escalation sends it to the controller with the hold. The issue is held with the task only where no other task " +
         "of it runs. " +
-        "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
+        "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent " +
+        "other than the resume of an agent of an issue you own, which you do yourself with resume_agent, " +
         "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
         "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
         "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
@@ -1272,14 +1290,18 @@ export function createLegionTool(deps: {
         "(REVIEW_REPOSITORY_MISMATCH), an issue outside your tree (ISSUE_OUTSIDE_TREE), a GitHub read that fails " +
         "(GITHUB_UNREAD: assign it again), and an issue that started another generation, or whose tree was re-admitted, " +
         "during that read (REVIEW_ASSIGNMENT_STALE: assign it again). " +
-        "replace_pod and confirm_pod_release are also an architect's, for the pod of an issue that the architect owns now. " +
+        "replace_pod, confirm_pod_release and resume_agent are also an architect's, for the pod and the agents of an issue " +
+        "that the architect owns now. " +
         "You own your own issue. You also own an issue below you whose own architect does not hold its role now. " +
         "The daemon refuses an issue that another architect owns (ISSUE_NOT_OWNED, which names that architect). " +
         "It refuses an issue that it has no record of (ISSUE_NOT_FOUND). " +
         "Use replace_pod when a notice about the pod tells you to ask for another update round. " +
         "Use confirm_pod_release only after a person answers Done in Dispatch on an ask that names the exact pod uid. " +
         "Do not confirm a release on your own judgment. " +
-        "The sentences on the two operations below apply to you too. " +
+        "Use resume_agent (issue, role) when a notice about the pod tells you that no role of the issue runs in the pod, " +
+        "or when your work needs a suspended agent of the issue. Your resume_agent lifts every suspension but the operator's, " +
+        "the controller's own included, as the controller's does. " +
+        "The sentences on these operations below apply to you too. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1552,15 +1574,9 @@ export function createLegionTool(deps: {
           if (isAgentAction(operation)) {
             // Validated whole before its grant is minted with the registration's secret. The
             // daemon decides which agents it reaches.
-            const issue = requiredString(parameters, operation, "issue");
-            const role = parameters.role;
-            if (typeof role !== "string" || !isStepRole(role)) {
-              throw new Error(
-                `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
-              );
-            }
+            const agent = namedAgent(parameters, operation);
             const { grantId } = await controllerGrant(active.sessionID);
-            return await agentAction(client, operation, { grantId, issue, role });
+            return await agentAction(client, operation, { grantId, ...agent });
           }
           // The project's pause and its resume name no issue: the daemon acts on its own project.
           // Each is validated whole before its grant is minted, and each answer is the daemon's
@@ -1892,6 +1908,13 @@ export function createLegionTool(deps: {
             return await confirmPodRelease(client, parameters, () =>
               mintClaimGrant(client, active)
             );
+          case "resume_agent": {
+            // Validated whole before the architect's grant is minted. The daemon decides which
+            // issue the architect owns, as for replace_pod.
+            const agent = namedAgent(parameters, operation);
+            const grantId = await mintClaimGrant(client, active);
+            return await agentAction(client, operation, { grantId, ...agent });
+          }
           default:
             throw new Error(`Unsupported legion operation: ${operation}`);
         }

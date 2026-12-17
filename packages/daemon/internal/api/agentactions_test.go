@@ -89,6 +89,8 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 // Each of the four goes through the door fresh_session and compact share: a grant that is not
 // the controller's is refused, the role `controller` names no claim, and a claim the daemon does
 // not supervise is answered 404 (a deployment role with no supervised claim, `checker`, among them).
+// A phase worker's grant is refused CONTROLLER_REQUIRED, but at the resume, which an architect's
+// grant opens too, CONTROLLER_OR_ARCHITECT_REQUIRED, as at the pod routes.
 //
 // The 404 is also the whole of the refusal of another project's claim. The door builds the token
 // from the daemon's own project (claim.NewToken(s.project, …)), so a request can name an issue
@@ -111,9 +113,13 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 			decodeInto(t, minted, &worker)
 			before := h.stored(token)
 
+			workerRefusal := "CONTROLLER_REQUIRED"
+			if op.name == "resume" {
+				workerRefusal = "CONTROLLER_OR_ARCHITECT_REQUIRED"
+			}
 			refused(t, h.request(http.MethodPost, op.route,
 				ClaimRequest{GrantID: worker.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
-				http.StatusForbidden, "CONTROLLER_REQUIRED")
+				http.StatusForbidden, workerRefusal)
 
 			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleController),
 				http.StatusBadRequest, "INVALID_ROLE",
@@ -460,17 +466,18 @@ func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue 
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: architect.grant(t), Issue: issue, Role: string(role)}, nil)
 }
 
-// An architect's grant opens none of the six agent actions — stop, retry, suspend, resume_agent,
-// compact and fresh_session — not even on an agent of an issue it owns: each refuses it 403
-// CONTROLLER_REQUIRED, in the words its door gives every grant that is not the controller's,
+// An architect's grant opens none of the five agent actions other than the resume — stop, retry,
+// suspend, compact and fresh_session — not even on an agent of an issue it owns: each refuses it
+// 403 CONTROLLER_REQUIRED, in the words its door gives every grant that is not the controller's,
 // before the claim is looked up, and nothing of the claim changes and nothing reaches the
 // runtime. Each row starts from an agent its action would change if the architect were served:
-// the stop, the suspension, the compaction and the fresh session from a ready worker, the retry
-// from one the operator stopped, and the resume from one the controller suspended.
+// the stop, the suspension, the compaction and the fresh session from a ready worker, and the
+// retry from one the operator stopped. The resume is the architect's for an issue it owns
+// (TestTheArchitectThatOwnsAnIssueResumesItsAgent).
 //
-// The negative control is agentDoor taking an architect's grant for an agent of an issue it owns,
-// as it did at 5205ab53: each row is then served, and the claim changes.
-func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
+// The negative control is agentDoor taking an architect's grant for an agent of an issue it owns
+// at every action, as it did at 5205ab53: each row is then served, and the claim changes.
+func TestAnArchitectsGrantIsRefusedAtEveryAgentDoorButTheResume(t *testing.T) {
 	stopped := func(t *testing.T, h *harness) claim.Token {
 		t.Helper()
 		token := readyImplementer(t, h)
@@ -485,14 +492,16 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 		"stop":          readyImplementer,
 		"retry":         stopped,
 		"suspend":       readyImplementer,
-		"resume":        controllerSuspendedImplementer,
 		"compact":       readyImplementer,
 		"fresh_session": readyImplementer,
 	}
-	if len(agents) != len(agentDoorActions) {
-		t.Fatalf("the test names an agent for %d actions, want one for each of the door's %d", len(agents), len(agentDoorActions))
+	if len(agents) != len(agentDoorActions)-1 {
+		t.Fatalf("the test names an agent for %d actions, want one for each of the door's %d but the resume", len(agents), len(agentDoorActions))
 	}
 	for _, op := range agentDoorActions {
+		if op.name == "resume" {
+			continue
+		}
 		agent, named := agents[op.name]
 		if !named {
 			t.Fatalf("the test names no agent for the action %s", op.name)
@@ -520,4 +529,107 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// resumeRoute is the route of the resume, the one agent action an architect's grant opens.
+const resumeRoute = "/legion/v1/agents/resume"
+
+// The architect that owns an issue resumes a suspended agent of that issue with its own grant, so
+// no step sends it to the controller for that resume. The owner is the one the pod routes judge
+// (podOwner): here LEGION-208's root architect, since LEGION-209 has no architect of its own. The
+// resume has the controller's reach: it lifts the controller's own suspension and starts the agent
+// again in the session its claim records, answered 202 once that start is under way. An architect
+// of another tree is refused 403 ISSUE_NOT_OWNED, naming the owner, and an issue the daemon records
+// nothing of 404 ISSUE_NOT_FOUND, each before the claim is looked up, so nothing of the claim
+// changes and nothing reaches the runtime.
+//
+// The negative control is agentDoor refusing every architect's grant, as it did before: the
+// owner's resume is then refused 403 CONTROLLER_REQUIRED. An agent door that takes any architect's
+// grant with no owner check starts the agent at the foreign architect's resume.
+func TestTheArchitectThatOwnsAnIssueResumesItsAgent(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	root := treeArchitect(t, h)
+	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
+	token := controllerSuspendedImplementer(t, h)
+	before := h.stored(token)
+	calls := len(h.runtime.Calls())
+
+	if text := refused(t, askAsArchitect(t, h, foreign, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(root.token)) {
+		t.Errorf("the refusal of the foreign architect's resume says %q, want it to name the owner %s", text, root.token)
+	}
+	refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-404", claim.RoleImplementer),
+		http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if after := h.stored(token); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused resume changed the claim:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if got := len(h.runtime.Calls()); got != calls {
+		t.Fatalf("a refused resume reached the runtime: %v", h.runtime.Methods()[calls:])
+	}
+
+	wantAgentActionAnswer(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+	startEnded(h, token)
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 {
+		t.Fatalf("the architect's resume made %d resumes of the session, want 1", len(resumes))
+	}
+}
+
+// The operator's own suspension refuses the architect's resume as it refuses the controller's,
+// 409 SUSPENDED_BY_OPERATOR, in a sentence that names the architect that asked and the operator's
+// resume as what lifts it, and nothing of the claim changes.
+//
+// The negative control is the door's hold check undone for the architect: the resume then lifts
+// the operator's suspension.
+func TestTheArchitectsResumeCannotGetPastTheOperatorsSuspension(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	root := treeArchitect(t, h)
+	token := operatorSuspendedImplementer(t, h)
+	before := h.stored(token)
+
+	refusedSaying(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusConflict, suspendedByOperator, operatorHoldRefusal(token, "a resume", "the architect "+string(root.token)))
+	if after := h.stored(token); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused resume changed the claim:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 0 {
+		t.Fatalf("the refused resume resumed the session %d times, want none", len(resumes))
+	}
+}
+
+// Who owns a child's agents follows the owner walk the pod routes take (podOwner): while the
+// child's own architect holds its role it owns the child, and the root's architect is refused its
+// resume of the child's architect 403 ISSUE_NOT_OWNED, naming the child's architect. Once the
+// controller suspends the child's architect, which then holds its role no longer, the walk goes up
+// to the root's architect, and its resume of the child's architect is served. The resumed
+// architect holds its role again, so the root's next resume of it is refused once more.
+//
+// The negative control is an owner check that reads the issue's own architect alone: the root's
+// resume of the suspended child's architect is then refused ISSUE_NOT_OWNED.
+func TestTheArchitectAboveResumesAChildsArchitectThatDoesNotHoldItsRole(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	seedTree(t, h, "LEGION-208", "LEGION-209")
+	child := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+
+	if text := refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(child.token)) {
+		t.Errorf("the refusal of the root architect's resume of LEGION-209 says %q, want it to name the owner %s", text, child.token)
+	}
+
+	m, _ := h.supervisor.Machine(child.token)
+	if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+		t.Fatalf("end the turn of %s: %v", child.token, err)
+	}
+	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleArchitect),
+		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
+
+	wantAgentActionAnswer(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+	startEnded(h, child.token)
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 {
+		t.Fatalf("the root architect's resume made %d resumes of the child architect's session, want 1", len(resumes))
+	}
+	refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusForbidden, "ISSUE_NOT_OWNED")
 }

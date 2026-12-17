@@ -6,6 +6,7 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
   LEGION_WORKFLOW_PHASES,
+  LegionClaimRequest,
   type LegionPhase,
   LegionPodReleaseConfirmationRequest,
   LegionPodUpdateRequest,
@@ -310,6 +311,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "read_build",
         "replace_pod",
         "confirm_pod_release",
+        "resume_agent",
         "read_state",
         "set_status",
         "fresh_session",
@@ -317,7 +319,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "stop",
         "retry",
         "suspend",
-        "resume_agent",
         "pause",
         "resume",
         "set_p0_bound",
@@ -4079,13 +4080,66 @@ test("an architect replaces and confirms the release of its own issue's pod with
   expect(posted).toHaveLength(4);
 });
 
+// The architect that owns an issue resumes a suspended agent of that issue (resume_agent) with its
+// own claim grant, on the route the controller uses, so no step sends it to the controller for the
+// resume. It goes through the real daemon client, so the request is the one the contract
+// describes, and the answer is the daemon's golden. The daemon decides which issue the architect
+// owns. A call that leaves out a field, names the controller, or names a field the operation does
+// not take, is refused before any grant is minted.
+test("an architect resumes an agent of its own issue with its own grant", async () => {
+  const architect = claimSession("architect", "LEGION-209");
+  const resumeRoute = "/legion/v1/agents/resume";
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    [resumeRoute]: "agent-resume.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => architect,
+  });
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context());
+
+  const resumed = await run({ op: "resume_agent", issue: "LEGION-209", role: "tester" });
+  expect(resumed.isError).toBeUndefined();
+  expect(resumed.details).toEqual(daemonFixture("agent-resume.json"));
+  expect(posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-209" },
+    ],
+    [resumeRoute, { grantId: "grant-for-one-command", issue: "LEGION-209", role: "tester" }],
+  ]);
+  expect(LegionClaimRequest.safeParse(posted[1]?.[1]).success).toBeTrue();
+
+  for (const [parameters, message] of [
+    [{ op: "resume_agent", role: "tester" }, "resume_agent requires issue"],
+    [{ op: "resume_agent", issue: "LEGION-209", role: "controller" }, "resume_agent requires role"],
+    [
+      { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
+      'resume_agent does not accept field "reason"; it takes issue, role',
+    ],
+  ] as const) {
+    const result = await run(parameters);
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
+  }
+  expect(posted).toHaveLength(2);
+});
+
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
-// phase ops and read_build, which every session holds, and replace_pod and confirm_pod_release,
-// which the controller holds too; the controller's read_state, set_status, the six agent actions,
-// pause, resume, set_p0_bound, clear_p0_bound and the intake's replay_give_up and discard_give_up
-// stay the controller's alone.
-test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
+// phase ops and read_build, which every session holds, and replace_pod, confirm_pod_release and
+// resume_agent, which the controller holds too; the controller's read_state, set_status, the five
+// other agent actions, pause, resume, set_p0_bound, clear_p0_bound and the intake's replay_give_up
+// and discard_give_up stay the controller's alone.
+test("an architect's operation set is the tree's operations and of the agent actions the resume alone", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
@@ -4122,6 +4176,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "read_build",
       "replace_pod",
       "confirm_pod_release",
+      "resume_agent",
     ]);
   }
   const controller = controllerTool(recordingDaemon({}).daemon, []);
@@ -4144,6 +4199,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     "read_build",
     "replace_pod",
     "confirm_pod_release",
+    "resume_agent",
     "read_state",
     "set_status",
     "fresh_session",
@@ -4151,7 +4207,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     "stop",
     "retry",
     "suspend",
-    "resume_agent",
     "pause",
     "resume",
     "set_p0_bound",
@@ -4161,10 +4216,10 @@ test("an architect's operation set is the tree's operations and none of the agen
   ]);
 });
 
-// An agent action from an architect's session, named whole with its issue and role, is refused by
-// the operation's name as every operation outside its kind's list is, before a grant is minted or
-// a request sent.
-test("an architect's agent action is refused as unavailable before any grant", async () => {
+// An agent action other than resume_agent from an architect's session, named whole with its issue
+// and role, is refused by the operation's name as every operation outside its kind's list is,
+// before a grant is minted or a request sent.
+test("an architect's agent action other than the resume is refused as unavailable before any grant", async () => {
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const { calls, daemon } = recordingDaemon({});
     const tool = createLegionTool({
@@ -4177,7 +4232,7 @@ test("an architect's agent action is refused as unavailable before any grant", a
       dispatch: noDispatch,
       session: () => architect,
     });
-    for (const op of ["fresh_session", "compact", "stop", "retry", "suspend", "resume_agent"]) {
+    for (const op of ["fresh_session", "compact", "stop", "retry", "suspend"]) {
       await expect(
         tool.execute(
           "",
