@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A `merge-bot` check run no longer holds a review that waits on it. The
+  listener's new setting `ENVOY_MERGE_BOT_APP_ID` names the App that posts the
+  merge bot's runs; a `merge-bot` run of that App is marked the bot's own in
+  the CI record (`merge_bot`), as the merge window's run is, and the listener
+  logs `merge bot run marked` with the head and the run id. A marked run is
+  left out of the head's snapshot and re-arms nothing: it takes no claim away,
+  starts no verify request and settles no settled head again. Dispatch's
+  results routes and check states settler take no run named `merge-bot` or
+  `merge-window` as a Verification check's CI proof: a check whose `ci_check`
+  names one is an ordinary check, which takes a role's result. Run a Dispatch
+  of this release before a listener sets `ENVOY_MERGE_BOT_APP_ID`: an earlier
+  Dispatch drops the `merge_bot` mark at its next write of the record.
+time: 2026-12-17T17:12:04Z
+custom:
+  Issue: merge-bot-self-dependent
