@@ -297,6 +297,10 @@ type bootConfig struct {
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
 	OIDCAudience string
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
+	// subjects: the verified service-account tokens that read a project's repositories
+	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -133,25 +134,22 @@ func refusalBody(response *http.Response) []byte {
 }
 
 // responseBound caps what the daemon reads of every GitHub answer but a token exchange's, which
-// is longer and has a bound of its own (exchangeAnswerBound): the installation discovery, the
-// grant read, the two identity lookups, token mode's viewer and App reads (viewerLogin,
-// checkAppID) and one page of an installation's repositories. GitHub has already acted by the
-// time the answer arrives, so the bound is above any answer it makes rather than a limit the
-// daemon expects to meet. The longest of them is a page of the listing (listInstallation, 100
-// repositories a page), which a read lease now fills since it names no repository: about 530 KB
-// at the size exchangeAnswerBound cites, half this bound.
+// has a bound of its own (exchangeAnswerBound): the installation discovery, the grant read, the
+// two identity lookups, token mode's viewer and App reads (viewerLogin, checkAppID) and one page
+// of an installation's repositories. GitHub has already acted by the time the answer arrives, so
+// the bound is above any answer it makes rather than a limit the daemon expects to meet. The
+// longest of them is a page of the listing (listInstallation, 100 repositories a page at most,
+// one for its read lease of one repository): about 530 KB at the size exchangeAnswerBound cites,
+// half this bound.
 const responseBound = 1 << 20
 
-// exchangeAnswerBound caps what a token exchange reads of GitHub's answer, the longest answer
-// the daemon reads: GitHub lists one object for every repository the installation holds,
-// whatever the request named, and the request names none at all (accessTokensBody), so the list
-// is the installation's whole breadth. Those objects measure 4.9 to 5.3 KB each, which is what
-// the secrets broker bounds one of them at 64 KB on
-// (packages/envoy/internal/cipher/secrets/githubapp.go, githubRepositoryAnswerBound), and this
-// deployment's example-org installation held 216 repositories at 15:45Z on 2026-11-10, about
-// 1.1 MB of answer. 16 MiB holds about 3,000 repositories at the measured size, far above any
-// installation a Legion deployment mints on, and an answer past it is refused rather than read
-// into the daemon's memory.
+// exchangeAnswerBound caps what a token exchange reads of GitHub's answer: GitHub lists one
+// object for each repository the token reaches, which is at most the repositories the request
+// names (accessTokensBody, heldTo). Those objects measure 4.9 to 5.3 KB each, which is what the
+// secrets broker bounds one of them at 64 KB on (packages/envoy/internal/cipher/secrets/githubapp.go,
+// githubRepositoryAnswerBound). 16 MiB holds about 3,000 repositories at the measured size, far
+// above the repositories of any one task, and an answer past it is refused rather than read into
+// the daemon's memory.
 const exchangeAnswerBound = 16 << 20
 
 // readBody reads a successful response's body whole, up to limit: a read that fails is a
@@ -171,35 +169,38 @@ func readBody(response *http.Response, what string, limit int64) ([]byte, error)
 	return body, nil
 }
 
-// Tokens mints a GitHub installation token for an App on one owner account. Every token reaches
-// its owner's whole installation at the permissions asked for, and names no repository at all:
-// the owner alone keys its lease, its command run and its refusal memory (INFRA-2543).
+// Tokens mints a GitHub installation token for an App on one owner account, naming the
+// repositories of that account the token reaches: the repositories of the task it serves, never
+// the whole installation. The owner and those repositories key its lease, its command run and its
+// refusal memory.
 type Tokens interface {
-	// Token is the write token for owner: the App role's installation token on that account,
-	// holding the write permissions the App's roles use (writePermissions). It reaches every
-	// repository the account's installation holds, which the account chooses when it installs
-	// the App and the daemon narrows no further (INFRA-2543). An owner with no name is refused
-	// before anything is minted, since there is no account to mint on.
-	Token(ctx context.Context, role AppRole, owner string) (Lease, error)
-	// ReadToken is the App's installation token for owner narrowed to reading: readPermissions,
-	// which is contents, metadata, pull requests, issues, Actions, checks, commit statuses and
-	// attestations, each at read. No role's bundle asks for it. A controller does, which works no
-	// repository and holds one for every owner its App is installed on (ControllerCredential), and
-	// so do the reads that write nothing: this package's installation listing (listInstallation),
-	// and in internal/daemon the Kubernetes runtime's provisioning token, one of the implement App
-	// for the issue's own owner, which every issue pod's workspace-init and every repository cache
-	// clone with (implementTokens), the review-object fetch (ensureReviewObjects), the role-file
-	// read (repositoryRoles.fetch), the shared repository-visibility read (projectVisibility.fetch)
-	// and the rate reading (readCounters). A workflow role's directories hold that
-	// owner's own lease at the role's permissions instead (Token, GitHubCredential). An App on
-	// token_command gets what its command's release of the read profile holds instead, which the
-	// deployment's profiles file decides and the broker cuts to what the installation holds; the
-	// read profile docs/deployment.md gives names readPermissions. With a key of its own the mint
-	// asks for what the installation is granted of readPermissions and leaves the rest out
-	// (exchangeGranted), so an installation whose account has not granted the App issues, Actions,
-	// checks, commit statuses or attestations gets a token without the ones it is not granted rather
-	// than nothing. An owner with no name is refused before anything is minted, as Token's is.
-	ReadToken(ctx context.Context, role AppRole, owner string) (Lease, error)
+	// Token is the write token for repositories, names of owner's repositories: the App role's
+	// installation token on that account, holding the write permissions the App's roles use
+	// (writePermissions), and reaching those repositories alone. An owner with no name, a request
+	// naming no repository and a name no repository can have are refused before anything is
+	// minted: a token request naming no repository reaches every repository the installation
+	// holds.
+	Token(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error)
+	// ReadToken is the App's installation token for repositories of owner narrowed to reading:
+	// readPermissions, which is contents, metadata, pull requests, issues, Actions, checks, commit
+	// statuses and attestations, each at read. No role's bundle asks for it. A controller does,
+	// which works no repository and holds one for the project's repositories of each owner its
+	// App is installed on (ControllerCredential), and so do the reads that write nothing: this
+	// package's installation listing (listInstallation), and in internal/daemon the Kubernetes
+	// runtime's provisioning token, one of the implement App for the issue's own repository, which
+	// every issue pod's workspace-init and every repository cache clone with (implementTokens),
+	// the review-object fetch (ensureReviewObjects), the role-file read (repositoryRoles.fetch),
+	// the shared repository-visibility read (projectVisibility.fetch), the leak check's read
+	// (leakCheckToken) and the rate reading (readCounters). A workflow role's directories hold the
+	// lease at the role's permissions instead (Token, GitHubCredential). An App on token_command
+	// gets what its command's release of the read profile holds instead, which the deployment's
+	// profiles file decides and the broker cuts to what the installation holds; the read profile
+	// docs/deployment.md gives names readPermissions. With a key of its own the mint asks for what
+	// the installation is granted of readPermissions and leaves the rest out (exchangeGranted), so
+	// an installation whose account has not granted the App issues, Actions, checks, commit
+	// statuses or attestations gets a token without the ones it is not granted rather than nothing.
+	// It refuses what Token refuses, before anything is minted.
+	ReadToken(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error)
 }
 
 // Options makes a token manager testable. The zero value uses api.github.com (BaseURL as
@@ -221,9 +222,10 @@ type Options struct {
 	Counter    *githubrate.Counter
 }
 
-// Manager caches installation tokens by App and owner, and bot identities by App id. An App
-// configured with a token_command is in token mode (tokencommand.go): the Manager holds no key and
-// signs no JWT for it, and every lease comes from the command's release.
+// Manager caches installation tokens by App, owner and the repositories they name, and bot
+// identities by App id. An App configured with a token_command is in token mode (tokencommand.go):
+// the Manager holds no key and signs no JWT for it, and every lease comes from the command's
+// release.
 type Manager struct {
 	apps    config.GitHubApps
 	baseURL string
@@ -379,15 +381,14 @@ func (m *Manager) register(token, installation string) {
 	}
 }
 
-// Token returns the cached write lease for owner until fewer than twenty minutes remain
-// (refreshWindow), otherwise minting a fresh installation token on owner's installation with
-// the App role's write permissions (writePermissions). Concurrent requests for the same App and
-// owner share that one exchange. The lease reaches every repository that installation holds:
-// the account chooses those when it installs the App, and the daemon asks for no narrowing of
-// them (INFRA-2543). An owner with no name is no account to mint on: it is refused, and nothing
-// is minted.
-func (m *Manager) Token(ctx context.Context, role AppRole, owner string) (Lease, error) {
-	return m.lease(ctx, mintRequest{role: role, owner: owner, permissions: writePermissions[role]})
+// Token returns the cached write lease for repositories of owner until fewer than twenty minutes
+// remain (refreshWindow), otherwise minting a fresh installation token on owner's installation
+// with the App role's write permissions (writePermissions), naming those repositories. Concurrent
+// requests for the same App, owner and repositories share that one exchange. An owner with no
+// name is no account to mint on, and a request naming no repository would reach every repository
+// the installation holds: each is refused, and nothing is minted.
+func (m *Manager) Token(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error) {
+	return m.lease(ctx, mintRequest{role: role, owner: owner, repositories: repositories, permissions: writePermissions[role]})
 }
 
 // ReadToken is Token for a token narrowed to readPermissions, cached under a scope of its own,
@@ -397,9 +398,9 @@ func (m *Manager) Token(ctx context.Context, role AppRole, owner string) (Lease,
 // profile (TokenCommandReadOnly) instead, which the deployment's profiles file decides; the read
 // profile docs/deployment.md gives names this same set. A write request of the same owner is a
 // run of its own either way: it asks for no read-only release, so the two never stand in for
-// each other. An owner with no name is refused, and nothing is minted.
-func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Lease, error) {
-	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
+// each other. It refuses what Token refuses, and nothing is minted.
+func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error) {
+	return m.lease(ctx, mintRequest{role: role, owner: owner, repositories: repositories, read: true, permissions: readPermissions})
 }
 
 // Forgetter drops the leases a token source holds for an App role and owner, so the next one is
@@ -408,10 +409,10 @@ type Forgetter interface {
 	Forget(role AppRole, owner string)
 }
 
-// Forget drops both leases cached for role and owner, the write token's and the read token's,
-// and every narrowing refusal remembered for them (refusals): the owner is what a refused token
-// is known by, and a caller that met one holds no account of which of the two scopes it was, so
-// the next ask of either reaches GitHub.
+// Forget drops every lease cached for role and owner, the write tokens' and the read tokens' of
+// every set of repositories, and every narrowing refusal remembered for them (refusals): the
+// owner is what a refused token is known by, and a caller that met one holds no account of which
+// scope it was, so the next ask of any of them reaches GitHub.
 func (m *Manager) Forget(role AppRole, owner string) {
 	forgotten := strings.ToLower(strings.TrimSpace(owner))
 	m.mu.Lock()
@@ -446,49 +447,65 @@ func (m *Manager) KnownIdentity(role AppRole) (GitIdentity, bool) {
 	return identity, known
 }
 
-// forgetNarrowingRefusal drops the narrowing refusal remembered for role's read lease on owner
-// (lease, narrowingRefusalWindow), and nothing else: no lease, and no other scope's refusal. It
-// is for the caller that knows that one memory is stale — the token-mode installation check of a
-// repository's preparation, which asks whether the App's installation holds a repository and must
-// have GitHub's answer rather than the memory of a refusal met before an operator fixed the grant
-// (listInstallation) — where Forget, which drops every lease and every refusal of the owner, would
-// throw away a token that is good and make the owner's other scope mint again.
-func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string) {
+// forgetNarrowingRefusal drops the narrowing refusal remembered for role's read lease of
+// repositories on owner (lease, narrowingRefusalWindow), and nothing else: no lease, and no other
+// scope's refusal. It is for the caller that knows that one memory is stale — the token-mode
+// installation check of a repository's preparation, which asks whether the App's installation
+// holds a repository and must have GitHub's answer rather than the memory of a refusal met before
+// an operator fixed the grant (listInstallation) — where Forget, which drops every lease and every
+// refusal of the owner, would throw away a token that is good and make the owner's other scopes
+// mint again.
+func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string, repositories []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.refusals, leaseScope(true, role, owner))
+	delete(m.refusals, leaseScope(true, role, owner, repositories))
 }
 
 // scope is one lease's identity, and the key every lease is cached, awaited and warned under:
-// which kind of token it is, the App role it is minted as, and the owner whose installation
-// mints it. Those three are the whole of what a lease may do, since a token reaches every
-// repository its own installation holds: a read lease must never be served to a caller that
-// asked for a write one, and no owner's token may stand in for another owner's.
+// which kind of token it is, the App role it is minted as, the owner whose installation mints it,
+// and the repositories it names, as repositoryNames writes them joined by single spaces. Those
+// four are the whole of what a lease may do: a read lease must never be served to a caller that
+// asked for a write one, no owner's token may stand in for another owner's, and a token naming
+// one set of repositories may stand in for a request of no other set.
 type scope struct {
-	read  bool
-	role  AppRole
-	owner string
+	read         bool
+	role         AppRole
+	owner        string
+	repositories string
 }
 
-// leaseScope is the scope of role's lease on owner, read or write. The owner is compared
-// trimmed and lowercased, as GitHub matches an account's name, so two callers that spell one
-// account differently share the one lease rather than mint twice.
-func leaseScope(read bool, role AppRole, owner string) scope {
-	return scope{read: read, role: role, owner: strings.ToLower(strings.TrimSpace(owner))}
+// leaseScope is the scope of role's lease of repositories on owner, read or write. The owner and
+// the repositories are compared trimmed and lowercased, as GitHub matches an account's name and a
+// repository's, and the repositories in sorted order, each once, so two callers that spell or
+// order one request differently share the one lease rather than mint twice.
+func leaseScope(read bool, role AppRole, owner string, repositories []string) scope {
+	return scope{read: read, role: role, owner: strings.ToLower(strings.TrimSpace(owner)),
+		repositories: strings.Join(repositoryNames(repositories), " ")}
+}
+
+func repositoryNames(names []string) []string {
+	named := make([]string, 0, len(names))
+	for _, name := range names {
+		named = append(named, strings.ToLower(strings.TrimSpace(name)))
+	}
+	slices.Sort(named)
+	return slices.Compact(named)
 }
 
 // mintRequest is one ask for a lease, built by Token and ReadToken and carried whole through
-// the mint: the App role the token is minted as, the owner whose installation mints it, whether
-// it is the read token, and the permissions GitHub is asked for.
+// the mint: the App role the token is minted as, the owner whose installation mints it, the
+// repositories of that owner it names (repositoryNames, once lease has read them), whether it is
+// the read token, and the permissions GitHub is asked for.
 type mintRequest struct {
-	role        AppRole
-	owner       string
-	read        bool
-	permissions map[string]string
+	role         AppRole
+	owner        string
+	repositories []string
+	read         bool
+	permissions  map[string]string
 }
 
 // scope is the key the request's lease is cached and awaited under (leaseScope).
-func (r mintRequest) scope() scope { return leaseScope(r.read, r.role, r.owner) }
+func (r mintRequest) scope() scope { return leaseScope(r.read, r.role, r.owner, r.repositories) }
 
 // lease serves the cached lease of the request's scope while more than refreshWindow remains,
 // and otherwise mints one with the permissions the request names, sharing one exchange among
@@ -509,10 +526,10 @@ func (r mintRequest) scope() scope { return leaseScope(r.read, r.role, r.owner) 
 //
 // A narrowing GitHub refused is remembered per scope for narrowingRefusalWindow and served from
 // that memory while it holds, GitHub asked nothing: it is GitHub's definitive answer about what
-// the account grants the App's installation, where every refresh of every role of every live pod
-// would otherwise ask it again. Only ErrNarrowingRefused is remembered — GitHub's trouble
-// (TransientError) and every other failure keep asking as they always did — and a mint of the
-// scope that succeeds drops what was remembered of it.
+// the account grants the App's installation and which repositories it holds, where every refresh
+// of every role of every live pod would otherwise ask it again. Only ErrNarrowingRefused is
+// remembered — GitHub's trouble (TransientError) and every other failure keep asking as they
+// always did — and a mint of the scope that succeeds drops what was remembered of it.
 //
 // The memory answers the ask that would repeat a refusal, never one that already knows better.
 // A caller holding what the window cannot know — the token-mode installation check of a
@@ -531,13 +548,28 @@ func (r mintRequest) scope() scope { return leaseScope(r.read, r.role, r.owner) 
 // with no caller waiting for it, up to finishedRunKeep before the build (runTokenCommand).
 //
 // A mint that succeeds also drops every lease the cache holds that has expired. The cache is
-// keyed by the owner a lease is minted on, so the owners a long-lived daemon works under change
-// over its life and leave entries no caller asks for again, and an expired one can never be
-// served: a lease is served only while more than refreshWindow remains.
+// keyed by the owner and the repositories a lease names, so the scopes a long-lived daemon works
+// under change over its life and leave entries no caller asks for again, and an expired one can
+// never be served: a lease is served only while more than refreshWindow remains.
+//
+// The request is refused before anything else where it names no owner, where it names no
+// repository, which GitHub and the secrets broker would read as every repository the
+// installation holds, and where a name is no repository GitHub can hold under that owner
+// (ghrepo.Parse): such a name, one holding an owner among them, would corrupt the scope and the
+// token_command's LEGION_GITHUB_REPOSITORY.
 func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error) {
 	request.owner = strings.TrimSpace(request.owner)
 	if request.owner == "" {
 		return Lease{}, fmt.Errorf("the %s App's token names no owner account to mint on", request.role)
+	}
+	request.repositories = repositoryNames(request.repositories)
+	if len(request.repositories) == 0 {
+		return Lease{}, fmt.Errorf("the %s App's token on %s names no repository, and a token naming none would reach every repository the installation holds", request.role, request.owner)
+	}
+	for _, name := range request.repositories {
+		if _, err := ghrepo.Parse(fmt.Sprintf("a repository the %s App's token on %s names", request.role, request.owner), request.owner+"/"+name); err != nil {
+			return Lease{}, err
+		}
 	}
 	cacheKey := request.scope()
 	retried := false
@@ -749,12 +781,12 @@ func (m *Manager) forgetInstallation(role AppRole, owner string) {
 var errInstallationGone = errors.New("the installation is gone")
 
 // ErrNarrowingRefused is a token exchange GitHub answers 422, every one of them that is not a
-// rate limit: a permission the installation is not granted at the access the request asked for,
-// which GitHub refuses whole rather than leaving that one permission out. A mint asks only for
-// what the installation was granted a moment before (exchangeGranted), so a refusal here is a
-// grant that changed between those two calls. A repository cannot cause it any longer: no
-// request names one (exchange), so there is none for GitHub to refuse. In token mode it is the
-// secrets broker refusing the narrowing its own release names (brokerNarrowingRefused).
+// rate limit: a repository the request names that the installation does not hold, or a permission
+// the installation is not granted at the access the request asked for, which GitHub refuses whole
+// rather than leaving that one out. A mint asks only for what the installation was granted a
+// moment before (exchangeGranted), so a refusal of a permission is a grant that changed between
+// those two calls. In token mode it is the secrets broker refusing the narrowing its own release
+// names (brokerNarrowingRefused).
 //
 // It is exported because its callers read it rather than fail on it: a controller's gh bundle
 // that cannot mint its own default owner's lease fails wrapping it, which the API's controller
@@ -766,26 +798,26 @@ var errInstallationGone = errors.New("the installation is gone")
 // is read any of these ways. The daemon's provisioning adapter once fell back on it, serving
 // the owner's own write token where the reading lease was refused; it does so no longer, and
 // returns every error of its mint as it came (implementTokens in internal/daemon).
-var ErrNarrowingRefused = errors.New("the installation does not hold the permissions asked for")
+var ErrNarrowingRefused = errors.New("the installation does not hold the repositories or the permissions asked for")
 
 // ErrNotInstalled is a mint refused because the App has no installation on the owner: an answer
 // about the owner, not GitHub's trouble, which a retry would only repeat.
 var ErrNotInstalled = errors.New("github_app_not_installed")
 
-// OwnerInstallations reads the owner accounts an App is installed on. It is what decides the
-// directories of a role's gh bundle (credential.go's GitHubCredential and ControllerCredential):
-// the installation is the whole of a role's reach, since every token this package mints reaches
-// every repository its installation holds and names no repository at all (INFRA-2543), so the
-// accounts the App is installed on are the owners a bundle can hold a directory for. It is an
-// interface of its own, as Tokens is, so that a test fake answers one of the two and a Source
-// is put together from the pair.
+// OwnerInstallations reads the owner accounts an App is installed on. It bounds the directories
+// of a role's gh bundle (credential.go's GitHubCredential and ControllerCredential): a lease is
+// minted on one account's installation, so the accounts the App is installed on are the owners a
+// bundle can hold a directory for, each where a repository its lease names is of that account. It
+// is an interface of its own, as Tokens is, so that a test fake answers one of the two and a
+// Source is put together from the pair.
 type OwnerInstallations interface {
 	InstalledOwners(ctx context.Context, role AppRole) ([]string, error)
 }
 
 // Source is a daemon's GitHub App token source whole: the leases it mints (Tokens) and the
 // owner accounts each App is installed on (OwnerInstallations). A gh bundle is built from both,
-// one directory per installed owner holding that owner's lease, so the two credentials and
+// one directory per installed owner of a repository it names, holding that owner's lease of them,
+// so the two credentials and
 // every place the daemon hands its token source on take a Source (GitHubCredential,
 // ControllerCredential, internal/daemon's runtime factories, internal/api's Options.Tokens).
 // The type is what says a token source answers its installations: a value that does not is

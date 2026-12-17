@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -1939,10 +1938,8 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // (PrepushRepositoriesKey, empty where it trusts none) and the default owner (GitHubDefaultKey),
 // which its container projects at GHConfigDir.
 //
-// The Secret holds the role's own directories, where the pod projects only the ones every role
-// holds (l.gitHubDirs, gitHubBundles): a key outside that projection is written and never read,
-// and the refresher keeps it current with the rest (refreshGitHubCredential), so the role's next
-// pod projects it the moment every role's bundle holds it.
+// The Secret holds the role's own directories, which its gh volume projects (l.gitHubDirs,
+// gitHubBundles), and the refresher keeps them current (refreshGitHubCredential).
 // Record the launching slot's role and generation. Every other slot's process ended with
 // the old pod, so it has no launch record until it starts.
 func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launch) error {
@@ -1989,35 +1986,31 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		written := bundle.Dirs[bundle.Default]
 		r.log.Info("sandbox runtime: github credential written", "sandbox", s.Name, "role", role, "app", written.App,
-			"expiresAt", written.ExpiresAt, "dirs", l.gitHubDirs)
+			"expiresAt", written.ExpiresAt, "dirs", l.gitHubDirs[role])
 	}
 	return nil
 }
 
 // gitHubBundles mints each launcher role's gh bundle for the issue's repository
-// (Options.GitHubBundles) and records on l the directories the pod projects and the bundles'
-// default, which the pod's gh volumes and every agent's GH_CONFIG_DIR are built from. A mint
-// that fails, a bundle Validate refuses, and a role whose bundle names another default fail the
-// launch, naming the role, since a pod whose gh holds no token would start every role unable to
-// reach GitHub. The one exception is the controller of a project with no GitHub owner to mint
-// for (runtime.ErrNoGitHubOwner, its App installed on no account): it runs with gh acting as
-// nobody, as `legion controller start` does there, its bundle empty — no directory, no default —
-// and its gh directory an empty one (volumes).
+// (Options.GitHubBundles) and records on l each role's own directories, which its gh volume
+// projects, and the bundles' default, every agent's GH_CONFIG_DIR. A mint that fails, a bundle
+// Validate refuses, and a role whose bundle names another default fail the launch, naming the
+// role, since a pod whose gh holds no token would start every role unable to reach GitHub. The
+// one exception is the controller of a project with no GitHub owner to mint for
+// (runtime.ErrNoGitHubOwner, its App installed on no account): it runs with gh acting as nobody,
+// as `legion controller start` does there, its bundle empty — no directory, no default — and its
+// gh directory an empty one (volumes).
 //
-// The pod projects the directories every role's bundle holds, and no more (ghDirsShared): a
-// projection item naming a key the role's Secret lacks stops the pod from starting, and the
-// roles of an issue pod run as two Apps whose installations answer for themselves, so one App's
-// installation not reaching `acme/x` leaves acme out of that App's bundles alone (appauth's
-// mintBundle). A role whose bundle holds a directory outside that set simply does not project
-// it; its Secret keeps the key, unused (writeLauncherSecrets), and the launch says once which
-// role lacked which directory. The launch fails where the set the roles share does not hold the
-// bundles' default, an empty set included — GH_CONFIG_DIR would then name a directory the pod
-// does not carry — and where a role's own default is not the pod's, which would leave that
-// role's Secret recording a directory its container never reads from (refreshGitHubCredential).
-// A lease GitHub refuses costs that owner's directory alone (appauth's mintBundle). The bundle
-// fails only where the directory left out is the one it was asked for, the default that
-// GH_CONFIG_DIR names (appauth's bundleDefault). Every role that reaches here therefore holds
-// the directory it works its issue's repository in.
+// Each role projects the directories of its own bundle, which its own Secret holds, so no role
+// loses an owner another role of the pod lacks: the roles of an issue pod run as two Apps whose
+// installations answer for themselves, and an architect's bundle names the repositories of its
+// whole tree, where a phase role's names its issue's. The default is the one directory every role
+// must hold: GH_CONFIG_DIR names it for every agent of the pod, so a role whose own default is
+// not the pod's fails the launch, which would leave that role's Secret recording a directory its
+// container never reads from (refreshGitHubCredential). A lease GitHub refuses costs that owner's
+// directory alone (appauth's mintBundle). The bundle fails only where the directory left out is
+// the one it was asked for, the default that GH_CONFIG_DIR names (appauth's bundleDefault). Every
+// role that reaches here therefore holds the directory it works its issue's repository in.
 //
 // The controller's bundle is asked for by owner (Options.ControllerCredential), the one function
 // a controller's bundle is made from here, by this launch and by the refresh of the pod it makes
@@ -2033,9 +2026,9 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // the same App and repository. Each is asked for on the launch's issue, whose plan can define the
 // slot's role and then decides its App (appauth.RoleApps.Of).
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
-	l.gitHubDirs, l.gitHubDefault = nil, ""
+	l.gitHubDirs, l.gitHubDefault = map[claim.Role][]string{}, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
-	held := make(map[claim.Role][]string, len(l.roles))
+	dirs := make(map[claim.Role][]string, len(l.roles))
 	var holders map[slotKey]slotHolder
 	var launching claim.Agent
 	if slices.ContainsFunc(l.roles, func(role claim.Role) bool { return role != claim.RoleController }) {
@@ -2072,16 +2065,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if i == 0 {
 			l.gitHubDefault = bundle.Default
 		}
-		bundles[role], held[role] = bundle, bundle.DirNames()
-	}
-	shared, lacked := ghDirsShared(held)
-	if len(lacked) > 0 {
-		r.log.Warn("sandbox runtime: the roles' gh bundles hold different directories; the pod projects the ones they share",
-			"sandbox", l.name, "lacked", lacked, "projecting", shared)
-	}
-	if l.gitHubDefault != "" && !slices.Contains(shared, l.gitHubDefault) {
-		return nil, fmt.Errorf("write the github credential: the roles' gh bundles share the directories %v, which do not hold the pod's default owner %s",
-			shared, l.gitHubDefault)
+		bundles[role], dirs[role] = bundle, bundle.DirNames()
 	}
 	for _, role := range l.roles {
 		if bundles[role].Default != l.gitHubDefault {
@@ -2089,7 +2073,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 				role, bundles[role].Default, l.gitHubDefault)
 		}
 	}
-	l.gitHubDirs = shared
+	l.gitHubDirs = dirs
 	return bundles, nil
 }
 
@@ -2116,33 +2100,6 @@ func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l 
 		return bundle, err
 	}
 	return memo.Bundle(ctx, l.spec.Issue, launcherOf(slot), l.spec.Repository)
-}
-
-// ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles
-// may project (volumes) — and lacked, one phrase for each directory some role's bundle does not
-// hold, naming the directory and the roles that lack it, for the launch to say once.
-func ghDirsShared(held map[claim.Role][]string) (shared, lacked []string) {
-	holders := map[string]int{}
-	for _, dirs := range held {
-		for _, dir := range dirs {
-			holders[dir]++
-		}
-	}
-	roles := slices.Sorted(maps.Keys(held))
-	for _, dir := range slices.Sorted(maps.Keys(holders)) {
-		if holders[dir] == len(held) {
-			shared = append(shared, dir)
-			continue
-		}
-		without := make([]string, 0, len(roles))
-		for _, role := range roles {
-			if !slices.Contains(held[role], dir) {
-				without = append(without, string(role))
-			}
-		}
-		lacked = append(lacked, dir+" ("+strings.Join(without, ", ")+")")
-	}
-	return shared, lacked
 }
 
 // secretMeta is a pod's Secret's metadata: the pod's labels, the Sandbox as owner, and the
