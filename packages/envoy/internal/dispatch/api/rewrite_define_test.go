@@ -165,7 +165,7 @@ func heldReply(t *testing.T) (<-chan struct{}, func()) {
 	hold := make(chan struct{})
 	var once sync.Once
 	release := func() { once.Do(func() { close(hold) }) }
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return hold, release
 }
 
