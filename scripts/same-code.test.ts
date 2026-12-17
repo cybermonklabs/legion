@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -127,6 +127,112 @@ test("a shell or Starlark pair compares its lines without their # comments", () 
   });
 });
 
+// A comment the toolchain reads is code: removing or changing it changes what builds, what is
+// embedded, which C is compiled, what type-checks or which interpreter runs the file. Text inside
+// a heredoc or a string that only looks like a # comment is data.
+const readByTheToolchain: [string, string, string, string][] = [
+  [
+    "a Go build constraint removed",
+    "c.go",
+    "//go:build linux\n\npackage a\n\nfunc F() {}\n",
+    "package a\n\nfunc F() {}\n",
+  ],
+  [
+    "a Go embed directive removed",
+    "c.go",
+    'package a\n\nimport _ "embed"\n\n//go:embed data.txt\nvar data string\n',
+    'package a\n\nimport _ "embed"\n\nvar data string\n',
+  ],
+  [
+    "a cgo preamble's C changed",
+    "c.go",
+    'package a\n\n// int two(void) { return 2; }\nimport "C"\n',
+    'package a\n\n// int two(void) { return 3; }\nimport "C"\n',
+  ],
+  [
+    "a TypeScript @ts-expect-error removed",
+    "x.ts",
+    '// @ts-expect-error the next line is wrong on purpose\nexport const n: number = "s";\n',
+    'export const n: number = "s";\n',
+  ],
+  [
+    "a shell script's interpreter line changed",
+    "s.sh",
+    "#!/usr/bin/env bash\necho hi\n",
+    "#!/bin/sh\necho hi\n",
+  ],
+  [
+    "a shell heredoc's data line removed",
+    "s.sh",
+    "cat <<EOF\n# kept in the output\nEOF\n",
+    "cat <<EOF\nEOF\n",
+  ],
+  [
+    "a line of a Starlark triple-quoted string removed",
+    "BUILD.bazel",
+    'genrule(\n    name = "g",\n    cmd = """\n# a line of the script\necho > $@\n""",\n)\n',
+    'genrule(\n    name = "g",\n    cmd = """\necho > $@\n""",\n)\n',
+  ],
+  [
+    "a # line of a YAML block scalar removed",
+    "ci.yaml",
+    "steps:\n  - run: |\n      # kept in the script\n      echo hi\n",
+    "steps:\n  - run: |\n      echo hi\n",
+  ],
+];
+
+for (const [name, path, before, after] of readByTheToolchain) {
+  test(`${name} is a difference`, () => {
+    expect(firstDifference(path, before, after)).not.toBeNull();
+  });
+}
+
+// The control: beside each of those, a comment that no tool reads is still only a comment.
+const onlyComments: [string, string, string, string][] = [
+  [
+    "a Go comment above an import of another package",
+    "c.go",
+    'package a\n\n// Fmt prints.\nimport "fmt"\n',
+    'package a\n\nimport "fmt"\n',
+  ],
+  [
+    'a Go comment that a blank line parts from import "C"',
+    "c.go",
+    'package a\n\n// Not C.\n\nimport "C"\n',
+    'package a\n\nimport "C"\n',
+  ],
+  [
+    "a TypeScript comment that is no directive",
+    "x.ts",
+    "// says n\nexport const n = 1;\n",
+    "export const n = 1;\n",
+  ],
+  [
+    "a shell comment after a heredoc ends",
+    "s.sh",
+    "cat <<EOF\nx\nEOF\n# done\n",
+    "cat <<EOF\nx\nEOF\n",
+  ],
+  [
+    "a Starlark comment after a triple-quoted string closes",
+    "BUILD.bazel",
+    'x = """\na\n"""\n# done\n',
+    'x = """\na\n"""\n',
+  ],
+  [
+    "a YAML comment after a block scalar ends",
+    "ci.yaml",
+    "a: |\n  x\n# done\nb: 1\n",
+    "a: |\n  x\nb: 1\n",
+  ],
+];
+
+for (const [name, path, before, after] of onlyComments) {
+  test(`${name} is only a comment`, () => {
+    expect(firstDifference(path, before, after)).toBeNull();
+  });
+}
+
 function git(directory: string, ...args: string[]): string {
   const result = Bun.spawnSync(
     ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args],
@@ -168,4 +274,22 @@ test("the command prints same for two commits that differ only in comments, and 
   expect(differs.stdout.toString()).toBe(
     `sum.go differs:\n  ${second}:6: total += v\n  ${third}:6: total -= v\n`
   );
+}, 60_000);
+
+test("the command names a change of a file's mode alone as a difference", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "same-code-"));
+  scratchDirectories.push(directory);
+  git(directory, "init", "-q");
+  git(directory, "config", "core.fileMode", "true");
+  const runnable = await commit(directory, goBefore);
+  await chmod(join(directory, "sum.go"), 0o755);
+  git(directory, "add", "sum.go");
+  git(directory, "commit", "-q", "-m", "x");
+  const changed = git(directory, "rev-parse", "HEAD");
+
+  const differs = Bun.spawnSync(["bun", SCRIPT, runnable, changed], { cwd: directory });
+  expect([differs.exitCode, differs.stdout.toString()]).toEqual([
+    1,
+    `sum.go changes mode from 100644 to 100755 between ${runnable} and ${changed}\n`,
+  ]);
 }, 60_000);
