@@ -2179,21 +2179,26 @@ prompt = event.get('prompt') or ''
 with open({runs!r}, 'a') as runs:
     runs.write(json.dumps(dict(prompt=prompt, pid=os.getpid())) + '\\n')
 if {token!r} in prompt and os.path.exists({once!r}):
-    os.unlink({once!r})
+    if not {every!r}:
+        os.unlink({once!r})
     sys.stderr.write('CF_REFUSED_BY_HOOK\\n')
     sys.exit(2)
 '''
 
 
-def refused_fold(c):
+def refused_fold(c, identical=False):
     """refused-fold: the Send D2 is handed over into Claude Code's own running turn P1, the turn
     after a background task, with the bridge's reader held as in fold-attachment; a UserPromptSubmit
     hook of the person's own settings refuses D2 once, P1's output follows D2's handover, and
     nothing descends from D2. With the transcript as Claude Code left it, which holds the hook's
     drop of D2, the restart does not take D2 from P1's output, and D2 gets one safe handoff: it is
-    handed over once and its turn writes one row of it."""
+    handed over once and its turn writes one row of it.
+    refused-fold-identical: the same, but another writer puts D2's exact line, its uuid and words,
+    into Claude Code's stdin too, as a plugin or native input of the same line would, and the hook
+    refuses every input of D2's words; a drop naming D2's uuid then cannot be tied to the bridge's
+    line alone, so D2 stays unknown and owned: no handoff and no decision of it."""
     runs, once = c.d / 'hook-runs.jsonl', c.d / 'hook-refuse-once'
-    (c.d / 'refuse.py').write_text(REFUSE.format(runs=str(runs), token=c.token, once=str(once)))
+    (c.d / 'refuse.py').write_text(REFUSE.format(runs=str(runs), token=c.token, once=str(once), every=identical))
     dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'refuse.py'))}]}]}})
     c.prepare()
     c.background = True
@@ -2210,8 +2215,19 @@ def refused_fold(c):
     c.send()
     wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover during P1")
     h = c.appended_handovers()[0]
+    if identical:
+        line = base64.b64decode(h['line'])
+        stdin = os.open(f'/proc/{c.native["pid"]}/fd/0', os.O_WRONLY)
+        try:
+            setup(os.write(stdin, line) == len(line), "the identical line was not written whole to Claude Code's stdin")
+        finally:
+            os.close(stdin)
+        c.event('identical_input_written', sha256=sha(line), bytes=len(line))
     c.response_gate.set()
-    wait_for(lambda: not once.exists(), 'the hook refuses D2', 30)
+    if identical:
+        wait_for(lambda: any(c.token in (r.get('prompt') or '') for r in records(runs)), 'the hook refuses D2', 30)
+    else:
+        wait_for(lambda: not once.exists(), 'the hook refuses D2', 30)
     result = wait_for(lambda: next((r for r in c.unread_stdout() or [] if r.get('type') == 'result'), None), "P1's result unread in the stdout pipe", 60)
     durable = c.crash()
     coverage_preconditions(c, durable)
@@ -2252,6 +2268,17 @@ def refused_fold(c):
     c.fact(p1_request=own['number'], p1_result=dict(subtype=result.get('subtype'), uuids=result.get('user_message_uuids')),
            drop_rows=drops, p1_rows_after_handover=[dict(uuid=r['uuid'], chain=chain(r['uuid'])) for r in after],
            hook_runs=records(runs))
+    if identical:
+        def stays_unknown():
+            restart = first_restart_line(c, 'restart decision of D2')
+            require('takes attempt' not in restart, "the restart took D2 from P1's output: " + restart)
+            c.assert_pending()
+            return restart
+        c.start()
+        restart = stays_unknown()
+        c.fact(restart_log=restart, absent_context_answer=c.last_answer, drops_naming_d2=len(drops),
+               hook_runs_on_d2=sum(c.token in (r.get('prompt') or '') for r in records(runs)))
+        return
     c.start()
     restart = safe_handoff()
     c.fact(restart_log=restart, handoff_answer=c.last_answer)
@@ -2289,6 +2316,7 @@ ROWS = {
     'surviving-subagent': surviving_subagent,
     'failed-read-pending': failed_read_pending,
     'refused-fold': refused_fold,
+    'refused-fold-identical': lambda c: refused_fold(c, identical=True),
     'auxiliary-count-tokens': lambda c: auxiliary(c, 'count-tokens'),
     'auxiliary-models': lambda c: auxiliary(c, 'models'),
     'auxiliary-me': lambda c: auxiliary(c, 'me'),
