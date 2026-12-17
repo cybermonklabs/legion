@@ -71,7 +71,7 @@ var cacheReplayTables = []string{
 // its passes had read the index in. The search indexes come first because a search answers 503
 // until they are warm, while a batch read its bound ends leaves the pages it read in memory, so the
 // queue's next passes read the rest.
-var cacheReplayIndexes = []string{"embeddings_pending"}
+var cacheReplayIndexes []string
 
 // cacheReplayRelations lists what the replay loads, in the order it loads it: the valid HNSW
 // indexes, found by their access method, so the partitions of meaning_vectors are among them; the
