@@ -1909,6 +1909,7 @@ describe("no work for an ordinary transaction", () => {
     expect(plans).toEqual([undefined, undefined, undefined]);
     expect(carryWork).toEqual({
       alignments: 0,
+      explained: [],
       logBlocks: 0,
       logScanned: 0,
       passed: 0,

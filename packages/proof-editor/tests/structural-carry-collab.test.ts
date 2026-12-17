@@ -2432,10 +2432,14 @@ function attributesOf(doc: Y.Doc, unitId: string): string {
 /**
  * Counts the characters that a carry's write on `doc` deleted and wrote again with the same look
  * in the same transaction, read before Yjs collects them: a carry can delete a whole text, and
- * the characters that write deletes in it count too.
+ * the characters that write deletes in it count too. Each pairs, by id, with the character
+ * written again for it, the first of its look in Yjs order for the first deleted.
  */
-function recordCarryRewrites(doc: Y.Doc): { rewrites: number } {
-  const record = { rewrites: 0 };
+function recordCarryRewrites(doc: Y.Doc): {
+  rewrites: number;
+  readonly pairs: Map<string, string>;
+} {
+  const record = { pairs: new Map<string, string>(), rewrites: 0 };
   doc.on("afterTransaction", (transaction: Y.Transaction) => {
     const ranges: readonly ItemRange[] | undefined = transaction.meta.get(STRUCTURAL_CARRY_META);
     if (!transaction.local || ranges === undefined) return;
@@ -2451,13 +2455,13 @@ function recordCarryRewrites(doc: Y.Doc): { rewrites: number } {
         : (format: Y.Item) => !format.deleted;
       return looksIn(item.parent, counts).get(id);
     };
-    const gone: string[] = [];
+    const gone: { readonly id: string; readonly look: string }[] = [];
     const collect = (item: Y.Item, from: number, to: number): void => {
       if (item.content instanceof Y.ContentString) {
         for (let clock = from; clock < to; clock++) {
           const id = Y.createID(item.id.client, clock);
           if (!Y.isDeleted(transaction.deleteSet, id)) continue;
-          gone.push(lookOf(item, itemKey(id), true) ?? "");
+          gone.push({ id: itemKey(id), look: lookOf(item, itemKey(id), true) ?? "" });
         }
       } else if (item.content instanceof Y.ContentType) {
         for (let child = item.content.type._start; child !== null; child = child.right) {
@@ -2470,20 +2474,22 @@ function recordCarryRewrites(doc: Y.Doc): { rewrites: number } {
         collect(Y.getItem(doc.store, Y.createID(id.client, clock)), clock, clock + 1);
       }
     }
-    const written = new Map<string, number>();
+    const written = new Map<string, string[]>();
     for (const struct of doc.store.clients.get(doc.clientID) ?? []) {
       if (!(struct instanceof Y.Item) || struct.id.clock < start || struct.id.clock >= end)
         continue;
       if (struct.deleted || !(struct.content instanceof Y.ContentString)) continue;
       for (let at = 0; at < struct.length; at++) {
-        const look = lookOf(struct, itemKey({ ...struct.id, clock: struct.id.clock + at }), false);
-        if (look !== undefined) written.set(look, (written.get(look) ?? 0) + 1);
+        const id = itemKey({ ...struct.id, clock: struct.id.clock + at });
+        const look = lookOf(struct, id, false);
+        if (look !== undefined) written.set(look, [...(written.get(look) ?? []), id]);
       }
     }
-    for (const look of gone) {
-      const left = written.get(look) ?? 0;
-      if (left === 0) continue;
-      written.set(look, left - 1);
+    for (const { id, look } of gone) {
+      const left = written.get(look) ?? [];
+      const next = left.shift();
+      if (next === undefined) continue;
+      record.pairs.set(id, next);
       record.rewrites += 1;
     }
   });
@@ -2552,6 +2558,12 @@ interface BobsEdits {
    * stays, in Yjs order; where Yjs collected a character with its text, by its place in the word.
    */
   readonly betweenBreaks: ReadonlySet<string>;
+  /**
+   * The sources of the letters each of his deletes took, by edit, in their order: the items his
+   * document deleted, which y-prosemirror's diff can take from other places among equal letters
+   * than the ones his offset named, and undone deletes too.
+   */
+  readonly took: ReadonlyMap<number, readonly string[]>;
 }
 
 /**
@@ -2573,6 +2585,7 @@ function writeBobsEdits(
   const breakWritten = new Set<string>();
   const restoredBefore = new Set<string>();
   const breaks: { readonly id: string; readonly lo: number; readonly hi: number }[] = [];
+  const took = new Map<number, string[]>();
   const original = [...sources].find(([, source]) => source === "break")?.[0];
   const length = [...sources.values()].filter((source) => source.startsWith("o")).length;
   const indexOf = ({ id, letter }: Token) =>
@@ -2651,6 +2664,10 @@ function writeBobsEdits(
     }
     const lost = new Set(gone.filter((token) => !rewrites.has(token)));
     if (edit.kind === "break" && lost.size > 0) throw new Error("Bob's break deleted a letter");
+    took.set(
+      index,
+      [...lost].map(({ id }) => sources.get(id) ?? id)
+    );
     for (const token of lost)
       deleted.set(sources.get(token.id) ?? token.id, {
         edit: index,
@@ -2710,7 +2727,7 @@ function writeBobsEdits(
       if (between) betweenBreaks.add(source);
     }
   }
-  return { betweenBreaks, breakWritten, deleted, restoredBefore, rewritten };
+  return { betweenBreaks, breakWritten, deleted, restoredBefore, rewritten, took };
 }
 
 describe("generated: Bob deletes letters and inserts or deletes hard breaks beside a stale Tab", () => {
@@ -2923,6 +2940,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     | "fourth"
     | "fifth"
     | "sixth"
+    | "retyped"
     | "seventh"
     | "eighth"
     | "twelfth"
@@ -3063,6 +3081,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly spareFaults: readonly string[];
     /** Each letter back under the family of an equal neighbour whose delete the plan refused not. */
     readonly refusalFaults: readonly string[];
+    /** Each such letter that the fit and its identity read differently as back or not. */
+    readonly backDisagree: readonly string[];
     /** The looks of the letters typed by an edit y-prosemirror's diff wrote away from its caret. */
     readonly movedLooks: ReadonlySet<string>;
     /** How many letters of each character an edit the diff wrote away from its caret typed. */
@@ -3210,13 +3230,24 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const bobRestored = new Set<string>();
       for (const [index, edit] of edits.entries()) {
         if (edit.kind === "delete") {
-          const removed = bobView.splice(edit.at, edit.length);
+          // What his page shows right after the edit, by place: the letters his document deleted,
+          // which y-prosemirror's diff can take from other places among equal letters than the
+          // ones his offset named, and the inline nodes in the range it named.
+          const named = bobView.slice(edit.at, edit.at + edit.length);
+          const gone = new Set([
+            ...(bobs.took.get(index) ?? []),
+            ...named.filter((source) => !letters.has(source)),
+          ]);
+          const at = bobView.findIndex((source) => gone.has(source));
+          const removed = bobView.filter((source) => gone.has(source));
+          for (let k = bobView.length - 1; k >= 0; k--)
+            if (gone.has(bobView[k])) bobView.splice(k, 1);
           for (const source of removed) {
             if (!letters.has(source)) continue;
-            const [before, after] = [bobView[edit.at - 1] ?? null, bobView[edit.at] ?? null];
+            const [before, after] = [bobView[at - 1] ?? null, bobView[at] ?? null];
             bobGone.set(source, { after, before, edit: index });
           }
-          taken = { at: edit.at, sources: removed };
+          taken = { at, sources: removed };
         } else if (edit.kind === "break") {
           bobView.splice(edit.at, 0, `break ${index}`);
         } else if (taken !== undefined) {
@@ -3252,18 +3283,41 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         steps.push(`Bob types ${bobLetter.letter} at ${againAt}`);
       }
       const keptByBob = new Set(bobView);
-      // The item Bob's document deleted for each letter he took, by edit and letter in order.
+      // The item Bob's document deleted for each letter he took.
       const bobItems = new Map<string, { readonly id: string; readonly source: string }>();
-      const items = [...bobs.deleted];
-      for (const [source, { edit }] of bobGone) {
-        const at = items.findIndex(
-          ([each, item]) => item.edit === edit && letterOf(each) === letterOf(source)
-        );
-        if (at < 0) continue;
-        const [[each, item]] = items.splice(at, 1);
-        bobItems.set(source, { id: item.id, source: each });
+      for (const [source] of bobGone) {
+        const item = bobs.deleted.get(source);
+        if (item !== undefined) bobItems.set(source, { id: item.id, source });
       }
-      const deleted = [...bobGone.keys()];
+      // The letters his keystrokes named, by place, where the draws of Alice's typing look: the
+      // document is the same whichever of equal letters his diff took.
+      const placeGone = new Map<
+        string,
+        { readonly before: string | null; readonly after: string | null }
+      >();
+      {
+        const view = [...seedView];
+        let named: { readonly at: number; readonly sources: readonly string[] } | undefined;
+        for (const [index, edit] of edits.entries()) {
+          if (edit.kind === "delete") {
+            const removed = view.splice(edit.at, edit.length);
+            for (const source of removed) {
+              if (letters.has(source))
+                placeGone.set(source, {
+                  after: view[edit.at] ?? null,
+                  before: view[edit.at - 1] ?? null,
+                });
+            }
+            named = { at: edit.at, sources: removed };
+          } else if (edit.kind === "break") {
+            view.splice(edit.at, 0, `break ${index}`);
+          } else if (named !== undefined) {
+            view.splice(named.at, 0, ...named.sources);
+            for (const source of named.sources) placeGone.delete(source);
+          }
+        }
+      }
+      const deleted = [...placeGone.keys()];
       const deletedLetters = [...new Set(deleted.map(letterOf))];
       const someLetter = () =>
         deletedLetters.length > 0 && pick(4) < 3
@@ -3393,8 +3447,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
 
       // Alice's view, from her first edit to her last.
       const aliceModel: string[] = [];
-      // The item at each place of Alice's view right before her structural edit.
+      // The item at each place of Alice's view right before her structural edit, and her copy's
+      // item for each right after it.
       let aliceItems: Token[] = [];
+      let aliceCopies: Token[] = [];
       const typedAfter: AlicesLetter[] = [];
       // The letters Alice typed before her structural edit.
       const typedBefore = new Set<string>();
@@ -3456,7 +3512,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           return;
         }
         const source = deleted[pick(deleted.length)];
-        const { after, before } = bobGone.get(source) ?? { after: null, before: null };
+        const { after, before } = placeGone.get(source) ?? { after: null, before: null };
         const at = aliceModel.indexOf(source);
         const near = [before, after].flatMap((each) =>
           each === null || !letters.has(each) ? [] : [each]
@@ -3488,7 +3544,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             write(room, unitId);
           }
         }
-        expect(liveTokens(alice.doc, unitId).map(({ look }) => look)).toEqual(stale);
+        aliceCopies = liveTokens(alice.doc, unitId);
+        expect(aliceCopies.map(({ look }) => look)).toEqual(stale);
         const left = mode === "no structural edit" ? ", left out" : "";
         steps.push(
           `${moves ? "Alice moves the item up as a cut and a paste" : "Alice Tabs"}${left}`
@@ -3538,6 +3595,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         fourth: 0,
         fifth: 0,
         sixth: 0,
+        retyped: 0,
         seventh: 0,
         eighth: 0,
         twelfth: 0,
@@ -3823,7 +3881,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           const eighth = eighths.has(index);
           return { look, named: eighth ? "eighth" : undefined, needed: !eighth, pair };
         }
-        if (source === retyped) return { look, named: "sixth", needed: true };
+        if (source === retyped) return { look, named: "retyped", needed: true };
         if (pair !== undefined) return { look, needed: false, pair };
         if (bothStand.has(source)) return { look, named: "eighth", needed: false };
         const group = groupOf.get(index);
@@ -4206,14 +4264,45 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       }
       // Each letter that comes back under the family of an equal neighbour is one whose delete
       // the carry's plan refused, by the item its log holds: a character around its place equal
-      // to it, or its window's count.
+      // to it, or its window's count. It is back where the fit reads it, or by identity, which
+      // needs no fit: the plan explained no copy of it, and Alice's copy of its item, or an item
+      // a carry's write wrote again for that copy, is live on the server. Among equal letters the
+      // plan deletes any copy equal to it in its window, so a copy of its own standing is no sign
+      // where the plan explained it.
       const refused = new Set((carryPlanner.carryWork.refused ?? []).map(({ id }) => itemKey(id)));
+      const explained = new Set((carryPlanner.carryWork.explained ?? []).map(itemKey));
+      const serverIds = new Set(liveTokens(room.server, unitId).map(({ id }) => id));
+      const rewrittenAs = (id: string): boolean => {
+        for (let each: string | undefined = id; each !== undefined; ) {
+          if (serverIds.has(each)) return true;
+          const from: string = each;
+          each = records.map(({ pairs }) => pairs.get(from)).find((next) => next !== undefined);
+        }
+        return false;
+      };
+      const backDisagree: string[] = [];
       const refusalFaults = [...slots.entries()].flatMap(([index, slot]) => {
-        if (fitted === undefined || slot?.named !== "equal neighbour") return [];
-        if (!fitted.stood.has(index)) return [];
-        const item = bobItems.get(aliceModel[index]);
+        if (slot?.named !== "equal neighbour") return [];
+        const source = aliceModel[index];
+        const item = bobItems.get(source);
+        const at =
+          item === undefined
+            ? -1
+            : aliceItems.findIndex(({ id }) => (sources.get(id) ?? id) === item.source);
+        const copy = aliceCopies[at];
+        const byIdentity =
+          item !== undefined &&
+          !explained.has(item.id) &&
+          copy !== undefined &&
+          rewrittenAs(copy.id);
+        const byFit = fitted?.stood.has(index);
+        if (byFit !== undefined && byFit !== byIdentity)
+          backDisagree.push(
+            `${source} ${byFit ? "back by the fit only" : "back by identity only"}`
+          );
+        if (!byFit && !byIdentity) return [];
         if (item !== undefined && refused.has(item.id)) return [];
-        return [`${aliceModel[index]} comes back, and the plan refused no delete of it`];
+        return [`${source} comes back, and the plan refused no delete of it`];
       });
       for (const [k, each] of floating.entries()) {
         if (fitted === undefined || each.named === undefined) continue;
@@ -4253,6 +4342,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         twoWriters,
         spareFaults,
         refusalFaults,
+        backDisagree,
         outlived: tally(
           [...bobs.breakWritten]
             .filter((source) => gone(source) && outlived(source) && bobView.includes(source))
@@ -4760,6 +4850,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         ...atMain.map((each) => `as at main: ${each}`),
         ...(familyRuns > 0 ? [`the diff family excused ${familyRuns} runs`] : []),
         ...(familyLetters > 0 ? [`the borrowed looks excused ${familyLetters} letters`] : []),
+        ...(head.backDisagree.length > 0
+          ? [`the fit and identity read back differently: ${head.backDisagree.join(", ")}`]
+          : []),
       ];
       expect(head.spareFaults, report.join("\n")).toEqual([]);
       expect(head.refusalFaults, report.join("\n")).toEqual([]);

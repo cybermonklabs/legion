@@ -295,6 +295,7 @@ async function typedUpdates(room: Room, edit: number, draws: () => number): Prom
   // it walks no item of the document.
   expect(carryWork).toEqual({
     alignments: 0,
+    explained: [],
     logBlocks: 0,
     logScanned: 0,
     passed: 0,

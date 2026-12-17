@@ -233,16 +233,17 @@ export interface PendingMoves {
  * its fast path, the items of the document it walked, the structs a transaction added that it
  * scanned for block ids, and the elements it aligned, by their whole table or a band, leaving out
  * each one that took the fallback; the page's own authored letters it left out because the update
- * held a spare copy of them, and the placed logged characters that `explainLogged` refused, each
- * by item; and the work of the log of deliberate deletes
+ * held a spare copy of them, and the logged characters that `explainLogged` explained, and the
+ * placed ones it refused, each by item; and the work of the log of deliberate deletes
  * (./structural-carry-log.ts): the structs of a delete set it scanned, and the textblocks it read.
- * The two lists are kept only after a `resetCarryWork`, so a page that never resets them, as a
- * page in use does not, holds no list that grows with its edits.
+ * The lists are kept only after a `resetCarryWork`, so a page that never resets them, as a page
+ * in use does not, holds no list that grows with its edits.
  */
 export const carryWork = {
   alignments: 0,
   logBlocks: 0,
   logScanned: 0,
+  explained: undefined as ItemId[] | undefined,
   passed: 0,
   refused: undefined as Refusal[] | undefined,
   scanned: 0,
@@ -252,6 +253,7 @@ export const carryWork = {
 
 export function resetCarryWork(): void {
   carryWork.alignments = 0;
+  carryWork.explained = [];
   carryWork.refused = [];
   carryWork.spared = [];
   carryWork.logBlocks = 0;
@@ -872,6 +874,7 @@ class Carry {
           input.order,
           carryWork.refused
         );
+    carryWork.explained?.push(...explained.map(({ logged: entry }) => entry.id));
     const deletes = explained.map(
       ({ range: { id, length } }): CarryDelete => ({ id, kind: "fresh-character", length })
     );
