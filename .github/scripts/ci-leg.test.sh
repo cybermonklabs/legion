@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/ci-leg.sh, the steps of one leg of a test job of ci.yaml:
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
-#     install and setup steps skip on, and empty=false otherwise; uv and docker-plugin true only
-#     where the entry's env_inherit holds that tool's variable whole, and no output for Claude Code
-#     or Codex, which no leg installs; the
-#     leg numbers the manifest gives accepted and one it does not hold refused by name;
+#     install and setup steps skip on, and empty=false otherwise, an empty part whose entry says
+#     docker among them (it sets up for the test Docker's canary, then its own steps pass it as a
+#     validated empty part); uv and docker-plugin true only where the entry's env_inherit holds
+#     that tool's variable whole, and no output for Claude Code or Codex, which no leg installs;
+#     the leg numbers the manifest gives accepted and one it does not hold refused by name;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
@@ -415,9 +416,9 @@ select_leg() {
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
        ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
-                machine_watch: false, dispatch_build_cache: false, env_inherit: []},
+                machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: []},
        "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
-             machine_watch: false, dispatch_build_cache: false, env_inherit: []}}}}' |
+             machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: []}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
   jq -r '.[]' <<<"$labels" > "$temp/ci-targets/parts/$job-$leg.txt"
   printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
@@ -771,7 +772,7 @@ real_validate() {
   mkdir -p "$temp/ci-targets/parts"
   jq -n --arg head "$group_head" '{run_id: "4711", run_attempt: "1", head_sha: $head, route: "group", complete: true,
     legs: {"test-arm64": {"1": {labels: ["//:pass_test"], bun_checkout: false, playwright: false, dispatch_host: false,
-      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, env_inherit: []}}}}' \
+      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: []}}}}' \
     > "$temp/ci-targets/selection.json"
   printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
   printf '%s\n' "$2" > "$temp/ci-targets/base.txt"
@@ -1688,6 +1689,41 @@ refused "no env_inherit" "malformed entry for test-arm64 leg 1 in the selection 
 new_case "a malformed Dispatch build cache fact is refused"
 select_leg test-arm64 1 '["//:pass_test"]' '.legs["test-arm64"]["1"].dispatch_build_cache = "yes"'
 refused "a string for dispatch_build_cache" "malformed entry for test-arm64 leg 1 in the selection manifest"
+
+new_case "restores names whether this part runs a requires-docker test"
+select_leg test-arm64 1 '["//packages/envoy/internal/testpg:testpg_test"]' '.legs["test-arm64"]["1"].docker = true'
+GITHUB_OUTPUT="$temp/docker-output" leg restores test-arm64 1
+check "a part with one starts the test Docker" "$(has "$(cat "$temp/docker-output")" "docker=true")"
+select_leg test-arm64 1 '["//:pass_test"]'
+GITHUB_OUTPUT="$temp/no-docker-output" leg restores test-arm64 1
+check "a part without one starts none" "$(has "$(cat "$temp/no-docker-output")" "docker=false")"
+select_leg test-arm64 1 '["//:pass_test"]' 'del(.legs["test-arm64"]["1"].docker)'
+refused "an entry without the docker fact" "malformed entry for test-arm64 leg 1 in the selection manifest"
+
+# targets.py gives the test Docker's canary, a ci-step test in no part, to its class's one empty
+# leg where a change reaches the canary and the class selects nothing else: that leg sets up and
+# runs the canary's step, and its own steps then pass its empty part.
+new_case "an empty part whose entry says docker sets up for the canary, then passes as a validated empty part"
+select_leg test-arm64 1 '[]' '.legs["test-arm64"]["1"].docker = true'
+GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
+check "restores exits 0" "$(is "$status" 0)"
+check "writes empty=false, so the leg sets up and runs the canary's step" "$(has "$(cat "$temp/output")" "empty=false")"
+check "writes no empty=true" "$(is "$(has "$(cat "$temp/output")" "empty=true")" false)"
+check "writes docker=true" "$(has "$(cat "$temp/output")" "docker=true")"
+check "says the leg sets up for the canary" \
+  "$(contains "$out" "an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)")"
+leg validate test-arm64 1
+check "validate exits 0" "$(is "$status" 0)"
+check "leg/empty-part holds the manifest's SHA-256" "$(is "$(cat "$temp/leg/empty-part")" "$(manifest_sha)")"
+for step in prepare service ordinary; do
+  leg "$step" test-arm64 1
+  check "$step exits 0" "$(is "$status" 0)"
+  check "$step runs nothing" "$(contains "$out" "a validated empty part, so $step runs nothing")"
+done
+leg verdict test-arm64 1
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict passes it as a validated empty part" "$(contains "$out" "PASS, a validated empty part")"
+check "no step of the script ran Bazel" "$(is "$calls" "")"
 
 # ------------------------------------------------------------------------- the failed targets
 

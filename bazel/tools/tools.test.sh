@@ -24,6 +24,12 @@
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it.
+# For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
+# $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
+# other (so not this package's BUILD.bazel, which the test does not declare), from which
+# bazel/sh/checkout.sh runs, not from the live checkout; for source_tree it is no git repository,
+# and for source_tree_git it is one of one commit by the fixed author and date, which tracks every
+# file of the tree and leaves none changed.
 set -euo pipefail
 
 tool=${1:?usage: tools.test.sh <tool> [<row file>]}
@@ -105,6 +111,7 @@ case $tool in
     ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
+  jq) declared jq >/dev/null && prints "$release" jq --version ;;
   omp)
     names LEGION_TEST_OMP omp
     # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.
@@ -145,6 +152,10 @@ case $tool in
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
+  uv)
+    names LEGION_TEST_UV uv
+    prints "$release" uv --version
+    ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_1 TESTNATS_SERVER_2_15_3; do
       server=${!variable:-}
@@ -152,6 +163,38 @@ case $tool in
       wanted=${variable#TESTNATS_SERVER_}
       prints "v${wanted//_/.}" "$server" --version
     done
+    ;;
+  source_tree | source_tree_git)
+    tree=${LEGION_TEST_CHECKOUT:-}
+    [ "$tree" = "$TEST_TMPDIR/checkout" ] || fail "LEGION_TEST_CHECKOUT is '$tree', not $TEST_TMPDIR/checkout"
+    [ -d "$tree" ] || fail "LEGION_TEST_CHECKOUT, $tree, is no directory"
+    links=$(cd "$tree" && find . -path ./.git -prune -o -type l -print)
+    [ -z "$links" ] || fail "the tree holds links, not real files: $links"
+    want=$(cd "$runfiles/_main" && find -L . -type f | LC_ALL=C sort)
+    got=$(cd "$tree" && find . -path ./.git -prune -o -type f -print | LC_ALL=C sort)
+    [ -n "$want" ] || fail "the runfiles' main tree lists no file: the comparison would see nothing"
+    [ "$got" = "$want" ] || fail "the tree's files differ from the runfiles' main tree:"$'\n'"$(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") || true)"
+    cmp -s "$tree/bazel/tools/tools.test.sh" "$runfiles/_main/bazel/tools/tools.test.sh" ||
+      fail "the tree's bazel/tools/tools.test.sh is not the runfile's bytes"
+    # A file of this package the target does not declare: no runfile, so not in the tree either.
+    [ ! -e "$runfiles/_main/bazel/tools/BUILD.bazel" ] || fail "bazel/tools/BUILD.bazel is a runfile, so its absence from the tree proves nothing"
+    [ ! -e "$tree/bazel/tools/BUILD.bazel" ] || fail "the tree holds bazel/tools/BUILD.bazel, which the target does not declare"
+    ran=$(bash "$runfiles/_main/bazel/sh/checkout.sh" -- pwd -P) || fail "bazel/sh/checkout.sh failed: $ran"
+    [ "$ran" = "$(cd "$tree" && pwd -P)" ] || fail "bazel/sh/checkout.sh ran from $ran, not from the tree $tree"
+    if [ "$tool" = source_tree ]; then
+      [ ! -e "$tree/.git" ] || fail "the source_tree tree is a git repository"
+    else
+      [ "$(git -C "$tree" rev-list --count HEAD)" = 1 ] || fail "the tree's history is not one commit"
+      # 946684800 is 2000-01-01T00:00:00Z, the date with-tools.sh fixes.
+      stamp=$(git -C "$tree" log -1 --format='%an <%ae> %at | %cn <%ce> %ct')
+      [ "$stamp" = "source-tree <source-tree@example.invalid> 946684800 | source-tree <source-tree@example.invalid> 946684800" ] ||
+        fail "the tree's commit is not by the fixed author and date: $stamp"
+      tracked=$(git -C "$tree" ls-files | sed 's|^|./|' | LC_ALL=C sort)
+      [ "$tracked" = "$want" ] || fail "the commit does not track exactly the tree's files:"$'\n'"$(diff <(printf '%s\n' "$want") <(printf '%s\n' "$tracked") || true)"
+      changed=$(git -C "$tree" status --porcelain)
+      [ -z "$changed" ] || fail "the tree has changes its commit does not hold: $changed"
+    fi
+    echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
     ;;
   go)
     declared go >/dev/null

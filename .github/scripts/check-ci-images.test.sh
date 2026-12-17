@@ -4,12 +4,14 @@
 # package mode, which is the one mode a case of it is left for.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
-# script, the path model its sweep walks the tree with (workflow_paths.py) and the reference
-# grammar it reads a reference with (ci_images.py), into it, so the code under test is the code
-# CI runs, not a copy that can drift: the script resolves its root from its own path
-# (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture root.
+# script and the reference grammar it reads a reference with (ci_images.py) into it, so the code
+# under test is the code CI runs, not a copy that can drift: the script resolves its root from
+# its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture root.
 # A fixture holds every file CI's reach names, because the check fails on a reach file that is
-# gone.
+# gone, MODULE.bazel among them, and bazel/images/tags.bzl, whose loaders rule 11 holds to
+# MODULE.bazel's oci.pull calls. A fixture is a git repository, because the tree mode sweeps the
+# files git tracks for mirror.gcr.io (`git ls-files`): run_check adds every file of the tree to
+# its index before the check runs, so a case's edits are read as a change CI checks out.
 #
 # NO CASE REACHES THE NETWORK. Every case but one reads the package through
 # CI_IMAGES_MANIFEST_HEAD: when that variable is set, the check runs the command it names once
@@ -37,6 +39,13 @@ set -euo pipefail
 # command substitution on its own: without this, a tree that failed to build is used anyway and
 # the case reports on whatever is there.
 shopt -s inherit_errexit
+# Every git variable the environment sets goes before any git runs, and every git runs with no
+# configuration file of the machine or of the user: GIT_DIR would point the sweep at another
+# repository, and a Legion pod sets configuration through GIT_CONFIG_COUNT.
+while read -r name; do
+  unset "$name"
+done < <(compgen -e GIT_)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-ci-images.sh"
@@ -134,9 +143,9 @@ fixture() {
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
-    "$root/tools/quality/internal/tools"
+    "$root/tools/quality/internal/tools" "$root/bazel/images"
+  git init -q -b main "$root"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
-  ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
@@ -315,15 +324,43 @@ default_image=$REGISTRY@$NATS
 nginx_image=\$default_image
 docker pull -q "\$nginx_image" >/dev/null
 YAML
+  # MODULE.bazel, which CI's reach names: one oci.pull, at a digest the rows hold, which the
+  # loader below loads.
+  cat > "$root/MODULE.bazel" <<YAML
+module(name = "fixture")
+
+bazel_dep(name = "rules_oci", version = "2.3.5")
+
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+
+oci.pull(
+    name = "ci_nats",
+    digest = "$NATS",
+    image = "$REGISTRY",
+    platforms = ["linux/amd64"],
+)
+use_repo(oci, "ci_nats_linux_amd64")
+YAML
+  # The tag that loader loads its image under: the tag of the row the oci.pull's digest names.
+  cat > "$root/bazel/images/tags.bzl" <<YAML
+IMAGE_TAGS = {
+    "//bazel/images:ci_nats": "$REGISTRY:nats-2.10-0a1b2c3d",
+}
+YAML
   echo "$root"
 }
 
-# run_check <mode> <root>: runs the script under test against that tree, in that mode, setting
-# `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
-# call. MISSING, which the caller may set, names the digests the stand-in package does not hold,
-# and LABELS the sha256 the image at a digest carries in its source label.
+# stage <root>: adds every file of that tree to its index, which is what the tree mode's sweep
+# lists. --force, so that no ignore file of the machine can leave a fixture's file out.
+stage() { git -C "$1" add --all --force; }
+
+# run_check <mode> <root>: stages that tree and runs the script under test against it, in that
+# mode, setting `out` to its combined output and `status` to its exit code. Not a subshell, so
+# both survive the call. MISSING, which the caller may set, names the digests the stand-in
+# package does not hold, and LABELS the sha256 the image at a digest carries in its source label.
 run_check() {
   local mode=$1 root=$2
+  stage "$root"
   set +e
   out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
     "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
@@ -411,6 +448,8 @@ root=$(fixture green)
 run_check tree "$root"
 check "the tree mode exits 0" "$(is "$status" 0)"
 check "says how many rows it read" "$(contains "$out" 'holds 4 row(s);')"
+check "and how many loaders it held to their oci.pull" \
+  "$(contains "$out" '1 loader(s) of //bazel/images load the oci.pull of their name')"
 check "counts the reach" "$(contains "$out" "reference(s) in .* file(s) of CI's reach")"
 run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
@@ -425,6 +464,7 @@ const Image = "docker.io/pgvector/pgvector:pg17"
 YAML
 spy_log="$work/spy.log"
 : > "$spy_log"
+stage "$root"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_LOG="$spy_log" \
   "$root/.github/scripts/check-ci-images.sh" tree 2>&1)
@@ -962,6 +1002,85 @@ check "names that row and the Go it copies" \
 check "and rule 3 reads the pinned row under its short spelling" \
   "$(is "$(contains "$out" 'no row copies library/golang')" false)"
 
+echo "case: rules 4 and 6 — an oci.pull of MODULE.bazel is a reference like any other"
+# rules_oci fetches <image>@<digest>, and a requires-docker test loads what it fetched, so the
+# pull is held to a row as a FROM is. A row that moves to a new digest leaves a pull that did not
+# move on a digest no row holds.
+root=$(fixture pull-digest-unknown)
+sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
+run_check tree "$root"
+check "a pull on a digest no row holds fails" "$(is "$status" 1)"
+check "names the pull and its line" \
+  "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
+check "and leaves the loader's tag alone, having no row to hold it to" \
+  "$(is "$(contains "$out" 'tags.bzl')" false)"
+
+root=$(fixture pull-other-registry)
+sed -i "s|image = \"$REGISTRY\"|image = \"docker.io/library/nats\"|" "$root/MODULE.bazel"
+run_check tree "$root"
+check "a pull from another registry fails" "$(is "$status" 1)"
+check "names the pull and the registry it found" \
+  "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names docker.io/library/nats')"
+
+echo "case: rule 11 — a loader whose tag is not the tag of its pull's row"
+# A requires-docker test starts the loaded image by this tag, and the tag carries the first eight
+# hex characters of the digest, so a tag left behind when the pull and its row moved names other
+# bytes than the ones the loader loads.
+root=$(fixture loader-tag-wrong)
+sed -i "s|$REGISTRY:nats-2.10-0a1b2c3d|$REGISTRY:bun-1.3.14-1b2c3d4e|" "$root/bazel/images/tags.bzl"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry, its pull and the tag of the pull's row" \
+  "$(contains "$out" "bazel/images/tags.bzl:2: //bazel/images:ci_nats is tagged bun-1.3.14-1b2c3d4e, and the oci.pull ci_nats on line 7 of MODULE.bazel fetches $NATS, whose row on line 4 of .github/ci-images.yaml is tagged nats-2.10-0a1b2c3d")"
+check "and the value to write" "$(contains "$out" "Write $REGISTRY:nats-2.10-0a1b2c3d")"
+
+root=$(fixture loader-tag-other-repository)
+sed -i "s|$REGISTRY:nats-2.10-0a1b2c3d|docker.io/library/nats:nats-2.10-0a1b2c3d|" \
+  "$root/bazel/images/tags.bzl"
+run_check tree "$root"
+check "a tag in another repository fails" "$(is "$status" 1)"
+check "names the entry and the repository a loader's tag is in" \
+  "$(contains "$out" "bazel/images/tags.bzl:2: //bazel/images:ci_nats is tagged docker.io/library/nats:nats-2.10-0a1b2c3d, and a loader's tag is $REGISTRY:<tag>")"
+
+echo "case: rule 11 — a loader no oci.pull of MODULE.bazel names"
+root=$(fixture loader-without-pull)
+cat > "$root/bazel/images/tags.bzl" <<YAML
+IMAGE_TAGS = {
+    "//bazel/images:ci_nats": "$REGISTRY:nats-2.10-0a1b2c3d",
+    "//bazel/images:ci_gone": "$REGISTRY:busybox-1.37-9f8e7d6c",
+}
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry and the oci.pull it wants" \
+  "$(contains "$out" 'bazel/images/tags.bzl:3: //bazel/images:ci_gone is tagged here, and MODULE.bazel has no oci.pull named ci_gone')"
+
+echo "case: rule 11 — an oci.pull no loader loads"
+# A loader is added with the first test that starts its image, so a pull no IMAGE_TAGS entry
+# names is an image no test can start, pinned to a row all the same.
+root=$(fixture pull-without-loader)
+cat >> "$root/MODULE.bazel" <<YAML
+
+oci.pull(
+    name = "ci_bun",
+    digest = "$BUN",
+    image = "$REGISTRY",
+    platforms = ["linux/amd64"],
+)
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the pull and the table that has no entry for it" \
+  "$(contains "$out" "MODULE.bazel:15: the oci.pull ci_bun has no entry in bazel/images/tags.bzl's IMAGE_TAGS")"
+
+echo "case: rule 11 — a tree holding no bazel/images/tags.bzl"
+root=$(fixture loader-tags-missing)
+rm "$root/bazel/images/tags.bzl"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file that is gone" "$(contains "$out" 'bazel/images/tags.bzl:1: this file is gone')"
+check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
@@ -1291,6 +1410,33 @@ check "fails" "$(is "$status" 1)"
 check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh:1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
+echo "case: a path the tree lists and the sweep cannot read"
+# A test of the same CI leg can write and delete files in the checkout while the tree mode runs,
+# and a walk of the live filesystem crashed on a temporary file a Lean build deleted under it
+# (merge group run 49790643865). The sweep reads the files git tracks, and skips a listed path
+# that is no readable regular file. This tree holds each shape: a link to nothing that git does
+# not track, which a walk lists and cannot read; a tracked file the checkout deleted; a tracked
+# link to nothing; and a tracked link to a directory. The file of the exception list beside them
+# that names mirror.gcr.io is still read, which the summary counts.
+root=$(fixture sweep-unreadable-paths)
+printf '#!/usr/bin/env bash\ndocker run mirror.gcr.io/library/busybox:1.37 true\n' \
+  > "$root/scripts/e2e/controller-sweep-kind.sh"
+mkdir -p "$root/docs"
+printf 'A page the checkout deletes.\n' > "$root/docs/deleted.md"
+ln -s missing "$root/docs/tracked-link-to-nothing"
+ln -s ../scripts "$root/docs/tracked-link-to-a-directory"
+stage "$root"
+rm "$root/docs/deleted.md"
+ln -s missing "$root/docs/Model.c.o-fd7d7033.export.tmp"
+set +e
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" "$root/.github/scripts/check-ci-images.sh" tree 2>&1)
+status=$?
+set -e
+check "the tree mode exits 0" "$(is "$status" 0)"
+check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+check "and reads the tracked file of the exception list that names mirror.gcr.io" \
+  "$(contains "$out" 'the 1 that name mirror.gcr.io are all in the exception list')"
+
 echo "case: a file of CI's reach that is gone"
 root=$(fixture reach-missing)
 rm "$root/packages/envoy/internal/tests3/seaweedfs.go"
@@ -1298,12 +1444,39 @@ run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says the list names it" "$(contains "$out" "CI's reach names this file, and it is gone")"
 
-echo "case: a workflow spelled .yml, which neither glob reads"
+echo "case: a workflow spelled .yml, which neither pattern reads"
 root=$(fixture workflow-yml)
 cp "$root/.github/workflows/ci.yaml" "$root/.github/workflows/extra.yml"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "says to rename it" "$(contains "$out" 'Rename it, or widen the two globs')"
+check "says to rename it" "$(contains "$out" 'Rename it, or widen the two patterns')"
+
+echo "case: CI's reach is the workflows and actions git tracks"
+# The two patterns read the tracked list, not the live .github: a workflow the checkout deleted is
+# no file to read and crashes nothing, and a workflow git does not track is in no reach, as the
+# sweep reads no untracked file. Each would name a digest no row holds, were it read.
+root=$(fixture reach-tracked-only)
+bad="$REGISTRY@sha256:$(printf 'b%.0s' $(seq 64))"
+bad_workflow() {
+  printf 'on: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    container: %s\n    steps:\n      - run: "true"\n' "$bad" \
+    > "$root/.github/workflows/$1"
+}
+bad_workflow deleted.yaml
+stage "$root"
+rm "$root/.github/workflows/deleted.yaml"
+bad_workflow untracked.yaml
+set +e
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" "$root/.github/scripts/check-ci-images.sh" tree 2>&1)
+status=$?
+set -e
+check "the tree mode exits 0" "$(is "$status" 0)"
+check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+check "and reads no workflow the checkout deleted" "$(is "$(contains "$out" 'workflows/deleted.yaml')" false)"
+check "nor one git does not track" "$(is "$(contains "$out" 'workflows/untracked.yaml')" false)"
+bad_workflow deleted.yaml
+run_check tree "$root"
+check "the same workflow, tracked, is read and fails" "$(is "$status" 1)"
+check "naming it" "$(contains "$out" '.github/workflows/deleted.yaml')"
 
 echo "case: .github/ci-images.yaml itself"
 root=$(fixture file-missing)
