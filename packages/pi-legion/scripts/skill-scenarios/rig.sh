@@ -318,6 +318,8 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
+#                             before the hard kill of its process group (default 30)
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
 #                             cgroup.subtree_control. The caller must be able to move a process
 #                             into it: cgroup v2 checks write access to the common ancestor's
@@ -1095,11 +1097,16 @@ pinned_omp() {
 # holds the binary's own sha256, so it is read from the archive. PIN must be
 # github:<owner>/<repo>@<version> of [A-Za-z0-9._-] parts without `..` (install-omp's rule), so no
 # part can be a path of its own or climb out of the one it stands in, and DIGEST 64 lowercase hex.
-# The archive is fetched as install-omp fetches it, from SKILL_SCENARIOS_OMP_RELEASES (default
-# https://github.com), into a directory of its own under $work/pinned-omp, which is removed once
-# the archive's one regular member */bin/omp is read, or once the archive is refused. The answer
-# is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved there, so
-# a concurrent launch never reads half of it, and a later call answers from it with no fetch.
+# Under bazel test the binary is the declared omp tool, LEGION_TEST_OMP, and LEGION_TEST_OMP_ROW its
+# release's row, `<pin> <version> <digest>` (bazel/ci_tools.bzl pinned_release_archive): Bazel took
+# that bin/omp out of the archive of that digest and held the archive to it, so where the row names
+# PIN and DIGEST, the answer is that binary's sha256, and no test reaches GitHub.
+# Otherwise the archive is fetched as install-omp fetches it, from SKILL_SCENARIOS_OMP_RELEASES
+# (default https://github.com), into a directory of its own under $work/pinned-omp, which is
+# removed once the archive's one regular member */bin/omp is read, or once the archive is refused.
+# The answer is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved
+# there, so a concurrent launch never reads half of it, and a later call answers from it with no
+# fetch.
 pinned_omp_sha256() {
   local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary
   if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
@@ -1110,6 +1117,12 @@ pinned_omp_sha256() {
     fail "the label's checkout holds '$digest' as ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, the sha256 of the archive $pin names, which is not 64 lowercase hex"
   if [ -f "$dir/$digest" ]; then
     cat -- "$dir/$digest"
+    return
+  fi
+  if [ -n "${LEGION_TEST_OMP_ROW:-}" ] && [ -n "${LEGION_TEST_OMP:-}" ] &&
+    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin $version $digest" ]; then
+    got=$(sha256sum <"$LEGION_TEST_OMP") || fail "cannot read LEGION_TEST_OMP $LEGION_TEST_OMP"
+    printf '%s\n' "${got%% *}"
     return
   fi
   url=${SKILL_SCENARIOS_OMP_RELEASES:-https://github.com}/$owner/$repo/releases/download/v$version/omp-v$version-linux-x64.tar.gz
@@ -2696,6 +2709,21 @@ judge_run_docker() {
     -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
 
+# judge_hard_grace prints the seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
+# before its hard kill (judge_run_bwrap): SKILL_SCENARIOS_JUDGE_GRACE, a whole number of seconds,
+# 30 when unset. A value of another shape, or one too large for shell arithmetic, fails the judge.
+# shellcheck disable=SC2329 # judge_run_bwrap, which cmd_judge_omp runs through run_judge, runs it
+judge_hard_grace() {
+  local grace=${SKILL_SCENARIOS_JUDGE_GRACE:-30} maximum=9223372036854775807
+  [[ $grace =~ ^[1-9][0-9]*$ ]] ||
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '$grace', not a whole number of seconds"
+  if [[ ${#grace} -gt ${#maximum} ||
+    (${#grace} -eq ${#maximum} && $grace > $maximum) ]]; then
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
+  fi
+  printf '%s\n' "$grace"
+}
+
 judge_run_bwrap() {
   local view=() bound=() index
   system_view
@@ -2713,9 +2741,13 @@ judge_run_bwrap() {
   pid_view
   view+=(--chdir "$dir")
   # Let the inner timeout send TERM to omp. The outer timeout gives setup and shutdown
-  # time, then kills the group, including bubblewrap and its PID namespace.
-  local hard_timeout=$((omp_timeout + 30))
-  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus 30 s)"
+  # time (judge_hard_grace), then kills the group, including bubblewrap and its PID namespace.
+  local grace hard_timeout
+  grace=$(judge_hard_grace) || exit 1
+  hard_timeout=$((omp_timeout + grace))
+  ((hard_timeout > omp_timeout)) ||
+    fail "judge-omp: SKILL_SCENARIOS_TIMEOUT plus SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
+  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus $grace s)"
   bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
     "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
@@ -2763,8 +2795,8 @@ stop_judge() {
 # that names the call and its bound: no further call, and no further pull after a pull its bound
 # ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
 # sum of every call's. A stall shorter than the bound costs only time.
-# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives
-# setup and shutdown 30 additional seconds before killing the process group.
+# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives setup and
+# shutdown SKILL_SCENARIOS_JUDGE_GRACE (30) additional seconds before killing the process group.
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge

@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -43,9 +44,8 @@ _LONG = [
 ]
 
 # Job test-arm64: the test script's first run (`bun run test:main`), with LEGION_E2E on, which turns
-# on the suites that run the NATS image under the runner's Docker (test/nats-server.ts): they talk
-# to the runner's Docker daemon, so the target runs outside the sandbox, as every target that uses
-# Docker does. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
+# on the suites that run the NATS image (test/nats-server.ts) from //bazel/images, so the result is
+# cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
 # suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
 # import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
 # assembles from the committed entries, so the copy assembles it first (GEN_API).
@@ -58,12 +58,13 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA + _LONG,
-    env = {"LEGION_E2E": "1"},
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
     script = "test:main",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
     tmpdir_left_empty = True,
 )
 
