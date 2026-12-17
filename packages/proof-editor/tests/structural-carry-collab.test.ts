@@ -1890,6 +1890,86 @@ describe("a letter Bob deleted stays deleted where another writer types at its p
   }
 });
 
+describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", () => {
+  const ROWS: readonly (readonly [
+    string,
+    string,
+    (view: EditorView, unitId: string) => void,
+    readonly Replace[],
+    string,
+  ])[] = [
+    // The break Bob wrote where a stood is a child of the unit after the text that holds a, and
+    // its origins name that text: it stands after a for certain. The break, which wrote b again
+    // after it, goes, as in bcdf above.
+    [
+      "Bob deletes a and puts a hard break where it stood; Alice Tabs",
+      "cab",
+      bobEdits(1, ["break", 1]),
+      [alicePresses("Tab")],
+      "cb",
+    ],
+    // Bob deleted every letter, so his break alone stands between their neighbours, the unit's
+    // start and end; nothing in Alice's copy pairs with it, so every place between them names the
+    // same letters of her copy.
+    [
+      "Bob deletes a and b and puts a hard break; Alice Tabs",
+      "ab",
+      bobEdits(0, 0, ["break", 0]),
+      [alicePresses("Tab")],
+      "<hardbreak>",
+    ],
+    // Alice's strong b is set by place on her copy of the first b, and the item she typed stands
+    // after the run: Bob's plain b pairs with a plain b of her copy, so the b he deleted after the
+    // break has one counterpart.
+    [
+      "Bob puts a hard break after the b's and deletes b and a after it; Alice types a strong b after a and moves the item up",
+      "abbbba",
+      bobEdits(["break", 4], 5, 5),
+      [
+        (room, unitId) => typesAs(room.alice.view, unitId, 1, "b", "human:alice", "strong"),
+        ...aliceMovesUpInTwo(),
+      ],
+      "abbbb<hardbreak>",
+    ],
+    // Alice's c and b stand between the neighbours of the d and c Bob deleted, and her copy pairs
+    // with them, so only the deleted items' places can place those: the break Bob wrote stands in
+    // a later child of the unit, whose origins name the text that holds them. The break goes.
+    [
+      "Bob deletes d and c and puts a hard break where they stood; Alice types a strong c after b and a b at the end, and moves the item up",
+      "bdcb",
+      bobEdits(1, 1, ["break", 1]),
+      [
+        (room, unitId) => typesAs(room.alice.view, unitId, 1, "c", "human:alice", "strong"),
+        (room, unitId) => typesAs(room.alice.view, unitId, 5, "b", "human:alice"),
+        ...aliceMovesUpInTwo(),
+      ],
+      "bcbb",
+    ],
+  ];
+  for (const [edits, unitText, remove, replaces, text] of ROWS) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const via of VIAS) {
+        for (const order of ORDERS) {
+          test(`in ${unitText} ${edits}; ${order}, through the ${relay} relay, ${via}: ${text}`, async () => {
+            await withRoom(`- first\n- ${unitText}\n- last\n`, { relay }, async (room) => {
+              const unitId = await deleteBesideATab(
+                room,
+                remove,
+                unitText,
+                relay,
+                via,
+                order,
+                replaces
+              );
+              expectHeld(room, unitId, { text });
+            });
+          });
+        }
+      }
+    }
+  }
+});
+
 describe("a hard break Bob deletes and another he inserts are told apart by nothing", () => {
   const ROWS: readonly (readonly [
     string,
@@ -3410,11 +3490,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /**
    * Whether the carry's run misses the trace on `miss`, a surface and look as `Played.misses`
    * keys them, by more than the run with nothing replaced misses its own: a larger shortfall or
-   * excess, or an order or attributes failure the bare run does not have.
+   * excess; an order failure where the bare run has none, or where the looks both runs keep stand
+   * in another order in each; or attributes other than the bare run's.
    */
   function beyondBare(head: Played, bare: Played, miss: string): boolean {
-    const kind = miss.split(" ")[1];
-    if (kind === "order" || kind === "attributes") return !bare.misses.has(miss);
+    const [surface, kind] = miss.split(" ");
+    if (kind === "attributes") return head.attributes.get(surface) !== bare.attributes.get(surface);
+    if (kind === "order") {
+      const ours = head.reads.get(surface) ?? [];
+      const theirs = bare.reads.get(surface) ?? [];
+      const counts = lookCounts(theirs);
+      let shared = 0;
+      for (const [look, reads] of lookCounts(ours))
+        shared += Math.min(reads, counts.get(look) ?? 0);
+      return !bare.misses.has(miss) || inOrder(ours, theirs) < shared;
+    }
     return (head.misses.get(miss) ?? 0) > (bare.misses.get(miss) ?? 0);
   }
 

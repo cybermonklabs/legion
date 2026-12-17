@@ -2,7 +2,8 @@
  * The band of the structural carry's alignment (src/structural-carry-alignment.ts): on seeded
  * pseudo-random units and targets whose whole table is within the size bound, `alignTokensBanded`
  * and `alignTokens` give the matches of the whole table as `alignTokens` filled it at 3c9dda41,
- * with the fewest wildcard matches ranked before the replacer's clocks, kept here as the oracle,
+ * with the fewest wildcard matches ranked before the replacer's clocks and the fewest matches in
+ * other marks after the matches of other clients, kept here as the oracle,
  * since the band and `alignTokens` now share one scoring step; and how long an element the band
  * aligns within the cell limit of `ALIGNMENT_BOUND`.
  */
@@ -22,6 +23,9 @@ const PAGE = 1;
 const WRITER = 2;
 const OTHER = 3;
 const REPLACER = 4;
+
+/** The marks a token may have, as the planner writes them. */
+const MARKS = [undefined, "{}", '{"strong":{}}'] as const;
 
 /** The seeds of the differential row, one case each. */
 const SEEDS = 3_000;
@@ -50,7 +54,7 @@ interface Case {
  * or shifted 4 or 8 tokens along it, which puts its best alignment on the edge of a band. The
  * target's characters are the replacer's fresh copies, the unit's own items kept, another
  * writer's fresh characters, ghosts (deleted by the transaction that added them) and wildcards
- * (ghosts that arrived collected).
+ * (ghosts that arrived collected). Characters have marks, and a fresh copy sometimes other marks.
  */
 function caseOf(seed: number): Case {
   const random = randomOf(seed);
@@ -64,7 +68,7 @@ function caseOf(seed: number): Case {
   const unitToken = (): UnitToken => {
     const own = random() < ownShare;
     const client = own ? PAGE : random() < 0.5 ? WRITER : OTHER;
-    return { client, clock: below(400), key: key(), length: 1, own };
+    return { client, clock: below(400), key: key(), length: 1, marks: MARKS[below(3)], own };
   };
   for (let at = 0; at < length; at++) unit.push(unitToken());
   const target: TargetToken[] = [];
@@ -73,7 +77,7 @@ function caseOf(seed: number): Case {
     target.push({ ...token, length: 1, offset });
     if (token.live) offset += 1;
   };
-  const fresh = (content: string): void => {
+  const fresh = (content: string, marks: string | undefined = MARKS[below(3)]): void => {
     const ghost = below(10) === 0;
     const collected = ghost && below(2) === 0;
     push({
@@ -82,14 +86,22 @@ function caseOf(seed: number): Case {
       fresh: true,
       key: collected ? WILDCARD : content,
       live: !ghost,
+      ...(collected ? {} : { marks }),
     });
   };
   /** `token` in the target with `content`: its own item kept, or a fresh copy. */
   const copy = (token: UnitToken, content: string): void => {
     if (below(3) === 0) {
-      push({ client: token.client, clock: token.clock, fresh: false, key: content, live: true });
+      push({
+        client: token.client,
+        clock: token.clock,
+        fresh: false,
+        key: content,
+        live: true,
+        marks: token.marks,
+      });
     } else {
-      fresh(content);
+      fresh(content, below(4) === 0 ? MARKS[below(3)] : token.marks);
     }
   };
   const mode = below(5);
@@ -142,8 +154,9 @@ const DIAGONAL = 3;
 /**
  * The whole table as `alignTokens` filled it at 3c9dda41, every cell kept: UP, then LEFT where it
  * strictly outscores, then DIAGONAL where the tokens match and it strictly outscores, ranked by
- * the most matches, then the most of other clients, then the lowest own clocks, then the fewest
- * matched to a wildcard, then the lowest clocks of the replacer; traced back from the corner.
+ * the most matches, then the most of other clients, then the fewest in other marks, then the
+ * lowest own clocks, then the fewest matched to a wildcard, then the lowest clocks of the
+ * replacer; traced back from the corner.
  */
 function wholeTable(
   unit: readonly UnitToken[],
@@ -154,20 +167,39 @@ function wholeTable(
   const size = (unit.length + 1) * width;
   const count = new Float64Array(size);
   const others = new Float64Array(size);
+  const unlike = new Float64Array(size);
   const own = new Float64Array(size);
   const wild = new Float64Array(size);
   const copy = new Float64Array(size);
   const moves = new Uint8Array(size);
-  const beats = (c: number, o: number, w: number, x: number, p: number, cell: number): boolean => {
+  const beats = (
+    c: number,
+    o: number,
+    u: number,
+    w: number,
+    x: number,
+    p: number,
+    cell: number
+  ): boolean => {
     if (c !== count[cell]) return c > count[cell];
     if (o !== others[cell]) return o > others[cell];
+    if (u !== unlike[cell]) return u < unlike[cell];
     if (w !== own[cell]) return w < own[cell];
     if (x !== wild[cell]) return x < wild[cell];
     return p < copy[cell];
   };
-  const take = (cell: number, c: number, o: number, w: number, x: number, p: number): void => {
+  const take = (
+    cell: number,
+    c: number,
+    o: number,
+    u: number,
+    w: number,
+    x: number,
+    p: number
+  ): void => {
     count[cell] = c;
     others[cell] = o;
+    unlike[cell] = u;
     own[cell] = w;
     wild[cell] = x;
     copy[cell] = p;
@@ -178,10 +210,10 @@ function wholeTable(
       const up = cell - width;
       const left = cell - 1;
       const diagonal = up - 1;
-      take(cell, count[up], others[up], own[up], wild[up], copy[up]);
+      take(cell, count[up], others[up], unlike[up], own[up], wild[up], copy[up]);
       moves[cell] = UP;
-      if (beats(count[left], others[left], own[left], wild[left], copy[left], cell)) {
-        take(cell, count[left], others[left], own[left], wild[left], copy[left]);
+      if (beats(count[left], others[left], unlike[left], own[left], wild[left], copy[left], cell)) {
+        take(cell, count[left], others[left], unlike[left], own[left], wild[left], copy[left]);
         moves[cell] = LEFT;
       }
       const token = unit[i - 1];
@@ -189,12 +221,14 @@ function wholeTable(
       if (matched.key === WILDCARD || matched.key === token.key) {
         const c = count[diagonal] + 1;
         const o = others[diagonal] + (token.own ? 0 : 1);
+        const otherMarks = matched.key !== WILDCARD && matched.marks !== token.marks;
+        const u = unlike[diagonal] + (otherMarks ? 1 : 0);
         const w = own[diagonal] + (token.own ? token.clock : 0);
         const x = wild[diagonal] + (matched.key === WILDCARD ? 1 : 0);
         const fresh = matched.fresh && matched.client === replacer;
         const p = copy[diagonal] + (fresh ? matched.clock : 0);
-        if (beats(c, o, w, x, p, cell)) {
-          take(cell, c, o, w, x, p);
+        if (beats(c, o, u, w, x, p, cell)) {
+          take(cell, c, o, u, w, x, p);
           moves[cell] = DIAGONAL;
         }
       }
@@ -236,6 +270,7 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
     skewedExact: 0,
     skewedInside: 0,
     wildcard: 0,
+    otherMarks: 0,
   };
   for (let seed = 1; seed <= SEEDS; seed++) {
     const { replacer, target, unit } = caseOf(seed);
@@ -255,6 +290,15 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
     if (target.some(({ client, fresh }) => fresh && client === replacer)) kinds.replacerFresh += 1;
     if (target.some(({ key, live }) => !live && key !== WILDCARD)) kinds.ghost += 1;
     if (target.some(({ key }) => key === WILDCARD)) kinds.wildcard += 1;
+    // A unit character with an equal one in the target in its marks and another in other marks,
+    // where the marks decide which the alignment takes.
+    const marksDecide = unit.some(({ key, marks }) => {
+      const equal = target.filter((token) => token.key === key);
+      return (
+        equal.some((token) => token.marks === marks) && equal.some((token) => token.marks !== marks)
+      );
+    });
+    if (marksDecide) kinds.otherMarks += 1;
     // What the case asks of the band: the tokens the best alignment leaves unmatched, against
     // the first band's width.
     const unmatched = m + n - 2 * expected.filter((index) => index >= 0).length;
@@ -271,16 +315,18 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
   }
   expect(mismatched).toEqual([]);
   // The seeds hold each kind of token: a repeated character, the page's own beside other
-  // writers', the replacer's fresh characters, ghosts and wildcards. They hold each kind the band
-  // can meet: a side with no token; and with both sides holding some, a best alignment that
-  // leaves exactly the first band's width unmatched, on the band's edge; one that needs a later
-  // band; and lengths more than 8 apart whose best alignment leaves only their difference
-  // unmatched, or more, though less than twice it.
+  // writers', the replacer's fresh characters, ghosts, wildcards, and a character whose marks
+  // decide its counterpart. They hold each kind the band can meet: a side with no token; and with
+  // both sides holding some, a best alignment that leaves exactly the first band's width
+  // unmatched, on the band's edge; one that needs a later band; and lengths more than 8 apart
+  // whose best alignment leaves only their difference unmatched, or more, though less than twice
+  // it.
   expect(kinds.repeated).toBeGreaterThanOrEqual(1_200);
   expect(kinds.ownAndOther).toBeGreaterThanOrEqual(600);
   expect(kinds.replacerFresh).toBeGreaterThanOrEqual(1_200);
   expect(kinds.ghost).toBeGreaterThanOrEqual(800);
   expect(kinds.wildcard).toBeGreaterThanOrEqual(800);
+  expect(kinds.otherMarks).toBeGreaterThanOrEqual(1_800);
   expect(kinds.empty).toBeGreaterThanOrEqual(200);
   expect(kinds.edge).toBeGreaterThanOrEqual(400);
   expect(kinds.laterBand).toBeGreaterThanOrEqual(350);
