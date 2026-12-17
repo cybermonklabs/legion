@@ -1808,16 +1808,14 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
 		}
-		// The floor is the pod's lease release: a role's shim waits for its CodeGraph warm-up to
-		// release its lease on the issue volume inside the pod's terminationGracePeriodSeconds,
-		// which is this key (the launcher passes it the shim as --stop-grace), and the whole stop
-		// fits only from shim.MinStopGrace up; a smaller grace would have the launcher kill the
-		// shim with the lease held. Kubernetes-only: the tmux runtime passes its shims neither
-		// --stop-grace nor --warm-codegraph, and the daemon warms tmux workspaces itself.
+		// The floor is the pod's whole stop: a role's shim gives its agent shim.DefaultGrace to
+		// exit and drains its output for shim.DrainTimeout inside the pod's
+		// terminationGracePeriodSeconds, which is this key, after which the launcher kills the
+		// shim. Kubernetes-only: a tmux pane's shim is killed by nothing at a grace.
 		if cfg.WorkerStopTimeout < shim.MinStopGrace {
-			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
-				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
-				shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
+			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit and drains its output for %s (%s + %s = %s)",
+				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout,
+				shim.DefaultGrace, shim.DrainTimeout, shim.MinStopGrace)
 		}
 	}
 	return cfg, nil

@@ -35,8 +35,8 @@ func TestEverySendOfATaskOfItsOwnBranchNamesTheCommandForItsWorkingCopy(t *testi
 	plain := newHarness(t)
 	plain.reach(StateReady)
 	plain.must(RequestDeliver{Claim: testToken, Task: "implement it", Phase: phase.Implementing})
-	if sent := plain.wantPrompts(1)[0].Message; sent != "implement it" {
-		t.Fatalf("a task of no branch was sent %q, want the task alone", sent)
+	if sent := plain.wantPrompts(1)[0].Message; sent != sentAs("implement it") {
+		t.Fatalf("a task of the issue's own branch was sent %q, want %q", sent, sentAs("implement it"))
 	}
 }
 

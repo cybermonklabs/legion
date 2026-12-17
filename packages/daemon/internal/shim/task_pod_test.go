@@ -2,6 +2,7 @@ package shim_test
 
 import (
 	"context"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,8 +95,8 @@ func newTaskPod(t *testing.T) *taskPod {
 	return pod
 }
 
-// taskCopy makes the working copy of branch beside the issue's, as a role's `legion working-copy`
-// makes it (workspace.ProvisionTask), and answers its directory.
+// taskCopy makes the pod's agent session's own working copy of branch beside the issue's, as a
+// role's `legion working-copy` makes it (workspace.ProvisionTask), and answers its directory.
 func (pod *taskPod) taskCopy(t *testing.T, branch string) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -107,7 +108,7 @@ func (pod *taskPod) taskCopy(t *testing.T, branch string) string {
 		t.Fatal(err)
 	}
 	run := workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": git, "jj": jj})
-	made, err := workspace.ProvisionTask(context.Background(), context.Background(), run, pod.issue, branch, func(string) {})
+	made, err := workspace.ProvisionTask(context.Background(), context.Background(), run, pod.issue, branch, claim.Agent(pod.user), func(string) {})
 	if err != nil {
 		t.Fatalf("make the working copy of %s: %v", branch, err)
 	}

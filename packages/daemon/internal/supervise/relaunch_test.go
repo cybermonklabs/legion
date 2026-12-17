@@ -543,7 +543,7 @@ func TestARelaunchSentenceComesBeforeAProviderErrorNote(t *testing.T) {
 	ended := h.claim().EndedWork
 	prompts := h.prompts()
 	sent := prompts[len(prompts)-1]
-	if want := relaunchSentence(ended, true) + "\n\n" + p.ProviderErrorNote + "\n\n" + p.Task; sent.Message != want {
+	if want := sentAs(relaunchSentence(ended, true) + "\n\n" + p.ProviderErrorNote + "\n\n" + p.Task); sent.Message != want {
 		t.Fatalf("the task was re-sent as %q, want %q", sent.Message, want)
 	}
 	wantSays(t, sent.Message, "Each background job that you started stopped with that process.")

@@ -371,6 +371,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
 
 test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {
   const fixture = (await daemonFixture("task-dirs.json")) as {
+    agent: string
     cases: { name: string; workspace: string; branch: string; dir?: string }[]
   }
   const row = fixture.cases.find((row) => row.name === "a slug's second give")
@@ -414,7 +415,11 @@ test("ready_for_update reads the running step's directory and branch from the da
       {
         daemon: client,
         claim: () => claim,
-        env: { LEGION_ISSUE: claim.issue, LEGION_WORKSPACE: row.workspace },
+        env: {
+          LEGION_ISSUE: claim.issue,
+          LEGION_WORKSPACE: row.workspace,
+          LEGION_AGENT: fixture.agent,
+        },
         handoffReport: async () => {
           throw new Error("no handoff expected")
         },

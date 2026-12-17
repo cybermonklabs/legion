@@ -87,10 +87,10 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	if r.together["a"] != record.TaskRunning || r.together["b"] != record.TaskRunning {
 		t.Fatalf("once the first steps of a and b were both taken, the tasks stood %v: want a and b running at one time", r.together)
 	}
-	if a, want := r.told["a"], r.copyFor(claim.IssueBranch(r.key)); a != want {
+	if a, want := r.told["a"], r.copyFor(claim.IssueBranch(r.key), r.told["a"].agent); a != want {
 		t.Fatalf("task a was told the working copy %+v, want the issue's own, %+v", a, want)
 	}
-	if b, want := r.told["b"], r.copyFor(claim.TaskBranch(r.key, "b")); b != want {
+	if b, want := r.told["b"], r.copyFor(claim.TaskBranch(r.key, "b"), r.told["b"].agent); b != want {
 		t.Fatalf("task b was told the working copy %+v, want its own, %+v", b, want)
 	}
 	r.startsFrom("d", "a", "c")
@@ -239,7 +239,7 @@ func (r *tasksRig) committedInItsCopy(task string) {
 	if task != "a" {
 		branch = claim.TaskBranch(r.key, task)
 	}
-	want := r.copyFor(branch)
+	want := r.copyFor(branch, r.told[task].agent)
 	if told := r.told[task]; told != want {
 		r.t.Fatalf("task %s was told the working copy %+v, want %+v", task, told, want)
 	}

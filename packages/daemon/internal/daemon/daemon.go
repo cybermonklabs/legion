@@ -794,7 +794,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
 		// boot row is queued in a transaction of its own, which commits before either switch below
@@ -1855,12 +1854,6 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// branchStarted and markBranchStarted read and raise the issue's mark that a turn began of a
-	// task of its generation whose acknowledged prompt carried the start of the working copy at its
-	// branch, the line of the next change's task that names `legion working-copy`; nil without a
-	// workflow, where every task that owes the start carries that line.
-	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
@@ -3221,8 +3214,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
-		BranchStarted:           p.branchStarted,
-		MarkBranchStarted:       p.markBranchStarted,
 		ProviderErrorRunReached: p.providerErrorRunReached,
 		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
 		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.listener),
@@ -4312,7 +4303,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// The working copy a completion's remedy names is the one the engine's task text names
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
-	var workingCopyArg func(record.Issue, string) string
+	var workingCopyArg func(record.Issue, string, claim.Agent) string
 	if workflow != nil {
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery

@@ -27,8 +27,8 @@ var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	heldCatchUpsDroppedVersion, backlogPauseVersion, idleReleaseRemovedVersion, suspensionRemovedVersion,
 	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion, claimSuspensionRemovedVersion,
-	stoppedTaskRemovedVersion, chainStoppedVersion, silenceDeadlinesVersion, pauseStopsOfTheControllerVersion,
-	backlogSaveRemovedVersion,
+	stoppedTaskRemovedVersion, branchStartMarkRemovedVersion, chainStoppedVersion, silenceDeadlinesVersion,
+	pauseStopsOfTheControllerVersion, backlogSaveRemovedVersion,
 }
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.
@@ -39,6 +39,7 @@ const (
 	deliveryShimRecordVersion      = 20261214120500
 	stoppedTaskHoldsNothingVersion = 20261214120600
 	backstopWakesRemovedVersion    = 20261215144843
+	branchStartMarkRemovedVersion  = 20261215203724
 	chainStoppedVersion            = 20261216013105
 	silenceDeadlinesVersion        = 20261216063446
 )

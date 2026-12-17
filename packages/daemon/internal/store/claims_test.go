@@ -419,8 +419,8 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where a task of a next change written before the generation's start at the branch was sent
-// starts the working copy (supervise.Delivery.StartAt) reaches the store with the delivery and
+// Where a task of a next change on the issue's own branch starts its working copy
+// (supervise.Delivery.StartAt) reaches the store with the delivery and
 // comes back from it, so a restart between the queue and the send reads the start back and the
 // send names it. A task that starts nothing reads back with none, also over a delivery that had
 // one.
@@ -436,7 +436,6 @@ func TestADeliveryKeepsItsStartAtItsBranchThroughARestart(t *testing.T) {
 	queued := at(1)
 	for _, put := range []supervise.Delivery{
 		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
-		{ID: "outbox:9", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Carried: true}},
 		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
 	} {
 		if err := store.PutDelivery(ctx, c.Token, put); err != nil {

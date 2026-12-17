@@ -228,9 +228,6 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 		" --agent-secrets-bin " + opts.Tools.AgentSecrets + " "; !strings.Contains(command, want) {
 		t.Errorf("command %q, want the shim told to enroll with the secrets broker: %q", command, want)
 	}
-	if strings.Contains(command, "--warm-codegraph") {
-		t.Errorf("command %q tells the controller's shim to warm a CodeGraph index; its pod has no workspace", command)
-	}
 	l, err := r.prepare(spec)
 	if err != nil {
 		t.Fatal(err)

@@ -250,24 +250,22 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 }
 
 // The HANDOFF_NO_PULL_REQUEST remedy of a completion whose pull request stands at another head
-// runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
-// workflow's Engine.WorkingCopyArg): for task c, on its own branch legion/LEGION-216.c, the
-// directory the working copy line of c's task text names (Config.WorkspaceDir of c's working copy
-// LEGION-216.c), and for task a, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
-// Each refusal applies nothing.
+// runs its jj commands in the completing session's own working copy of its task's branch
+// (Options.WorkingCopyArg, the workflow's Engine.WorkingCopyArg): the directory the working copy
+// line of that task's text names, which is that session's copy of the branch, for a task on a
+// branch of its own and for one on the issue's own branch alike. Each refusal applies nothing.
 //
-// The fault it catches is the implementer of a task on its own branch told to fetch and move `@`
-// in the issue's working copy, which the task on the issue's own branch works in (its control:
-// handoff's `working := s.workingCopyArg(*issue, branch)` made
-// `working := "\"$LEGION_WORKSPACE\""`, under which c's refusal names "$LEGION_WORKSPACE").
+// The fault it catches is an agent told to fetch and move `@` in a working copy another session
+// works in (its control: handoff's `working := s.workingCopyArg(*issue, branch, agent)` made
+// `working := "\"$LEGION_WORKSPACE\""`, under which each refusal names "$LEGION_WORKSPACE").
 func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, task, key, branch, base, working string
 		number                                 int
 	}{
-		{"a task on a branch of its own", "c", "LEGION-216", "legion/LEGION-216.c", "legion/LEGION-216.b", "/workspaces/LEGION-216.c", 11},
-		{"the task on the issue's own branch", "a", "LEGION-217", "legion/LEGION-217", "main", `"$LEGION_WORKSPACE"`, 12},
+		{"a task on a branch of its own", "c", "LEGION-216", "legion/LEGION-216.c", "legion/LEGION-216.b", "/workspaces/LEGION-216.c.agent.implementer", 11},
+		{"the task on the issue's own branch", "a", "LEGION-217", "legion/LEGION-217", "main", "/workspaces/LEGION-217.agent.implementer", 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -290,8 +288,8 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 					t.Fatalf("the wrong-head refusal of task %s = %q, want it to say %q", tc.task, message, want)
 				}
 			}
-			if tc.task == "c" && strings.Contains(message, "$LEGION_WORKSPACE") {
-				t.Fatalf("the wrong-head refusal of task c on its own branch = %q, want no command in the issue's working copy $LEGION_WORKSPACE", message)
+			if strings.Contains(message, "$LEGION_WORKSPACE") {
+				t.Fatalf("the wrong-head refusal of task %s = %q, want no command in the issue's workspace $LEGION_WORKSPACE", tc.task, message)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)

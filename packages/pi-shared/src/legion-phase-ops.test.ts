@@ -432,9 +432,10 @@ test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's wor
     "jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'",
   ]);
   expect(clause).toContain(
-    "`<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
-      '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch'
+    "`<copy>` your own working copy of your task's branch (the directory the `Working copy:` line of " +
+      "your task names, which `legion working-copy --branch <branch>` prints) and `<branch>` its branch"
   );
+  expect(clause).not.toContain("LEGION_WORKSPACE");
 });
 
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {
@@ -561,10 +562,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "request_backward_move", to: "integrating", reason: "r" },
       `request_backward_move's to is one of ${LEGION_PHASE_BACKWARD_TARGETS.join(", ")}`,
     ],
-    [
-      { op: "set_status" },
-      "op is one of read_record, handoff_complete, request_backward_move",
-    ],
+    [{ op: "set_status" }, "op is one of read_record, handoff_complete, request_backward_move"],
     [{}, "op is one of read_record, handoff_complete, request_backward_move"],
   ] as const;
   for (const [input, message] of refusals) {

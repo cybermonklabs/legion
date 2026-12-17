@@ -302,7 +302,6 @@ go_test(
         "bootreads_overlay_test.go",
         "bootreads_test.go",
         "branch_reread_test.go",
-        "branch_started_mark_test.go",
         "branch_unknown_start_test.go",
         "broken_connection_test.go",
         "broker_boot_recovery_adapter_live_test.go",

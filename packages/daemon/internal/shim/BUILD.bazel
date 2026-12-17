@@ -7,6 +7,7 @@ go_library(
         "commands.go",
         "config.go",
         "outbox.go",
+        "session_copies.go",
         "shim.go",
         "totals.go",
         "workspace_work.go",
@@ -14,9 +15,9 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/procgroup",
-        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/subreaper",
@@ -32,7 +33,6 @@ go_test(
         "agentsecrets_test.go",
         "childstarts_test.go",
         "config_test.go",
-        "drain_test.go",
         "older_daemon_frame_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
@@ -55,6 +55,7 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",

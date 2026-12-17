@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -41,7 +40,6 @@ type workspaceActs interface {
 	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
-	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
 	CloneLockAcross(clone string) sync.Locker
 }
 
@@ -223,16 +221,6 @@ func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, 
 // error.
 func (ownActs) SharedClones(stateDir string, _ paneuser.Entries) ([]workspace.Workspace, error) {
 	return sharedClones(stateDir)
-}
-
-// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
-// returns at once, so no launch waits on an index build: a goroutine of this process
-// (workspace.WarmCodegraphIndexInBackground), which the daemon outlives. It reads neither ctx,
-// since it asks no helper and so has no ask to bound, nor stateDir, under which only a helper
-// keeps a build's log (paneUserActs.WarmCodegraphIndex).
-func (ownActs) WarmCodegraphIndex(_ context.Context, _, dir string) error {
-	workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
-	return nil
 }
 
 // paneUserActs is the acts of a deployment that names a pane user. The clones and the workspaces
@@ -417,36 +405,6 @@ func (paneUserActs) SharedClones(stateDir string, passed paneuser.Entries) ([]wo
 	named := paneuser.NewStepLog(passed)
 	defer named.End()
 	return paneUsersSharedClones(stateDir, func(path, why string) { named.Line("path", path, "why", why) }), nil
-}
-
-// thisDaemonsRepairs is the name a warm-up request of this daemon process gives the build it asks
-// for (paneuser.WarmCodegraphRequest.Repairer): one random word, made once and the same for the
-// life of the process, so the one index repair of a workspace a daemon allows is this process's
-// and a daemon started again allows one more.
-var thisDaemonsRepairs = sync.OnceValue(rand.Text)
-
-// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
-// returns at once, so no launch waits on an index build: a process of the pane user's own,
-// started by the helper in a session of its own, which outlives both that helper and this act
-// (paneuser.OpWarmCodegraph). ctx is the provision's and bounds no build: it bounds the ask alone.
-//
-// Each build runs in a process of its own, whose own guard on a repair of an index that is not
-// current (workspace's indexed) holds nothing, so the request names this daemon process
-// (thisDaemonsRepairs) and the build keeps that guard on the workspace's disk for it, as a marker
-// of the first repair it makes for this daemon (workspace.WarmCodegraphIndexNow): an index left
-// partial or built by another CodeGraph is repaired at most once per workspace for the life of
-// this daemon, at the first warm-up that needs it, as the daemon's own warm-up repairs it with no
-// pane user. An `init` of a workspace never initialized spends no repair.
-//
-// stateDir is the daemon's state directory, under which `panes` — the pane user's own — holds
-// the detached build's log file. A warm-up that could not be started is the caller's to log and
-// fails no provision: an agent whose workspace has no index reads the source instead, as it does
-// where the host has no codegraph at all.
-func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error {
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWarmCodegraph,
-		paneuser.WarmCodegraphRequest{Dir: dir, LogDir: paneuser.PaneStateDir(stateDir), Repairer: thisDaemonsRepairs()},
-		PaneAnswers{})
-	return err
 }
 
 // ensureLayout makes the directories above located's clone and workspace — `workspaces/<owner>/`,
@@ -645,7 +603,7 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 	switch a.op {
 	case paneuser.OpConfigureCredential:
 		return a.tookOfTheCredentialFixUp(line)
-	case paneuser.OpGate, paneuser.OpWarmCodegraph:
+	case paneuser.OpGate:
 		return a.tookOfAnActThatAsksNothing(line)
 	}
 	switch line.Kind {

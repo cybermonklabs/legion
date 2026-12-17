@@ -157,14 +157,11 @@ type StreamLateRefusal struct {
 // pending id (promptCopy), read where the acknowledgement is decided (acked): the fence passes
 // only an acknowledgement of the pending id (fenceOutcome), and the shim answers every prompt of
 // that id after the first from its record.
-// CarriedStart is whether the prompt carried the command that starts the working copy at the
-// issue's branch (keepCarried).
 type PromptAcked struct {
-	Claim        claim.Token
-	Generation   uint64
-	DeliveryID   string
-	CarriedStart bool
-	send         *sending
+	Claim      claim.Token
+	Generation uint64
+	DeliveryID string
+	send       *sending
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
@@ -930,10 +927,10 @@ type RequestDeliver struct {
 	// gives way to a task of an entry while no turn has taken it (Machine.supersedes), since the
 	// start of an entry carries the same news itself.
 	NewsOnly bool
-	// StartAt is where the task's role starts the working copy every role of its issue shares
-	// before it changes a file: the issue's branch and the base it moved to, for a task of a next
-	// change written before the generation's start at the branch ran
-	// (record.SuperviseRequest.StartAt). Every other task names none (Delivery.StartAt).
+	// StartAt is where the task's role starts its agent session's own working copy of the issue's
+	// branch before it changes a file: the issue's branch and the base it moved to, for every task
+	// of a next change on the issue's own branch (record.SuperviseRequest.StartAt). Every other task
+	// names none (Delivery.StartAt).
 	StartAt runtime.StartAt
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
@@ -2051,8 +2048,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt
-// (runtime.ErrPromptRefused), the daemon's store could not read the issue's mark ahead of it
-// (runtime.ErrBranchStartMarkUnavailable), or the transport lost the send. Either way a turn that
+// (runtime.ErrPromptRefused), or the transport lost the send. Either way a turn that
 // confirmed the send meanwhile was not this send's, and the delivery keeps its id — the shim drops
 // a refused delivery's record, and so does this machine's copy of it (Machine.shimCopy), and the
 // shim answers a lost one it did see without a second turn. The confirmation goes with it unless
@@ -2065,19 +2061,17 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // design goes with it: the copy goes (Delivery.Carried), and the write of the delivery without it
 // ends that credit, since the store counts only the copy a confirmed row holds
 // (design_news_told_in). A refused send writes no copy of its own news, since only an
-// acknowledgement does (acked): a task whose every send was refused here — its mark unread, its
-// prompt refused or answered busy — is one no acknowledged prompt carried, which no turn of the
+// acknowledgement does (acked): a task whose every send was refused here — its prompt refused or
+// answered busy — is one no acknowledged prompt carried, which no turn of the
 // agent's own confirms across a restart (unsentNews).
 //
 // Which failures cost budget is the policy's (Charges), and this site names the outcome and
 // decides nothing: the send's error carries what the stream minted from the far side's answer, or
-// is the runtime's sentinel, or is no answer at all (sendOutcome). Charged is the far side's
-// answer that it will not run the task: a refused prompt (OutcomePromptRefused). Uncharged are the
-// failures that are no answer at all (OutcomeTransportLost) — no reply within the RPC timeout, a
-// closed connection, a frame lost on the way — and a failure of the daemon's store to read the
-// issue's mark of its start at the branch (OutcomeBranchStartMarkUnavailable), which is the
-// daemon's own record and no answer of the far side. Nothing is ever re-sent on the spot: every
-// retry waits for the next sweep, hello, turn end, or ready.
+// is no answer at all (sendOutcome). Charged is the far side's answer that it will not run the
+// task: a refused prompt (OutcomePromptRefused). Uncharged are the failures that are no answer at
+// all (OutcomeTransportLost) — no reply within the RPC timeout, a closed connection, a frame lost
+// on the way. Nothing is ever re-sent on the spot: every retry waits for the next sweep, hello,
+// turn end, or ready.
 //
 // A refusal is the agent's answer and is charged like a prompt that started no turn (LEGION-60:
 // an agent that refused every prompt would otherwise be retried forever). The agent's answer that
@@ -2098,10 +2092,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // charge fails the claim, which `legion state` and `legion claims list` show failed with its cause.
 //
 // A send lost to the transport is not charged and waits for the shim's next hello — which may
-// already have come while the send was out. So does the issue's mark of its start at the branch
-// that the daemon's store could not read before the prompt (runtime.ErrBranchStartMarkUnavailable,
-// startSend), uncharged for the same reason and logged under a name of its own: the prompt was
-// never sent, and the store, not the network, is the thing that failed.
+// already have come while the send was out.
 //
 // Every failure here, charged or not, is recorded on the pending delivery before the split acts:
 // how many sends of this task have failed, when this one failed and the error it failed
@@ -2146,9 +2137,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // once the handoff ends, so the send's wait can run out with the prompt still to start its turn.
 // Nothing is taken back, recorded or charged, and the prompt is kept as the task's held prompt.
 // Every other end of a held send takes the path below as any send's does, a wait that ran out
-// before the prompt was written among them — a read of the issue's mark, a protocol negotiation
-// (startSend) — since no prompt went out: the task is not sent, waits for the
-// next send, and no turn is taken for its own on the strength of a prompt that does not exist.
+// before the prompt was written among them — a protocol negotiation (startSend) — since no prompt
+// went out: the task is not sent, waits for the next send, and no turn is taken for its own on the
+// strength of a prompt that does not exist.
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
@@ -2184,8 +2175,6 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 			level, msg = slog.LevelInfo, "supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of this task, whose result settles the task"
 			args = append(args, "outstanding", m.outstanding)
 		}
-	case runtime.OutcomeBranchStartMarkUnavailable:
-		msg = "supervise: the daemon's store could not read the issue's mark of its start at the branch; the prompt was never sent and the delivery waits"
 	case runtime.OutcomeTransportLost:
 		msg = "supervise: the prompt was lost to the transport; the delivery waits"
 	default:
@@ -2215,7 +2204,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	// again on the hello that came while it was out, since the new connection may carry it. An
 	// agent that answered — refused, or said it is in a turn — waits for the sweep, the hello or
 	// the turn's end that follows.
-	if resend && (outcome == runtime.OutcomeTransportLost || outcome == runtime.OutcomeBranchStartMarkUnavailable) {
+	if resend && outcome == runtime.OutcomeTransportLost {
 		return m.sendPending(ctx)
 	}
 	return nil
@@ -3023,7 +3012,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// ended in an error keeps the task owed, and a send of it still in flight is still the only
 	// word on that send.
 	m.ranTask = m.claim.Pending.ID
-	m.raiseBranchStart(ctx)
 	again := m.claim.EndedWork.SentAgain == m.ranTask
 	if again {
 		m.claim.EndedWork.SentAgain = ""

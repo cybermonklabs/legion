@@ -81,14 +81,15 @@ func (r *podUpdateRig) startWaitsAtBranch(role claim.Role, lastError string, wai
 }
 
 // startWaitsOn is the one writer of the rows of startWaits, startWaitsClaim, startWaitsOnBranch
-// and startWaitsAtBranch: a start of role that names the claim named, carries branch and, where
-// startAt is set, names a start at the issue's branch. An empty claim or branch and an unset
-// startAt write no key (nullif, jsonb_strip_nulls), as the daemon does.
+// and startWaitsAtBranch: a start of role, of the phase implementing as a phase worker's start is,
+// that names the claim named, carries branch and, where startAt is set, names a start at the
+// issue's branch. An empty claim or branch and an unset startAt write no key (nullif,
+// jsonb_strip_nulls), as the daemon does.
 func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, branch string, startAt bool, lastError string, waits bool) int64 {
 	r.t.Helper()
 	var id int64
 	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
-		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'branch', nullif($4::text, ''), 'generation', 1,
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'branch', nullif($4::text, ''), 'generation', 1, 'phase', 'implementing',
 			'startAt', case when $6::boolean then jsonb_build_object('bookmark', 'legion/' || $1::text, 'base', 'main', 'mergedHead', repeat('d', 40)) end)), 0,
 		now() + interval '1 day', '', $5) returning id`, podUpdateIssue, string(role), string(named), branch, r.clock.Now(), startAt).Scan(&id); err != nil {
 		r.t.Fatalf("queue the start of %s (claim %q, branch %q, start at the branch %t): %v", role, named, branch, startAt, err)
@@ -359,7 +360,8 @@ func TestAStartsWaitKeepsItsDateAcrossARestart(t *testing.T) {
 // opens the pod's update round at once over a draining reason of runtime.DriftRoles
 // (waitingStartDrift, waitBegan). The round keeps a pod holding unpushed work until a claim turns,
 // dates the wait from the start's awaits_pod_since against declines, and opens no round when no
-// such start waits on that pod.
+// start waits on that pod. Every start's role runs the command, in a working copy of its session's
+// own, so a step on the issue's own branch opens the round as a step on a task's branch does.
 func TestAStartThatRunsTheWorkingCopyCommandOpensItsPodsUpdateRound(t *testing.T) {
 	t.Parallel()
 	const taskBranch = "legion/" + podUpdateIssue + ".b"
@@ -375,6 +377,8 @@ func TestAStartThatRunsTheWorkingCopyCommandOpensItsPodsUpdateRound(t *testing.T
 			start: func(r *podUpdateRig) { r.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true) }},
 		{name: "a next change's task that names a start at the issue's branch",
 			start: func(r *podUpdateRig) { r.startWaitsAtBranch(claim.RoleImplementer, startAtWaits, true) }},
+		{name: "a step on the issue's own branch that names no start at it",
+			start: func(r *podUpdateRig) { r.startWaitsOnBranch(claim.RoleImplementer, "", startAtWaits, true) }},
 	} {
 		t.Run("opens a round over a pod that has the role but lacks the command, for "+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -438,8 +442,6 @@ func TestAStartThatRunsTheWorkingCopyCommandOpensItsPodsUpdateRound(t *testing.T
 			start            func(*podUpdateRig)
 		}{
 			{name: "no waiting start", lacksWorkingCopy: podUpdatePod, start: func(*podUpdateRig) {}},
-			{name: "waiting start on the issue's own branch that names no start at it", lacksWorkingCopy: podUpdatePod,
-				start: func(r *podUpdateRig) { r.startWaitsOnBranch(claim.RoleImplementer, "", branchWaits, true) }},
 			{name: "waiting start on another pod", lacksWorkingCopy: "another-pod",
 				start: func(r *podUpdateRig) { r.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true) }},
 		} {
@@ -501,14 +503,17 @@ func TestEveryWaitThatDatesAPodsRoundIsNamedWithWhatThePodLacks(t *testing.T) {
 			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: "implementer-2"},
 			want:  startLack{PodLack: runtime.PodLack{Slot: true}}},
 		{name: "a task branch, whose command the pod lacks", pod: podFacts{lacksWorkingCopy: podUpdatePod},
-			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch},
+			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch, Phase: true},
 			want:  startLack{WorkingCopy: true}},
 		{name: "a start at the issue's branch, whose command the pod lacks", pod: podFacts{lacksWorkingCopy: podUpdatePod},
-			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, StartAt: true},
+			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, StartAt: true, Phase: true},
 			want:  startLack{WorkingCopy: true}},
 		{name: "a role and the command the pod lacks", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksWorkingCopy: podUpdatePod},
-			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: taskBranch},
+			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: taskBranch, Phase: true},
 			want:  startLack{PodLack: runtime.PodLack{Role: true}, WorkingCopy: true}},
+		{name: "a start of no phase, which runs no command, in a pod that lacks it", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksWorkingCopy: podUpdatePod},
+			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole)},
+			want:  startLack{PodLack: runtime.PodLack{Role: true}}},
 		{name: "a role and a slot the pod holds", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
 			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer}},
 		{name: "a task branch in a pod that has the command", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},

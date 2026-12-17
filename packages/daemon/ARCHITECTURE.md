@@ -206,21 +206,22 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Catch-ups and owner-step notices stay with the issue's own architect (`noticeArchitect`).
   Notices waiting for that architect across a relaunch stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
 
-- Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
+- Each agent session of an issue works in a working copy of its own, a jj workspace of the issue's shared clone, and work passes between sessions as pushed commits (`internal/workspace/session_copy.go`).
   The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
 
-- Task working copies (`.dispatch/architecture/workspace.md`): Each issue pod provisions one clone that the issue's working copy and every task working copy share.
-  `Location` places the clone at `<state>/repos/github.com/<owner>/<repo>` and the issue's working copy at `<state>/workspaces/<owner>/<repo>/<issue>`.
-  Every role receives that issue working copy as `LEGION_WORKSPACE`.
-  `legion working-copy` (`cmd/legion/working_copy.go`), which a role runs where the first line of its task names it, derives the task's working copy from its branch through `TaskDir`.
-  The issue's own branch uses the issue working copy; another task branch uses a sibling directory named for the lower-case branch without `legion/`.
+- Working copies (`.dispatch/architecture/workspace.md`): Each issue pod provisions one clone that the issue's workspace and every session's working copy share.
+  `Location` places the clone at `<state>/repos/github.com/<owner>/<repo>` and the issue's workspace at `<state>/workspaces/<owner>/<repo>/<issue>`.
+  Every role receives that workspace as `LEGION_WORKSPACE` and starts in it, and receives the name its claim token ends in as `LEGION_AGENT`; the workspace holds no file of the tree (`noFilePattern`, `internal/workspace/checkout.go`).
+  `legion working-copy --branch <branch>` (`cmd/legion/working_copy.go`), which a role runs where the first line of its task names it, makes the session's own copy of a branch of the issue beside the workspace through `CopyDir`: `<issue>.agent.<agent>` for the issue's own branch and `<issue>.<part>.agent.<agent>` for a task's.
+  A daemon of the release before, after a rollback, tells no role `LEGION_AGENT`, and a live pod keeps this release's image: the image reads such a launch as that release's (`workspace.ProvisionShared`), so the shim checks the issue's workspace out whole before the agent starts and fails the launch if it cannot, and `legion working-copy` works the copies every session shared, the issue's workspace for its own branch and `<issue>.<part>` for a task's.
 
-- Task provisioning (`.dispatch/architecture/workspace.md`): `ProvisionTask` fetches the task's branch and registers its working copy as a jj workspace of the existing clone.
-  The role's `legion working-copy` runs it for each task on that branch, so an interrupted checkout can finish before the step runs.
+- Copy provisioning (`.dispatch/architecture/workspace.md`): `ProvisionTask` fetches the branch and registers the session's copy as a jj workspace of the existing clone.
+  The role's `legion working-copy` runs it for each task, so an interrupted checkout can finish before the step runs.
   A task's delivery provisions nothing and changes no working copy.
   Changes to the shared clone take its clone lock.
-  Each task checkout holds its own working-copy lock and releases the clone lock before writing files, so another task's checkout need not wait for it.
-  The issue's removal discovers and removes every task working copy before its own, in the owner's process: the daemon's with no pane user, or the pane user's bounded workspace helper.
+  Each checkout holds its own working-copy lock and releases the clone lock before writing files, so another copy's checkout need not wait for it.
+  A session's copies that hold nothing unpushed are removed when its role ends: by role-init in a pod, once every process of the role has ended, after the shim's own exit or the daemon's stop but not the container's, and by the shim of a tmux pane (`workspace.RemoveSessionCopies`). The removal runs at most `workspace.SessionCopiesRemovalBound`, two minutes, sized from one copy's measured removal; the daemon's stop waits that long past its grace for it once role-init has reported the shim's end (`workspace.SessionCopiesRemovalAllowance`, in the launcher's `endGeneration` and the daemon's wait for the stop's answer); a role whose shim is still there at the grace's end is killed then, and the container's own stop waits for nothing.
+  The issue's removal discovers and removes every copy before its workspace, in the owner's process: the daemon's with no pane user, or the pane user's bounded workspace helper.
 
 - The shared clone's fetches, the fetch of a review's recorded commits and each repository-cache fill reach GitHub, or `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
   Under a base the shared clone also keeps a `github` remote of the repository on GitHub, since `gh` takes a command's repository from remotes on github.com alone; a removed setting takes away only that remote, its key and its copy.

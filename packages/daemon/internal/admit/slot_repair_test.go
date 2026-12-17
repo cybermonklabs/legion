@@ -479,32 +479,6 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 			})
 		}
 	})
-
-	t.Run("the stop that ends a start owed a worker the operator stopped", func(t *testing.T) {
-		rows := []owedRepairRow{
-			{name: "a retired claim stopped before its owed row was written", root: "LEGION-710", key: "LEGION-711",
-				stands: phase.Implementing, state: supervise.StateQueued, kept: true,
-				why: "this row changes the claim's mark alone, leaving it below the owed row: a row written after the stop is the workflow's next start of this worker — the re-admission's, the held phase's retry — and ending it would take the issue out of the waiting line with nothing left to start its phase"},
-			{name: "a retired claim holding an unconfirmed task of the row's own run", root: "LEGION-720", key: "LEGION-721",
-				stands: phase.Implementing, state: supervise.StateQueued, stoppedAfterTheRow: true, holdsTask: true, kept: true,
-				why: "this row changes the task the claim holds alone, giving it this row's own generation and phase unconfirmed: the claim kept the work of this very row, so the row is not a start the stop outlived"},
-			{name: "a retired claim whose owed row stood in the outbox when it was stopped", root: "LEGION-730", key: "LEGION-731",
-				stands: phase.Implementing, state: supervise.StateQueued, stoppedAfterTheRow: true,
-				why: "all three terms hold: the operator stopped the worker, the row was already in the outbox when they did, and the claim works no task of this row, so the row's only effect when a slot came would be to start the stopped worker"},
-		}
-		pool := migratedPool(t)
-		capFiller(t, pool, "LEGION-700", "LEGION-701")
-		for _, row := range rows {
-			seedOwedRepairRow(t, pool, row)
-		}
-		tick(t, pool, quiet(t, 1), "tick")
-
-		for _, row := range rows {
-			t.Run(row.name, func(t *testing.T) {
-				assertOwedAfterThePass(t, pool, row)
-			})
-		}
-	})
 }
 
 // assertOwedAfterThePass reads whether row's issue still owes its worker the start its fixture

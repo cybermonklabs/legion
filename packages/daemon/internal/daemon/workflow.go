@@ -2390,7 +2390,8 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
+	agent, _ := c.Token.Slot()
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, agent)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2398,7 +2399,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, agent)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -3975,49 +3976,6 @@ func (w *workflowRuntime) sessionLost(c supervise.Claim, cause supervise.Session
 func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 	w.applySessionFact(c, fmt.Sprintf("session-store-fault:%s:%d", c.Token, time.Now().UnixNano()),
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault", false)
-}
-
-// branchStarted reads whether the issue's mark that a turn began of a task of its generation whose
-// acknowledged prompt carried the start of the working copy at its branch stands at d's generation
-// (supervise's Deps.BranchStarted, record.Issue.BranchStartedGeneration): the send of a task of a
-// next change written before that turn reads it, and carries no start where it stands, since
-// another role read the start and may have worked in the working copy since. It reads in its own
-// transaction under ctx, the machine's claim-write bound.
-// A claim of the controller, which works no checkout, and one of no issue read no mark and answer
-// false; so does an issue with no record.
-func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if c.Issue == "" || c.Role == claim.RoleController {
-		return false, nil
-	}
-	var started bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		started = err == nil && issue != nil && issue.BranchStartedGeneration >= d.Generation
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
-	}
-	return started, nil
-}
-
-// markBranchStarted raises the issue's mark to d's generation once a turn of a task of a next
-// change, written before the generation's start at the branch was sent, began, an acknowledged
-// prompt of the task having carried that start to its role (supervise's Deps.MarkBranchStarted,
-// record.Store.MarkBranchStarted). It answers nil only
-// once the mark has committed, in its own transaction under ctx, the machine's claim-write bound.
-// The store's statement only raises the mark, so a second task of the generation that raced the
-// first to it, and a late one of an earlier generation, change nothing. A claim of the controller and
-// one of no issue write no mark.
-func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
-	if c.Issue == "" || c.Role == claim.RoleController {
-		return nil
-	}
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.MarkBranchStarted(ctx, tx, c.Issue, d.Generation)
-	}); err != nil {
-		return fmt.Errorf("mark that %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
-	}
-	return nil
 }
 
 // claimWriteRefused applies the fact that the store refused a claim write for good (supervise's

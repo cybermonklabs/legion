@@ -167,9 +167,11 @@ type tasksRig struct {
 	done bool
 }
 
-// toldCopy is the working copy a task's text names: its branch and its directory in the pod.
+// toldCopy is the working copy a task's text names: its branch, its directory in the pod, and the
+// agent session it is the copy of.
 type toldCopy struct {
 	branch, dir string
+	agent       claim.Agent
 }
 
 // walkedStep is one step of a task the walk took (take): what its prompt told, the claim and the
@@ -309,7 +311,7 @@ func (r *tasksRig) boot() {
 		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	if r.pod == nil {
-		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
+		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}, firsts: map[string]podCopy{}}
 	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
@@ -381,10 +383,10 @@ func (r *tasksRig) issueDir() string {
 	return dir
 }
 
-// taskDir is the directory of the working copy of the task of branch in the issue's pod.
-func (r *tasksRig) taskDir(branch string) string {
+// taskDir is the directory of agent's own working copy of branch in the issue's pod.
+func (r *tasksRig) taskDir(branch string, agent claim.Agent) string {
 	r.t.Helper()
-	dir, err := workspace.TaskDir(r.issueDir(), branch)
+	dir, err := workspace.CopyDir(r.issueDir(), branch, agent)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -410,8 +412,10 @@ type tasksPod struct {
 	creates []string
 	// launches is each launch, its claim, method and pod, in order.
 	launches []tasksPodLaunch
-	// copies is each task's working copy a role's `legion working-copy` made, by its branch.
+	// copies is each session's working copy a role's `legion working-copy` made, by its directory.
 	copies map[string]podCopy
+	// firsts is the first working copy any session made of each branch, by the branch.
+	firsts map[string]podCopy
 	// runs is each run of `legion working-copy`, `<claim> <branch> -> <dir>` or its error, in order.
 	runs []string
 	// dropsBranch makes each run name no branch, as a pod's `legion` before each task had a working
@@ -575,9 +579,9 @@ func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
 }
 
 // copyDir is the working copy `legion working-copy --branch branch` makes for claim's process, as
-// that command names it (workspace.TaskDir): the issue's for no branch and for the issue's own, and
-// otherwise the task's working copy beside the issue's, made here from the branch as GitHub holds
-// it where it is not there yet (workspace.ProvisionTask). The caller holds mu.
+// that command names it (workspace.CopyDir): the session's own copy of the branch beside the
+// issue's workspace, made here from the branch as GitHub holds it where it is not there yet
+// (workspace.ProvisionTask). The caller holds mu.
 func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
@@ -592,14 +596,15 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := workspace.TaskDir(issueDir, branch)
+	agent, _ := token.Slot()
+	if branch == "" {
+		branch = claim.IssueBranch(spec.Issue)
+	}
+	dir, err := workspace.CopyDir(issueDir, branch, agent)
 	if err != nil {
 		return "", err
 	}
-	if dir == issueDir {
-		return issueDir, nil
-	}
-	if _, made := p.copies[branch]; made {
+	if _, made := p.copies[dir]; made {
 		return dir, nil
 	}
 	located, err := workspace.Location(sandbox.TreeRoot, spec.Repository, spec.Issue)
@@ -610,14 +615,33 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if _, err := p.gitLocked(clone, "fetch", "--quiet", "origin"); err != nil {
 		return "", err
 	}
-	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch); err != nil {
-		return "", err
+	// Each session's copy of a branch is a worktree of its own, on that branch, as a jj workspace
+	// of the clone is: the issue's own branch, which the issue's workspace holds, is checked out
+	// again (--force), and a task's is set to origin's by the first session that makes a copy of it
+	// and checked out again by each later one, since git moves no branch another worktree holds.
+	add := []string{"worktree", "add", "--quiet", "--force", p.rig.local(spec.Issue, dir), branch}
+	if branch != claim.IssueBranch(spec.Issue) {
+		_, err := p.gitLocked(clone, "worktree", "add", "--quiet", "--force", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch)
+		switch {
+		case err == nil:
+			add = nil
+		case !strings.Contains(err.Error(), "used by worktree"):
+			return "", err
+		}
+	}
+	if add != nil {
+		if _, err := p.gitLocked(clone, add...); err != nil {
+			return "", err
+		}
 	}
 	start, err := p.gitLocked(p.rig.local(spec.Issue, dir), "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
 	}
-	p.copies[branch] = podCopy{dir: dir, start: start}
+	p.copies[dir] = podCopy{dir: dir, start: start}
+	if _, made := p.firsts[branch]; !made {
+		p.firsts[branch] = p.copies[dir]
+	}
 	return dir, nil
 }
 
@@ -644,11 +668,12 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	return out
 }
 
-// copyOf is the working copy a role's `legion working-copy` made for branch, and whether one did.
+// copyOf is the first working copy a role's `legion working-copy` made of branch, and whether one
+// did: the copy the branch's first step started from.
 func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
-	made, ok := r.pod.copies[branch]
+	made, ok := r.pod.firsts[branch]
 	return made, ok
 }
 
@@ -910,8 +935,10 @@ type taskStep struct {
 	task  string
 	phase string
 	place int
-	// branch and dir are the working copy its line names.
+	// branch and dir are the working copy its line names, and agent the session whose copy it is,
+	// the agent that took the step.
 	branch, dir string
+	agent       claim.Agent
 }
 
 var (
@@ -942,14 +969,14 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 
 // copy is the working copy the step's line names.
 func (s taskStep) copy() toldCopy {
-	return toldCopy{branch: s.branch, dir: s.dir}
+	return toldCopy{branch: s.branch, dir: s.dir, agent: s.agent}
 }
 
-// copyFor is the working copy a step on branch is told, for every role: workspace.TaskDir
-// derives it from the issue's own working copy and the branch.
-func (r *tasksRig) copyFor(branch string) toldCopy {
+// copyFor is the working copy a step on branch is told by the agent session agent:
+// workspace.CopyDir derives it from the issue's own workspace, the branch and the agent.
+func (r *tasksRig) copyFor(branch string, agent claim.Agent) toldCopy {
 	r.t.Helper()
-	return toldCopy{branch: branch, dir: r.taskDir(branch)}
+	return toldCopy{branch: branch, dir: r.taskDir(branch, agent), agent: agent}
 }
 
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
@@ -1209,6 +1236,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 		c.answer()
 		c.startTurn(prompt)
 	}
+	step.agent, _ = c.token.Slot()
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
 	if branch, ok := workingCopyBranch(prompt.Message); ok {
 		if err := r.pod.runWorkingCopy(c.token, branch); err != nil {

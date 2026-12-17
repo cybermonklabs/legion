@@ -98,6 +98,8 @@ go_library(
         "contract_20261215125644_claim-registration-view.go",
         "contract_20261215172907_stop-task-removed.go",
         "contract_20261215180718_claim-suspension-removed.go",
+        "contract_20261215233108_session-working-copies.go",
+        "contract_20261216212342_claim-words.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

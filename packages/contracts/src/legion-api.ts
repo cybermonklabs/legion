@@ -3285,8 +3285,8 @@ export function legionPlanRatingLoneField(
  * names (`head`, the 40-character lower-case commit the work the handoff reports was done
  * against), which is what a completion of an earlier phase entry is taken at. The plugin refuses
  * the implementer's completion before it goes when its `implement` record names no head, when the
- * commit its task's working copy stands on (`@-`, in the directory the task's `Working copy:` line
- * names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own branch) is not on its
+ * commit the session's own working copy of its task's branch stands on (`@-`, in the directory
+ * the task's `Working copy:` line names, which `legion working-copy --branch <branch>` prints) is not on its
  * task's branch at origin (`legion/<issue>@origin` for that task), and when the record's head is
  * not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
  * the reviewer's completion without one. Retro and every completion of a phase its
