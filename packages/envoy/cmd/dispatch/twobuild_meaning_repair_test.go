@@ -292,6 +292,45 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 	previous := builds.startPrevious(t, map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1s"})
 	builds.startCurrent(t, map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1h"})
 	ctx := testwait.Context(t)
+	diagSeen := map[string]int{}
+	var diagMu sync.Mutex
+	diagDone := make(chan struct{})
+	diagStopped := make(chan struct{})
+	go func() {
+		defer close(diagStopped)
+		for {
+			rows, err := database.Pool.Query(context.Background(), `select format('pid %s type %s app %L state %s backend_start %s query %L wait %s/%s', a.pid, a.backend_type, a.application_name, coalesce(a.state, '<null>'), a.backend_start, left(a.query, 140), a.wait_event_type, a.wait_event)
+				from pg_stat_activity a join pg_locks l on l.pid = a.pid and l.locktype = 'virtualxid'
+				where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+				  and a.usesysid = (select oid from pg_roles where rolname = session_user)
+				  and a.xact_start is null and a.state is distinct from 'idle'`)
+			if err == nil {
+				for rows.Next() {
+					var what string
+					if rows.Scan(&what) == nil {
+						diagMu.Lock()
+						diagSeen[what]++
+						diagMu.Unlock()
+					}
+				}
+				rows.Close()
+			}
+			select {
+			case <-diagDone:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+	defer func() {
+		close(diagDone)
+		<-diagStopped
+		diagMu.Lock()
+		defer diagMu.Unlock()
+		for what, n := range diagSeen {
+			t.Logf("DIAG unknown-start backend seen %d times: %s", n, what)
+		}
+	}()
 	var replaced bool
 	if err := database.Pool.QueryRow(ctx, `select prosrc like '%meaning_vectors_partition_attached%' from pg_proc where proname = 'meaning_vectors_sync'`).Scan(&replaced); err != nil || !replaced {
 		t.Fatalf("this tree's boot replaced the sync's body %t, %v; want 20261216010614's", replaced, err)
