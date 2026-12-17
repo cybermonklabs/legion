@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // factsState is every row the consumer writes or moves: its rows, its filings, the records of
@@ -57,11 +57,11 @@ func owedIdentity(t *testing.T, run *consumer, build string) ProcessIdentity {
 
 // observeOwed supplies canonical first-pass evidence and the current clock in a context that
 // tracks the transaction. A second pool acquire while the snapshot is open fails as a request's
-// would (store.ErrNestedAcquire). It also checks that no consumer state moved.
+// would (poolguard.ErrNestedAcquire). It also checks that no consumer state moved.
 func observeOwed(t *testing.T, run *consumer, build string) (Observation, error) {
 	t.Helper()
 	before := factsState(t, run)
-	facts, err := Owed(store.WithTransactionTracking(t.Context()), run.database.Pool,
+	facts, err := Owed(poolguard.WithTransactionTracking(t.Context()), run.database.Pool,
 		owedIdentity(t, run, build), run.at)
 	if after := factsState(t, run); !slices.Equal(before, after) {
 		t.Error("observing the facts' debt changed a row, a filing, a record, a cursor or the change log")
@@ -438,7 +438,7 @@ func TestLegionFactsOwedReadsOneSnapshot(t *testing.T) {
 	}
 	answer := make(chan observation, 1)
 	go func() {
-		facts, err := Owed(store.WithTransactionTracking(t.Context()), run.database.Pool,
+		facts, err := Owed(poolguard.WithTransactionTracking(t.Context()), run.database.Pool,
 			owedIdentity(t, run, run.deps.Build), run.at)
 		answer <- observation{facts, err}
 	}()

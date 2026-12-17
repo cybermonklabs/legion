@@ -34,7 +34,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Now = clock.Now
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Now = clock.Now
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, migratedPool(t), spec)
+	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	ctx := context.Background()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
-	// The in-process server (the linked v2.15.1) refuses the stored-message get by the user's deny
+	// The in-process server (the linked v2.15.4) refuses the stored-message get by the user's deny
 	// permission as Release would: what the row reads is the refusal, not the release.
 	_, uri := testnats.StartNkeyAuthorizedUsersInProcess(t,
 		testnats.NkeyUser{Public: daemonPublic, Permissions: `{ publish: { deny: ["$JS.API.STREAM.MSG.GET.>"] } }`},
@@ -198,7 +198,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	clock := &lagClock{now: time.Now()}
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Now = clock.Now
-	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), migratedPool(t), spec)
+	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers as the daemon's user: %v", err)
 	}

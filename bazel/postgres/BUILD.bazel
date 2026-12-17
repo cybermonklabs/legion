@@ -135,6 +135,15 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# The server of a Bun target's services (bazel/go/services.bzl's postgres_bun): the postgres
+# service's settings, with postgres's password verifier stored at 4,096 SCRAM iterations, since Bun
+# 1.4.4's SQL client refuses fewer. Every other target keeps the one-iteration server.
+postgres_server(
+    name = "server_bun",
+    scram_iterations = 4096,
+    visibility = ["//visibility:public"],
+)
+
 # The server of the index upkeep's tests, which keeps its dynamic shared memory in /dev/shm
 # (dynamic_shared_memory_type=posix, PostgreSQL's default), whatever the cluster's own configuration
 # names: their shared-memory refusal cases size a parallel build's segment past that /dev/shm, and

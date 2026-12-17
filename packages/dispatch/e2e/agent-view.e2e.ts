@@ -1608,7 +1608,10 @@ test("a turn whose thinking Claude Code hid reads as the turn's thinking, beside
   try {
     await page.goto(`/agents/${thinker.session_id}/live`);
     const turn = page.getByTestId("agent-message-assistant");
-    await expect(turn.getByTestId("agent-reasoning")).toHaveText(CLAUDE_THINKING_HIDDEN_TEXT);
+    // A settled turn's reasoning is folded away until a press opens it.
+    const reasoning = turn.getByTestId("agent-reasoning");
+    await reasoning.getByTestId("agent-reasoning-toggle").click();
+    await expect(reasoning.locator(".dispatch-markdown")).toHaveText(CLAUDE_THINKING_HIDDEN_TEXT);
     await expect(turn).toContainText("The release notes name two changes.");
   } finally {
     await context.close();
@@ -2174,6 +2177,8 @@ test("on a phone the live view keeps a reasoning link's padded box off the line 
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/agents/${reasoning.session_id}/live`);
     const body = page.getByTestId("agent-reasoning");
+    // A settled turn's reasoning is folded away until a press opens it.
+    await body.getByTestId("agent-reasoning-toggle").click();
     // The first paint can be the plain-text fallback, which has no links: wait for the link.
     await expect(body.getByRole("link", { name: "Lower reasoning" })).toBeVisible();
     await expectConsecutiveLinksClear(body, "Upper reasoning", "Lower reasoning", {
