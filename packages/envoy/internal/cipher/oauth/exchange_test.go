@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -438,13 +439,17 @@ func TestAnExchangedTokensIntrospectionCarriesTheMomentItWasMinted(t *testing.T)
 	after := time.Now().Add(time.Second)
 	answer := f.introspected(t, token)
 	minted := time.UnixMilli(int64(answer.IssuedAt * 1000)).UTC()
+	// The answer is seconds to the millisecond, a decimal fraction a float64 holds only nearly: a
+	// whole count of milliseconds lands within a quarter of a microsecond of an integer when
+	// multiplied out, and a finer value, a microsecond or more off, does not.
+	milliseconds := answer.IssuedAt * 1000
 	switch {
 	case answer.IssuedAt == 0:
 		t.Fatal("an exchanged token's introspection answered no iat, so no reader can order a session's tokens by it")
 	case minted.Before(before) || minted.After(after):
 		t.Errorf("an exchanged token's introspection answered iat %s, want the moment of this exchange, between %s and %s", minted, before.UTC(), after.UTC())
-	case minted.Truncate(time.Millisecond) != minted:
-		t.Errorf("an exchanged token's introspection answered iat %s, which is finer than the millisecond", minted)
+	case math.Abs(milliseconds-math.Round(milliseconds)) > 5e-4:
+		t.Errorf("an exchanged token's introspection answered iat %f, which is finer than the millisecond", answer.IssuedAt)
 	}
 }
 
