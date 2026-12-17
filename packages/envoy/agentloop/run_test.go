@@ -462,6 +462,52 @@ func TestALengthFaultsDetailNamesTheProvidersOwnReason(t *testing.T) {
 	}
 }
 
+// A model call whose response body ends cleanly before its stop event - a proxy that ends its
+// response when its upstream breaks, or a connection-close body cut at a FIN - is a stream that
+// broke, not an answer: the run ends with FaultProviderError, and neither its prose nor an object
+// it held is the run's answer.
+func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
+	t.Parallel()
+	// upTo is the body as the provider sent it, cut cleanly where the event that holds mark
+	// starts: every delta before it is there, the stop and every event after it are not.
+	upTo := func(r reply, mark string) reply {
+		at := bytes.Index(r.body, []byte(mark))
+		start := bytes.LastIndex(r.body[:at], []byte("event: "))
+		return reply{body: r.body[:start]}
+	}
+	for _, c := range []struct {
+		name  string
+		kind  Kind
+		final json.RawMessage
+		cut   reply
+	}{
+		{"anthropic free text", AnthropicMessages, nil, upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts("The deploy finished and every check passed, except the", " migration, which failed.")), `"content_block_stop"`)},
+		{"anthropic whole object", AnthropicMessages, json.RawMessage(proseSchema), upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts(`{"prose":"The deploy `, `finished."}`)), `"content_block_stop"`)},
+		{"chat free text", OpenAIChat, nil, upTo(chatStream("stop", chatUsage{Prompt: 10, Completion: 5},
+			"The deploy finished and every check passed, except the", " migration, which failed."), `"finish_reason":"stop"`)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, newStandIn(t, c.cut), c.kind, 1)
+			f.req.Final = c.final
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := ""
+			if len(result.Steps) > 0 {
+				finish = result.Steps[0].Finish
+			}
+			if result.Fault != FaultProviderError || result.Value != nil {
+				t.Fatalf("fault %q (%s), step finish %q, text %q, value %s: want provider_error and no answer for a stream that ended before its stop event",
+					result.Fault, result.Detail, finish, result.Text, result.Value)
+			}
+		})
+	}
+}
+
 // cutSays is what the cut reply says, and cutAnswer that reply as the provider cut it at the
 // output token bound: a whole answer inside finalSchema's string, then the newline escapes a
 // model running on inside its structured reply writes until the bound stops it. No other reply

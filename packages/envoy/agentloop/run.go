@@ -409,19 +409,22 @@ type run struct {
 
 // readsRawChunks is whether a protocol's reply is read back out of the provider's own chunks,
 // which the run then asks the stream for: openai-responses for each call's output items,
-// openai-chat for a refusal. No other protocol says anything there that the SDK's own parts do
+// openai-chat for a refusal, and anthropic-messages and azure-anthropic for the message_stop
+// event that ends each reply, since the SDK finishes a stream that ended before it as a reply
+// that stopped for "other". No other protocol says anything there that the SDK's own parts do
 // not carry.
 func readsRawChunks(kind Kind) bool {
-	return kind == OpenAIResponses || kind == OpenAIChat
+	return kind == OpenAIResponses || kind == OpenAIChat || anthropicKind(kind)
 }
 
 // rawCall is what one model call's raw provider chunks held of what its protocol reads back:
 // the output items an openai-responses stream reported done, each byte for byte as the event
-// carried it, and the refusal an openai-chat stream carried, pieced together as the model wrote
-// it.
+// carried it, the refusal an openai-chat stream carried, pieced together as the model wrote it,
+// and whether an Anthropic stream sent its message_stop.
 type rawCall struct {
 	items   []json.RawMessage
 	refusal []byte
+	stopped bool
 }
 
 // drain reads both of the run's streams to their end, which the SDK needs for the run to finish
@@ -524,6 +527,13 @@ func (r *run) readRaw(raw json.RawMessage) {
 		}
 		for _, choice := range chunk.Choices {
 			call.refusal = append(append(call.refusal, choice.Delta.Refusal...), choice.Message.Refusal...)
+		}
+	case AnthropicMessages, AzureAnthropic:
+		var event struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &event) == nil && event.Type == "message_stop" {
+			call.stopped = true
 		}
 	}
 }
@@ -707,6 +717,13 @@ func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
 		// request asked for a Final object, a malformed one.
 		if refusal := r.calls[len(result.Steps)-1].refusal; len(refusal) > 0 {
 			result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
+			return
+		}
+	case AnthropicMessages, AzureAnthropic:
+		// A body that ends before message_stop, as a proxy ends one when its upstream breaks,
+		// is a stream that broke: its prose, or the object it held, is no answer.
+		if !r.calls[len(result.Steps)-1].stopped {
+			result.Fault, result.Detail = FaultProviderError, "the last reply's stream ended before its message_stop event"
 			return
 		}
 	}
