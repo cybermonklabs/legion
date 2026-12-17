@@ -336,6 +336,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
       "--method-file": API_WRITE_REASON,
     },
   },
+  "approve-head": SESSION_COMMAND,
   "architecture-source": SESSION_COMMAND,
   "architecture-sync": SESSION_COMMAND,
   artifact: SESSION_COMMAND,

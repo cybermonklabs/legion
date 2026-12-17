@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch approve-head --repo <owner/name> --pr <number> --head <sha>` records this session's
+  approval of the current head of a pull request it did not write.
+  The command is also available through Codex's Dispatch tool.
+time: 2026-12-17T21:59:16Z
+custom:
+  Issue: INFRA-4192

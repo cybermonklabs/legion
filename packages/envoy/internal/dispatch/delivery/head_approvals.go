@@ -59,13 +59,14 @@ func scanHeadApproval(row pgx.Row) (HeadApproval, error) {
 	return a, err
 }
 
-// RecordHeadApproval stores approval (its repository in lower case), unless its session already
-// approved that head of that pull request, and answers the stored row and whether this call
-// stored it. A new row notifies the merge window's channel at its commit (the table's
+// RecordHeadApproval stores approval (its repository in lower case) in tx, unless its session
+// already approved that head of that pull request, and answers the stored row and whether this
+// call stored it. The caller commits tx, which a keyed write's commit marks with its
+// Idempotency-Key. A new row notifies the merge window's channel at its commit (the table's
 // merge_window_notify triggers); an approval recorded again inserts nothing and notifies nobody.
-func RecordHeadApproval(ctx context.Context, pool *store.Pool, approval HeadApproval) (HeadApproval, bool, error) {
+func RecordHeadApproval(ctx context.Context, tx pgx.Tx, approval HeadApproval) (HeadApproval, bool, error) {
 	repo := strings.ToLower(approval.Repo)
-	stored, err := scanHeadApproval(pool.QueryRow(ctx, `
+	stored, err := scanHeadApproval(tx.QueryRow(ctx, `
 		insert into head_approvals (repo, number, head_sha, session, actor) values ($1, $2, $3, $4, $5)
 		on conflict (repo, number, head_sha, session) do nothing
 		returning `+headApprovalColumns, repo, approval.Number, approval.HeadSHA, approval.Session, approval.Actor))
@@ -75,8 +76,9 @@ func RecordHeadApproval(ctx context.Context, pool *store.Pool, approval HeadAppr
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return HeadApproval{}, false, fmt.Errorf("record the approval of %s#%d at %s: %w", repo, approval.Number, approval.HeadSHA, err)
 	}
-	// The row the insert met: its own statement's snapshot is taken after that row committed.
-	stored, err = scanHeadApproval(pool.QueryRow(ctx, `
+	// The row the insert met: under READ COMMITTED this statement's own snapshot is taken after
+	// that row committed.
+	stored, err = scanHeadApproval(tx.QueryRow(ctx, `
 		select `+headApprovalColumns+` from head_approvals where repo = $1 and number = $2 and head_sha = $3 and session = $4`,
 		repo, approval.Number, approval.HeadSHA, approval.Session))
 	if err != nil {

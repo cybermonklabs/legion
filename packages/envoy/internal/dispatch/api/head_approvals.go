@@ -186,10 +186,20 @@ func (s *server) createHeadApproval(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stored, created, err := delivery.RecordHeadApproval(r.Context(), s.deps.Store.Pool, delivery.HeadApproval{
+	tx, err := s.begin(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	stored, created, err := delivery.RecordHeadApproval(r.Context(), tx, delivery.HeadApproval{
 		Repo: repo, Number: input.Number, HeadSHA: input.HeadSHA, Session: session, Actor: recorded,
 	})
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
