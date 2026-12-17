@@ -3357,15 +3357,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   };
 
   /**
-   * Where the carry's run reads worse than main's, on each surface: a look the trace needs lost
-   * where main keeps more of it, so a different letter lost at an equal count still counts; a look
-   * read more often than both the trace and main allow; the looks both keep in another order,
-   * where the carry's does not fit the trace; or the attributes main keeps changed.
+   * Where the carry's run reads worse than main's, by surface and look as `Played.misses` keys
+   * them: a look the trace needs lost where main keeps more of it, so a different letter lost at
+   * an equal count still counts; a look read more often than both the trace and main allow; the
+   * looks both keep in another order, where the carry's does not fit the trace; or the attributes
+   * main keeps changed.
    */
-  function worseThanMain(head: Played, main: Played): string[] {
-    const found = new Map<string, string[]>();
-    const note = (what: string, surface: string) =>
-      found.set(what, [...(found.get(what) ?? []), surface]);
+  function worseThanMain(head: Played, main: Played): Map<string, string> {
+    const found = new Map<string, string>();
     for (const [surface, read] of head.reads) {
       const base = main.reads.get(surface) ?? [];
       const ours = lookCounts(read);
@@ -3376,30 +3375,53 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         const atMain = theirs.get(look) ?? 0;
         shared += Math.min(reads, atMain);
         if (reads < (head.least.get(look) ?? 0) && reads < atMain) {
-          note(
-            `lost where main keeps it: ${describeLook(look)} ${reads}, at main ${atMain}`,
-            surface
+          found.set(
+            `${surface} less ${look}`,
+            `lost where main keeps it: ${describeLook(look)} ${reads}, at main ${atMain}, on ${surface}`
           );
         }
         if (reads > (head.most.get(look) ?? 0) && reads > atMain) {
-          note(
-            `more often than the trace and main allow: ${describeLook(look)} ${reads}, at main ${atMain}`,
-            surface
+          found.set(
+            `${surface} more ${look}`,
+            `more often than the trace and main allow: ${describeLook(look)} ${reads}, at main ${atMain}, on ${surface}`
           );
         }
       }
       if (!head.fitting.has(surface) && inOrder(read, base) < shared) {
-        note("the letters main keeps stand in another order: as main reads them", surface);
+        found.set(
+          `${surface} order`,
+          `the letters main keeps stand in another order: ${read.map(({ look }) => describeLook(look)).join(" ")}, on ${surface}`
+        );
       }
       const attributes = head.attributes.get(surface);
       if (
         attributes !== head.aliceAttributes &&
         main.attributes.get(surface) === head.aliceAttributes
       ) {
-        note(`attributes change where main keeps them: ${attributes}`, surface);
+        found.set(
+          `${surface} attributes`,
+          `attributes change where main keeps them: ${attributes}, on ${surface}`
+        );
       }
     }
-    return [...found].map(([what, on]) => `${what}, on ${on.join(", ")}`);
+    return found;
+  }
+
+  /**
+   * Whether the carry's run misses the trace on `miss`, a surface and look as `Played.misses`
+   * keys them, by more than the run with nothing replaced misses its own: a larger shortfall or
+   * excess, or an order or attributes failure the bare run does not have.
+   */
+  function beyondBare(head: Played, bare: Played, miss: string): boolean {
+    const kind = miss.split(" ")[1];
+    if (kind === "order" || kind === "attributes") return !bare.misses.has(miss);
+    return (head.misses.get(miss) ?? 0) > (bare.misses.get(miss) ?? 0);
+  }
+
+  /** A miss as a person reads it: what failed, the look, and the surface. */
+  function describeMiss(miss: string): string {
+    const [surface, kind, ...look] = miss.split(" ");
+    return `${kind}${look.length > 0 ? ` ${describeLook(look.join(" "))}` : ""}, on ${surface}`;
   }
 
   /** What the carry's run loses, or reads too often, as main's does too. */
@@ -3431,20 +3453,29 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       if (head.failures.length > 0) {
         const bare = await play(run, "no structural edit");
         const main = await play(run, "main");
-        worse = worseThanMain(head, main);
         atMain = asAtMain(head, main);
-        const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
-        // A seed worse than main is the carry's whatever else it does; otherwise one that misses
-        // the trace nowhere by more than it does with nothing replaced is the editor's own.
-        const bareAsBad = [...head.misses].every(
-          ([miss, size]) => size <= (bare.misses.get(miss) ?? 0)
+        // A failing look is the editor's own where the carry's run misses the trace on it by no
+        // more than the run with nothing replaced does: main reads better there only by losing
+        // Bob's deletes. Past that, a look blocks where it is also worse than main, and for Bob
+        // and Alice alone it blocks anyway.
+        const worseAtMain = worseThanMain(head, main);
+        const beyond = [...new Set([...head.misses.keys(), ...worseAtMain.keys()])].filter((miss) =>
+          beyondBare(head, bare, miss)
         );
-        verdict =
-          worse.length > 0
-            ? `(b) worse than main, ${writers}`
-            : bareAsBad
-              ? `(a) as with no structural edit, ${writers}`
-              : `(c) as at main, ${writers}`;
+        worse = beyond.flatMap((miss) => {
+          const atWorse = worseAtMain.get(miss);
+          if (atWorse !== undefined)
+            return [`(1) past the run with nothing replaced, and ${atWorse}`];
+          return head.twoWriters
+            ? [`(2) past the run with nothing replaced, two writers: ${describeMiss(miss)}`]
+            : [];
+        });
+        const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
+        verdict = worse.some((each) => each.startsWith("(1)"))
+          ? `(b) worse than main, ${writers}`
+          : beyond.length === 0
+            ? `(a) as with no structural edit, ${writers}`
+            : `(c) as at main, ${writers}`;
       }
       results.push({
         atMain,
@@ -3457,17 +3488,16 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         verdict,
         worse,
       });
-      // Bob and Alice alone must read the document the trace gives, but for the stated cases. A
-      // third writer's edit or Bob's Undo may read as at main, never worse. A failure that shows
-      // with nothing replaced is the editor's own, not the carry's.
-      const blocking = verdict.startsWith("(b)") || (verdict.startsWith("(c)") && head.twoWriters);
+      // Bob and Alice alone must read the document the trace gives, but for the stated cases and
+      // the editor's own failures. A third writer's edit or Bob's Undo may read as at main, never
+      // worse.
       const report = [
         ...head.report,
         `verdict: ${verdict}`,
-        ...worse.map((each) => `worse than main: ${each}`),
+        ...worse.map((each) => `blocks: ${each}`),
         ...atMain.map((each) => `as at main: ${each}`),
       ];
-      expect(blocking ? [...head.failures, ...worse] : [], report.join("\n")).toEqual([]);
+      expect(worse.length > 0 ? [...head.failures, ...worse] : [], report.join("\n")).toEqual([]);
     });
   }
 });
