@@ -27,6 +27,9 @@ go_test(
         "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
         "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
     },  # keep
+    # Under race on x86_64, as main's daemon-go race unit ran it.
+    race = "on",  # keep
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/envoy/testexec",

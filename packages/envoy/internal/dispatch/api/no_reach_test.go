@@ -735,6 +735,10 @@ var routesNoSeedAnswers = map[string]string{
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+
+	// Served at both versions by one row; every caller of the probe is a header identity.
+	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
+	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -779,18 +783,20 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
-		"GET /api/v2/search-results":    url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-reads":   referenceReads,
-		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v2/lenses":            url.Values{"on": {spec}}.Encode(),
-		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
-		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/states":     url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v2/search-records":    searchedWindow,
-		"GET /api/v2/events/pages":      url.Values{"issue": {owned.issue}}.Encode(),
+		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/reference-reads":       referenceReads,
+		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/lenses":                url.Values{"on": {spec}}.Encode(),
+		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),
+		"GET /api/v2/known-sessions":        url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/agents/states":         url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/search-records":        searchedWindow,
+		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
+		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},
@@ -808,6 +814,13 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// observation at its own clock, inside the hour on each side of the probe.
 		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
 		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
+
+		// A link, the blob and the line the read requires, into the repository of the path
+		// (routeProbePath's owner/repo), which no seeded project names: the read still reads which
+		// projects the caller sees and whether one of them names the repository, and answers no
+		// snippet, asking GitHub nothing.
+		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
+		"GET /api/v2/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
 	}
 }
 
@@ -1503,9 +1516,12 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
 // The third is artifact_retirements, which the block read's read of its document probes by its
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
+// The block read also reads projects: the document check reads the project of the document its
+// path names and that project's visibility (withinSeenDocument, artifactProject), and what the
+// caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

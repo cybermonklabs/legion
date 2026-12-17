@@ -62,7 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -229,7 +229,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// the kernel and never answered, so each call a pane or the daemon makes through the front
 		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
 		// instead be answered by the front itself, with a 502, which is an answer.
-		held, err := testnats.ListenLoopback()
+		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
 		}
@@ -464,11 +464,11 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, s.phase); err != nil {
 				return err
 			}
 		}

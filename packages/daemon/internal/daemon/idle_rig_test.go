@@ -101,9 +101,8 @@ const idleRigOutboxSweep = time.Second
 //   - the scripted Oh My Pi: packages/daemon/internal/capabilities/image_test.go's fakeOmp, grown
 //     a registration, a role claim and a record of every delivery (idle_rig_agent_test.go);
 //   - Postgres through internal/testpg's database (isolatedOutboxPool) and NATS through
-//     internal/testnats. This pod has no Docker, so testnats serves the nats-server
-//     LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name rather than a container, which is
-//     what that package does when both are set;
+//     internal/testnats: a nats-server of its target's nats_jetstream_pool service, or, in a
+//     pod, the one LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name;
 //   - the real Envoy listener, built from packages/envoy/cmd/listener and run as its own process
 //     (idle_rig_listener_test.go).
 type idleWakeRig struct {
@@ -510,11 +509,11 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 	}
 	defer st.Close()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 			HandedOver: root, Rank: "U",
-		}); err != nil {
+		}, phase.Implementing); err != nil {
 			return err
 		}
 		if !root {

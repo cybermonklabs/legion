@@ -10,6 +10,7 @@ go_library(
 go_test(
     name = "programfile_test",
     srcs = ["programfile_test.go"],
+    tags = ["native-envoy-go"],
     deps = [
         ":programfile",
         "//packages/envoy/testexec",

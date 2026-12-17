@@ -622,3 +622,43 @@ test("a row of v36.7.0's form deleted by its tab, which announces nothing, leave
   expect(await store.tally()).toEqual(await (await open(artifact, 173)).tally());
   expect((await store.tally()).count).toBe(1);
 });
+
+// A person typing offline writes a row for each keystroke. Another store of the document - another
+// tab's page - must not read every row of the document once for each of them: it is told once the
+// writes in flight have settled, and its count is right at that point.
+test("a burst of writes tells another store once, and leaves its count right", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 181);
+  const other = await open(artifact, 182);
+  await other.tally();
+  let told = 0;
+  const stop = other.onChangedElsewhere(() => {
+    told += 1;
+  });
+  try {
+    const updates = edits(
+      181,
+      Array.from({ length: 8 }, (_, index) => `${index}`)
+    );
+    await Promise.all(updates.map((update) => store.record(update).written));
+    expect(told).toBe(1);
+    expect(await other.tally()).toEqual(await (await open(artifact, 183)).tally());
+    expect((await other.tally()).count).toBe(8);
+  } finally {
+    stop();
+  }
+});
+
+// A tally between a burst's writes still answers for the rows the store holds then: the follower
+// lets go of its count as each write is asked for, and only the notice waits for the burst.
+test("a tally taken during another store's burst counts the rows stored by then", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 191);
+  const other = await open(artifact, 192);
+  await other.tally();
+  const updates = edits(191, ["a", "b", "c"]);
+  await store.record(updates[0] ?? new Uint8Array()).written;
+  expect((await other.tally()).count).toBe(1);
+  await Promise.all(updates.slice(1).map((update) => store.record(update).written));
+  expect(await other.tally()).toEqual(await (await open(artifact, 193)).tally());
+});

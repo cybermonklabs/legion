@@ -15,6 +15,7 @@ import {
   stubSpecs,
   tagged,
   timingFileWithoutProject,
+  verifiedGithubSpecs,
   viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
@@ -42,6 +43,8 @@ const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
 // Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
 // while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").
+// The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
+// no other project, since each needs a verified issuer and subject beside two processes.
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // The one spec that reads a pair of builds (e2e/two-builds.multiprocess.e2e.ts): it runs only in a
 // run that names a build B of its own, `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B` (whose
@@ -136,12 +139,13 @@ const actionTimeout = 45_000;
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? signInSpecs : multiprocessSpecs,
+    testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs] : multiprocessSpecs,
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
         : [
             signInSpecs,
+            verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
@@ -178,6 +182,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
@@ -193,6 +198,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
@@ -210,6 +216,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
@@ -257,6 +264,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,

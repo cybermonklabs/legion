@@ -218,9 +218,9 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 			"GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root, "LEGION_GH_PATH=" + filepath.Join(bin, "real-gh"),
 			"PUBLIC_LEAK_CHECK=" + check,
 		}
-		// This binary's deadline, which bounds what the `legion gh` the wrapper runs waits for
-		// (boundByTheDeadline).
-		cmd.Env = append(cmd.Env, testDeadlineEnviron()...)
+		// What a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what
+		// the `legion gh` the wrapper runs waits for (boundByTheDeadline), and GORACE.
+		cmd.Env = append(cmd.Env, legionCopyEnviron()...)
 		out, err := cmd.CombinedOutput()
 		if exit, ok := err.(*exec.ExitError); ok {
 			return exit.ExitCode(), string(out)

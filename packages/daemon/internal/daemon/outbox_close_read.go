@@ -30,10 +30,10 @@ import (
 // count it. That step is not part of the read's time.
 //
 // The read's time is the moment the row begins its first Dispatch call, so a read in flight across
-// an entry into verifying is not taken as one after it. The fact carries the generation the issue
-// stood at when the read began, from the record read just before readAt. A row queued before a next
-// change started therefore carries the change's generation where its read begins after the start.
-// The read is:
+// an entry into verifying is not taken as one after it. Its generation comes from the last issue
+// snapshot read before readAt, after any merge metadata completion, not from the queued payload.
+// A waiting row may predate a next change; a generation change after that snapshot never relabels
+// the read. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
 //     only where a due before_merge check that carries no ci_repo and names no branch has
@@ -51,32 +51,56 @@ import (
 // The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
+//
+// It logs its start, with the row, the issue and the attempt, and its end, by its outcome: no
+// Dispatch client, a record it could not read, no record (the row finishes), a fact that committed,
+// or a fact whose apply failed. A committed fact's line says whether the read answered or failed
+// and what the apply answered (refusal, duplicate, unspent); that the fact committed says neither
+// that the workflow kept the read nor what it judged, which the workflow logs itself.
 func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
+	const ended = "outbox close read ended"
+	log := r.log.With("row", row.ID, "issue", row.Issue)
+	log.Info("outbox close read starts", "attempt", row.Attempts+1)
 	if r.dispatch == nil {
-		return errors.New("close read executor has no Dispatch client")
+		err := errors.New("close read executor has no Dispatch client")
+		log.Info(ended, "outcome", "no_client", "error", err)
+		return err
 	}
 	issue, err := r.recordedIssue(ctx, row.Issue)
 	if err == nil && issue != nil && issue.Merge.Merged() && !issue.Merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue) {
 		issue, err = r.recordedIssue(ctx, row.Issue)
 	}
 	if err != nil {
-		return fmt.Errorf("read the record of %s for the read of its checks: %w", row.Issue, err)
+		err = fmt.Errorf("read the record of %s for the read of its checks: %w", row.Issue, err)
+		log.Info(ended, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
+		return err
 	}
 	if issue == nil {
-		r.log.Warn("outbox close read found no record of its issue; the row finishes", "row", row.ID, "issue", row.Issue)
+		log.Warn("outbox close read found no record of its issue; the row finishes", "outcome", "no_record")
 		return nil
 	}
+	generation := issue.Generation
 	readAt := r.now().UTC()
 	answer, readErr := r.readCloseChecks(ctx, *issue)
-	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: issue.Generation, ReadAt: readAt}
+	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
 	} else {
 		fact.Answer = &answer
 	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("close-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...); err != nil {
-		return errors.Join(readErr, fmt.Errorf("apply the read of the checks of %s: %w", row.Issue, err))
+	result, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("close-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...)
+	if err != nil {
+		err = fmt.Errorf("apply the read of the checks of %s: %w", row.Issue, err)
+		log.Info(ended, "outcome", "apply_failed", "generation", generation, "read_at", readAt,
+			"answered", readErr == nil, "failure", fact.Failure, "error", storetext.FarSideError(err.Error()))
+		return errors.Join(readErr, err)
 	}
+	refusal := ""
+	if result.Refusal != nil {
+		refusal = result.Refusal.Code
+	}
+	log.Info(ended, "outcome", "fact_committed", "generation", generation, "read_at", readAt,
+		"answered", readErr == nil, "failure", fact.Failure, "refusal", refusal, "duplicate", result.Duplicate, "unspent", result.Unspent)
 	return readErr
 }
 

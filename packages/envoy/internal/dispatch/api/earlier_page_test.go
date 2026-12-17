@@ -36,17 +36,28 @@ func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 	}
 }
 
-// A write of document text that a page of an earlier build sends to a document deleted since is
-// refused by the document service (docs.ErrEarlierPageRefused), and every route answers that
-// refusal 409 EARLIER_PAGE_REFUSED, however the route wrapped it, with the words the page shows:
-// a refusal of the caller's write, not a fault of the server's.
-func TestAnEarlierPagesRefusedWriteIsAnswered409(t *testing.T) {
+// A write of document text made before a delete is refused by the document service, and every
+// route answers that refusal 409, however the route wrapped it, with the words its caller shows:
+// a refusal of the caller's write, not a fault of the server's. A page of an earlier build is
+// answered EARLIER_PAGE_REFUSED (docs.ErrEarlierPageRefused), and any other caller whose write
+// names a count of deletes other than the document's DOCUMENT_DELETED_SINCE_READ
+// (docs.ErrDocumentDeletedSinceRead).
+func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 	t.Parallel()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
-	response := httptest.NewRecorder()
-	(&server{}).writeHandlerError(response, request, fmt.Errorf("rebuild the document: %w", docs.ErrEarlierPageRefused))
-	code, text := refusalOf(t, response)
-	if response.Code != http.StatusConflict || code != "EARLIER_PAGE_REFUSED" || text != docs.EarlierPageRefusedMessage {
-		t.Fatalf("the refusal answered %d %s, want 409 EARLIER_PAGE_REFUSED with the words the page shows", response.Code, response.Body.String())
+	for _, refusal := range []struct {
+		err   error
+		code  string
+		words string
+	}{
+		{err: docs.ErrEarlierPageRefused, code: "EARLIER_PAGE_REFUSED", words: docs.EarlierPageRefusedMessage},
+		{err: docs.ErrDocumentDeletedSinceRead, code: "DOCUMENT_DELETED_SINCE_READ", words: docs.DocumentDeletedSinceReadMessage},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+		response := httptest.NewRecorder()
+		(&server{}).writeHandlerError(response, request, fmt.Errorf("rebuild the document: %w", refusal.err))
+		code, text := refusalOf(t, response)
+		if response.Code != http.StatusConflict || code != refusal.code || text != refusal.words {
+			t.Errorf("%v answered %d %s, want 409 %s with the words its caller shows", refusal.err, response.Code, response.Body.String(), refusal.code)
+		}
 	}
 }

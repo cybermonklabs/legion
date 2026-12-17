@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -361,12 +359,18 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair.each(func(stack *parityStack) {
 			recordMerge(t, stack.rig.database, parityRepo, 53, issue, "integration/x")
 			// The merge's own write stamps the yes it stores for its merge commit with the wall
-			// clock (delivery.UpsertPullRequestHead), so each stack's stamp is its own. Nothing
-			// reads a yes's checked_at, and the row's clock stands in for it, so row 20 can
-			// compare the stacks' rows whole.
+			// clock (delivery.UpsertPullRequestHead), so each stack's stamp is its own. recordMerge
+			// carries no EventAt, so the same write stamps the end of the pull request's open
+			// lifetime, its row's closed_at, with now() too (delivery.writeHeadLifetime). No read of
+			// this row writes either, and the row's clock stands in for both, so row 20 can compare
+			// the stacks' rows whole: a read that wrote either would still leave the stacks apart.
 			if _, err := stack.rig.database.Pool.Exec(context.Background(),
 				`update branch_commits set checked_at = $1 where on_branch`, pair.clock.now()); err != nil {
 				t.Fatalf("set the merge commit's branch answer to the row's clock: %v", err)
+			}
+			if _, err := stack.rig.database.Pool.Exec(context.Background(),
+				`update pull_request_heads set closed_at = $1 where repo = $2 and number = 53`, pair.clock.now(), parityRepo); err != nil {
+				t.Fatalf("set the merged pull request's close to the row's clock: %v", err)
 			}
 		})
 		pair.github.answersCompare(func(base, head string) (int, string) {
@@ -638,10 +642,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		// branch that carries it leaves an empty diff (githubapp.Client.CommitOnBranch). So the result
 		// is at another commit, as at a compare that answers ahead, where row 10's failed read leaves
 		// it unknown.
-		notAvailable, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", "compare-not-available.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROR", parityDefaultBranchCheck)
 		pair.github.answersCompare(func(string, string) (int, string) {

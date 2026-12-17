@@ -81,12 +81,14 @@ var _ intake.Reader = (*Engine)(nil)
 // controller of a fail. Only a step's start and its end use a read (keepStartTotals, writeCounts).
 // The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
 // which reads the totals as every other fact does. So an agent that answers no read does not hold
-// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
+// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it. A
+// check's state (intake.DispatchCheckState) reads nothing either: its handler (checkState) holds
+// the state and starts and ends no step.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	switch fact.(type) {
 	// An actual start has no agent connection to read yet. Its boundary uses the old launch's
 	// final totals and starts the new generation from zero; reading sibling agents adds nothing.
-	case intake.ClaimLaunched, intake.DispatchResultChanged:
+	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
 		return withAppliedFact(ctx, fact, nil, nil)
 	}
 	var reads FactReads
@@ -175,6 +177,9 @@ func pullRequestOf(fact intake.Fact) (string, int, bool) {
 	// It re-asks the review round, which can end the step (mergeStateUnread, settleRound).
 	case intake.PullRequestMergeStateUnread:
 		return fact.Repo, fact.Number, true
+	// It re-asks the review round, which can end the step (recordDraft, settleRound).
+	case intake.PullRequestDraft:
+		return fact.Repo, fact.Number, true
 	}
 	return "", 0, false
 }
@@ -208,13 +213,13 @@ func usedRead(reads FactReads, key record.LaunchKey, launch *record.Launch) *rec
 	return &read
 }
 
-// keepStartTotals keeps what the start of the step at place on issue read of its agent. start is
-// the record the start wrote: its id, its agent, and the moment it started. It reads the agent's
+// keepStartTotals keeps what the start of the run ref names read of its agent. start is the
+// record the start wrote: its id, its agent, and the moment it started. It reads the agent's
 // generation and liveness now, and its launch row of that generation alone
 // (record.Store.AgentLaunchNow), the one row the start reads. A live launch's read is the one
 // usedRead gives, which is kept and logged. A start with no agent, or an engine that reads no
 // totals, keeps nothing.
-func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start *record.StepRecord) error {
+func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.StepRef, start *record.StepRecord) error {
 	agent := claim.Token(start.Agent)
 	if agent == "" || e.cfg.ReadTotals == nil {
 		return nil
@@ -228,7 +233,7 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, p
 	if launches.Live {
 		used = usedRead(factReads(ctx), key, launches.At(key.Generation))
 	}
-	if err := e.store.KeepStartTotals(ctx, tx, issue, place, launches.StartTotals(used)); err != nil {
+	if err := e.store.KeepStartTotals(ctx, tx, ref, launches.StartTotals(used)); err != nil {
 		return err
 	}
 	if used == nil {
@@ -237,7 +242,7 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, issue string, p
 	if err := e.store.KeepRead(ctx, tx, key, *used); err != nil {
 		return err
 	}
-	e.logUsedRead(ctx, stepRead{step: start.ID, issue: issue, place: place, startedAt: *start.StartedAt, side: "start", key: key, read: *used})
+	e.logUsedRead(ctx, stepRead{step: start.ID, issue: ref.Issue(), place: ref.Place(), startedAt: *start.StartedAt, side: "start", key: key, read: *used})
 	return nil
 }
 
@@ -493,48 +498,47 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	return setModel, &answers, ""
 }
 
-// writeCounts gives write, the end of a step's run whose start is start, what the run's
-// launches say: the role profile of the run (runProfile), its set model and its answers. before is
-// the generation of the relaunch on another role profile that ended the run, 0 for none
-// (runLaunches). It keeps and logs each read the end used. A run with no agent names nothing; a
-// run whose start kept no totals names its agent's latest launch's profile (latestProfile) and no
-// counts, and so does an engine that reads no totals. A run whose answers are not known only
-// because launches that ended have no final totals kept yet keeps a late count, which counts the
-// run once they are (lateCountOf, CountLateFinal).
-func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, before uint64, write *record.StepRecord) error {
-	agent := claim.Token(start.Agent)
+// writeCounts gives write, the end of run, what the run's launches say: its role profile
+// (runProfile), set model and answers. before is the generation of the changed-profile launch
+// that ended the run, or 0 for none (runLaunches). A run with no claim names nothing; a run
+// whose start kept no totals names its claim's latest launch profile and no counts.
+// An engine that reads no totals still records the profile. A run whose answers are not known
+// only because launches that ended have no final totals kept yet keeps a late count, which counts
+// the run once they are (lateCountOf, CountLateFinal).
+func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, before uint64, write *record.StepRecord) error {
+	agent := run.Claim
 	if agent == "" {
 		return nil
 	}
-	if start.StartTotals == nil {
+	if run.StartTotals == nil {
 		profile, err := e.latestProfile(ctx, tx, agent, before)
 		if profile != "" {
 			write.Profile = &profile
 		}
 		return err
 	}
-	now, starting, err := e.runLaunches(ctx, tx, agent, *start.StartTotals, before)
+	now, starting, err := e.runLaunches(ctx, tx, agent, *run.StartTotals, before)
 	if err != nil {
 		return err
 	}
-	if profile := runProfile(*start.StartTotals, now); profile != "" {
+	if profile := runProfile(*run.StartTotals, now); profile != "" {
 		write.Profile = &profile
 	}
 	if e.cfg.ReadTotals == nil {
 		return nil
 	}
-	spans, used, awaits := stepSpans(agent, *start.StartTotals, now, starting, factReads(ctx), factPending(ctx))
+	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx), factPending(ctx))
 	setModel, answers, _ := countStep(spans)
 	if setModel != "" {
 		write.SetModel = &setModel
 	}
 	write.Answers = answers
-	if count, ok := lateCountOf(issue, *write, spans, awaits); ok {
+	if count, ok := lateCountOf(run.Ref.Issue(), *write, spans, awaits); ok {
 		if err := e.dropStaleLateCounts(ctx, tx); err != nil {
 			return err
 		}
 		count.Project = e.cfg.Project
-		count.StartedAt = start.StartedAt
+		count.StartedAt = run.StartedAt
 		count.EndedBy = endedBy(ctx, agent)
 		if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
 			return err
@@ -547,7 +551,7 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place
 				return err
 			}
 		}
-		e.logUsedRead(ctx, stepRead{step: write.ID, issue: issue, place: place, startedAt: start.StartedAt, side: "end",
+		e.logUsedRead(ctx, stepRead{step: write.ID, issue: run.Ref.Issue(), place: run.Ref.Place(), startedAt: run.StartedAt, side: "end",
 			key: read.key, read: read.read, final: read.final, endedBy: ended})
 	}
 	return nil

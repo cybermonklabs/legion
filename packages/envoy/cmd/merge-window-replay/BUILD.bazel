@@ -31,6 +31,7 @@ go_test(
         "sample_bound_test.go",
     ],
     embed = [":merge-window-replay_lib"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",

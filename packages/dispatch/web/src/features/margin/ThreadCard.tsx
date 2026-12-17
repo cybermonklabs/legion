@@ -519,8 +519,11 @@ export function ThreadCard({
       </button>
     ) : null;
   const heldReply = useHeldSend(replyMutationKey);
+  // Whether the reply composer keeps a draft, which only the closed card says (`keptReply`): an
+  // open card reads no name, so the first or last character typed in its own composer does not
+  // draw every reply of the thread again.
   const unsentReply = useUnsentDrafts().useKept(
-    replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
+    expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
   /* Mounted while the card is expanded, under the thread's reply send name, so a reply still

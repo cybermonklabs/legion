@@ -42,14 +42,6 @@ func TestTheEarlierPagePredicates(t *testing.T) {
 			if got := RequestIsEarlierPage(request); got != row.earlier {
 				t.Errorf("RequestIsEarlierPage = %t, want %t", got, row.earlier)
 			}
-			live := url.Values{}
-			if row.build != "" {
-				live.Set(contracts.LiveSocketWebBuildParam, row.build)
-			}
-			live[contracts.WebCapabilitiesParam] = row.capabilities
-			if got := LiveSocketIsEarlierPage(live); got != row.earlier {
-				t.Errorf("LiveSocketIsEarlierPage(%q) = %t, want %t", live.Encode(), got, row.earlier)
-			}
 			if got := EarlierPage(WithRequest(context.Background(), request)); got != row.earlier {
 				t.Errorf("EarlierPage of the request's context = %t, want %t", got, row.earlier)
 			}

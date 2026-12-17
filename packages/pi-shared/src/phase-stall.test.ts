@@ -58,8 +58,8 @@ test("an assistant message's text is its text blocks joined, and nothing of its 
 });
 
 // Oh My Pi stops a reply the provider refused with `error` and words it in `errorMessage`
-// (`AssistantMessage` in `src/omp-host.d.ts`), which is how the turn that ends the run reads at
-// `session_stop` and at `agent_end`.
+// (`AssistantMessage` in `packages/ai/src/types.ts` of cybermonklabs/oh-my-pi), which is how the
+// turn that ends the run reads at `session_stop` and at `agent_end`.
 test("a reply the provider refused classifies as the refusal, not as what the worker said", () => {
   expect(
     turnEndOf({
