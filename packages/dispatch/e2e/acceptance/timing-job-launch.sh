@@ -29,13 +29,18 @@
 # - for a timed Job, a required pod anti-affinity on kubernetes.io/hostname against that label, so
 #   the scheduler places it on no node where another Job of the issue, timed or untimed, runs, and
 #   places no Job of the issue on its node while it runs (it reads existing pods' required
-#   anti-affinity too); a wait for a node is a wait, not a failure; and the annotation
-#   size.theorem.dev/held, whose value is <reason>. An --untimed Job carries neither;
+#   anti-affinity too); a node selector on node.kubernetes.io/instance-type with the one machine
+#   type committed in timing-instance-type beside this script, and the annotation
+#   theorem.dev/cluster that gives the Job to theorem-us-central1 alone, so every timed Job, base
+#   and candidate, runs on that type, and one with no such node free waits for one rather than
+#   running elsewhere; a wait for a node is a wait, not a failure; and the annotation
+#   size.theorem.dev/held, whose value is <reason>. An --untimed Job carries none of these;
 # - on the test container, from the downward API, NODE_NAME (spec.nodeName),
 #   TIMING_CPU_REQUEST_MILLIS (requests.cpu, divisor 1m, so the request after the admission
 #   policy's change) and TIMING_LABEL_VALUE (the pod's own value of the label). The runner starts
 #   the command in an environment of its own (env -i), so the command's line exports them, through
 #   Kubernetes's $(NAME) expansion, with TIMING_LABEL_KEY, TIMING_SIDE, TIMING_TIMED (1 or 0),
+#   TIMING_INSTANCE_TYPE (the type its node selector names, empty for an --untimed Job),
 #   TIMING_RUN_ID and TIMING_PLACEMENT_FILE (placement.json in the --artifacts directory).
 # and <dir>/launch.json, the launch's terms and its run. It refuses a --ref of fewer than 40 hex
 # digits, and one that holds no timing-placement.sh, which the pod would then not find.
@@ -79,6 +84,13 @@ label_key=theorem.dev/timing-set
 # The one value every Job of the issue carries, which the record check reads too: a typo in one
 # launch would leave its Job unrepelled by the timed Jobs' anti-affinity.
 label=$(<"$here/timing-label") || exit 2
+instance_key=node.kubernetes.io/instance-type
+# The machine type every timed Job runs on, which the record check reads too: the open's time
+# depends on the processor, and the build class alone leaves the scheduler a choice of types.
+instance_type=$(<"$here/timing-instance-type") || exit 2
+# GKE Warden refuses a node selector on the machine type on dispatch, an Autopilot cluster; on
+# theorem-us-central1 the build class has no Autopilot mode, takes it, and holds that type.
+pin_cluster=theorem-us-central1
 wrapper=packages/dispatch/e2e/acceptance/timing-placement.sh
 poll=${TIMING_POLL_SECONDS:-60}
 
@@ -122,6 +134,10 @@ render() {
   local label_rule='^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$'
   [[ $label =~ $label_rule ]] ||
     refuse "$here/timing-label holds no label value of lower-case letters, digits, '-', '_' and '.'"
+  [[ $instance_type =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
+    refuse "$here/timing-instance-type holds no machine type of lower-case letters, digits and '-'"
+  local pinned=""
+  ((timed)) && pinned=$instance_type
   if ((timed)); then
     [[ -n $held ]] || refuse "--held takes the reason the Job keeps its requests"
   else
@@ -169,12 +185,12 @@ render() {
   # Kubernetes reads $$ as $ in an env value.
   local literal prefix
   literal=$(printf ' %s=%q' TIMING_LABEL_KEY "$label_key" TIMING_SIDE "$side" TIMING_TIMED "$timed" \
-    TIMING_RUN_ID "$run" TIMING_PLACEMENT_FILE "$artifacts/placement.json")
+    TIMING_INSTANCE_TYPE "$pinned" TIMING_RUN_ID "$run" TIMING_PLACEMENT_FILE "$artifacts/placement.json")
   literal=${literal//\$/\$\$}
   prefix="export NODE_NAME=\"\$(NODE_NAME)\" TIMING_CPU_REQUEST_MILLIS=\"\$(TIMING_CPU_REQUEST_MILLIS)\" TIMING_LABEL_VALUE=\"\$(TIMING_LABEL_VALUE)\"$literal; "
   # The downward-API values come first, since Kubernetes expands $(NAME) only from those above.
   jq --arg key "$label_key" --arg value "$label" --arg held "$held" --arg prefix "$prefix" \
-    --arg timed "$timed" '
+    --arg timed "$timed" --arg typeKey "$instance_key" --arg type "$pinned" --arg cluster "$pin_cluster" '
     .spec.template.metadata.labels[$key] = $value
     | if $timed == "1" then
         .spec.template.metadata.annotations["size.theorem.dev/held"] = $held
@@ -182,6 +198,8 @@ render() {
             labelSelector: {matchLabels: {($key): $value}},
             topologyKey: "kubernetes.io/hostname"
           }]
+        | .spec.template.spec.nodeSelector[$typeKey] = $type
+        | .spec.template.metadata.annotations["theorem.dev/cluster"] = $cluster
       else . end
     | .spec.template.spec.containers |= map(if .name != "test" then . else
         .env = [
@@ -194,8 +212,9 @@ render() {
       end)' "$job" >"$out/launched.json" || exit 2
   jq -n --arg ref "$ref" --arg side "$side" --arg key "$label_key" --arg value "$label" \
     --arg timed "$timed" --arg held "$held" --arg run "$run" --arg namespace "$namespace" \
-    --arg bucket "$bucket" --arg artifacts "$artifacts" --arg record "$record" \
+    --arg bucket "$bucket" --arg artifacts "$artifacts" --arg record "$record" --arg type "$pinned" \
     '{ref: $ref, side: $side, label: {key: $key, value: $value}, timed: ($timed == "1"),
+      instanceType: (if $type == "" then null else $type end),
       held: $held, run: $run, namespace: $namespace, bucket: $bucket, artifacts: $artifacts,
       record: $record}' >"$out/launch.json" || exit 2
   launched=$out

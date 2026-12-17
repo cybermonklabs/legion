@@ -8,16 +8,17 @@
  *  store, a directory the row fills, its artifacts an archive of `out/` as the runner packs it).
  *
  *  The render rows check each rendered Job with jq: the committed timing label on the pod, the
- *  required pod anti-affinity against it and `size.theorem.dev/held` (neither on an --untimed Job),
- *  and the two downward-API values; then they run the Job's command as its pod would, after
- *  Kubernetes's `$(NAME)` expansion and in an environment of its own, and hold the placement it
- *  writes, before the command and after it, to the record checker. The lifecycle rows decide a
- *  stored launch from stored manager and store answers, a run whose command ended before its record
- *  and a record with no ended placement among them, end the placement a partial launch keeps where
- *  the manager's record ended its Job, retry a create as the manager answers it, run the thread
- *  comparison's launcher with a stand-in judge, and launch one to show that its follower is a
- *  durable runner and that a later step starts only once the store and the manager show the run
- *  collected, whatever became of the follower. */
+ *  required pod anti-affinity against it, `size.theorem.dev/held`, the node selector on the
+ *  committed machine type and the annotation that gives the Job to theorem-us-central1 (none of
+ *  these four on an --untimed Job), and the two downward-API values; then they run the Job's
+ *  command as its pod would, after Kubernetes's `$(NAME)` expansion and in an environment of its
+ *  own, and hold the placement it writes, before the command and after it, to the record checker.
+ *  The lifecycle rows decide a stored launch from stored manager and store answers, a run whose
+ *  command ended before its record and a record with no ended placement among them, end the
+ *  placement a partial launch keeps where the manager's record ended its Job, retry a create as the
+ *  manager answers it, run the thread comparison's launcher with a stand-in judge, and launch one to
+ *  show that its follower is a durable runner and that a later step starts only once the store and
+ *  the manager show the run collected, whatever became of the follower. */
 
 import { expect, test } from "bun:test";
 import {
@@ -35,6 +36,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   checkRecords,
+  TIMING_INSTANCE_TYPE,
   TIMING_LABEL_KEY,
   TIMING_LABEL_VALUE,
 } from "../acceptance/timing-record-check";
@@ -186,10 +188,12 @@ function rig({ parity = false } = {}): Rig {
   const dir = directories();
   const repo = committed(directories, {
     ...Object.fromEntries(
-      ["timing-job-launch.sh", "timing-placement.sh", "timing-label"].map((name) => [
-        `packages/dispatch/e2e/acceptance/${name}`,
-        readFileSync(join(acceptance, name), "utf8"),
-      ])
+      ["timing-job-launch.sh", "timing-placement.sh", "timing-label", "timing-instance-type"].map(
+        (name) => [
+          `packages/dispatch/e2e/acceptance/${name}`,
+          readFileSync(join(acceptance, name), "utf8"),
+        ]
+      )
     ),
     ...(parity ? parityTree : {}),
   });
@@ -256,12 +260,14 @@ const run = (r: Rig, args: readonly string[]): Promise<Printed> =>
 
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 
-/** Each jq filter a rendered Job must answer true, given `$key`, `$value` and `$held`. */
+/** Each jq filter a rendered Job must answer true, given `$key`, `$value`, `$held` and `$type`. */
 const renderedChecks = {
   label: ".spec.template.metadata.labels[$key] == $value",
   antiAffinity: `.spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
     | any(.topologyKey == "kubernetes.io/hostname" and .labelSelector == {matchLabels: {($key): $value}})`,
   held: '.spec.template.metadata.annotations["size.theorem.dev/held"] == $held',
+  machineType: '.spec.template.spec.nodeSelector["node.kubernetes.io/instance-type"] == $type',
+  cluster: '.spec.template.metadata.annotations["theorem.dev/cluster"] == "theorem-us-central1"',
   nodeName: `.spec.template.spec.containers[] | select(.name == "test") | .env
     | (map(.name) | index("NODE_NAME")) as $at
     | $at != null and .[$at].valueFrom == {fieldRef: {apiVersion: "v1", fieldPath: "spec.nodeName"}}
@@ -292,6 +298,9 @@ function checked(file: string): Record<string, boolean> {
         "--arg",
         "held",
         held,
+        "--arg",
+        "type",
+        TIMING_INSTANCE_TYPE,
         filter,
         file,
       ]).exitCode === 0,
@@ -312,6 +321,7 @@ function withoutAdditions(job: {
       metadata: { labels: Record<string, string>; annotations: Record<string, string> };
       spec: {
         affinity?: unknown;
+        nodeSelector: Record<string, string>;
         containers: { name: string; env: { name: string; value?: string }[] }[];
       };
     };
@@ -320,7 +330,9 @@ function withoutAdditions(job: {
   const template = job.spec.template;
   delete template.metadata.labels[TIMING_LABEL_KEY];
   delete template.metadata.annotations["size.theorem.dev/held"];
+  delete template.metadata.annotations["theorem.dev/cluster"];
   delete template.spec.affinity;
+  delete template.spec.nodeSelector["node.kubernetes.io/instance-type"];
   for (const container of template.spec.containers) {
     if (container.name !== "test") continue;
     container.env = container.env
@@ -400,9 +412,10 @@ const stallFiles = {
   "sys/fs/cgroup/cpu.pressure":
     "some avg10=2.00 avg60=1.00 avg300=0.50 total=5555\nfull avg10=1.00 avg60=0.50 avg300=0.25 total=4444\n",
 };
+const cpuinfo = "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD EPYC 9B45\n";
 
 test(
-  "each rendered Job carries the label, the anti-affinity, the held annotation and both downward-API values, and its pod's command writes one placement the record checker passes",
+  "each rendered Job carries the label, the anti-affinity, the held annotation, the machine-type pin and both downward-API values, and its pod's command writes one placement the record checker passes",
   async () => {
     const r = rig();
     const work = join(r.dir, "work");
@@ -469,6 +482,8 @@ test(
         label: true,
         antiAffinity: true,
         held: true,
+        machineType: true,
+        cluster: true,
         nodeName: true,
         cpuRequest: true,
         command: true,
@@ -479,7 +494,7 @@ test(
     }
 
     const pressureRoot = join(r.dir, "pressure");
-    for (const [path, text] of Object.entries(stallFiles)) {
+    for (const [path, text] of Object.entries({ ...stallFiles, "proc/cpuinfo": cpuinfo })) {
       mkdirSync(join(pressureRoot, path, ".."), { recursive: true });
       writeFileSync(join(pressureRoot, path), text);
     }
@@ -530,6 +545,8 @@ test(
       label: { key: TIMING_LABEL_KEY, value: label },
       node: "node-a",
       cpuRequestMillis: 6000,
+      instanceType: TIMING_INSTANCE_TYPE,
+      cpuModel: "AMD EPYC 9B45",
       builtCommit: r.head,
       side: "candidate",
       timed: true,
@@ -568,7 +585,7 @@ test(
 );
 
 test(
-  "an --untimed Job carries the label with no anti-affinity and no held annotation, and records timed false",
+  "an --untimed Job carries the label with no anti-affinity, no held annotation and no machine-type pin, and records timed false",
   async () => {
     const r = rig();
     const work = join(r.dir, "work");
@@ -587,6 +604,8 @@ test(
       label: true,
       antiAffinity: false,
       held: false,
+      machineType: false,
+      cluster: false,
       nodeName: true,
       cpuRequest: true,
       command: true,
@@ -608,10 +627,11 @@ test(
         controls: [],
       })
     ).toEqual([{ name: "untimed placement.json", timed: false, problems: [] }]);
-    expect([untimedRecord.placement.timed, untimedRecord.placement.cpuRequestMillis]).toEqual([
-      false,
-      2000,
-    ]);
+    expect([
+      untimedRecord.placement.timed,
+      untimedRecord.placement.cpuRequestMillis,
+      untimedRecord.placement.instanceType,
+    ]).toEqual([false, 2000, null]);
   },
   rowLimit("short", "short")
 );

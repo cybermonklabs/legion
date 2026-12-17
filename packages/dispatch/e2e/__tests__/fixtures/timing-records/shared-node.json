@@ -14,6 +14,8 @@
     },
     "node": "node-c",
     "cpuRequestMillis": 6000,
+    "instanceType": "c4d-highmem-32-lssd",
+    "cpuModel": "AMD EPYC 9B45",
     "builtCommit": "0123456789abcdef0123456789abcdef01234567",
     "side": "candidate",
     "timed": true,
