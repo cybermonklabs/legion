@@ -2233,13 +2233,11 @@ const CLIENT_PLUMBING = new Set([
  *  writing anything a reload should resume, and sits outside the layer. */
 const UNKEYED_POSTS = new Set(["/auth/logout"]);
 
-/** The methods no stand-in argument names a route for, with the first argument each is called
- *  with in the census: the writes that make a request their press prepared and kept, so a Retry
- *  and a reload send it as it went (`commentBodyRequest`), judged as every other write is, and the
- *  read modules' `get`, which takes its route's pattern. A `Map`, since the census looks up names
- *  it reads off the client. */
+/** The writes that make a request their press prepared and kept, so a Retry and a reload send it
+ *  as it went (`commentBodyRequest`), with the request each is called with in the census: no
+ *  stand-in argument names a route, so each is given one of its own route, and is judged as every
+ *  other write is. A `Map`, since the census looks up names it reads off the client. */
 const PREPARED_REQUESTS = new Map<string, unknown>([
-  ["get", "/api/v1/issues/{key}"],
   ["saveCommentBody", commentBodyRequest("c-1", { body: "Census." }, '"1"')],
 ]);
 
@@ -2287,7 +2285,10 @@ test("every write method of the client goes through the one keyed path", async (
           ? [prepared, anything]
           : name === "getAgentStreamHistory"
             ? [anything, anything, new AbortController().signal]
-            : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+            : // The read modules' one read takes its route's pattern and that route's params.
+              name === "get"
+              ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
+              : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
