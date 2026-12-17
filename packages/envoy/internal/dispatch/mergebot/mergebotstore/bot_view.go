@@ -1,0 +1,55 @@
+package mergebotstore
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+// InFlightMembers is each member of repo's stagings that have not ended, at the head the staging
+// took (mergebot.ViewStore), in number order.
+func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow.HeadRef, error) {
+	rows, err := s.pool.Query(ctx, `select distinct (m->>'number')::int, coalesce(m->>'head','')
+		from merge_bot_stagings st, jsonb_array_elements(st.members) m
+		where st.repo=$1 and st.ended_at is null order by 1,2`, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var members []mergewindow.HeadRef
+	for rows.Next() {
+		var m mergewindow.HeadRef
+		if err := rows.Scan(&m.Number, &m.Head); err != nil {
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	return members, rows.Err()
+}
+
+// IssueRevisions is, by issue key, "<newest event seq>/<newest design-gate change id>" of each
+// issue Dispatch holds (mergebot.ViewStore): every write of an issue's results, documents, plans,
+// links or check states appends one of its events, and every change of its design gate a
+// design_gate_changes row, so the pair moves whenever what the bot reads of the issue may have.
+func (s *Store) IssueRevisions(ctx context.Context, issues []string) (map[string]string, error) {
+	revisions := make(map[string]string, len(issues))
+	if len(issues) == 0 {
+		return revisions, nil
+	}
+	rows, err := s.pool.Query(ctx, `select i.key,
+		coalesce((select max(e.seq) from events e where e.issue_key=i.key),0)::text || '/' ||
+		coalesce((select max(c.id) from design_gate_changes c where c.issue=i.key),0)::text
+		from issues i where i.key=any($1::text[])`, issues)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, revision string
+		if err := rows.Scan(&key, &revision); err != nil {
+			return nil, err
+		}
+		revisions[key] = revision
+	}
+	return revisions, rows.Err()
+}

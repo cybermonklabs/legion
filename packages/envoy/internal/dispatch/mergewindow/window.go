@@ -21,7 +21,8 @@ import (
 // (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay).
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
-// (keptAsRecorded); the evaluator fills it.
+// (keptAsRecorded); the evaluator fills it. Bot is the merge bot's facts of a repository whose bot
+// mode is not off (BotView.Facts), nil for any other; the evaluator fills it too.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -38,6 +39,7 @@ type Snapshot struct {
 	// built the snapshot from, for the moment it gives way (giveWayAt).
 	readAt    *time.Time
 	Published []string
+	Bot       *BotFacts `json:",omitempty"`
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed

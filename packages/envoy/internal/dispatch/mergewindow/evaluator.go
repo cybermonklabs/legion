@@ -129,7 +129,11 @@ type Evaluator struct {
 	WantsJudgement func(repo string) bool
 	// OnPass records lease activity for each repository, even when its input is
 	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
-	OnPass  func(ctx context.Context, repo string)
+	OnPass func(ctx context.Context, repo string)
+	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
+	// facts with each snapshot, and whether it would take each pull request that could hold others
+	// by rank. Nil reads no bot, as for a repository whose bot is off.
+	Bot     BotView
 	leaseMu sync.Mutex
 
 	mu               sync.Mutex
