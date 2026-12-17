@@ -1,0 +1,36 @@
+{
+  "about": "GitHub's answer to the merge window reconcile's read of cybermonklabs/legion's CODEOWNERS file at the head of main the queue capture names (window_queue.json), captured on 2026-12-17 through gh's token, not Dispatch's App installation token: `gh api graphql --input -`, with request on its standard input. GitHub answers the object at each of the three paths, null where the commit holds none.",
+  "command": [
+    "gh",
+    "api",
+    "graphql",
+    "--input",
+    "-"
+  ],
+  "request": {
+    "query": "query($owner:String!,$name:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){a:object(expression:$a){...on Blob{text isTruncated isBinary}} b:object(expression:$b){...on Blob{text isTruncated isBinary}} c:object(expression:$c){...on Blob{text isTruncated isBinary}}}rateLimit{cost}}",
+    "variables": {
+      "owner": "cybermonklabs",
+      "name": "legion",
+      "a": "e8097696e1daa75e160a322e9dff41c36190dbf5:.github/CODEOWNERS",
+      "b": "e8097696e1daa75e160a322e9dff41c36190dbf5:CODEOWNERS",
+      "c": "e8097696e1daa75e160a322e9dff41c36190dbf5:docs/CODEOWNERS"
+    }
+  },
+  "response": {
+    "data": {
+      "repository": {
+        "a": {
+          "text": "**/AGENTS.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n",
+          "isTruncated": false,
+          "isBinary": false
+        },
+        "b": null,
+        "c": null
+      },
+      "rateLimit": {
+        "cost": 1
+      }
+    }
+  }
+}
