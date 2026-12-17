@@ -129,7 +129,8 @@ func (p searchParameters) projectArgument() any {
 
 // readableProjects is the projects the search names that its caller may read (viewerReads): the
 // list a search of several names, or the one project, cut to those. It is empty for a search of
-// every project, and where the caller may read none of the projects the search names.
+// every project, and where the caller may read none of the projects the search names. The server's
+// viewer reads every project, so its list is the named one, uncopied; no caller changes it.
 func (p searchParameters) readableProjects() []string {
 	named := p.projects
 	if p.projectScope() == searchOneProject {
@@ -137,6 +138,9 @@ func (p searchParameters) readableProjects() []string {
 			return nil
 		}
 		named = []string{p.project}
+	}
+	if p.viewer.All {
+		return named
 	}
 	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !viewerReads(p.viewer, project) })
 }

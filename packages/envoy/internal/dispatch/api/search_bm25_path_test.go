@@ -168,14 +168,16 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 // The read binds, and its path reads the share of, the same projects: the ones the search names
 // that its caller may read (searchParameters.readableProjects). For each caller and each set of
 // named projects, the list a search of several binds ($2, projectArgument) is that set where it is
-// not empty and the named list where it is, and the path reads narrow wherever that set is empty -
-// before it reads any share, so BIG, which holds most of the items, is among the projects named.
+// not empty and the named list where it is, and the path is wide exactly where that set's share of
+// search_items reaches searchBM25WideShare - narrow where it is empty, and narrow where only SMALL
+// is readable even when BIG or MID, which hold more, is named.
 func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
 	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
 		t.Fatal(err)
 	}
+	shares := projectShares(t, database)
 	viewers := map[string]model.Viewer{
 		"the server":                         {All: true},
 		"a full member":                      {Person: "alice@example.com", Open: true, Sees: []string{"BIG", "MID", "SMALL"}},
@@ -205,10 +207,15 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 					t.Errorf("%s searching %v: the read binds %v, want %v (its readable projects %v)", viewerName, named, bound, want, readable)
 				}
 			}
-			if got := searchPathOf(t, database, parameters); len(readable) == 0 && got != searchBM25Narrow {
-				t.Errorf("%s searching %v, of which it reads none, reads on path %s, want narrow", viewerName, named, got)
-			} else if len(readable) > 0 && slices.Contains(readable, "BIG") && got != searchBM25Wide {
-				t.Errorf("%s searching %v, of which it reads %v, reads on path %s, want wide by BIG's share", viewerName, named, readable, got)
+			share, want := 0.0, searchBM25Narrow
+			for _, project := range readable {
+				share += shares[project]
+			}
+			if share >= searchBM25WideShare {
+				want = searchBM25Wide
+			}
+			if got := searchPathOf(t, database, parameters); got != want {
+				t.Errorf("%s searching %v, of which it reads %v (share %v), reads on path %s, want %s", viewerName, named, readable, share, got, want)
 			}
 		}
 	}

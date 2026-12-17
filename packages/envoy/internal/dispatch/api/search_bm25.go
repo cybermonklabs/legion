@@ -1128,8 +1128,9 @@ func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool
 
 // searchBM25PathFor is the path the read of parameters takes (searchBM25Path), engine being its
 // query's reading: wide where the search's projects are its one strong narrowing and they are every
-// project or hold searchBM25WideShare of search_items or more (searchBM25ProjectShares, read in tx),
-// and narrow otherwise. The wide scan of a kind walks every kind's postings of the query's words,
+// project or, counting only those its caller can read (searchParameters.readableProjects), hold
+// searchBM25WideShare of search_items or more (searchBM25ProjectShares, read in tx), and narrow
+// otherwise. The wide scan of a kind walks every kind's postings of the query's words,
 // and pg_textsearch 1.5.1 tests each narrowing on the rows the scan hands back, so its cost follows
 // how many of them every narrowing passes, of which the share reads only the projects'. So these
 // read narrow whatever the share:
