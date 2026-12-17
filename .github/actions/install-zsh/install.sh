@@ -84,6 +84,8 @@ for i in "${!names[@]}"; do
     else
       status=$?
     fi
+    # curl's exit 23 is this run failing to write the file, which no other source cures.
+    ((status != 23)) || fail "$name: this run could not write $part (curl exit 23)"
     failures+="; $source: curl exit $status"
     printf 'install-zsh: %s: %s did not serve it (curl exit %s)\n' "$name" "$source" "$status" >&2
   done

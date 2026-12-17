@@ -5,7 +5,8 @@
 #
 # The curl first on the cases' PATH runs the real one with `--retry-max-time 1` after the
 # installer's arguments, which curl reads as the last word on that option, so a source that does not
-# serve costs a second rather than the pinned minute. It writes down each call's arguments first.
+# serve costs a second rather than the pinned minute. It writes down each call's arguments first,
+# and while a case's `curl-exit` file holds a code it exits with that code and fetches nothing.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,10 +27,12 @@ digest_of() {
 
 mkdir -p "$work/bin" "$work/payloads" "$work/dest"
 curl_calls="$work/curl-calls"
+curl_exit="$work/curl-exit"
 real_curl=$(command -v curl)
 cat > "$work/bin/curl" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "\$(mktemp "$curl_calls/call.XXXXXX")"
+if [ -s "$curl_exit" ]; then exit "\$(cat "$curl_exit")"; fi
 exec "$real_curl" "\$@" --retry-max-time 1
 SH
 chmod 0755 "$work/bin/curl"
@@ -263,6 +266,20 @@ run "$dest"
 check "exits 1" "$(is "$status" 1)"
 check "names both sources and what each did" \
   "$(contains "$err" "^::error::install-zsh: $COMMON: no source served it; $base/ports: curl exit 22; $base/launchpad: curl exit 22$")"
+check "leaves the destination empty" "$(is "$(ls -A "$dest")" "")"
+check "and left no temporary file" "$(is "$(leftovers)" "")"
+
+echo "case: curl cannot write the file it was given: the run fails and no other source is read"
+origin write-error
+dest="$work/dest/write-error"
+printf '23\n' > "$curl_exit"
+run "$dest"
+rm -f -- "$curl_exit"
+check "exits 1" "$(is "$status" 1)"
+check "says this run could not write the file" \
+  "$(contains "$err" "^::error::install-zsh: $COMMON: this run could not write .*/$COMMON (curl exit 23)$")"
+check "and says no source did not serve it" "$(is "$(contains "$err" 'did not serve')" false)"
+check "made one fetch" "$(is "$(calls)" 1)"
 check "leaves the destination empty" "$(is "$(ls -A "$dest")" "")"
 check "and left no temporary file" "$(is "$(leftovers)" "")"
 
