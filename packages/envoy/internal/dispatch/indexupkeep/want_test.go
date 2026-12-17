@@ -231,18 +231,18 @@ func TestARebuildRecordsTheHorizonItReadBeforeItsReindex(t *testing.T) {
 // its REINDEX waits for a writer of the test's own, changes neither the index's recorded horizon nor
 // its file node: they stay those of its last completed rebuild.
 func TestACancelledRebuildKeepsTheIndexsHorizon(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each want has priority only while no older transaction runs on the server.
 	h := newHarness(t, Config{})
 	h.upkeep = h.buildWith(Config{Tables: named(t, "public.chz")})
 	h.graphTable("chz", false, "a")
 	h.record()
-	h.want("chz")
+	h.noOlderTransaction(h.want("chz"))
 	h.passAndSettle()
 	before := h.horizon("chz_a")
 	if before == 0 {
 		t.Fatal("the wanted rebuild recorded no horizon")
 	}
-	h.want("chz")
+	h.noOlderTransaction(h.want("chz"))
 	release := h.writer("chz")
 	defer release()
 	h.pass()
@@ -595,6 +595,12 @@ func TestAnOpenWantBlocksNoPassWrite(t *testing.T) {
 	}
 	defer func() { _ = caller.Rollback(context.Background()) }()
 	h.wantIn(caller, "ow")
+	// A statement on the simple protocol drops the extended protocol's unnamed portal, and the snapshot
+	// it holds: a REINDEX CONCURRENTLY waits for any transaction of the database that holds an older
+	// snapshot, whatever it is, and this test is about the locks of the want alone.
+	if _, err := caller.Exec(h.ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
 	within := func(what string, pass func()) {
 		t.Helper()
 		done := make(chan struct{})
