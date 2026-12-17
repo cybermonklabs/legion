@@ -10,7 +10,7 @@ import (
 // The runtime stand-in must model GitHub's dispatch input validation. In particular, a bot
 // that sends an undeclared input must not get a successful workflow dispatch from the stand-in.
 func TestRuntimeGithubRefusesUndeclaredWorkflowDispatchInputs(t *testing.T) {
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), scenario: runtimeScenario{DispatchCI: true}, runs: map[int64]runtimeRun{}, ciComplete: true}
+	h := &mergeBotRuntime{t: t, root: runtimeFiles(), scenario: runtimeScenario{DispatchCI: true}, runs: map[int64]runtimeRun{}, ciComplete: true}
 	h.declared = h.declaredDispatchInputs()
 	path := runtimeRepoPath + "/actions/workflows/ci.yaml/dispatches"
 	request := httptest.NewRequest(http.MethodPost, path, nil)
