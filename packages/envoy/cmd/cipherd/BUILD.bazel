@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "cipherd_lib",
@@ -79,6 +78,57 @@ go_binary(
     embed = [":cipherd_lib"],
     visibility = ["//visibility:public"],
 )
+
+# The broker with the test-only time unit, whose tag adds test_time_unit.go: Gazelle reads the tag
+# as false, so cipherd_lib holds no such file. The tests that run it take it from
+# ENVOY_TEST_BINARIES.
+# keep
+go_binary(
+    name = "cipherd_test_time_unit",
+    srcs = ["test_time_unit.go"],
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
+# command its tests name (cmdtest.Command's Name), with the flags they build it with.
+_CIPHERD_BINARIES = [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher)",
+        }],
+        "command": "agent-secrets",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                "cipher_test_time_unit",
+            ],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher:cipher_test_time_unit)",
+        }],
+        "command": "agent-secrets-test-time-unit",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :cipherd)",
+        }],
+        "command": "broker",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                "cipher_test_time_unit",
+            ],
+            "path": "$(rlocationpath :cipherd_test_time_unit)",
+        }],
+        "command": "cipherd-test-time-unit",
+    },
+]
 
 go_test(
     name = "cipherd_test",
@@ -167,25 +217,23 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
+        ":cipherd",  # keep
+        ":cipherd_test_time_unit",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
-        # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file
-        # :commands_go_srcs leaves out since Gazelle reads its tag as false.
-        "//packages/envoy/cmd/cipher:go_files",  # keep
+        "//packages/envoy/cmd/cipher",  # keep
+        "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # cmdtest takes the broker and agent-secrets from these binaries rather than building them with
+    # the host go.
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
@@ -328,26 +376,15 @@ go_test(
     }),
 )
 
-# The tests of cipherd_test's //go:build multiprocess files, in its build with that tag.
+# The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
+# cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of the brokers Bazel built
+# on that Postgres and reach them on the sandbox's loopback, and the database-skip count runs
+# after them as after cipherd_test.
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
     of = "cipherd_test",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 1200,
     tag = "multiprocess",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as
-# its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of cipherd_test
-# compiles nothing of it.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/cipher",
-    ],
 )

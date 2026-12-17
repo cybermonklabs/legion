@@ -37,8 +37,8 @@ import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 // Dispatch relay reads them, and the reply over the stand-in Dispatch. What reached the model is
 // read off the requests the binary sends the stand-in gateway, each held until the test answers it.
 // LEGION_TEST_OMP names the binary, as in card-delivery-omp.test.ts, and LEGION_TEST_NATS_URL the
-// NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
-// supplies both.
+// NATS server. A run without both skips, except on GitHub Actions, where ci.yaml's test-x86_64
+// leg supplies both.
 // This file needs a `bun test` process of its own (in packages/pi-envoy,
 // `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
 // replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,

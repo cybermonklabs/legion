@@ -6,8 +6,9 @@
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
 # the named issues' claims), session (claims_session), tree (claims_tree), tree-live and live
-# (claims_live), project and project-page (claims_project), boot-database (one statement over the
-# table, once a boot), and migration (the send of a migrations.Migration's SQL, which applies an
+# (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and claims_tree, with indexed roots), project
+# (claims_project, boot only), boot-database (one statement over the table, boot census only),
+# and migration (the send of a migrations.Migration's SQL, which applies an
 # embedded migration: no read at run time, so no plan row holds it, and migration time and its
 # tests prove it). The plan rows of internal/store and internal/record hold each of their lines
 # except the migration's to its index and bound. The internal/daemon line is the boot's replay
@@ -35,7 +36,7 @@ internal/record Postgres.Plan 1 token
 internal/record Postgres.PlansOf 1 token
 internal/record Postgres.ProjectClaims 1 issues
 internal/record Postgres.QueuedRootsUnder 1 token
-internal/record Postgres.RecentClaimIssues 1 boot-database
+internal/record Postgres.RecentClaimIssues 1 shown
 internal/record Postgres.RoleHolders 1 issue
 internal/record Postgres.RunningSteps 1 token
 internal/record Postgres.SessionClaim 1 token
@@ -70,7 +71,6 @@ internal/store Store.ClaimRole 1 token
 internal/store Store.ClaimStatesIn 1 issue
 internal/store Store.ClaimStep 1 token
 internal/store Store.ClaimUnretired 1 token
-internal/store Store.ClaimsPage 1 project-page
 internal/store Store.ConfirmPodRelease 1 issue
 internal/store Store.EndLivePausePodHold 1 issue
 internal/store Store.EveryClaimOfProjectTx 1 project
@@ -99,6 +99,8 @@ internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 live
 internal/store Store.ReleasePodReplacement 1 token
 internal/store Store.ReleasedOwnersWithNoBackstop 1 live
+internal/store Store.ShownClaimsPage 1 shown
+internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
 internal/store Store.StoredClaimMayRunIn 1 token
 internal/store Store.TakeDeliveryWake 1 token
@@ -131,7 +133,7 @@ internal/store recordDecline 1 issue
 internal/store recordDecline 2 issue
 internal/store recordDecline 3 issue
 internal/store recordDecline 4 issue
-internal/store recordedNames 1 project
+internal/store recordedNames 1 shown
 internal/store releaseOvertaken 1 issue
 internal/store stillReleasedClaims 1 issue
 internal/store tellKeptDecisions 1 token

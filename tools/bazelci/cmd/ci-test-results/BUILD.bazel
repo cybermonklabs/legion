@@ -58,7 +58,6 @@ go_test(
     deps = [
         "//packages/envoy/testexec",
         "//tools/bazelci/bep",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

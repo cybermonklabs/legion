@@ -91,21 +91,6 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's issue-key rule. Its git scratch repositories took
-    # 208 s alone in the two-CPU pod, near the 300 s of a medium test: timeout long.
-    harness_test(
-        name = "check_private_names_keys_test",
-        timeout = "long",
-        src = "check-private-names-keys.test.sh",
-        data = [
-            "check-pr-text.sh",
-            "check-private-names.sh",
-            "check-private-names-test-lib.sh",
-            "gh-read.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
     # frozen script, with PRIVATE_NAMES_PORT_LEGION naming the binary. Its fixtures use a local bare
     # repository under TMPDIR, so the deployment's trusted push list cannot affect the verdict.
@@ -378,9 +363,9 @@ def tree_checks_targets():
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
-    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME), as
-    # the step did, to choose check or check --exact. Its data are the files the step reads, so a
-    # change to any of them reaches it, as such a change reached the step's go_notices gate.
+    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
+    # choose check or check --exact. Its data are the files the check reads, so a change to any of
+    # them reaches it.
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",

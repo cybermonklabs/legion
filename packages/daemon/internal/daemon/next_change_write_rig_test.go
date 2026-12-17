@@ -36,8 +36,7 @@ import (
 // keep-alives off, so the daemon's client sends every request on a connection of its own:
 // net/http's transport sends a request that carries an Idempotency-Key again, unasked, when a
 // connection it reused breaks before the answer, and that second send would hide the break from the
-// row that made the request. It forwards through a transport of its own
-// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+// row that made the request.
 type doneByChecksProxy struct {
 	t     *testing.T
 	url   string
@@ -120,11 +119,8 @@ func newDoneByChecksProxy(t *testing.T, dispatchURL string) *doneByChecksProxy {
 		t.Fatalf("parse the scratch Dispatch's address %s: %v", dispatchURL, err)
 	}
 	notServed := routerNotFoundBody(t)
-	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
 	p := &doneByChecksProxy{t: t, notServed: notServed, release: make(chan struct{}), proxy: &httputil.ReverseProxy{
-		Rewrite:   func(request *httputil.ProxyRequest) { request.SetURL(target) },
-		Transport: transport,
+		Rewrite: func(request *httputil.ProxyRequest) { request.SetURL(target) },
 		ErrorHandler: func(w http.ResponseWriter, request *http.Request, err error) {
 			t.Logf("dispatch proxy: %s %s reached no answer of Dispatch: %v", request.Method, request.URL.Path, err)
 			w.WriteHeader(http.StatusBadGateway)
