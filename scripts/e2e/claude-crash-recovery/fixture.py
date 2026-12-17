@@ -541,23 +541,26 @@ class Case:
         while time.monotonic() < end and same_process(native):
             found = server()
             if found:
+                generation['envoy'] = dict(server=found)
+                # The server registers the session with the listener once it has started.
                 time.sleep(3)
                 try:
                     request = urllib.request.Request(self.args.envoy_url + '/v1/sessions',
                                                      headers={'Authorization': 'Bearer ' + self.args.envoy_token_file.read_text().strip()})
                     with urllib.request.urlopen(request, timeout=10) as reply:
-                        sessions = json.loads(reply.read())
-                except (OSError, ValueError) as error:
-                    sessions = 'the listener did not answer: ' + str(error)
-                generation['envoy'] = dict(server=found, listener_sessions=sessions)
-                self.event('envoy_server', server=found, listener_sessions=sessions)
+                        sessions = reply.read().decode()
+                    generation['envoy'].update(listener_lists_session=self.sid in sessions)
+                except OSError as error:
+                    generation['envoy'].update(listener_lists_session=None, listener_error=str(error))
+                self.event('envoy_server', of_generation=generation['generation'], **generation['envoy'])
                 return
             now = identity(native['pid'])
             if now and now['state'] == 'T':
                 generation['envoy'] = dict(server=None, why='the native was stopped before it started the claude-envoy server')
                 return
             time.sleep(0.2)
-        generation['envoy'] = dict(server=None, why='no claude-envoy server under the native while it ran, for up to 60 s')
+        generation['envoy'] = dict(server=None, why='the native ended before it started the claude-envoy server' if not same_process(native)
+                                   else 'no claude-envoy server under the native in 60 s')
 
     def start(self, seed=False, control=None, env=None):
         if self.native is not None:
@@ -627,7 +630,8 @@ class Case:
                           capture_id=capture and capture.group(1), capture_off=direct,
                           launcher_restore=dict(resumed=not seed, files=restored, after_restore=acts), envoy=None)
         self.result['generations'].append(generation)
-        threading.Thread(target=self.watch_envoy, args=(generation, self.native), daemon=True).start()
+        self.watcher = threading.Thread(target=self.watch_envoy, args=(generation, self.native), daemon=True)
+        self.watcher.start()
         self.event('native_identity', identity=self.native, capture_id=capture and capture.group(1))
         require(self.native['exe'] and Path(self.native['exe']).samefile(self.args.native), 'bridge child is not the pinned native ELF')
         if self.capture:
@@ -818,6 +822,12 @@ class Case:
         wait_for(reaped, 'old native PID/start must be gone before replacement', 15)
         self.event('old_native_gone', old=self.native, current=identity(self.native['pid']))
         handovers = [r for _, r in self.committed('handover')]
+        self.watcher.join(timeout=15)
+        # The fixture closes each turn watch it opens; one the bridge logs as subscribed beyond those
+        # is another client's, the claude-envoy server's.
+        log = self.stderr()
+        self.result['generations'][-1]['inbox_turn_watches'] = dict(subscribed=log.count('turn watch subscribed'),
+                                                                    closed_by_fixture=log.count('turn watch fixture-turns closed'))
         self.outfile.close()
         self.errfile.close()
         for wire in self.wires:
