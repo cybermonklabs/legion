@@ -1,6 +1,6 @@
 [
-  {"workload": "topic", "count": 40, "key": "Enter", "runs": [{"run": "20261216T213505Z-c4b89070de37-8e3b", "ninth": 9.2}, {"run": "20261216T213505Z-c4b89070de37-5d63", "ninth": 6.7}, {"run": "20261216T213505Z-c4b89070de37-f894", "ninth": 13.2}]},
-  {"workload": "topic", "count": 40, "key": "Tab", "runs": [{"run": "20261216T213505Z-c4b89070de37-8e3b", "ninth": 23.1}, {"run": "20261216T213505Z-c4b89070de37-5d63", "ninth": 21.9}, {"run": "20261216T213505Z-c4b89070de37-f894", "ninth": 35.3}]},
-  {"workload": "alternating", "count": 40, "key": "Enter", "runs": [{"run": "20261216T213505Z-c4b89070de37-8e3b", "ninth": 7.8}, {"run": "20261216T213505Z-c4b89070de37-5d63", "ninth": 7.1}, {"run": "20261216T213505Z-c4b89070de37-f894", "ninth": 12.8}]},
-  {"workload": "alternating", "count": 40, "key": "Tab", "runs": [{"run": "20261216T213505Z-c4b89070de37-8e3b", "ninth": 28.8}, {"run": "20261216T213505Z-c4b89070de37-5d63", "ninth": 26.4}, {"run": "20261216T213505Z-c4b89070de37-f894", "ninth": 35.1}]}
+  {"workload": "topic", "count": 40, "key": "Enter", "runs": [{"run": "20261217T055146Z-2f9d007cdee4-4b58", "ninth": 10.3}, {"run": "20261217T055146Z-2f9d007cdee4-12e4", "ninth": 10.8}, {"run": "20261217T055146Z-2f9d007cdee4-7b6c", "ninth": 8.6}]},
+  {"workload": "topic", "count": 40, "key": "Tab", "runs": [{"run": "20261217T055146Z-2f9d007cdee4-4b58", "ninth": 23.0}, {"run": "20261217T055146Z-2f9d007cdee4-12e4", "ninth": 32.8}, {"run": "20261217T055146Z-2f9d007cdee4-7b6c", "ninth": 22.7}]},
+  {"workload": "alternating", "count": 40, "key": "Enter", "runs": [{"run": "20261217T055146Z-2f9d007cdee4-4b58", "ninth": 10.8}, {"run": "20261217T055146Z-2f9d007cdee4-12e4", "ninth": 12.7}, {"run": "20261217T055146Z-2f9d007cdee4-7b6c", "ninth": 7.3}]},
+  {"workload": "alternating", "count": 40, "key": "Tab", "runs": [{"run": "20261217T055146Z-2f9d007cdee4-4b58", "ninth": 27.6}, {"run": "20261217T055146Z-2f9d007cdee4-12e4", "ninth": 31.0}, {"run": "20261217T055146Z-2f9d007cdee4-7b6c", "ninth": 23.7}]}
 ]
