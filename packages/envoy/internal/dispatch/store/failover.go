@@ -184,8 +184,8 @@ func (r *rerun) again(err error) bool {
 			r.bound = deadline
 		}
 	}
-	wait := failoverRetryWaits.Wait(r.attempt)
-	if !now.Add(wait + r.longest).Before(r.bound) {
+	wait := min(failoverRetryWaits.Wait(r.attempt), r.bound.Sub(now))
+	if r.bound.Sub(now) <= 0 {
 		r.end(now, FailoverGaveUp, err)
 		return false
 	}
