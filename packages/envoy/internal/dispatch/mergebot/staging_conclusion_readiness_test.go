@@ -18,6 +18,9 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			// Land mode reads the issue's design gate while the ruleset does not require Legion
+			// verification: it reads open here, so the issue results decide.
+			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
 			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++

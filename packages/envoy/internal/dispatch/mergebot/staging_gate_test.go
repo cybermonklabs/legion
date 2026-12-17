@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -61,6 +62,26 @@ func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "GATE-1"
 	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 		return mergebot.IssueResults{Read: true}, nil
+	}
+}
+
+// publishOpenGate records issue key, of a project of its own, with the design gate its Legion
+// daemon published open, as a stage- or land-mode test whose pull request names that issue needs
+// while the ruleset does not require Legion verification.
+func publishOpenGate(t *testing.T, r *stagingRig, key string) {
+	t.Helper()
+	project, _, _ := strings.Cut(key, "-")
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into projects(key,name,default_assignee,visibility,owner) values($1,$1,'alice','public','alice') on conflict do nothing`, []any{project}},
+		{`insert into issues(key,project_key,number,title,status,created_by,rank) values($1,$2,1,$1,'todo','{"kind":"user","id":"alice"}','U')`, []any{key, project}},
+		{`insert into design_gate_publications(issue,published_at,open,open_present) values($1,now(),true,true)`, []any{key}},
+	} {
+		if _, err := r.p.Exec(t.Context(), q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

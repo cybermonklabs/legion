@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -19,7 +18,7 @@ func TestMergeBotGroupCheckPassesATestedTreeWithoutCI(t *testing.T) {
 	h.step()
 	h.assertVerdict(mergebot.TreeTestedTree, 0)
 	// The staging also earns its member's head check; the group's own check is the one at its commit.
-	groupPosts := slices.DeleteFunc(slices.Clone(h.w.posts), func(p githubapp.CheckRunPost) bool { return p.HeadSHA != groupCommit })
+	groupPosts := h.groupPosts()
 	if c := h.row(); c.State != mergebot.TreeDone || len(groupPosts) != 1 || groupPosts[0].Conclusion != "success" || len(h.w.pushes) != 0 || c.CISends != 0 {
 		t.Fatalf("a tested tree did not pass without CI: row=%+v posts=%+v pushes=%v", c, groupPosts, h.w.pushes)
 	}
