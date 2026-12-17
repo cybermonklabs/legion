@@ -44,16 +44,9 @@ type Config struct {
 	NearLimit int64
 	// ExtraRetired is a test hook: names treated as retired beside store.RetiredIndexes().
 	ExtraRetired []string
-	// CleanupVacuumBound is CleanupVacuum's statement_timeout; 0 = DefaultCleanupVacuumBound.
-	CleanupVacuumBound time.Duration
 }
 
 const (
-	// CleanupVacuumLockWait is how long a CleanupVacuum call's VACUUM waits for its table's lock.
-	CleanupVacuumLockWait = 30 * time.Second
-	// DefaultCleanupVacuumBound is a CleanupVacuum call's statement_timeout: a cleanup of a
-	// 1.69M-row meaning-vector partition took 2,656 s after 2,000 re-embedded rows.
-	DefaultCleanupVacuumBound = 2 * time.Hour
 	// NearLimitMargin is how far below autovacuum_freeze_max_age R10 cancels a running rebuild,
 	// whose snapshot holds back the freeze: about a day and a half at 16M transaction IDs a day.
 	NearLimitMargin int64 = 25_000_000

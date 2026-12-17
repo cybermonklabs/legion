@@ -130,3 +130,35 @@ func TestAStaleCycleStartsAgainFromItsFirstRebuild(t *testing.T) {
 		t.Errorf("the restarted cycle's next statement = %s %q, want its first rebuild, public.t_b", restarted.Statement, restarted.Target)
 	}
 }
+
+// TestTheCleanHorizonAndTheWantedRebuild: a table's clean horizon is the least horizon of its
+// graphs, none while one graph has none or it has none; a want's next rebuild is its smallest graph
+// whose horizon is not above the want's transaction ID, by name between equal sizes, and none once
+// each horizon is above it, a horizon equal to it serving nothing.
+func TestTheCleanHorizonAndTheWantedRebuild(t *testing.T) {
+	t.Parallel()
+	at := func(h uint64) *uint64 { return &h }
+	for _, row := range []struct {
+		name    string
+		indexes []WantedIndex
+		wanted  uint64
+		horizon uint64
+		clean   bool
+		next    string
+	}{
+		{"no graph", nil, 10, 0, false, ""},
+		{"no horizon yet", []WantedIndex{{"public.w_b", 200, nil}, {"public.w_a", 100, nil}}, 10, 0, false, "public.w_a"},
+		{"one graph rebuilt", []WantedIndex{{"public.w_b", 200, nil}, {"public.w_a", 100, at(12)}}, 10, 0, false, "public.w_b"},
+		{"each above the want", []WantedIndex{{"public.w_b", 200, at(15)}, {"public.w_a", 100, at(12)}}, 10, 12, true, ""},
+		{"one equal to the want", []WantedIndex{{"public.w_b", 200, at(15)}, {"public.w_a", 100, at(10)}}, 10, 10, true, "public.w_a"},
+		{"equal sizes by name", []WantedIndex{{"public.w_b", 100, nil}, {"public.w_a", 100, nil}}, 10, 0, false, "public.w_a"},
+	} {
+		horizon, clean := CleanHorizon(row.indexes)
+		if horizon != row.horizon || clean != row.clean {
+			t.Errorf("%s: CleanHorizon = %d, %t, want %d, %t", row.name, horizon, clean, row.horizon, row.clean)
+		}
+		if next := WantedRebuild(row.wanted, row.indexes); next != row.next {
+			t.Errorf("%s: WantedRebuild(%d) = %q, want %q", row.name, row.wanted, next, row.next)
+		}
+	}
+}

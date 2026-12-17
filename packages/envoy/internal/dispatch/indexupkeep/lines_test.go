@@ -24,6 +24,7 @@ func TestEachPinnedLineKeepsItsMessage(t *testing.T) {
 		{LineGaveWay, "dispatch: index upkeep gave way"},
 		{LineLeftoverDropped, "dispatch: index upkeep leftover dropped"},
 		{LineCycleRestarted, "dispatch: index upkeep cycle restarted"},
+		{LineWantServed, "dispatch: index upkeep want served"},
 		{LineNoGauge, "dispatch: index upkeep has no gauge; it starts no rebuild"},
 		{LineOverdue, "dispatch: index upkeep overdue"},
 		{LineGaugeFailing, "dispatch: database gauge failing"},
@@ -54,7 +55,7 @@ func TestEachPinnedLineKeepsItsMessage(t *testing.T) {
 		}
 	}
 	for _, message := range []string{LineStarted, LineRefused, LineRebuild, LineCleanup,
-		LineOption, LineGaveWay, LineLeftoverDropped, LineCycleRestarted, LineNoGauge} {
+		LineOption, LineGaveWay, LineLeftoverDropped, LineCycleRestarted, LineWantServed, LineNoGauge} {
 		if got := render(slog.LevelInfo, message); got != `level=INFO msg="`+message+`"` {
 			t.Errorf("the line renders %q, want level=INFO msg=%q", got, message)
 		}

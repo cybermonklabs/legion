@@ -9,7 +9,7 @@ const (
 	LineRefused = "dispatch: index upkeep refused"
 	// LineRebuild is a rebuild's end, observed or found.
 	LineRebuild = "dispatch: index upkeep rebuild"
-	// LineCleanup is a cleanup vacuum's end, the cycle's or a CleanupVacuum call's.
+	// LineCleanup is a cycle cleanup vacuum's end.
 	LineCleanup = "dispatch: index upkeep cleanup"
 	// LineOption is a change of a table's vacuum_index_cleanup option.
 	LineOption = "dispatch: index upkeep option"
@@ -19,6 +19,9 @@ const (
 	LineLeftoverDropped = "dispatch: index upkeep leftover dropped"
 	// LineCycleRestarted is a cycle whose cleanup did not start within the restart window.
 	LineCycleRestarted = "dispatch: index upkeep cycle restarted"
+	// LineWantServed is a want cleared once each graph of its table has a horizon above the want's
+	// transaction ID, with the table's clean horizon.
+	LineWantServed = "dispatch: index upkeep want served"
 	// LineNoGauge is logged once per process that has no gauge: only a rebuild's guards read one.
 	LineNoGauge = "dispatch: index upkeep has no gauge; it starts no rebuild"
 	// LineOverdue is the warning, at each pass, of a cycle due past its deadline, with its due time

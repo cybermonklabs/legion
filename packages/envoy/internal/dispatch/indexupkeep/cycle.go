@@ -24,12 +24,14 @@ type TableState struct {
 	DueAt          time.Time
 }
 
-// CycleStep is a pass's decision for one table's cycle.
+// CycleStep is a pass's decision for one table's cycle or want.
 type CycleStep struct {
 	// Statement is the next statement of the cycle, or "" where none starts.
 	Statement Statement
 	// Target is the index a rebuild rebuilds, or the table a cleanup cleans.
 	Target string
+	// WantedXID is the transaction ID of the want a rebuild serves, 0 for a cycle's statement.
+	WantedXID uint64
 }
 
 // NextStatement decides a table's cycle at a pass. Its next statement is R9's order: the smallest
@@ -72,4 +74,49 @@ func NextStatement(table TableState, indexes []IndexState) CycleStep {
 // repair grow with that time. A cycle with no rebuild yet has nothing to start again.
 func StaleCycle(lastRebuild time.Time, cleanupStarted bool, now time.Time, window time.Duration) bool {
 	return !cleanupStarted && !lastRebuild.IsZero() && now.Sub(lastRebuild) > window
+}
+
+// WantedIndex is one valid HNSW index of a wanted table that the retired-index list does not name,
+// as a pass reads it: its size, and the horizon the record keeps for it at its present OID and file
+// node, nil where the record keeps none or keeps one for another OID or file node.
+type WantedIndex struct {
+	Name    string
+	Size    int64
+	Horizon *uint64
+}
+
+// CleanHorizon is a table's clean horizon: the least horizon of its indexes, ok false where one of
+// them has none or it has none. Each want whose transaction ID is below it is served: each index was
+// rebuilt after that transaction ended.
+func CleanHorizon(indexes []WantedIndex) (horizon uint64, ok bool) {
+	for i, index := range indexes {
+		if index.Horizon == nil {
+			return 0, false
+		}
+		if i == 0 || *index.Horizon < horizon {
+			horizon = *index.Horizon
+		}
+	}
+	return horizon, len(indexes) > 0
+}
+
+// WantedRebuild is the rebuild a want of transaction wanted calls for: the smallest index (by name
+// between equal sizes) whose horizon is not above wanted, "" where none is. A rebuild serves the
+// want only when the horizon it reads is above wanted, which holds only once that transaction, and
+// each transaction with a lower ID, has ended.
+func WantedRebuild(wanted uint64, indexes []WantedIndex) string {
+	var chosen *WantedIndex
+	for i := range indexes {
+		index := &indexes[i]
+		if index.Horizon != nil && *index.Horizon > wanted {
+			continue
+		}
+		if chosen == nil || index.Size < chosen.Size || index.Size == chosen.Size && index.Name < chosen.Name {
+			chosen = index
+		}
+	}
+	if chosen == nil {
+		return ""
+	}
+	return chosen.Name
 }

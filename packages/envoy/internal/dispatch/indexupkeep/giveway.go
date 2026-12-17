@@ -72,8 +72,7 @@ func (g *GiveWays) Gave(w pgmigrate.GaveWay) {
 }
 
 // record writes a give-way as what held the cycle of the table whose start names its backend, pid
-// and backend_start both, and answers the statement and the table, "" where no start names it, as
-// for a CleanupVacuum call, which keeps no record.
+// and backend_start both, and answers the statement and the table, "" where no start names it.
 func (g *GiveWays) record(s *store.Store, heard heardWay) (Statement, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 	defer cancel()
@@ -103,13 +102,13 @@ func (g *GiveWays) record(s *store.Store, heard heardWay) (Statement, string) {
 }
 
 // statementOf is the statement a maintenance backend named application runs, where no start of the
-// record names it: a cleanup backend that no cycle recorded is a CleanupVacuum call's.
+// record names it.
 func statementOf(application string) Statement {
 	switch application {
 	case store.MaintenanceReindexApplication:
 		return StatementRebuild
 	case store.MaintenanceCleanupApplication:
-		return StatementCleanupVacuum
+		return StatementCleanup
 	}
 	return Statement(strings.ReplaceAll(strings.TrimPrefix(application, store.MaintenanceApplicationPrefix), "-", "_"))
 }

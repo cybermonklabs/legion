@@ -29,13 +29,12 @@ type begun struct {
 
 // begin takes the process's maintenance slot, dials it named application and takes UPKP on it,
 // reading the backend, its start and the instance's start. It answers false, with nothing held,
-// where the slot is taken, as a CleanupVacuum call takes it, or another session holds the key: the
-// pass then ends.
+// where the slot is taken or another session holds the key: the pass then ends.
 func (u *Upkeep) begin(ctx context.Context, application string, table *catalogTable, reading map[string]any) (*begun, bool, error) {
 	if !u.take() {
 		return nil, false, nil
 	}
-	conn, err := u.dial(ctx, application, nil)
+	conn, err := u.dial(ctx, application)
 	if err != nil {
 		u.release()
 		return nil, false, err
@@ -64,8 +63,9 @@ func (u *Upkeep) abandon(b *begun) {
 
 // startRebuild records the start of graph's rebuild, logs it and sends the REINDEX INDEX
 // CONCURRENTLY on a goroutine of its own, which ends it (runRebuild); it answers once the statement
-// is on its way, or where it could not begin.
-func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph catalogIndex, population float64, reading map[string]any) error {
+// is on its way, or where it could not begin. wanted is the transaction ID of the want the rebuild
+// is for, 0 for a cycle's rebuild.
+func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph catalogIndex, population float64, reading map[string]any, wanted uint64) error {
 	b, ok, err := u.begin(ctx, store.MaintenanceReindexApplication, table, reading)
 	if err != nil || !ok {
 		return err
@@ -77,6 +77,21 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 		where n.nspname = $1 and c.relname = $2`, graph.schema, graph.name).Scan(&oid); err != nil {
 		u.abandon(b)
 		return fmt.Errorf("read the OID of %s: %w", graph.qualified(), err)
+	}
+	// The horizon is the snapshot xmin of the rebuild's own session, read after its start and before
+	// its REINDEX. The build's scan and its validation each take a snapshot after this read, and
+	// snapshot xmins do not decrease, so the rebuilt index holds no entry of a row version whose
+	// delete committed before the read. The record keeps it for the index, with the file node the
+	// rebuild produced, once this process sees the rebuild complete.
+	var horizonText string
+	if err := b.conn.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&horizonText); err != nil {
+		u.abandon(b)
+		return fmt.Errorf("read the horizon of %s's rebuild: %w", graph.qualified(), err)
+	}
+	horizon, err := strconv.ParseUint(horizonText, 10, 64)
+	if err != nil {
+		u.abandon(b)
+		return fmt.Errorf("read the horizon %q of %s's rebuild: %w", horizonText, graph.qualified(), err)
 	}
 	encoded, err := json.Marshal(startReadings{Reading: reading, SizeBefore: graph.size, Population: population, Memory: u.config.BuildMemory})
 	if err != nil {
@@ -90,11 +105,14 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 		u.abandon(b)
 		return err
 	}
-	u.log().Info(LineStarted, append(append([]any{"table", table.qualified(), "statement", StatementRebuild, "call", false,
-		"index", graph.qualified(), "workers", u.config.BuildWorkers, "memory", u.config.BuildMemory},
-		readingFields(reading)...), "backend", b.backend)...)
+	line := []any{"table", table.qualified(), "statement", StatementRebuild, "index", graph.qualified(), "workers", u.config.BuildWorkers,
+		"memory", u.config.BuildMemory, "horizon", horizon}
+	if wanted != 0 {
+		line = append(line, "wanted_xid", wanted)
+	}
+	u.log().Info(LineStarted, append(append(line, readingFields(reading)...), "backend", b.backend)...)
 	end := rebuildEnd{table: table.qualified(), index: graph.qualified(), oid: oid, sizeBefore: graph.size, population: population,
-		workers: u.config.BuildWorkers, memory: u.config.BuildMemory, reading: reading, started: b.at}
+		workers: u.config.BuildWorkers, memory: u.config.BuildMemory, reading: reading, started: b.at, horizon: horizon}
 	go u.runRebuild(ctx, b, graph, end)
 	return nil
 }
@@ -135,10 +153,6 @@ func (u *Upkeep) runRebuild(ctx context.Context, b *begun, graph catalogIndex, e
 // classifyResponse decides the end of a statement whose response this process read.
 func (u *Upkeep) classifyResponse(ctx context.Context, statement Statement, b *begun, err error) Outcome {
 	evidence := Evidence{Statement: statement, Responded: true, Err: err}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		evidence.StatementTimeout = isStatementTimeout(pgErr)
-	}
 	if err != nil && b.conn.IsClosed() {
 		var now time.Time
 		if readErr := u.store.Pool.QueryRow(ctx, `select pg_postmaster_start_time()`).Scan(&now); readErr == nil {
@@ -161,14 +175,15 @@ type rebuildEnd struct {
 	outcome      Outcome
 	err          error
 	took         *time.Duration // nil: the end was found, so its duration is unknown
+	horizon      uint64         // the snapshot xmin the rebuild read before its REINDEX; 0: unknown, as for an end found
 }
 
 // endRebuild records a rebuild's end and logs its line. Every line names the OID the rebuild
 // started from and, where the index's name now names another, the OID it produced; an end that
-// swapped nothing names none. A completed rebuild, observed or found, takes a new baseline and
-// joins its table's rebuilt graphs. A failure holds the cycle as a failure; a cancel, a termination
-// or a restart holds it as a cancel, unless a give-way or the near-limit cancel recorded since the
-// start says more.
+// swapped nothing names none. A completed rebuild, observed or found, is recorded by
+// recordCompletion. A failure holds the cycle as a failure; a cancel, a termination or a restart
+// holds it as a cancel, unless a give-way or the near-limit cancel recorded since the start says
+// more; none of them changes the index's horizon.
 func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	oidAfter, sizeAfter, readErr := u.indexNow(ctx, end.index)
 	var produced any = ""
@@ -178,7 +193,7 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	var recordErr error
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
-		recordErr = u.rebaselineIndex(ctx, end, oidAfter, sizeAfter)
+		recordErr = u.recordCompletion(ctx, end, oidAfter, sizeAfter)
 	case OutcomeFailure:
 		recordErr = errors.Join(u.clearRebuildStart(ctx, end.index),
 			u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementRebuild, end.index, end.err)))
@@ -189,8 +204,8 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 		recordErr = u.clearRebuildStart(ctx, end.index)
 	}
 	fields := []any{"table", end.table, "index", end.index, "oid_before", end.oid, "oid_after", produced, "outcome", end.outcome,
-		"size_before", end.sizeBefore, "size_after", sizeAfter, "population", end.population, "workers", end.workers,
-		"memory", end.memory, "readings", readingJSON(end.reading)}
+		"size_before", end.sizeBefore, "size_after", sizeAfter, "population", end.population, "horizon", horizonField(end.horizon),
+		"workers", end.workers, "memory", end.memory, "readings", readingJSON(end.reading)}
 	fields = append(fields, duration(end.took)...)
 	fields = append(fields, errorFields(errors.Join(end.err, readErr, recordErr))...)
 	if end.outcome == OutcomeFailure {
@@ -200,8 +215,33 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	}
 }
 
+// recordCompletion records a completed rebuild. One this process saw end records the horizon it
+// read before its REINDEX, with the file node of the index it produced; one a later pass found
+// records no horizon, since nothing shows that the index the name now names is the one the rebuild
+// produced. While the table's cycle is due, the rebuild also takes a new baseline and joins the
+// cycle's rebuilt graphs (rebaselineIndex); outside a due cycle, as a want's rebuild, it keeps the
+// index's baseline (recordRebuild), so wants hold back no cycle.
+func (u *Upkeep) recordCompletion(ctx context.Context, end rebuildEnd, oid uint32, size int64) error {
+	var identity rebuildIdentity
+	if end.outcome == OutcomeCompleted && end.horizon != 0 {
+		identity.horizon = end.horizon
+		if err := u.store.Pool.QueryRow(ctx, `select relfilenode from pg_catalog.pg_class where oid = $1`, oid).Scan(&identity.filenode); err != nil {
+			return fmt.Errorf("read the file node of %s: %w", end.index, err)
+		}
+	}
+	var due bool
+	if err := u.store.Pool.QueryRow(ctx, `select coalesce((select cycle_due_at is not null from public.index_upkeep_tables
+		where table_name = $1), false)`, end.table).Scan(&due); err != nil {
+		return fmt.Errorf("read whether the cycle of %s is due: %w", end.table, err)
+	}
+	if !due {
+		return u.recordRebuild(ctx, end.index, oid, identity)
+	}
+	return u.rebaselineIndex(ctx, end, oid, size, identity)
+}
+
 // rebaselineIndex writes a completed rebuild's baseline from the index and its table now.
-func (u *Upkeep) rebaselineIndex(ctx context.Context, end rebuildEnd, oid uint32, size int64) error {
+func (u *Upkeep) rebaselineIndex(ctx context.Context, end rebuildEnd, oid uint32, size int64, identity rebuildIdentity) error {
 	schema, name, _ := splitTable(end.table)
 	table := &catalogTable{schema: schema, name: name}
 	if err := u.store.Pool.QueryRow(ctx, `select coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0) from pg_catalog.pg_class c
@@ -219,7 +259,7 @@ func (u *Upkeep) rebaselineIndex(ctx context.Context, end rebuildEnd, oid uint32
 	if err != nil {
 		return err
 	}
-	return u.rebaseline(ctx, end.index, end.table, oid, size, population, table.upd, table.del)
+	return u.rebaseline(ctx, end.index, end.table, oid, size, population, table.upd, table.del, identity)
 }
 
 // failureFields is what the record keeps of a failure that held a cycle.
@@ -233,6 +273,15 @@ func failureFields(statement Statement, target string, err error) map[string]any
 		fields["error"] = err.Error()
 	}
 	return fields
+}
+
+// horizonField is a line's horizon: the full transaction ID, or unknown where the start recorded
+// none.
+func horizonField(horizon uint64) any {
+	if horizon == 0 {
+		return "unknown"
+	}
+	return horizon
 }
 
 // duration is a line's duration: took, or unknown for an end a later pass found.
@@ -293,7 +342,7 @@ func (u *Upkeep) startCleanup(ctx context.Context, table *catalogTable, reading 
 		u.abandon(b)
 		return err
 	}
-	u.log().Info(LineStarted, append(append([]any{"table", table.qualified(), "statement", StatementCleanup, "call", false},
+	u.log().Info(LineStarted, append(append([]any{"table", table.qualified(), "statement", StatementCleanup},
 		readingFields(reading)...), "backend", b.backend)...)
 	go u.runCleanup(ctx, b)
 	return nil
@@ -376,8 +425,7 @@ func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
 	if end.sampledAt != nil {
 		sampledAt = end.sampledAt.UTC().Format(time.RFC3339Nano)
 	}
-	fields := []any{"table", end.table, "call", false, "verbose", false, "outcome", end.outcome, "index_scans", scans,
-		"phase", end.phase, "sampled_at", sampledAt}
+	fields := []any{"table", end.table, "outcome", end.outcome, "index_scans", scans, "phase", end.phase, "sampled_at", sampledAt}
 	fields = append(fields, duration(end.took)...)
 	fields = append(fields, "readings", readingJSON(end.reading))
 	fields = append(fields, errorFields(errors.Join(end.err, recordErr))...)

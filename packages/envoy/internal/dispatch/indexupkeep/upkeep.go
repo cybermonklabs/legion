@@ -1,7 +1,7 @@
 // Package indexupkeep is the server's sole owner of maintenance on the tables its setting names: on
 // each it rebuilds the HNSW indexes with REINDEX INDEX CONCURRENTLY and then runs one vacuum with
-// index cleanup, and it runs the one-table cleanup vacuum another part of the server asks for
-// (CleanupVacuum), each statement under one advisory key, its guards and its record.
+// index cleanup, and it rebuilds a table's HNSW indexes first where another part of the server wants
+// them (store.WantIndexUpkeep), each statement under one advisory key, its guards and its record.
 package indexupkeep
 
 import (
@@ -159,18 +159,14 @@ func (u *Upkeep) take() bool {
 func (u *Upkeep) release() { <-u.slot }
 
 // dial opens a direct connection named application from a copy of the shared pool's connection
-// configuration, which the caller holds the slot for. notice, where it is not nil, is told each
-// NoticeResponse in order. The end of a statement's context sends the server a cancel for that
-// statement, so the statement ends with its call, rather than closing the connection under a
-// statement that would run on until it next wrote to its client; the connection is closed only if
-// the server has not answered the cancel within cancelDeadline.
-func (u *Upkeep) dial(ctx context.Context, application string, notice func(*pgconn.Notice)) (*pgx.Conn, error) {
+// configuration, which the caller holds the slot for. The end of a statement's context sends the
+// server a cancel for that statement, so the statement ends with its call, rather than closing the
+// connection under a statement that would run on until it next wrote to its client; the connection
+// is closed only if the server has not answered the cancel within cancelDeadline.
+func (u *Upkeep) dial(ctx context.Context, application string) (*pgx.Conn, error) {
 	config := u.base.Copy()
 	config.RuntimeParams["application_name"] = application
 	config.OnNotice = nil
-	if notice != nil {
-		config.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) { notice(n) }
-	}
 	config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
 		return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: cancelDeadline}
 	}

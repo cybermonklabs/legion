@@ -1,8 +1,8 @@
 package store
 
 // MaintenanceApplicationPrefix begins the application_name of every maintenance backend of this
-// server: the freeze's VACUUM, a rebuild, a cleanup vacuum (the cycle's and a CleanupVacuum
-// call's), a server-side index build and a leftover's drop. A repair gate leaves out a backend
+// server: the freeze's VACUUM, a rebuild, the cycle's cleanup vacuum, a server-side index build and
+// a leftover's drop. A repair gate leaves out a backend
 // whose name begins with it; R10's give-way cancels one that also holds the maintenance key.
 const MaintenanceApplicationPrefix = "dispatch-maintenance:"
 

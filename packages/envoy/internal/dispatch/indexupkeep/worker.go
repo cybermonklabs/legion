@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -53,8 +55,9 @@ func (u *Upkeep) Run(ctx context.Context, leases duty.Leases) {
 //  6. It decides each start the record holds undecided from the catalog (Classify with no
 //     response), drops the leftovers of the record's tables, and forgets each table that left the
 //     setting once nothing of it is undecided, its option is reset and no leftover remains.
-//  7. It starts the next statement of the cycle due longest (NextStatement), if its guards admit it
-//     (Admit), on a goroutine of its own, and returns.
+//  7. It starts the rebuild a want calls for (wantedStep), else the next statement of the cycle due
+//     longest (NextStatement), if its guards admit it (Admit), on a goroutine of its own, and
+//     returns.
 //
 // At its end, whatever ended it, it logs the overdue warning of each cycle past its deadline and the
 // telemetry warning of a gauge with no good reading for longer than the failing age.
@@ -437,45 +440,62 @@ func (u *Upkeep) forgetLeft(ctx context.Context, catalog map[string]*catalogTabl
 	return nil
 }
 
-// startNext starts the next statement of the named table whose cycle has been due longest: its
-// smallest graph not yet rebuilt, else its cleanup (NextStatement), if the statement's guards admit
-// it. A refusal records the guard and its reading as what held the cycle and logs them; with no
-// gauge, the no-gauge line, logged once, says why no rebuild starts, and no refusal of the gauge
-// guard is logged.
+// candidate is a statement a pass may start: the table it is for and the step.
+type candidate struct {
+	table string
+	step  CycleStep
+}
+
+// startNext starts the next statement whose guards admit it. Its candidates, in order: the cleanup
+// that the cycle due longest owes, first, since a delay past the restart window throws away that
+// cycle's rebuilds; then the rebuild a want calls for (wantedStep) and that cycle's next rebuild
+// (dueStep), the want's first unless the last start was a wanted rebuild (the state's cycle_turn),
+// so a stream of wants cannot starve a due cycle. A refusal records the guard and its reading as
+// what held the table and logs them, and the pass tries the next candidate; the pause refuses each,
+// so it ends the pass. With no gauge, the no-gauge line, logged once, says why no rebuild starts,
+// and no refusal of the gauge guard is logged.
 func (u *Upkeep) startNext(ctx context.Context, r *passReadings, catalog map[string]*catalogTable) error {
 	tables, err := u.readTables(ctx)
 	if err != nil {
 		return err
 	}
-	var due []*tableRow
-	for name, row := range tables {
-		if t, ok := catalog[name]; ok && row.cycleDueAt != nil && u.named(t.schema, t.name) {
-			due = append(due, row)
+	var cycle, want candidate
+	if row, step := u.dueStep(catalog, tables); row != nil {
+		cycle = candidate{table: row.name, step: step}
+	}
+	if want.table, want.step, err = u.wantedStep(ctx, catalog); err != nil {
+		return err
+	}
+	candidates := []candidate{want, cycle}
+	if cycle.step.Statement == StatementCleanup || r.state.cycleTurn {
+		candidates = []candidate{cycle, want}
+	}
+	for _, c := range candidates {
+		if c.step.Statement == "" {
+			continue
+		}
+		stop, err := u.tryStart(ctx, r, catalog, c, cycle.table)
+		if err != nil || stop {
+			return err
 		}
 	}
-	if len(due) == 0 {
-		return nil
-	}
-	slices.SortFunc(due, func(a, b *tableRow) int {
-		return cmp.Or(a.cycleDueAt.Compare(*b.cycleDueAt), cmp.Compare(a.name, b.name))
-	})
-	row := due[0]
-	t := catalog[row.name]
-	states := make([]IndexState, len(t.graphs))
-	for i, graph := range t.graphs {
-		states[i] = IndexState{Name: graph.qualified(), Method: MethodHNSW, Size: graph.size, Rebuilt: slices.Contains(row.rebuilt, graph.qualified())}
-	}
-	step := NextStatement(TableState{Name: row.name, CleanupStarted: row.cleanupStartedAt != nil, DueAt: *row.cycleDueAt}, states)
-	if step.Statement == "" {
-		return nil
-	}
+	return nil
+}
+
+// tryStart starts c's statement if its guards admit it, and answers whether the pass should stop:
+// it started it, or the pause refused it. A wanted rebuild records itself as what held the due
+// cycle (dueTable), and sets cycle_turn so the next start goes to that cycle; a cycle's statement
+// clears it.
+func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[string]*catalogTable, c candidate, dueTable string) (bool, error) {
+	step := c.step
+	t := catalog[c.table]
 	input := GuardInput{Statement: step.Statement, Paused: r.state.paused}
 	var graph catalogIndex
 	if step.Statement == StatementRebuild {
 		graph = t.graphs[slices.IndexFunc(t.graphs, func(g catalogIndex) bool { return g.qualified() == step.Target })]
 		builds, err := u.otherBuilds(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		statementCores := 1.0
 		if u.config.BuildWorkers > 0 {
@@ -491,27 +511,164 @@ func (u *Upkeep) startNext(ctx context.Context, r *passReadings, catalog map[str
 		if step.Statement == StatementRebuild {
 			fields["index"] = step.Target
 		}
-		if err := u.hold(ctx, row.name, "guard", r.now, nil, fields); err != nil {
-			return err
+		if err := u.hold(ctx, c.table, "guard", r.now, nil, fields); err != nil {
+			return false, err
 		}
 		if admission.Guard == GuardGauge && u.gauge == nil {
-			return nil
+			return false, nil
 		}
-		line := []any{"table", row.name, "statement", step.Statement, "call", false}
+		line := []any{"table", c.table, "statement", step.Statement}
 		if step.Statement == StatementRebuild {
 			line = append(line, "index", step.Target)
+			if step.WantedXID != 0 {
+				line = append(line, "wanted_xid", step.WantedXID)
+			}
 		}
 		u.log().Info(LineRefused, append(append(line, "guard", admission.Guard), readingFields(admission.Reading)...)...)
-		return nil
+		return admission.Guard == GuardPause, nil
+	}
+	wanted := step.WantedXID != 0
+	if wanted != r.state.cycleTurn {
+		if err := u.exec(ctx, "record whose turn the next start is", `update public.index_upkeep_state set cycle_turn = $1`, wanted); err != nil {
+			return false, err
+		}
+		r.state.cycleTurn = wanted
+	}
+	if wanted && dueTable != "" && dueTable != c.table {
+		if err := u.hold(ctx, dueTable, "want", r.now, nil, map[string]any{"table": c.table, "wanted_xid": step.WantedXID}); err != nil {
+			return false, err
+		}
 	}
 	if step.Statement == StatementRebuild {
 		population, err := u.population(ctx, t, graph)
 		if err != nil {
-			return err
+			return false, err
 		}
-		return u.startRebuild(ctx, t, graph, population, admission.Reading)
+		return true, u.startRebuild(ctx, t, graph, population, admission.Reading, step.WantedXID)
 	}
-	return u.startCleanup(ctx, t, admission.Reading)
+	return true, u.startCleanup(ctx, t, admission.Reading)
+}
+
+// dueStep is the next statement of the named table whose cycle has been due longest: its smallest
+// graph not yet rebuilt, else its cleanup (NextStatement). It answers no table where no cycle is
+// due.
+func (u *Upkeep) dueStep(catalog map[string]*catalogTable, tables map[string]*tableRow) (*tableRow, CycleStep) {
+	var due []*tableRow
+	for name, row := range tables {
+		if t, ok := catalog[name]; ok && row.cycleDueAt != nil && u.named(t.schema, t.name) {
+			due = append(due, row)
+		}
+	}
+	if len(due) == 0 {
+		return nil, CycleStep{}
+	}
+	slices.SortFunc(due, func(a, b *tableRow) int {
+		return cmp.Or(a.cycleDueAt.Compare(*b.cycleDueAt), cmp.Compare(a.name, b.name))
+	})
+	row := due[0]
+	t := catalog[row.name]
+	states := make([]IndexState, len(t.graphs))
+	for i, graph := range t.graphs {
+		states[i] = IndexState{Name: graph.qualified(), Method: MethodHNSW, Size: graph.size, Rebuilt: slices.Contains(row.rebuilt, graph.qualified())}
+	}
+	return row, NextStatement(TableState{Name: row.name, CleanupStarted: row.cleanupStartedAt != nil, DueAt: *row.cycleDueAt}, states)
+}
+
+// wantedStep is the rebuild a want calls for (store.WantIndexUpkeep). First it serves the wants it
+// can: for each named table with a pending want, it deletes the wants whose transaction ID is below
+// the table's clean horizon (CleanHorizon), every want of a table with no graph, and logs them
+// served. Then, of the tables whose oldest remaining want's transaction ID is below this pass's
+// snapshot xmin, it takes the one wanted first, by that ID, and its next rebuild (WantedRebuild). A
+// want whose transaction ID is at or above that xmin gives its table no priority: a transaction at
+// least as old is still open, so a rebuild started now would read a horizon at or below the want's
+// ID and serve nothing, and each pass would start it again. It answers no table where no want calls
+// for a rebuild now.
+func (u *Upkeep) wantedStep(ctx context.Context, catalog map[string]*catalogTable) (string, CycleStep, error) {
+	wants, err := u.readWants(ctx)
+	if err != nil || len(wants) == 0 {
+		return "", CycleStep{}, err
+	}
+	var xminText string
+	if err := u.store.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&xminText); err != nil {
+		return "", CycleStep{}, fmt.Errorf("read the pass's snapshot xmin: %w", err)
+	}
+	xmin, err := strconv.ParseUint(xminText, 10, 64)
+	if err != nil {
+		return "", CycleStep{}, fmt.Errorf("read the pass's snapshot xmin %q: %w", xminText, err)
+	}
+	indexes, err := u.readIndexes(ctx)
+	if err != nil {
+		return "", CycleStep{}, err
+	}
+	pending := make([]pendingWant, 0, len(wants))
+	for _, w := range wants {
+		pending = append(pending, w)
+	}
+	slices.SortFunc(pending, func(a, b pendingWant) int { return cmp.Or(cmp.Compare(a.xid, b.xid), cmp.Compare(a.table, b.table)) })
+	var chosen string
+	var step CycleStep
+	for _, w := range pending {
+		t, ok := catalog[w.table]
+		if !ok || !u.named(t.schema, t.name) {
+			continue
+		}
+		graphs := make([]WantedIndex, len(t.graphs))
+		for i, graph := range t.graphs {
+			graphs[i] = WantedIndex{Name: graph.qualified(), Size: graph.size}
+			if index, ok := indexes[graph.qualified()]; ok && index.oid == graph.oid && index.filenode != nil && *index.filenode == graph.filenode {
+				graphs[i].Horizon = index.horizon
+			}
+		}
+		horizon, clean := CleanHorizon(graphs)
+		if clean || len(graphs) == 0 {
+			oldest, err := u.serveWants(ctx, w, horizon, clean)
+			if err != nil {
+				return "", CycleStep{}, err
+			}
+			if oldest == 0 {
+				continue
+			}
+			w.xid = oldest
+		}
+		if chosen != "" || w.xid >= xmin {
+			continue
+		}
+		if next := WantedRebuild(w.xid, graphs); next != "" {
+			chosen, step = w.table, CycleStep{Statement: StatementRebuild, Target: next, WantedXID: w.xid}
+		}
+	}
+	return chosen, step, nil
+}
+
+// serveWants deletes w's table's wants that its clean horizon serves, those below it, or every want
+// of a table with no graph (clean false), logs them served, and answers the transaction ID of the
+// table's oldest want that remains, 0 where none does.
+func (u *Upkeep) serveWants(ctx context.Context, w pendingWant, horizon uint64, clean bool) (uint64, error) {
+	var tag pgconn.CommandTag
+	var err error
+	if clean {
+		tag, err = u.store.Pool.Exec(ctx, `delete from public.index_upkeep_wants where table_name = $1 and wanted_xid < $2::text::xid8`,
+			w.table, xidText(horizon))
+	} else {
+		tag, err = u.store.Pool.Exec(ctx, `delete from public.index_upkeep_wants where table_name = $1`, w.table)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("delete the served wants of %s: %w", w.table, err)
+	}
+	if tag.RowsAffected() > 0 {
+		u.log().Info(LineWantServed, "table", w.table, "wanted_xid", w.xid, "wanted_at", w.at.UTC().Format(time.RFC3339Nano),
+			"wants", tag.RowsAffected(), "horizon", horizonField(horizon))
+	}
+	var oldest *string
+	if err := u.store.Pool.QueryRow(ctx, `select (select wanted_xid::text from public.index_upkeep_wants where table_name = $1
+		order by wanted_xid limit 1)`, w.table).Scan(&oldest); err != nil {
+		return 0, fmt.Errorf("read the oldest want of %s: %w", w.table, err)
+	}
+	xid, err := parseXID(oldest)
+	if err != nil || xid == nil {
+		return 0, err
+	}
+	return *xid, nil
 }
 
 // warn logs the two warnings R11 alerts on, at each pass while each holds: the overdue warning of

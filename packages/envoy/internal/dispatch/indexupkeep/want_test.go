@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,7 +25,7 @@ func xid(t *testing.T, text string) uint64 {
 }
 
 // wantIn records a want of public.<table> in tx through store.WantIndexUpkeep, failing the test
-// where the record holds no row of the table, and answers tx's transaction ID.
+// where the upkeep does not hold the table, and answers tx's transaction ID.
 func (h *harness) wantIn(tx pgx.Tx, table string) uint64 {
 	h.t.Helper()
 	recorded, err := store.WantIndexUpkeep(h.ctx, tx, "public."+table)
@@ -54,17 +55,22 @@ func (h *harness) want(table string) uint64 {
 	return wanted
 }
 
-// wanted is the transaction ID of public.<table>'s pending want, 0 where none is pending.
-func (h *harness) wanted(table string) uint64 {
+// wants is the transaction ID of each pending want of public.<table>, in order.
+func (h *harness) wants(table string) []uint64 {
 	h.t.Helper()
-	var text *string
-	if err := h.db.Pool.QueryRow(h.ctx, `select wanted_xid::text from index_upkeep_tables where table_name = $1`, "public."+table).Scan(&text); err != nil {
+	rows, err := h.db.Pool.Query(h.ctx, `select wanted_xid::text from index_upkeep_wants where table_name = $1 order by wanted_xid`, "public."+table)
+	if err != nil {
 		h.t.Fatal(err)
 	}
-	if text == nil {
-		return 0
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		h.t.Fatal(err)
 	}
-	return xid(h.t, *text)
+	wants := make([]uint64, len(texts))
+	for i, text := range texts {
+		wants[i] = xid(h.t, text)
+	}
+	return wants
 }
 
 // horizon is the horizon the record keeps for public.<index>, 0 where it keeps none.
@@ -106,13 +112,37 @@ func (h *harness) pause(paused bool) {
 	h.exec(`update index_upkeep_state set paused = $1`, paused)
 }
 
+// record runs one pass under the pause, which records each named table and graph and starts
+// nothing, and lifts the pause.
+func (h *harness) record() {
+	h.t.Helper()
+	h.pause(true)
+	h.pass()
+	h.pause(false)
+}
+
+// noOlderTransaction waits until no backend of the server but the caller's own holds a transaction
+// ID below below: the tests that judge a horizon read against a transaction ID can tell the cases
+// apart only while the transactions they open are the oldest the server runs. Background work can
+// hold one for a moment; one that stays fails the test as one it cannot judge.
+func (h *harness) noOlderTransaction(below uint64) {
+	h.t.Helper()
+	testwait.Until(h.t, "no other transaction older than "+strconv.FormatUint(below, 10)+" on the server", func() (struct{}, bool) {
+		var older int
+		err := h.db.Pool.QueryRow(h.ctx, `select count(*) from pg_stat_activity where backend_xid is not null
+			and pid <> pg_backend_pid() and age(backend_xid) > age(($1::bigint % 4294967296)::text::xid)`, int64(below)).Scan(&older)
+		return struct{}{}, err == nil && older == 0
+	})
+}
+
 // TestARebuildRecordsTheHorizonItReadBeforeItsReindex (cf-want): a named table's one HNSW index is
 // built over a function that sleeps 10 ms for each row, so its rebuild's build runs for seconds.
 // Once the build has taken its snapshot and indexed a row, a transaction of the test's own replaces
-// one row's vector and commits. The record keeps for the rebuilt index a horizon at most that
-// transaction's ID, the horizon its start line and its end line name; a horizon read after the
-// REINDEX ends would be above it. The control shows that the rebuilt index holds the replaced
-// version: its scan for the replaced vector returns one more entry than it fetches live rows.
+// one row's vector and, once no older transaction runs on the server, commits. The record keeps for
+// the rebuilt index, with the file node it produced, a horizon at most that transaction's ID, the
+// horizon its start line and its end line name; a horizon read after the REINDEX ends would be above
+// it. The control shows that the rebuilt index holds the replaced version: within one transaction, a
+// forced scan of it for the replaced vector returns one more entry than it fetches live rows.
 func TestARebuildRecordsTheHorizonItReadBeforeItsReindex(t *testing.T) {
 	// Not parallel: a horizon read late must find no older transaction of a test beside it open,
 	// or it could fall below the replacement by chance and the wrong build would pass.
@@ -136,6 +166,7 @@ func TestARebuildRecordsTheHorizonItReadBeforeItsReindex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(h.ctx, `update hz set embedding = '[7,7,7]' where id = 1`); err != nil {
 		t.Fatal(err)
 	}
@@ -143,10 +174,11 @@ func TestARebuildRecordsTheHorizonItReadBeforeItsReindex(t *testing.T) {
 	if err := tx.QueryRow(h.ctx, `select pg_current_xact_id()::text`).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
+	replaced := xid(t, text)
+	h.noOlderTransaction(replaced)
 	if err := tx.Commit(h.ctx); err != nil {
 		t.Fatal(err)
 	}
-	replaced := xid(t, text)
 	h.idle(h.upkeep)
 	ended := h.linesWhere(LineRebuild, "index", "public.hz_graph")
 	if len(ended) != 1 || h.field(ended[0], "outcome") != string(OutcomeCompleted) {
@@ -161,35 +193,75 @@ func TestARebuildRecordsTheHorizonItReadBeforeItsReindex(t *testing.T) {
 	if started := h.startedHorizons("hz_graph"); !slices.Equal(started, []string{printed}) || h.field(ended[0], "horizon") != printed {
 		t.Errorf("the start line names the horizons %q and the end line %q, want the recorded %s on both", started, h.field(ended[0], "horizon"), printed)
 	}
+	var matched bool
+	if err := h.db.Pool.QueryRow(h.ctx, `select u.rebuild_filenode = c.relfilenode and u.index_oid = c.oid from index_upkeep u
+		join pg_class c on c.oid = 'public.hz_graph'::regclass where u.index_name = 'public.hz_graph'`).Scan(&matched); err != nil || !matched {
+		t.Errorf("the record's OID and file node of public.hz_graph match pg_class: %t, %v, want both to match", matched, err)
+	}
 
 	scan, err := h.connect().Begin(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = scan.Rollback(context.Background()) }()
+	counts := func() (returned, fetched int64) {
+		if err := scan.QueryRow(h.ctx, `select pg_stat_get_xact_tuples_returned('hz_graph'::regclass), pg_stat_get_xact_tuples_fetched('hz_graph'::regclass)`).
+			Scan(&returned, &fetched); err != nil {
+			t.Fatal(err)
+		}
+		return returned, fetched
+	}
 	if _, err := scan.Exec(h.ctx, `set local enable_seqscan = off`); err != nil {
 		t.Fatal(err)
 	}
+	returnedBefore, fetchedBefore := counts()
 	var nearest int
 	if err := scan.QueryRow(h.ctx, `select id from hz order by hz_slow(embedding)::vector(3) <-> '[5,5,5]' limit 1`).Scan(&nearest); err != nil {
 		t.Fatal(err)
 	}
-	var returned, fetched int64
-	if err := scan.QueryRow(h.ctx, `select pg_stat_get_xact_tuples_returned('hz_graph'::regclass), pg_stat_get_xact_tuples_fetched('hz_graph'::regclass)`).
-		Scan(&returned, &fetched); err != nil {
-		t.Fatal(err)
-	}
+	returnedAfter, fetchedAfter := counts()
+	returned, fetched := returnedAfter-returnedBefore, fetchedAfter-fetchedBefore
 	if nearest != 1 || returned != fetched+1 {
 		t.Errorf("control: the rebuilt index's scan for the replaced vector answered row %d, returned %d entries and fetched %d live rows, "+
 			"want row 1 and one entry more than live rows, the replaced version's", nearest, returned, fetched)
 	}
 }
 
-// TestAFoundRebuildRecordsTheHorizonItsStartRead (cf-want): a rebuild whose sender's context ends
-// while it runs, as a stopping server's does, runs on to its end unrecorded; the successor's pass
-// finds it completed and records for the index the horizon its start line named, which its found
-// line names too.
-func TestAFoundRebuildRecordsTheHorizonItsStartRead(t *testing.T) {
+// TestACancelledRebuildKeepsTheIndexsHorizon (cf-want): a rebuild that pg_cancel_backend ends, while
+// its REINDEX waits for a writer of the test's own, changes neither the index's recorded horizon nor
+// its file node: they stay those of its last completed rebuild.
+func TestACancelledRebuildKeepsTheIndexsHorizon(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.chz")})
+	h.graphTable("chz", false, "a")
+	h.record()
+	h.want("chz")
+	h.passAndSettle()
+	before := h.horizon("chz_a")
+	if before == 0 {
+		t.Fatal("the wanted rebuild recorded no horizon")
+	}
+	h.want("chz")
+	release := h.writer("chz")
+	defer release()
+	h.pass()
+	h.signal(h.waiting(store.MaintenanceReindexApplication), false)
+	h.idle(h.upkeep)
+	ended := h.linesWhere(LineRebuild, "index", "public.chz_a")
+	if len(ended) != 2 || h.field(ended[1], "outcome") != string(OutcomeCancelled) {
+		t.Fatalf("the rebuilds logged %q, want a second line, cancelled", ended)
+	}
+	if got := h.horizon("chz_a"); got != before {
+		t.Errorf("after a rebuild that pg_cancel_backend ended, rebuild_horizon is %d, want it unchanged at %d", got, before)
+	}
+}
+
+// TestAFoundRebuildRecordsNoHorizon (cf-want): a rebuild whose sender's context ends while it runs,
+// as a stopping server's does, runs on to its end unrecorded; the successor's pass finds it
+// completed and records the index's new OID with no horizon, since nothing shows that the index the
+// name now names is the one the rebuild produced, so the table has no clean horizon.
+func TestAFoundRebuildRecordsNoHorizon(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
 	config := Config{Tables: named(t, "public.fhz")}
@@ -203,11 +275,7 @@ func TestAFoundRebuildRecordsTheHorizonItsStartRead(t *testing.T) {
 	release()
 	h.keyFree()
 	h.idle(h.upkeep)
-	if got := h.horizon("fhz_a"); got != 0 {
-		t.Fatalf("the stopped sender recorded the horizon %d, want none until a pass finds the end", got)
-	}
-	started := h.startedHorizons("fhz_a")
-	if len(started) != 1 || started[0] == "" || started[0] == "0" {
+	if started := h.startedHorizons("fhz_a"); len(started) != 1 || started[0] == "" {
 		t.Fatalf("the start lines name the horizons %q, want one", started)
 	}
 	h.passOf(h.buildWith(config))
@@ -215,39 +283,44 @@ func TestAFoundRebuildRecordsTheHorizonItsStartRead(t *testing.T) {
 	if len(found) != 1 || h.field(found[0], "outcome") != string(OutcomeCompletedFound) {
 		t.Fatalf("the successor logged %q, want one completed_found line", found)
 	}
-	if got := strconv.FormatUint(h.horizon("fhz_a"), 10); got != started[0] || h.field(found[0], "horizon") != started[0] {
-		t.Errorf("the record holds the horizon %s and the found line names %s, want the horizon of the start line, %s",
-			got, h.field(found[0], "horizon"), started[0])
+	if got := h.horizon("fhz_a"); got != 0 || h.field(found[0], "horizon") != "unknown" {
+		t.Errorf("after a found completion the record holds the horizon %d and the line names %s, want none and unknown",
+			got, h.field(found[0], "horizon"))
+	}
+	if horizon, ok := h.cleanHorizon("fhz"); ok {
+		t.Errorf("after a found completion the table's clean horizon is %d, want none", horizon)
 	}
 }
 
-// TestAWantedTableIsRebuiltBeforeOtherDueWork (cf-want): two named tables, one whose cycle is due
-// (its option off at first sight) and one with two graphs and no cycle due. After a want of the
-// second, the first pass starts the rebuild of its smallest graph, not the due cycle's rebuild; after
-// that rebuild the want stands, and the next pass rebuilds its other graph. Then each of its graphs
-// has a horizon above the want's transaction ID, so the next pass clears the want, logs it served
-// with the clean horizon, the least of the two, and starts the due cycle's rebuild.
-func TestAWantedTableIsRebuiltBeforeOtherDueWork(t *testing.T) {
-	t.Parallel()
+// TestAWantGoesBeforeACyclesRebuildAndAlternatesWithIt (cf-want): two named tables of two graphs each,
+// one whose cycle is due (its option off at first sight) and one with no cycle due. After a want of
+// the second, the first pass starts the rebuild of the wanted table's smallest graph, not the due
+// cycle's rebuild, and the want stands while the wanted table's other graph has no horizon. Then the
+// starts alternate: the due cycle's rebuild, the wanted table's other graph, after which each wanted
+// graph has a horizon above the want's transaction ID and the next pass deletes the want, logs it
+// served with the clean horizon, the least of the two, and starts the due cycle's other rebuild. The
+// cycle's owed cleanup follows.
+func TestAWantGoesBeforeACyclesRebuildAndAlternatesWithIt(t *testing.T) {
+	// Not parallel: the want has priority only while no older transaction runs on the server.
 	h := newHarness(t, Config{})
 	h.upkeep = h.buildWith(Config{Tables: named(t, "public.wq_due", "public.wq_want")})
-	h.graphTable("wq_due", true, "a")
+	h.graphTable("wq_due", true, "a", "all")
 	h.graphTable("wq_want", false, "a", "all")
-	h.pause(true)
-	h.pass()
-	h.pause(false)
+	h.record()
 	wanted := h.want("wq_want")
+	h.noOlderTransaction(wanted)
 	h.passAndSettle()
 	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.wq_want_a"}) {
 		t.Fatalf("the first pass after the want started %q, want the rebuild of the wanted table's smallest graph, public.wq_want_a, "+
 			"not the rebuild of the older due cycle", got)
 	}
-	if got := h.wanted("wq_want"); got != wanted {
-		t.Fatalf("after the first of the wanted table's two rebuilds the want reads %d, want it to stand at %d", got, wanted)
+	if got := h.wants("wq_want"); !slices.Equal(got, []uint64{wanted}) {
+		t.Fatalf("after the first of the wanted table's two rebuilds the wants read %v, want the want to stand at %d", got, wanted)
 	}
 	h.passAndSettle()
-	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.wq_want_a", "public.wq_want_all"}) {
-		t.Fatalf("the second pass after the want left the starts %q, want the wanted table's other graph next", got)
+	h.passAndSettle()
+	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.wq_want_a", "public.wq_due_a", "public.wq_want_all"}) {
+		t.Fatalf("the next two passes left the starts %q, want the due cycle's rebuild and then the wanted table's other graph", got)
 	}
 	for _, index := range []string{"wq_want_a", "wq_want_all"} {
 		if got := h.horizon(index); got <= wanted {
@@ -255,8 +328,8 @@ func TestAWantedTableIsRebuiltBeforeOtherDueWork(t *testing.T) {
 		}
 	}
 	h.passAndSettle()
-	if got := h.wanted("wq_want"); got != 0 {
-		t.Errorf("with each graph's horizon above it the want still reads %d, want it cleared", got)
+	if got := h.wants("wq_want"); len(got) != 0 {
+		t.Errorf("with each graph's horizon above it the wants read %v, want none", got)
 	}
 	least := min(h.horizon("wq_want_a"), h.horizon("wq_want_all"))
 	if horizon, ok := h.cleanHorizon("wq_want"); !ok || horizon != least {
@@ -267,58 +340,112 @@ func TestAWantedTableIsRebuiltBeforeOtherDueWork(t *testing.T) {
 		h.field(served[0], "horizon") != strconv.FormatUint(least, 10) {
 		t.Errorf("the want-served lines are %q, want one naming the want's transaction ID %d and the clean horizon %d", served, wanted, least)
 	}
-	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.wq_want_a", "public.wq_want_all", "public.wq_due_a"}) {
-		t.Errorf("once the want was served the starts are %q, want the due cycle's rebuild next", got)
+	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.wq_want_a", "public.wq_due_a", "public.wq_want_all", "public.wq_due_all"}) {
+		t.Errorf("once the want was served the starts are %q, want the due cycle's other rebuild next", got)
+	}
+	h.passAndSettle()
+	if got := h.started(StatementCleanup); !slices.Equal(got, []string{"public.wq_due"}) {
+		t.Errorf("after the cycle's last rebuild the cleanups started are %q, want the cycle's own", got)
 	}
 }
 
-// TestAWantCommittedAfterTheHorizonReadSurvivesThatRebuild (cf-want): a transaction of the test's
-// own wants a table and stays open while a pass starts the rebuild of the table's due graph, then
-// commits once that rebuild has read its horizon. That horizon is the want's transaction ID, since
-// the want's transaction was the oldest open, so the rebuild serves no want: the next pass rebuilds
-// the graph again rather than clearing the want, and only the pass after clears it.
+// TestAnOwedCleanupGoesBeforeAWant (cf-want): with a cycle that has rebuilt each of its graphs and
+// owes its cleanup, and a want of another table, the first pass starts the owed cleanup, since a
+// delay past the restart window throws away that cycle's rebuilds; the next pass starts the wanted
+// rebuild.
+func TestAnOwedCleanupGoesBeforeAWant(t *testing.T) {
+	// Not parallel: the want has priority only while no older transaction runs on the server.
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.oc_owed", "public.oc_want")})
+	h.graphTable("oc_owed", false, "a")
+	h.graphTable("oc_want", false, "a")
+	h.record()
+	h.owe("oc_owed")
+	wanted := h.want("oc_want")
+	h.noOlderTransaction(wanted)
+	h.passAndSettle()
+	if cleaned, rebuilt := h.started(StatementCleanup), h.started(StatementRebuild); !slices.Equal(cleaned, []string{"public.oc_owed"}) || len(rebuilt) != 0 {
+		t.Fatalf("the first pass started the cleanups %q and the rebuilds %q, want the owed cleanup alone", cleaned, rebuilt)
+	}
+	h.passAndSettle()
+	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.oc_want_a"}) {
+		t.Errorf("the next pass started the rebuilds %q, want the wanted one", got)
+	}
+}
+
+// TestAStreamOfWantsCannotStarveADueCycle (cf-want): before every pass a new want of a one-graph
+// table commits, so that table always has a want no rebuild has served; a second table's cycle of
+// two graphs is due. Within eight passes that cycle still rebuilds each of its graphs and completes
+// with its cleanup, since a wanted rebuild gives the next start to the due cycle.
+func TestAStreamOfWantsCannotStarveADueCycle(t *testing.T) {
+	// Not parallel: each want has priority only while no older transaction runs on the server.
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.st_due", "public.st_want")})
+	h.graphTable("st_due", true, "a", "all")
+	h.graphTable("st_want", false, "a")
+	h.record()
+	for pass := 1; pass <= 8; pass++ {
+		h.noOlderTransaction(h.want("st_want"))
+		h.passAndSettle()
+		if len(h.cleaned("st_due")) == 1 {
+			if wanted := h.started(StatementRebuild); slices.Index(wanted, "public.st_want_a") < 0 {
+				t.Errorf("the starts %q hold no wanted rebuild, want the wants served beside the cycle", wanted)
+			}
+			return
+		}
+	}
+	t.Errorf("with a want before every pass the due cycle did not complete within eight passes; the starts: %q, the cleanups: %q",
+		h.started(StatementRebuild), h.started(StatementCleanup))
+}
+
+// TestAWantCommittedAfterTheHorizonReadSurvivesThatRebuild (cf-want): a committed want of a table
+// with one graph and no cycle due makes a pass start its rebuild while a second want's transaction,
+// the oldest the server runs, stays open, and commits only once that rebuild has read its horizon.
+// That horizon is the second want's transaction ID, so the rebuild serves the first want and not the
+// second: the next pass deletes the first want alone and rebuilds the graph again, and only the pass
+// after deletes the second.
 func TestAWantCommittedAfterTheHorizonReadSurvivesThatRebuild(t *testing.T) {
-	// Not parallel: the rebuild's horizon equals the want's transaction ID only where no older
+	// Not parallel: the rebuild's horizon equals the open want's transaction ID only where no older
 	// transaction of a test beside it is open.
 	for attempt := 1; ; attempt++ {
 		concluded := func() bool {
 			h := newHarness(t, Config{})
 			table := "ws" + strconv.Itoa(attempt)
 			h.upkeep = h.buildWith(Config{Tables: named(t, "public."+table)})
-			h.graphTable(table, true, "a")
-			h.pause(true)
-			h.pass()
-			h.pause(false)
+			h.graphTable(table, false, "a")
+			h.record()
+			first := h.want(table)
 			tx, err := h.connect().Begin(h.ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
-			wanted := h.wantIn(tx, table)
+			second := h.wantIn(tx, table)
+			h.noOlderTransaction(first)
 			h.pass()
 			if started := h.startedHorizons(table + "_a"); len(started) != 1 {
-				t.Fatalf("the pass over the due graph started %q, want one rebuild", started)
+				t.Fatalf("the pass over the wanted graph started %q, want one rebuild", started)
 			}
 			if err := tx.Commit(h.ctx); err != nil {
 				t.Fatal(err)
 			}
 			h.idle(h.upkeep)
-			if got := h.horizon(table + "_a"); got != wanted {
-				t.Logf("attempt %d: the rebuild's horizon is %d, not the want's transaction ID %d: an older transaction was open, "+
-					"so this attempt cannot tell a horizon equal to the want from one below it", attempt, got, wanted)
+			if got := h.horizon(table + "_a"); got != second {
+				t.Logf("attempt %d: the rebuild's horizon is %d, not the open want's transaction ID %d: an older transaction was open, "+
+					"so this attempt cannot tell a horizon equal to the want from one below it", attempt, got, second)
 				return false
 			}
 			h.passAndSettle()
-			if served := h.lines(LineWantServed); len(served) != 0 || h.wanted(table) != wanted {
-				t.Fatalf("after the rebuild whose horizon equals the want's transaction ID, the pass logged the want served %q and the want reads %d, "+
-					"want the want to stand at %d", served, h.wanted(table), wanted)
+			if got := h.wants(table); !slices.Equal(got, []uint64{second}) {
+				t.Fatalf("after the rebuild whose horizon equals the second want's transaction ID the wants read %v, "+
+					"want the second want to stand at %d and the first, %d, served", got, second, first)
 			}
 			if started := h.startedHorizons(table + "_a"); len(started) != 2 {
-				t.Fatalf("the pass after the want's commit started the rebuilds %q, want the graph rebuilt again", started)
+				t.Fatalf("the pass after the second want's commit started the rebuilds %q, want the graph rebuilt again", started)
 			}
 			h.passAndSettle()
-			if got := h.wanted(table); got != 0 || len(h.lines(LineWantServed)) != 1 {
-				t.Errorf("after a rebuild whose horizon is above the want's transaction ID the want reads %d, want it cleared and served once", got)
+			if got := h.wants(table); len(got) != 0 {
+				t.Errorf("after a rebuild whose horizon is above the second want's transaction ID the wants read %v, want none", got)
 			}
 			return true
 		}()
@@ -332,19 +459,18 @@ func TestAWantCommittedAfterTheHorizonReadSurvivesThatRebuild(t *testing.T) {
 }
 
 // TestAWantWaitsForAnOlderTransaction (cf-want): a transaction of the test's own takes a transaction
-// ID and stays open; then a want of one named table commits, while another named table's cycle is
-// due. While the older transaction stays open no rebuild could serve the want, so two passes take
-// the due cycle's work and start no rebuild of the wanted table. Once the older transaction ends the
-// next pass rebuilds the wanted table, and the pass after clears the want.
+// ID, holds no lock on either table and no snapshot, and stays open; then a want of one named table
+// commits, while another named table's cycle is due. While the older transaction stays open no
+// rebuild could serve the want, so two passes take the due cycle's rebuild and its cleanup and
+// start no rebuild of the wanted table. Once the older transaction ends the next pass rebuilds the
+// wanted table, and the pass after deletes the want.
 func TestAWantWaitsForAnOlderTransaction(t *testing.T) {
 	// Not parallel: the older transaction is the test's own only where no test beside it holds one.
 	h := newHarness(t, Config{})
 	h.upkeep = h.buildWith(Config{Tables: named(t, "public.wo_due", "public.wo_want")})
 	h.graphTable("wo_due", true, "a")
 	h.graphTable("wo_want", false, "a")
-	h.pause(true)
-	h.pass()
-	h.pause(false)
+	h.record()
 	older, err := h.connect().Begin(h.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -360,8 +486,10 @@ func TestAWantWaitsForAnOlderTransaction(t *testing.T) {
 		t.Fatalf("two rebuilds of the wanted index record one horizon, %s: a rebuild started while a transaction older than the want "+
 			"stays open serves nothing, and the next pass starts it again", started[0])
 	}
-	if started := h.started(StatementRebuild); slices.Contains(started, "public.wo_want_a") || !slices.Contains(started, "public.wo_due_a") {
-		t.Fatalf("while a transaction older than the want stayed open the passes started %q, want the due cycle's work and no rebuild of the wanted table", started)
+	if started, cleaned := h.started(StatementRebuild), h.started(StatementCleanup); !slices.Equal(started, []string{"public.wo_due_a"}) ||
+		!slices.Equal(cleaned, []string{"public.wo_due"}) {
+		t.Fatalf("while a transaction older than the want stayed open the passes started the rebuilds %q and the cleanups %q, "+
+			"want the due cycle's rebuild and cleanup and no rebuild of the wanted table", started, cleaned)
 	}
 	if err := older.Commit(h.ctx); err != nil {
 		t.Fatal(err)
@@ -371,7 +499,136 @@ func TestAWantWaitsForAnOlderTransaction(t *testing.T) {
 		t.Fatalf("once the older transaction ended the wanted index's rebuilds name the horizons %q, want one above the want's transaction ID %d", started, wanted)
 	}
 	h.passAndSettle()
-	if got := h.wanted("wo_want"); got != 0 {
-		t.Errorf("after the wanted rebuild the want reads %d, want it cleared", got)
+	if got := h.wants("wo_want"); len(got) != 0 {
+		t.Errorf("after the wanted rebuild the wants read %v, want none", got)
+	}
+}
+
+// TestAWantedRebuildTakesTheRebuildGuards (cf-want): under the pause a want starts nothing, and its
+// refusal line names the pause, the wanted index and the want's transaction ID. With free disk that
+// covers a due cycle's small graph but not the wanted table's large one, the wanted rebuild is
+// refused by disk and logged, and the same pass goes on to the due cycle's rebuild.
+func TestAWantedRebuildTakesTheRebuildGuards(t *testing.T) {
+	// Not parallel: the want has priority only while no older transaction runs on the server.
+	const gib = int64(1) << 30
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.wg_due", "public.wg_want")})
+	h.graphTable("wg_due", true, "a")
+	h.graphTable("wg_want", false, "all")
+	h.record()
+	wanted := h.want("wg_want")
+	h.noOlderTransaction(wanted)
+	h.pause(true)
+	h.passAndSettle()
+	refused := h.linesWhere(LineRefused, "index", "public.wg_want_all")
+	if len(h.lines(LineStarted)) != 0 || len(refused) != 1 || h.field(refused[0], "guard") != string(GuardPause) ||
+		h.field(refused[0], "wanted_xid") != strconv.FormatUint(wanted, 10) {
+		t.Fatalf("under the pause the pass started %q and refused %q, want nothing started and the wanted rebuild refused by the pause",
+			h.lines(LineStarted), refused)
+	}
+	h.pause(false)
+	small, large := h.size("wg_due_a"), h.size("wg_want_all")
+	if small >= large {
+		t.Fatalf("control: public.wg_due_a holds %d bytes and public.wg_want_all %d, want the due graph the smaller", small, large)
+	}
+	h.writeGauge(gauged(100*gib-9*gib-(small+large), 0, 16, "1m", 0.1, 16))
+	h.passAndSettle()
+	refused = h.linesWhere(LineRefused, "index", "public.wg_want_all")
+	if len(refused) != 2 || h.field(refused[1], "guard") != string(GuardDisk) {
+		t.Fatalf("with free disk short of the wanted graph's need the refusals are %q, want a second, by disk", refused)
+	}
+	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.wg_due_a"}) {
+		t.Errorf("after the wanted rebuild's refusal the pass started %q, want the due cycle's rebuild", got)
+	}
+}
+
+// TestAWantedRebuildKeepsTheBaselineOutsideACycle (cf-want): a wanted rebuild of a table whose cycle
+// is not due records the index's new OID, its file node and its horizon, and keeps the size,
+// population, counters and time of the index's baseline, from which its cycle falls due; it adds
+// nothing to the table's cycle.
+func TestAWantedRebuildKeepsTheBaselineOutsideACycle(t *testing.T) {
+	// Not parallel: the want has priority only while no older transaction runs on the server.
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.wb")})
+	h.graphTable("wb", false, "a")
+	h.record()
+	read := func() (baseline string, oid uint32, rebuilt []string, due *time.Time) {
+		if err := h.db.Pool.QueryRow(h.ctx, `select format('%s %s %s %s %s', u.size_bytes, u.population, u.tup_upd, u.tup_del, u.baseline_at),
+			u.index_oid, t.rebuilt, t.cycle_due_at from index_upkeep u join index_upkeep_tables t on t.table_name = u.table_name
+			where u.index_name = 'public.wb_a'`).Scan(&baseline, &oid, &rebuilt, &due); err != nil {
+			t.Fatal(err)
+		}
+		return baseline, oid, rebuilt, due
+	}
+	before, oidBefore, _, _ := read()
+	h.exec(`update wb set embedding = array[random(), random(), random()]::vector where id % 10 = 0`)
+	wanted := h.want("wb")
+	h.noOlderTransaction(wanted)
+	h.passAndSettle()
+	after, oidAfter, rebuilt, due := read()
+	if oidAfter == oidBefore || oidAfter != h.oid("wb_a") || h.horizon("wb_a") <= wanted {
+		t.Fatalf("after the wanted rebuild the record holds OID %d (it was %d, pg_class reads %d) and the horizon %d, "+
+			"want the new OID and a horizon above the want's transaction ID %d", oidAfter, oidBefore, h.oid("wb_a"), h.horizon("wb_a"), wanted)
+	}
+	if after != before || len(rebuilt) != 0 || due != nil {
+		t.Errorf("after the wanted rebuild outside a cycle the baseline reads %q (it was %q), the cycle's rebuilt %q and its due time %v, "+
+			"want the baseline unchanged, nothing rebuilt in a cycle and none due", after, before, rebuilt, due)
+	}
+}
+
+// TestAnOpenWantBlocksNoPassWrite (cf-want): a caller's transaction wants a named table and stays open
+// while passes write that table's record: a refusal by the pause that records what held its cycle,
+// with the overdue warning; the near-limit cancel of the table's running rebuild, which records
+// freezing as what held the cycle; and the rebuild that then completes, which takes a new baseline.
+// Each pass and each statement's end finishes within its bound while the want's transaction stays
+// open.
+func TestAnOpenWantBlocksNoPassWrite(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	config := Config{Tables: named(t, "public.ow"), CycleDeadline: time.Millisecond}
+	h.upkeep = h.buildWith(config)
+	h.graphTable("ow", true, "a")
+	h.record()
+	caller, err := h.connect().Begin(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = caller.Rollback(context.Background()) }()
+	h.wantIn(caller, "ow")
+	within := func(what string, pass func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			pass()
+		}()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s did not finish within 30 s while the want's transaction stayed open", what)
+		}
+	}
+	h.pause(true)
+	within("a pass under the pause", h.pass)
+	if held := h.held("ow"); held["reason"] != "guard" || h.logged(LineOverdue) == 0 {
+		t.Fatalf("under the pause the record keeps %v as what held the cycle and the overdue warning was logged %d time(s), "+
+			"want the guard and the warning", held, h.logged(LineOverdue))
+	}
+	h.pause(false)
+	release := h.writer("ow")
+	defer release()
+	within("a pass that starts the rebuild", h.pass)
+	h.waiting(store.MaintenanceReindexApplication)
+	within("the near-limit pass", func() { h.passOf(h.buildWith(Config{Tables: config.Tables, NearLimit: 1})) })
+	within("the cancelled rebuild's end", func() { h.idle(h.upkeep) })
+	if held := h.held("ow"); held["reason"] != "freezing" {
+		t.Fatalf("after the near-limit cancel the record keeps %v as what held the cycle, want freezing", held)
+	}
+	release()
+	within("a pass and the rebuild it starts", h.passAndSettle)
+	ended := h.linesWhere(LineRebuild, "index", "public.ow_a")
+	if len(ended) != 2 || h.field(ended[1], "outcome") != string(OutcomeCompleted) || h.horizon("ow_a") == 0 {
+		t.Errorf("while the want's transaction stayed open the rebuilds logged %q and recorded the horizon %d, want a second, completed, "+
+			"with its horizon", ended, h.horizon("ow_a"))
 	}
 }

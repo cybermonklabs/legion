@@ -4,18 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// stateRow is index_upkeep_state's one row: the gauge's configuration and health, and the pause.
+// stateRow is index_upkeep_state's one row: the gauge's configuration and health, the pause, and
+// whether a cycle's rebuild goes before a want at the next start (cycleTurn).
 type stateRow struct {
 	gauge       string
 	firstPassAt *time.Time
 	goodAt      *time.Time
 	gaugeError  *string
 	paused      bool
+	cycleTurn   bool
 }
 
 // tableRow is one table's row of index_upkeep_tables.
@@ -53,6 +56,8 @@ type indexRow struct {
 	rebuildBackendStart  *time.Time
 	rebuildWorkers       *int32
 	rebuildReadings      []byte
+	horizon              *uint64 // the horizon of the last completed rebuild a process saw end, nil where none is known
+	filenode             *uint32 // the file node that rebuild produced, which the horizon holds for
 }
 
 // startReadings is what the record keeps beside a start, which the line of its end repeats when a
@@ -81,10 +86,32 @@ func readingJSON(reading map[string]any) string {
 	return string(encoded)
 }
 
+// parseXID reads an xid8 as its text, nil where the column is null.
+func parseXID(text *string) (*uint64, error) {
+	if text == nil {
+		return nil, nil
+	}
+	value, err := strconv.ParseUint(*text, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("read the transaction ID %q: %w", *text, err)
+	}
+	return &value, nil
+}
+
+// xidText is an xid8's text for a query parameter that the query casts ($n::text::xid8), nil for
+// none.
+func xidText(value uint64) *string {
+	if value == 0 {
+		return nil
+	}
+	text := strconv.FormatUint(value, 10)
+	return &text
+}
+
 func (u *Upkeep) readState(ctx context.Context) (stateRow, error) {
 	var s stateRow
-	if err := u.store.Pool.QueryRow(ctx, `select gauge, gauge_first_pass_at, gauge_good_at, gauge_error, paused
-		from public.index_upkeep_state`).Scan(&s.gauge, &s.firstPassAt, &s.goodAt, &s.gaugeError, &s.paused); err != nil {
+	if err := u.store.Pool.QueryRow(ctx, `select gauge, gauge_first_pass_at, gauge_good_at, gauge_error, paused, cycle_turn
+		from public.index_upkeep_state`).Scan(&s.gauge, &s.firstPassAt, &s.goodAt, &s.gaugeError, &s.paused, &s.cycleTurn); err != nil {
 		return stateRow{}, fmt.Errorf("read the upkeep's state: %w", err)
 	}
 	return s, nil
@@ -115,17 +142,59 @@ func (u *Upkeep) readTables(ctx context.Context) (map[string]*tableRow, error) {
 	return tables, nil
 }
 
+// pendingWant is a named table's oldest pending want: its transaction ID and time.
+type pendingWant struct {
+	table string
+	xid   uint64
+	at    time.Time
+}
+
+// readWants reads each table's oldest pending want, by table.
+func (u *Upkeep) readWants(ctx context.Context) (map[string]pendingWant, error) {
+	rows, err := u.store.Pool.Query(ctx, `select distinct on (table_name) table_name, wanted_xid::text, wanted_at
+		from public.index_upkeep_wants order by table_name, wanted_xid`)
+	if err != nil {
+		return nil, fmt.Errorf("read the wants: %w", err)
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingWant, error) {
+		var w pendingWant
+		var text string
+		if err := row.Scan(&w.table, &text, &w.at); err != nil {
+			return w, err
+		}
+		xid, err := parseXID(&text)
+		if err == nil {
+			w.xid = *xid
+		}
+		return w, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the wants: %w", err)
+	}
+	wants := make(map[string]pendingWant, len(read))
+	for _, w := range read {
+		wants[w.table] = w
+	}
+	return wants, nil
+}
+
 func (u *Upkeep) readIndexes(ctx context.Context) (map[string]*indexRow, error) {
 	rows, err := u.store.Pool.Query(ctx, `select index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, due_now,
-		rebuild_started_at, rebuild_instance_start, rebuild_backend, rebuild_backend_start, rebuild_workers, rebuild_readings
+		rebuild_started_at, rebuild_instance_start, rebuild_backend, rebuild_backend_start, rebuild_workers, rebuild_readings,
+		rebuild_horizon::text, rebuild_filenode
 		from public.index_upkeep`)
 	if err != nil {
 		return nil, fmt.Errorf("read the upkeep's indexes: %w", err)
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*indexRow, error) {
 		i := &indexRow{}
+		var horizon *string
 		err := row.Scan(&i.name, &i.table, &i.oid, &i.size, &i.population, &i.upd, &i.del, &i.dueNow,
-			&i.rebuildStartedAt, &i.rebuildInstanceStart, &i.rebuildBackend, &i.rebuildBackendStart, &i.rebuildWorkers, &i.rebuildReadings)
+			&i.rebuildStartedAt, &i.rebuildInstanceStart, &i.rebuildBackend, &i.rebuildBackendStart, &i.rebuildWorkers, &i.rebuildReadings,
+			&horizon, &i.filenode)
+		if err == nil {
+			i.horizon, err = parseXID(horizon)
+		}
 		return i, err
 	})
 	if err != nil {
@@ -175,17 +244,44 @@ func (u *Upkeep) hold(ctx context.Context, table, reason string, at time.Time, s
 // recorded the cancel, and the GiveWays finds the cycle it held by that backend (GiveWays.record).
 const clearRebuild = `rebuild_started_at = null, rebuild_instance_start = null, rebuild_workers = null, rebuild_readings = null`
 
-// rebaseline writes index's baseline after a completed rebuild, observed or found: its OID, size,
-// population and counters now, due no longer; clears its start; and adds it to its table's rebuilt.
-func (u *Upkeep) rebaseline(ctx context.Context, index, table string, oid uint32, size int64, population float64, upd, del int64) error {
+// rebuildIdentity is what a completed rebuild that this process saw end produced, which the clean
+// horizon holds for: the snapshot xmin the rebuild read before its REINDEX and the file node of the
+// index it produced. Its zero value, for a completion a later pass found, records no horizon.
+type rebuildIdentity struct {
+	horizon  uint64
+	filenode uint32
+}
+
+// identityArgs is identity's horizon and file node as query parameters, null where unknown.
+func (i rebuildIdentity) identityArgs() (*string, *uint32) {
+	if i.horizon == 0 {
+		return nil, nil
+	}
+	return xidText(i.horizon), &i.filenode
+}
+
+// rebaseline writes index's baseline after a completed rebuild of its table's due cycle, observed or
+// found: its OID, size, population and counters now, due no longer, and the rebuild's identity;
+// clears its start; and adds it to its table's rebuilt.
+func (u *Upkeep) rebaseline(ctx context.Context, index, table string, oid uint32, size int64, population float64, upd, del int64, identity rebuildIdentity) error {
+	horizon, filenode := identity.identityArgs()
 	if err := u.exec(ctx, "record the rebuild of "+index, `update public.index_upkeep set index_oid = $2, size_bytes = $3, population = $4,
-		tup_upd = $5, tup_del = $6, due_now = false, baseline_at = now(), `+clearRebuild+` where index_name = $1`,
-		index, oid, size, population, upd, del); err != nil {
+		tup_upd = $5, tup_del = $6, due_now = false, baseline_at = now(), rebuild_horizon = $7::text::xid8, rebuild_filenode = $8,
+		`+clearRebuild+` where index_name = $1`, index, oid, size, population, upd, del, horizon, filenode); err != nil {
 		return err
 	}
 	return u.exec(ctx, "record the rebuild of "+index+" in its cycle", `update public.index_upkeep_tables
 		set rebuilt = case when $2 = any(rebuilt) then rebuilt else array_append(rebuilt, $2) end, last_rebuild_at = now()
 		where table_name = $1`, table, index)
+}
+
+// recordRebuild writes a completed rebuild outside a due cycle, as a want's, observed or found: the
+// index's OID and the rebuild's identity, and clears its start. It keeps the index's baseline, from
+// which its cycle falls due, and adds nothing to its table's cycle.
+func (u *Upkeep) recordRebuild(ctx context.Context, index string, oid uint32, identity rebuildIdentity) error {
+	horizon, filenode := identity.identityArgs()
+	return u.exec(ctx, "record the rebuild of "+index, `update public.index_upkeep set index_oid = $2, rebuild_horizon = $3::text::xid8,
+		rebuild_filenode = $4, `+clearRebuild+` where index_name = $1`, index, oid, horizon, filenode)
 }
 
 // clearRebuildStart clears index's start, decided otherwise than completed.
@@ -211,9 +307,12 @@ func (u *Upkeep) clearCleanupStart(ctx context.Context, table string) error {
 	return u.exec(ctx, "clear the cleanup start of "+table, `update public.index_upkeep_tables set `+clearCleanup+` where table_name = $1`, table)
 }
 
-// forget deletes table's rows from the record.
+// forget deletes table's rows from the record, its wants among them.
 func (u *Upkeep) forget(ctx context.Context, table string) error {
 	if err := u.exec(ctx, "forget the indexes of "+table, `delete from public.index_upkeep where table_name = $1`, table); err != nil {
+		return err
+	}
+	if err := u.exec(ctx, "forget the wants of "+table, `delete from public.index_upkeep_wants where table_name = $1`, table); err != nil {
 		return err
 	}
 	return u.exec(ctx, "forget "+table, `delete from public.index_upkeep_tables where table_name = $1`, table)
