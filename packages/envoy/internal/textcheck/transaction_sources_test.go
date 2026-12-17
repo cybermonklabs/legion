@@ -163,8 +163,9 @@ type inventoriedTransaction struct {
 // transactions is the inventory of the transactions of the meaning vector work, the embedding
 // queue, the task progress beside it, the block index's scope read and window write, the steps
 // count, the Inbox's ask-thread reads, the read of stored display trees, the cache replay's ranges,
-// the read of a project's repositories and two test hooks, keyed by the function that opens each,
-// as transactionSources keys a function.
+// the read of a project's repositories, a room load's search for the rows that hold landed guarded
+// parts and two test hooks, keyed by the function that opens each, as transactionSources keys a
+// function.
 // Each function must be in the server program, its way in transactionWays, and its bound held where
 // it names one.
 var transactions = map[string]inventoriedTransaction{
@@ -245,6 +246,8 @@ var transactions = map[string]inventoriedTransaction{
 	"internal/dispatch/store.(*cacheReplay).loadRange": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
 		function: "internal/dispatch/store.(*cacheReplay).loadRange", text: "cacheReplayBounds",
 		why: "the cache replay's one range, its whole implicit transaction: its first statement sets statement_timeout cacheReplayStatementBound (2 s), which ends pg_prewarm's read of at most cacheReplayRangeBlocks (1,024) blocks on the server, and lock_timeout 1 ms, so a relation a migration holds is given up rather than waited for"}},
+	"internal/dispatch/docs.(*PgVersioned).restatingRows": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "a room load's search for the rows that hold guarded parts its kept state holds already (moveHeldGuardsLater): one listing of the markers that overlap those parts, by the document's key, then each stored row past the first they name in a statement of its own, its whole implicit transaction, one row by key; the move that follows checks each row again under the room's lock; no timer bounds one"}},
 }
 
 // transactionWatchCases is each case of the transaction log's tests: each test of

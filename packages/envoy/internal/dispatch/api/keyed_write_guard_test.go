@@ -83,6 +83,13 @@ var keyedWriteGuardStops = map[string]string{
 	// as a try of its own (store.Pool.TryExec). The mark leaves rows unread for the reconcile's next
 	// read, so a repeat after a takeover marks the same rows unread again; a failure is only logged.
 	"delivery.Attributor.LeaveLinkedHeadsUnread": "marks the changed links' head rows unread after the issue's write marked its key, which a repeat marks again",
+	// A landing's move of its bytes out of the rows that guarded them (docs.PgVersioned.moveLandedGuards),
+	// which a mover of the docs Service runs once the transaction that stored the landing has
+	// committed and its writer holds no lock (moveLandedLater). The landing's own row already holds
+	// those bytes, so the move changes no document a read answers; each batch rewrites its rows and
+	// drops their markers in one transaction, and a move that does not end is finished at the room's
+	// next load (moveHeldGuardsLater), so a repeat of the request has nothing of it to make again.
+	"docs.Service.runGuardMoves": "moves a stored landing's bytes out of their guarded rows after it committed, which the room's next load finishes where this process does not",
 	// The wait of a write whose try was refused (store.TryWrite, WriteBatch.QueueTry), made once that
 	// write's transaction has rolled back: it sends the refused statement again in tries it always
 	// rolls back (probeHeldInsert), so it writes nothing that stays, and the write that follows runs in
