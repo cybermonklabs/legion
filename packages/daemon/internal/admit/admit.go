@@ -1859,11 +1859,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// record's LastDispatchSeq would reach the snapshot's own sequence, so the real event, once
 		// it finally arrives, would be dropped by that same sequence fence — nothing would ever run
 		// the transition this snapshot stands in for. A snapshot no newer than the record — a
-		// session's own status write the daemon already recorded through sessionStatusWrite,
-		// echoed back by a boot listing taken before the daemon's own reassert landed — is level,
-		// not a change to apply: status stays what recordObservation below already knows, an
-		// admitted root's or a live tree's own state, not the record it briefly showed on
-		// Dispatch. Re-read afterward: the engine's own write (phase, hold) must not be
+		// session's own status write on a root, which the daemon already recorded through
+		// sessionStatusWrite, echoed back by a boot listing taken before the daemon's own reassert
+		// landed — is level, not a change to apply: status stays what recordObservation below
+		// already knows, an admitted root's or a live tree's own state, not the record it briefly
+		// showed on Dispatch. Re-read afterward: the engine's own write (phase, hold) must not be
 		// clobbered by recordObservation writing back the stale copy this call fetched before the
 		// engine ran.
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {

@@ -31,14 +31,13 @@ const (
 	// withdrew the handover.
 	PersonHandoverStatusRow StatusRowKind = "person-handover"
 	// ReassertStatusRow is the daemon setting its own status back over a status that it does not
-	// take (ReassertStatusWrite names the cases): a session's write, which the workflow keeps out
-	// of the record (workflow's sessionStatusWrite). The write it undoes stands in Dispatch, or, for
-	// the set-back an acceptance or a close queues before its request (the API's queueSetBack), may
-	// still land, and the record kept the daemon's status, so this row is queued observing a status
-	// the issue is not meant
-	// to be at, such as done, backlog or icebox, exactly as a person's handover is. Asking the
-	// ordinary rule of it, whether the issue is still in the workflow, would drop the row for
-	// being at the status it exists to undo.
+	// take (ReassertStatusWrite names the cases): a session's write on a root, which the workflow
+	// keeps out of the record (workflow's sessionStatusWrite). The write it undoes stands in
+	// Dispatch, or, for the set-back an acceptance or a close queues before its request (the API's
+	// queueSetBack), may still land, and the record kept the daemon's status, so this row is queued
+	// observing a status the issue is not meant to be at, such as done, backlog or icebox, exactly
+	// as a person's handover is. Asking the ordinary rule of it, whether the issue is still in the
+	// workflow, would drop the row for being at the status it exists to undo.
 	ReassertStatusRow StatusRowKind = "reassert"
 	// CloseStatusRow is the daemon's own close of an issue: the done a merge or an architect's
 	// close_root writes, queued in the transaction that takes the record out of the workflow. The
@@ -88,11 +87,10 @@ type StatusWrite struct {
 	// known for — one migration 20261102003600 gave its kind, queued by a release that fenced
 	// such a write on nothing — which writes as that release wrote it.
 	CloseGeneration uint64 `json:"closeGeneration,omitempty"`
-	// ObservedSeq is the Dispatch sequence of the write that a set-back undoes (ReassertStatusRow):
-	// a session's write (ReassertStatusWrite
-	// names each case). A set-back never writes over a status change that came after that write and
-	// that the daemon did not make (a person's, the owning architect's, or a session's next status,
-	// which a set-back of its own answers): the workflow drops the row as it applies such a change's
+	// ObservedSeq is the Dispatch sequence of the write that a set-back undoes (ReassertStatusRow;
+	// ReassertStatusWrite names each case). A set-back never writes over a status change that came
+	// after that write and that the daemon did not make (a person's or a session's; a session's next
+	// status on a root is set back in turn): the workflow drops the row as it applies such a change's
 	// event (SupersededSetBacks), and before each write the runner reads the issue's events after
 	// ObservedSeq and finishes the row without writing when one of them is such a change, which
 	// covers a change whose event the daemon has not applied. A row with zero, which an earlier
@@ -121,15 +119,16 @@ func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 // ReassertStatusWrite is the daemon's own status set back over a status that the daemon does not
 // take, which the row observes (ReassertStatusRow), at observedSeq, the Dispatch sequence of the
 // write that put that status on the issue. The workflow queues one in these cases. A session with
-// a claim in the issue's tree writes a status, the owning architect's on a child included
-// (workflow's sessionStatusWrite). A session with no claim in the tree writes a status on a root
-// that runs or that waits on a person (sessionStatusWrite too). The sign_off and close_root routes
-// queue one before
-// each Dispatch write of their act, observed at the sequence that request is fenced on: the undo
-// of an acceptance or a close the daemon sent and did not record, which the act's fact drops once
-// taken (Store.DropSetBacksOver, DropStatusWrites). For it alone the write may not have landed
-// when the row runs, so the row posts a fence first where Dispatch still stands at that sequence
-// (the outbox's fenceUnlanded).
+// a claim in the issue's tree writes a status on its root (workflow's sessionStatusWrite). A
+// session with no claim in the tree writes a status on a root that runs or that waits on a person
+// (sessionStatusWrite too). A todo lands on a child whose next change runs, which keeps that change
+// (workflow's keepNextChange). No session's write on a child is set back: Dispatch judges who
+// writes a child's status (R35). The sign_off and close_root routes queue one before each Dispatch
+// write of their act, observed at the sequence that request is fenced on: the undo of an
+// acceptance or a close the daemon sent and did not record, which the act's fact drops once taken
+// (Store.DropSetBacksOver, DropStatusWrites). For it alone the write may not have landed when the
+// row runs, so the row posts a fence first where Dispatch still stands at that sequence (the
+// outbox's fenceUnlanded).
 func ReassertStatusWrite(status, observed string, observedSeq int64) StatusWrite {
 	return StatusWrite{Kind: ReassertStatusRow, Status: status, ObservedStatus: observed, ObservedSeq: observedSeq}
 }

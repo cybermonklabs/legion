@@ -362,22 +362,24 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-// sessionStatusWrite takes a lifecycle status change written by a session whose write the workflow
-// does not act on. A session holding a claim in the issue's tree is an agent, never a human move,
-// since a phase ends only by its completion (the `legion` tool's `handoff_complete`) and a tree
-// only by the architect's sign-off. Any other session on the root of a running tree — one holding
-// its admission slot, or one waiting on a person, whose tree stays live and which keeps its slot
-// — another tree's agent, or one outside Legion that took the issue for its own, has no part
-// in the tree it would end or park, so the tree's architect is told who wrote what. Either way the
-// workflow does not react: the observation is recorded with the status kept (keepStatus), and the
-// daemon re-asserts its own status through the outbox. A person's move and the daemon's own write
-// carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on.
+// sessionStatusWrite takes a lifecycle status change written by a session on a root, whose write the
+// workflow does not act on. A session holding a claim in the root's tree is an agent, never a human
+// move, since a phase ends only by its completion (the `legion` tool's `handoff_complete`) and a
+// tree only by the architect's sign-off or close_root. Any other session on the root of a running
+// tree — one holding its admission slot, or one waiting on a person, whose tree stays live and
+// which keeps its slot — another tree's agent, or one outside Legion that took the issue for its
+// own, has no part in the tree it would end or park, so the tree's architect is told who wrote
+// what. Either way the workflow does not react: the observation is recorded with the status kept
+// (keepStatus), and the daemon re-asserts its own status through the outbox. A person's move and
+// the daemon's own write carry no session (intake.DispatchIssue.ActorSession): they are the
+// workflow's to act on.
 //
-// Every lifecycle status write of a session of the tree is set back, the owning architect's on a
-// child it owns included: a child closes from its merge and its checks, and only the controller or
-// a person cancels, defers or redistributes it (record.EndChildRule).
+// A session's write on a child is the workflow's to act on too. Dispatch judges who may write a
+// child's status and refuses every other write: of an agent session it takes only the managing
+// architect's todo from triage, and only people and the controller move a child to any other status
+// (R35, design row 14). Dispatch judges no root, so a session's write on one is set back here.
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" {
+	if fact.ActorSession == "" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
@@ -399,25 +401,13 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		// re-admitted after it left the workflow among them, whose readmit put it back at admitted
 		// while the ended run's lifecycle still stands open: where no tree runs, an outside
 		// session's write is a person's move, which is the whole of the question.
-		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Left()
+		waiting := issue.AwaitingPerson() && !issue.Left()
 		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
-			return false, err
-		}
-	}
-	// The owning architect's done on a child whose work merged is set back like any other session's
-	// write, and the child's close is judged, since its checks decide it (D16, door 7). That set-back
-	// is architectsDoneSetBack's to queue, once it knows what the done moved.
-	byChecks := false
-	if agent && fact.Status == record.DoneStatus {
-		if byChecks, err = e.closesByChecks(ctx, tx, issue); err != nil {
 			return false, err
 		}
 	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
-	}
-	if byChecks {
-		return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact)
 	}
 	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
 		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
@@ -429,21 +419,6 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
-}
-
-// architectOwns says whether the architect of architect, an issue of issue's tree, owns issue by the
-// rule of the API's operations on a child (record.OwnsUnder). The tree root's architect owns every
-// issue of its tree, so it is answered with no read of the tree. A sub-architect is judged over the
-// tree's records.
-func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
-	if claim.IsTreeRoot(architect, issue.Tree) {
-		return true, nil
-	}
-	members, err := e.treeMembers(ctx, tx, issue)
-	if err != nil {
-		return false, err
-	}
-	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,

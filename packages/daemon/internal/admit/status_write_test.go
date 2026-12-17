@@ -145,14 +145,15 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// Where no tree runs — on a child of a running tree, a root still waiting for its slot, or a
-// closed root — a session with no claim there writes a status as a person does: the child parks
-// and its architect is told, the waiting root leaves the line, the closed root is re-admitted.
-// A session that holds a claim only in another tree, that tree's architect among them, is such a
-// session. So is an earlier session of the tree's own architect, which a fresh session replaced:
+// A session's write on a child is a person's move whoever wrote it, since Dispatch judges who may
+// write a child's status (R35): the child parks or closes and its architect is told. Where no tree
+// runs — a root still waiting for its slot, or a closed root — a session with no claim there writes
+// a status as a person does too: the waiting root leaves the line, the closed root is re-admitted.
+// The child cases name sessions with no claim in the tree: one outside Legion, another tree's
+// architect, and an earlier session of the tree's own architect, which a fresh session replaced, so
 // the claims row names the later session alone. Each case compares the session's write with a
-// person's on the same record: the issue, its root, the slots and every queued effect must come
-// out the same.
+// person's on the same record: the issue, its root, the slots and every queued effect must come out
+// the same.
 func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	parent := "LEGION-1"

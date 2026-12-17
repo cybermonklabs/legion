@@ -17,10 +17,9 @@ import (
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
 // records only roots and orphans because this runs first in intake.ApplyFact.
 //
-// A session of the tree cannot start an unrecorded child or write its status: an architect
-// acquires work and cannot give it away, mark it done, or defer it, so only a person or the
-// project controller moves a child (R35, R38). A session's write on an unrecorded child is set
-// back as sessionStatusWrite sets back one on a recorded child, and records nothing.
+// A todo records the child whoever wrote it, since Dispatch is the one judge of who may write a
+// child's status: it takes the managing architect's todo only from triage, and only a person or
+// the controller moves a child to any other status it judges (R35, design row 14).
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
 	if fact.Parent == "" {
 		return intake.Result{}, nil
@@ -37,15 +36,6 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
-	if fact.ActorSession != "" && fact.StatusChanged {
-		controller, err := e.store.ControllerSession(ctx, tx, e.cfg.Project)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if fact.ActorSession != controller {
-			return intake.Result{}, e.setBackUnrecordedChild(ctx, tx, fact)
-		}
-	}
 	if fact.Status != "todo" {
 		return intake.Result{}, nil
 	}
@@ -54,14 +44,6 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
-}
-
-// An unrecorded child's previous status comes from Dispatch's history, never the mirror.
-func (e *Engine) setBackUnrecordedChild(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
-	if fact.Seq <= 0 || fact.PriorStatus == "" {
-		return fmt.Errorf("cannot set back unrecorded child %s without its prior status and event sequence", fact.Key)
-	}
-	return e.enqueue(ctx, tx, fact.Key, record.ReassertStatusWrite(fact.PriorStatus, fact.Status, fact.Seq))
 }
 
 // recordChild records an unrecorded todo child under root's live tree on the repository its event
@@ -187,9 +169,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// The new run is the child's re-admission where a person or the controller moved it back to
 	// todo, or admission promotes a child such a move stranded: its first phase's starts name it, so
 	// each claim of the child starts the hour of its failed launches over once
-	// (record.Issue.Readmitted). An architect's rerun_child is no such
-	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
-	// controller alone, as the architect's retry of a held phase resets nothing.
+	// (record.Issue.Readmitted). A todo the daemon wrote at an architect's request
+	// (intake.DispatchIssue.Requester) is no such move: the count resets for a retry by a person or
+	// the controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
@@ -209,8 +191,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
 // entered for the first time or adopted is none.
 //
-// It is the one door every child enters its tree through — the architect's release_children, a
-// person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
+// It is the one door every child enters its tree through — the managing architect's todo in
+// Dispatch, a person's move of a child to todo, and a reopen through ReenterChild — and it starts
 // nothing. A child is an issue the admission cap counts now, so what starts its first phase is
 // its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
 // design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion

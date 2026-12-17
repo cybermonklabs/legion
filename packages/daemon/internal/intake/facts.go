@@ -79,9 +79,6 @@ type DispatchIssue struct {
 	ActorSession string
 	// ActorMissing means a delivered event did not identify its writer.
 	ActorMissing bool
-	// PriorStatus is the status immediately before a session's unrecorded-child event, read from
-	// Dispatch's log during preparation. Empty when no such history was prepared.
-	PriorStatus string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing

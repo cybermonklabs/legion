@@ -2232,12 +2232,8 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // An unrecorded issue has no sequence to fence a stale event with, and its admission event may come
 // after the issue's newer events: redelivered after its preparation or apply failed or its
 // acknowledgement window ran out, or put off by Dispatch's outbox, which publishes the events behind
-// a failed publish first. An admission event is normally prepared as Dispatch's current view, so a
-// later person's move is not overwritten. For a session's unrecorded-child event, the issue's
-// history decides whether the event changed status. A status change keeps its event and prior
-// status so the workflow can set it back; a later status change fences that set-back in the outbox.
-// A session's non-status edit keeps the ordinary current-view path. A missing or stale history
-// fails preparation for retry rather than guessing a status.
+// a failed publish first. An admission event is prepared as Dispatch's current view, whoever wrote
+// it, so a later person's move is not overwritten.
 //
 // Every labelled todo of an issue unrecorded or recorded as a root, under a Dispatch parent recorded
 // or not, also reads that parent's chain from Dispatch (withAncestry), which keeps the issue out
@@ -2353,11 +2349,11 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		needsWriter := recorded != nil
 		if recorded == nil {
-			prior, changed, err := intake.StatusTransitionAt(events, issue.Seq, issue.Status)
+			_, changed, err := intake.StatusTransitionAt(events, issue.Seq, issue.Status)
 			if err != nil {
 				return issue, fmt.Errorf("read %s's status transition: %w", issue.Key, err)
 			}
-			issue.PriorStatus, issue.StatusChanged, needsWriter = prior, changed, changed
+			issue.StatusChanged, needsWriter = changed, changed
 		}
 		if needsWriter {
 			actor, daemon, err := intake.IssueActorAt(events, issue.Seq, issue.Key, issue.Type, issue.Status, issue.Parent)
@@ -2379,24 +2375,6 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 			w.requestFollowOf(issue.Key)
 		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
-	}
-	if observe && issue.ActorSession != "" && issue.Parent != "" && (issue.Type == "issue.updated" || issue.Type == "issue.closed") {
-		events, err := readHistory()
-		if err != nil {
-			return issue, fmt.Errorf("read %s's status history: %w", issue.Key, err)
-		}
-		prior, changed, err := intake.StatusTransitionAt(events, issue.Seq, issue.Status)
-		if err != nil {
-			return issue, fmt.Errorf("read %s's status transition: %w", issue.Key, err)
-		}
-		issue.PriorStatus, issue.StatusChanged = prior, changed
-		if changed {
-			prepared, err := w.prepareUnrecorded(ctx, issue, false)
-			if err != nil {
-				return prepared, err
-			}
-			return w.withAncestry(ctx, prepared, nil, observe)
-		}
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
