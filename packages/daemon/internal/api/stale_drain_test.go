@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -683,7 +683,7 @@ func holdInDecision(t *testing.T, h *harness, machine *supervise.Machine, token 
 	}
 	t.Cleanup(release)
 	go func() {
-		decided <- machine.Handle(store.ForConcurrentWorker(context.Background()), supervise.StreamClosed{Claim: token})
+		decided <- machine.Handle(pg.Worker(context.Background(), pg.ClassSupervise), supervise.StreamClosed{Claim: token})
 	}()
 	testwait.Receive(t, "the probe of "+string(token)+" to wait inside the runtime", inside)
 	if machine.Deciding() == nil {

@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // ciRecordRig is a NATS server whose CI bucket the listener's own store opened, with a bucket of
@@ -1007,7 +1008,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
 		after := rig.stored.mark()
-		ctx, cancel := context.WithCancel(store.WithTransactionTracking(t.Context()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)
@@ -1475,7 +1476,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 		after := rig.stored.mark()
-		rig.served.checkStatesSchedule.sweep = 10 * time.Minute
 		passed := make(chan struct{})
 		waits := 0
 		rig.served.checkStatesHooks.waiting = func(time.Time, bool) {

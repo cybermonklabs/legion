@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -1506,7 +1507,7 @@ type Timeouts struct {
 	// connection's own patience: every other event for the claim queues behind the decision in
 	// flight, and a machine whose lock is held through an outage decides nothing at all. Through
 	// the daemon's store (Deps.BoundWrite) it counts from the moment the pool hands the write a
-	// connection, and a dial the write waits for runs under it too (store.BoundAfterAcquire); the
+	// connection, and a dial the write waits for runs under it too (pg.BoundAfterAcquire); the
 	// wait in the pool's queue before that is defaultClaimAcquire's. No setting names it, because
 	// it answers a question about the write rather than about a deployment, and only tests set it.
 	// Zero takes defaultClaimWrite.
@@ -1643,6 +1644,13 @@ type Deps struct {
 	// or a role of type review the deployment or the issue's plan defines. nil asks nothing and
 	// holds nothing back.
 	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
+	// zero time where c's newest start (Claim.LastStartRow) is no first-message start of the run
+	// c's issue stands in that is still queued (internal/daemon's workflowRuntime.firstMessageKeepEnds):
+	// the one launch with no recorded pull request that waits for one (firstMessageWaits). It is
+	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
+	// every such launch is refused, as before first messages started a role.
+	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
 	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
 	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
 	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
@@ -2028,14 +2036,14 @@ type Deps struct {
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim
 	// through the store. The daemon gives each such goroutine a hold mark of its own for its
-	// connection pool (store.ForConcurrentWorker, which this package cannot import: the store
-	// imports it). nil applies the decision on the machine's context unchanged.
+	// connection pool, and the class its connections count in (pg.Worker). nil applies the
+	// decision on the machine's context unchanged.
 	Worker func(context.Context) context.Context
 	// BoundWrite is ctx for one claim or delivery write, or claim read, of a decision (bounded):
 	// the wait for a connection of the store ends acquire after it begins, and the call itself
 	// ends write after it holds one, so a write queued behind the pool's other callers is not cut
 	// by a bound that is about the write (Timeouts.ClaimWrite). The daemon sets its store's
-	// (store.BoundAfterAcquire). nil, for a store whose writes queue for no connection, bounds the
+	// (pg.BoundAfterAcquire). nil, for a store whose writes queue for no connection, bounds the
 	// whole call by write alone.
 	BoundWrite func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
@@ -2080,7 +2088,7 @@ func (d Deps) check() error {
 // of any outage worth the name. A database that stops answering holds the machine's lock for up to
 // about twice this per bounded call that holds a connection, and for at most defaultClaimAcquire,
 // this and the commit's settle together (37 s) for one that queues first, the bounds
-// store.BoundAfterAcquire states. A call this bound cuts after the database was handed it (its
+// pg.BoundAfterAcquire states. A call this bound cuts after the database was handed it (its
 // BEGIN answered) is made once more at once (write, claimWriteTries, cutByBound), and the second
 // try may first wait in the pool's queue: pgxpool frees the slot of the first try's connection
 // only once its destructor has closed it, which it gives up to 15 s on a server that answers
@@ -4952,7 +4960,17 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // a retry the workflow made of a failed claim, a rule's resume, the boot's spawn — so no road
 // around the budget's own failure launches such a claim inside that hour.
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	again := func(ctx context.Context) error { return m.launchAfter(ctx, charged, exempt, false, nil, cause) }
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil)
+}
+
+// launchGated is launchAfter with gate, a check made after the launch's own checks above and
+// before the wake gate, which ends the launch where it answers that the launch waits (true), with
+// the error it answers; a nil gate checks nothing. A retry the lifecycle check or a read arms
+// keeps the gate. The one gate is a waiting reviewer's read of its pull request
+// (reviewPullRequestWaits).
+func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
+	gate func(context.Context) (bool, error)) error {
+	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
@@ -4961,6 +4979,11 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 	}
 	if until, full := m.launchFailuresFull(); full {
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
+	}
+	if gate != nil {
+		if waits, err := gate(ctx); waits || err != nil {
+			return err
+		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
 		return m.launchNow(ctx, charged, exempt, requested, cause)
@@ -5148,26 +5171,80 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 
 // launchTry is what every try of one launch reads, and what a try parked at its issue pod's gate
 // carries to its grant (askPod): the intent of the stale-plugin relaunch the launch is, for the
-// retries it may arm (relaunchAtProbe); whether its next try waits the backoff (charged); whether
+// retries it may arm (relaunchAfter); whether its next try waits the backoff (charged); whether
 // the request that raised it is one the wake pacing lets through, which also keeps the controller's
 // aged session (exempt, replaceAgedSession); whether a request raised it at all, which the pod's
 // gate reads (requested); whether the launch retries a wait for its pod's update round that is
-// logged already, which a charged failure ends (startWaitsForPodRound, waiting); and whether the
+// logged already, which a charged failure ends (startWaitsForPodRound, waiting); whether the
 // process the launch let go still runs, nothing else having asked it to stop, so the first try
 // stops it before it asks its pod's gate, unless a hold stopped it first (stopsFirst, stopFirst,
-// launchNow, heldTryWake).
+// launchNow, heldTryWake); and whether a try of it waited for its issue's first recorded pull
+// request, which each retry asks the record before it takes a wake of the pacing (review,
+// reviewPullRequestWaits).
 type launchTry struct {
-	intent                                         *pluginIntent
-	charged, exempt, requested, waiting, stopFirst bool
+	intent                                                 *pluginIntent
+	charged, exempt, requested, waiting, stopFirst, review bool
 }
 
 // ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
 // yet or a service that did not answer: a reviewer's launch whose GitHub read of the pull request
 // got no answer, an outage or a rate limit, or a head the store has not recorded yet. It says
 // nothing about the claim, so launchTries charges nothing for it and tries the same launch again
-// at the probe interval (relaunchAtProbe). A builder wraps it only for such a wait: a refusal the
-// next try would meet again is an error of its own, which the launch budget charges.
+// at the probe interval, capped for a reviewer waiting for its first pull request. A builder wraps
+// it only for such a wait: a refusal the next try would meet again is charged to the launch budget.
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+// ErrNoReviewPullRequest is a reviewer launch whose issue records no pull request
+// (internal/daemon's reviewCommits): a reviewer reviews only commits the record holds. It
+// is a refusal, which launchTries charges to the launch budget as every refusal, so the claim fails
+// once that budget runs out and its architect is told. The one exception is the launch
+// firstMessageWaits names, which waits for the pull request instead (ErrReviewPullRequestWaits).
+var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the record holds")
+
+// ErrReviewPullRequestWaits is a reviewer launch whose issue records no pull request
+// (ErrNoReviewPullRequest) that waits for one, charging nothing (launchTries): the launch of a
+// reviewer that got its claim from its first message, before its step, while that message can
+// still arrive (firstMessageWaits).
+var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
+
+// firstMessageWaits is whether a reviewer launch whose issue records no pull request
+// (ErrNoReviewPullRequest) waits for one rather than being refused: only the launch of the
+// first-message start that gave the claim (Claim.LastStartRow), before the role's step, while that
+// message's keep has not ended by the machine's clock (Deps.FirstMessageKeepEnds), so every such
+// wait ends by that keep's end.
+// Every other launch is refused as before first messages started a role: a step's, a production
+// check's, a wake's, a retry's, and that first message's once its keep has ended.
+func (m *Machine) firstMessageWaits(ctx context.Context) (bool, error) {
+	if m.deps.FirstMessageKeepEnds == nil {
+		return false, nil
+	}
+	ends, err := m.deps.FirstMessageKeepEnds(ctx, m.current())
+	if err != nil || ends.IsZero() {
+		return false, err
+	}
+	return m.deps.Clock.Now().Before(ends), nil
+}
+
+// reviewRefusal is what a reviewer launch whose issue records no pull request ends with: err, a
+// refusal, where firstMessageWaits answers no, and err wrapped as a wait for that pull request
+// (ErrReviewPullRequestWaits) where it answers yes. A read of the first-message start
+// that failed refuses the launch too, the read's failure beside err: a refusal of that read is
+// bounded by the launch budget, where a wait for it would not be.
+func (m *Machine) reviewRefusal(ctx context.Context, err error) error {
+	switch waits, read := m.firstMessageWaits(ctx); {
+	case read != nil:
+		return errors.Join(err, read)
+	case waits:
+		return fmt.Errorf("%w: %w", err, ErrReviewPullRequestWaits)
+	}
+	return err
+}
+
+// reviewPullRequestRetry is the most a reviewer's launch that waits for its first recorded pull
+// request (ErrReviewPullRequestWaits) waits before it asks the record again: the probe interval
+// where that is shorter. Each retry asks the record before it takes a wake of the pacing
+// (reviewPullRequestWaits), so the wait spends none of the project's paced wakes.
+const reviewPullRequestRetry = 30 * time.Second
 
 // AssignedHeadMoved is the refusal of a reviewer's launch whose assigned pull request GitHub
 // answers at another head than its architect assigned, past the bound of the launch's wait for a
@@ -5180,7 +5257,7 @@ func (e *AssignedHeadMoved) Error() string { return e.Refusal }
 
 // launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
 // (ErrLaunchWaits).
-const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again at the probe interval, charging nothing"
+const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
 // claim was written with, and the hold of the pod it was granted.
@@ -5344,15 +5421,28 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.relaunchAtProbe(l)
 			return errors.Join(err, m.persist(starting))
 		}
+		// A reviewer whose issue records no pull request is refused (ErrNoReviewPullRequest), and
+		// charged below as every refusal is, but for the launch of its first message's start,
+		// which waits for the pull request while that message can still arrive (reviewRefusal).
+		if errors.Is(err, ErrNoReviewPullRequest) {
+			err = m.reviewRefusal(starting, err)
+		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
-			// launch is tried again at the probe interval. The failure stays on the claim, so an
-			// operator reading a claim that waits sees what it waits for.
+			// launch is tried again after a bounded delay: the probe interval, or at most
+			// reviewPullRequestRetry for a reviewer that waits for its issue's pull request
+			// (ErrReviewPullRequestWaits), whose retries ask the record before they take a wake
+			// (reviewPullRequestWaits). The failure stays on the claim, so an operator reading a
+			// claim that waits sees what it waits for.
 			err = errors.Join(err, m.stopPrevious(starting))
-			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation)
-			m.relaunchAtProbe(l)
+			delay := m.deps.Timeouts.Probe
+			if errors.Is(err, ErrReviewPullRequestWaits) {
+				delay, l.review = min(delay, reviewPullRequestRetry), true
+			}
+			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation, "retryAfter", delay)
+			m.relaunchAfter(l, delay)
 			return errors.Join(err, m.persist(starting))
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {
@@ -5502,26 +5592,68 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
-// relaunchAtProbe leaves the launch launchTries was making to be tried again at the probe
-// interval (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind
-// that launch waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin
-// lane keeps the refresh credit that launch was admitted on. It is the retry of the three tries
-// that started nothing and were refused by nothing about the claim: a write the store did not
-// take, a hold of the session the store did not answer, and a spec that waits for what it reads
-// (ErrLaunchWaits, launchTries).
+// relaunchAtProbe is relaunchAfter at the probe interval: the retry of the two tries that started
+// nothing and were refused by nothing about the claim, a write the store did not take
+// (tryUnwritten) and a hold of the session the store did not answer (launchTries).
 func (m *Machine) relaunchAtProbe(l launchTry) {
-	m.relaunchLater(m.deps.Timeouts.Probe, l.intent.waitsUnder(), m.launchFromTop(l))
+	m.relaunchAfter(l, m.deps.Timeouts.Probe)
+}
+
+// relaunchAfter leaves the launch launchTries was making to be tried again after delay
+// (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind that launch
+// waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin lane keeps the
+// refresh credit that launch was admitted on. Besides relaunchAtProbe's two, it is the retry of a
+// spec that waits for what it reads (ErrLaunchWaits, launchTries), after the probe interval or, for
+// a reviewer whose issue records no pull request yet, reviewPullRequestRetry.
+func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
+	m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
 }
 
 // launchFromTop is the launch l's tries belong to raised anew from the top: as no request's,
 // letting no process go (noEnd), and as the lane whose intent it carried (retryHolding). The
-// retries of a try that started nothing take it (relaunchAtProbe), and so does every try the
+// retries of a try that started nothing take it (relaunchAfter), and so does every try the
 // wake gate let past that a gate then holds, for the lifecycle recheck of its let-out after a
-// pause (heldTryWake, wake.again).
+// pause (heldTryWake, wake.again). A launch a try of which waited for its issue's first recorded
+// pull request (launchTry.review) asks the record again before it takes a wake
+// (reviewPullRequestWaits).
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 	return m.retryHolding(l.intent, func(ctx context.Context) error {
-		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
+		var gate func(context.Context) (bool, error)
+		if l.review {
+			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
+		}
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate)
 	})
+}
+
+// reviewPullRequestWaits is the gate of a retry of a reviewer's launch that waited for its issue's
+// first recorded pull request (launchTry.review, ErrReviewPullRequestWaits). It reads the head the
+// record holds for the issue's pull request (Deps.ReviewHead) after the launch's own checks and
+// before the launch takes a place in the wake pacing (launchGated, reserveWake). While the record
+// holds none and the launch still waits for it (firstMessageWaits), it writes the try's line and
+// arms the next try after reviewPullRequestRetry, as the try that waited did (launchTries),
+// charging nothing and leaving the claim launching with that try's failure, so a reviewer that
+// waits for its pull request takes none of its project's paced wakes. A recorded head, a launch
+// that waits no more (its first message's keep has ended), a read that failed and a daemon that
+// reads no head let the launch go on to the wake gate: its spec reads the record itself, and a
+// launch that waits no more is refused there and charged (reviewRefusal).
+func (m *Machine) reviewPullRequestWaits(ctx context.Context, l launchTry) (bool, error) {
+	if m.deps.ReviewHead == nil {
+		return false, nil
+	}
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
+	if err != nil || head != "" {
+		return false, nil
+	}
+	if waits, err := m.firstMessageWaits(ctx); err != nil || !waits {
+		return false, nil
+	}
+	delay := min(m.deps.Timeouts.Probe, reviewPullRequestRetry)
+	m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine,
+		fmt.Errorf("no pull request is recorded for %s: %w", m.claim.Issue, ErrReviewPullRequestWaits),
+		"generation", m.claim.Generation, "retryAfter", delay)
+	m.relaunchAfter(l, delay)
+	return true, m.persist(ctx)
 }
 
 // promptRefused is a start the runtime refused because the role's composed system prompt is larger
@@ -7784,12 +7916,17 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // parked at its gate on (askPod, PodStarts.post). That goroutine holds no lock, so its decision
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
 // its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
-// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
+// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said. A
+// relaunch that waits again (ErrLaunchWaits) is logged at WARN, not as a fault: launchTries armed
+// the next try, and a reviewer waiting for its pull request waits through many of them. The whole
+// error is kept, so a write that failed beside the wait is still read in that line.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
+	case errors.Is(err, ErrLaunchWaits):
+		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)
 	}
@@ -7903,18 +8040,8 @@ func (m *Machine) write(ctx context.Context, call func(context.Context) error) e
 // holding its lock through a third bound.
 const claimWriteTries = 2
 
-// BegunWriteError is the one contract between the store and write's retry about which errors a
-// write may be made again for: an error of a transaction whose BEGIN the database answered, so the
-// database was handed the write. The store's error type asserts at compile time that it implements
-// this interface (store's begunError), and cutByBound reads nothing else, so the two cannot drift
-// apart without the store failing to build.
-type BegunWriteError interface {
-	error
-	WriteBegun() bool
-}
-
 // cutByBound is the one place that decides whether write makes a call again: err is a deadline,
-// while the decision's own context still runs, on a BegunWriteError. So a dial the bound cut, a
+// while the decision's own context still runs, on a pg.BegunWriteError. So a dial the bound cut, a
 // wait in the pool's queue that ran out its bound (defaultClaimAcquire), and a BEGIN that never
 // came back are owed at once: the database was never handed the write, and a second try would
 // hold the machine's lock another bound for a database that answers nothing. A connection that
@@ -7922,7 +8049,7 @@ type BegunWriteError interface {
 // are owed or answered at once too. A call the daemon's stop ended carries the stop's
 // cancellation, or a deadline once ctx has ended, and is not made again: the daemon is going.
 func cutByBound(ctx context.Context, err error) bool {
-	var begun BegunWriteError
+	var begun pg.BegunWriteError
 	return ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && errors.As(err, &begun) && begun.WriteBegun()
 }
 

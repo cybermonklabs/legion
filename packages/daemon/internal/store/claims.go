@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -405,7 +406,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		if queued {
-			OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
+			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
 		}
 	}
 	if state != nil {
@@ -414,14 +415,14 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		if queued {
-			OnCommit(ctx, state.woken)
+			pg.OnCommit(ctx, state.woken)
 		}
 	}
 	if left && stored.session != "" && c.Session != stored.session {
 		if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
-		OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
+		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	}
 	return nil
 }
@@ -699,12 +700,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		case when $11 = any($80::text[]) then now() end,
 		$81, $82, $83, $84, $85, $86, $87, $88)
 		on conflict (token) do update set
-		-- The five columns an index of claims reads keep their stored datum where the write sends
-		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
-		-- and new datum are equal byte for byte, and a long session, issue or tree is stored out
-		-- of line, so the same text sent again differs from the stored toast pointer and would
-		-- make every whole-row write of that claim non-HOT (TestALongSessionsWholeRowWriteStaysHOT).
-		-- A changed value, such as a tree the claim is moved to, is written.
+		-- Of the six columns an index of claims reads that this write sets, the five below keep their
+		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
+		-- where each indexed column's stored and new datum are equal byte for byte, and a long
+		-- session, issue or tree is stored out of line, so the same text sent again differs from the
+		-- stored toast pointer and would make every whole-row write of that claim non-HOT
+		-- (TestALongSessionsWholeRowWriteStaysHOT). A changed value, such as a tree the claim is moved
+		-- to, is written. role, which claims_architect reads, is written as sent: a role's name is a
+		-- short word, which PostgreSQL stores inline, so the same role sent again is the same datum.
 		project = case when claims.project = excluded.project then claims.project else excluded.project end,
 		tree = case when claims.tree = excluded.tree then claims.tree else excluded.tree end,
 		issue = case when claims.issue = excluded.issue then claims.issue else excluded.issue end,

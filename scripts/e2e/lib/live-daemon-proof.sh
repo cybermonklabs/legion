@@ -154,10 +154,10 @@ key_leaks() {
   { grep -rFoa -f <(printf '%s\n' "$needle") "$2" || true; } | wc -l
 }
 
-# The nats-server the run installs when the caller names none: v2.15.1, the version
-# packages/envoy/go.mod pins and the VM hub runs. The daemon refuses a nats-server below v2.11.12,
-# v2.12.4 or v2.14.0 (packages/envoy/natsversion).
-nats_version=v2.15.1
+# The nats-server the run installs when the caller names none: v2.15.4, the version
+# packages/envoy/go.mod pins and the clustered hub runs. The daemon refuses a nats-server below
+# v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
+nats_version=v2.15.4
 
 # The run's state, global rather than live_daemon_proof's own because cleanup reads it from the
 # EXIT trap, after live_daemon_proof has returned.
@@ -185,10 +185,12 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # and not empty, is the merge order `scripts/daemon-contract-order.sh --stamp` printed, which the
 # build writes into the binary (`-X` of api.contractOrder). Cross-tree proofs need this order
 # because the paired release's contract numbers follow main's merge order, not entry id order.
+# LEGION_E2E_RACE=1 enables the race detector for this driver without changing other builds.
 build_daemon_driver() {
-  local ldflags=()
+  local ldflags=() race=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
-  go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
+  [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
+  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # fetch_head_and_main fetches the history of HEAD and of main into root with no blobs, unshallowing

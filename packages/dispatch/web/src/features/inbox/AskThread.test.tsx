@@ -9,6 +9,11 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
@@ -370,6 +375,23 @@ async function pressReply(view: RenderResult, text: string): Promise<void> {
   await user.paste(text);
   await user.click(view.getByRole("button", { name: "Reply" }));
 }
+
+// The reply is a comment of the ask's issue (`askCommentRequest`), so its mention of the issue's
+// own role nobody holds is kept for the role's next session (`keptForIssueRole` in the Go API):
+// the picker's row says so, as every box that writes a comment of the issue does.
+test("the reply box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const view = render(replyPage(signedInClient()));
+  try {
+    const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(userEvent.setup(), field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 // A reply goes as the reader wrote it, so the indented code it opens with stays code, and its
 // landing lets the ask's draft go, since the draft is the very text it sent. A box of whitespace
