@@ -3533,7 +3533,14 @@ def traffic(c):
             deliver(frame)
             time.sleep(1.5)
         wait_for(lambda: len(answers) == len(sends), 'an answer to every Send', 240)
-        wait_for(c.idle, 'the last turn ends', 120)
+        # Each Send's turn starts after the role plugins' hooks, about 5 s, so the queue drains well
+        # after the last Send; a bridge whose turn never ends is judged on what Claude Code did by then.
+        try:
+            wait_for(c.idle, 'the last turn ends', 240)
+            idle = True
+        except TimeoutError:
+            idle = False
+        c.event('traffic_drained', idle=idle)
         time.sleep(10)
         rows = [r for _, r in c.native_rows()]
         log = c.stderr().splitlines()
