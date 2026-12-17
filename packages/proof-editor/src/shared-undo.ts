@@ -80,38 +80,35 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
   };
 }
 
-/** One transaction of an edit made of several, built on the state the parts before it left;
- * undefined where it has nothing to write there. */
-export type EditPart = (state: EditorState) => Transaction | undefined;
+/** One transaction of an edit made of several, built on the state the parts before it left. It
+ * throws where what it writes into is gone there, which refuses the whole edit. */
+export type EditPart = (state: EditorState) => Transaction;
 
-/** `part` on `state`, `prepare`d: the first of its edit closes ProseMirror's history group and
- * each later one is appended to `first`, so the parts make one history event. */
+/** `part` on `state`: the first of its edit closes ProseMirror's history group and each later one
+ * is appended to `first`, so the parts make one history event. */
 function buildPart(
   state: EditorState,
   part: EditPart,
-  prepare: (tr: Transaction) => void,
   first: Transaction | undefined
-): Transaction | undefined {
+): Transaction {
   const tr = part(state);
-  if (tr === undefined) return undefined;
-  prepare(tr);
   if (first) tr.setMeta("appendedTransaction", first);
   else closeHistory(tr);
   return tr;
 }
 
-/** Whether a host's filter, such as the issue page's row hold, lets every one of `parts` through,
- * each built and applied on a probe state after the ones before it. */
-function partsApply(
-  state: EditorState,
-  parts: readonly EditPart[],
-  prepare: (tr: Transaction) => void
-): boolean {
+/** Whether every one of `parts` builds, and a host's filter, such as the issue page's row hold,
+ * lets it through, each built and applied on a probe state after the ones before it. */
+function partsApply(state: EditorState, parts: readonly EditPart[]): boolean {
   let probe = state;
   let first: Transaction | undefined;
   for (const part of parts) {
-    const tr = buildPart(probe, part, prepare, first);
-    if (tr === undefined) continue;
+    let tr: Transaction;
+    try {
+      tr = buildPart(probe, part, first);
+    } catch {
+      return false;
+    }
     const applied = probe.applyTransaction(tr);
     if (applied.transactions.length === 0) return false;
     probe = applied.state;
@@ -122,34 +119,21 @@ function partsApply(
 
 /** Close the shared typing group, then dispatch each of `parts`, built on the editor's own state:
  * a plugin view, such as the derived heading IDs, can dispatch between two of them, and an
- * appended transaction, such as a table repair, can move what follows. The shared history takes
- * them as one step however long they run. */
-function dispatchParts(
-  view: EditorView,
-  parts: readonly EditPart[],
-  prepare: (tr: Transaction) => void
-): void {
+ * appended transaction, such as a table repair, can move what follows. */
+function dispatchParts(view: EditorView, parts: readonly EditPart[]): void {
   closeSharedUndoStep(view);
-  const manager = sharedManagerOf(view);
-  const timeout = manager?.captureTimeout;
-  if (manager !== undefined) manager.captureTimeout = Number.POSITIVE_INFINITY;
-  try {
-    let first: Transaction | undefined;
-    for (const part of parts) {
-      const tr = buildPart(view.state, part, prepare, first);
-      if (tr === undefined) continue;
-      view.dispatch(tr);
-      first ??= tr;
-    }
-  } finally {
-    if (manager !== undefined && timeout !== undefined) manager.captureTimeout = timeout;
+  let first: Transaction | undefined;
+  for (const part of parts) {
+    const tr = buildPart(view.state, part, first);
+    view.dispatch(tr);
+    first ??= tr;
   }
 }
 
 /** Each step of the move `tr` as a part of its own; the last holds `tr`'s selection. */
-function moveParts(tr: Transaction): EditPart[] {
+function moveParts(tr: Transaction, localHistory: boolean): EditPart[] {
   return tr.steps.map((step, index) => (state) => {
-    const part = state.tr.step(step);
+    const part = state.tr.step(step).setMeta("addToHistory", localHistory);
     if (index === tr.steps.length - 1) {
       part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
       // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
@@ -172,14 +156,13 @@ function dispatchMove(
   tr: Transaction,
   localHistory: boolean
 ): MoveBack[] | undefined {
-  const parts = moveParts(tr);
-  const prepare = (part: Transaction) => part.setMeta("addToHistory", localHistory);
-  if (!partsApply(view.state, parts, prepare)) return undefined;
+  const parts = moveParts(tr, localHistory);
+  if (!partsApply(view.state, parts)) return undefined;
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
   const folds = captureFolds(view.state);
   // Only a move that applies closes the shared typing group before its writes.
-  dispatchParts(view, parts, prepare);
+  dispatchParts(view, parts);
   // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
   restoreFolds(view, folds);
   return inverse;
@@ -648,17 +631,17 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
 }
 
 /** `dispatchAsOwnUndoStep` for an edit whose parts must reach Yjs one at a time: each of `parts`
- * a transaction of its own, `prepare`d, and all of them one step of both histories. Where a host's
- * filter refuses any of them, nothing is dispatched. */
-export function dispatchPartsAsOwnUndoStep(
-  view: EditorView,
-  parts: readonly EditPart[],
-  prepare: (tr: Transaction) => void
-): void {
-  if (view.isDestroyed || !view.editable || !partsApply(view.state, parts, prepare)) return;
+ * a transaction of its own, and all of them one step of both histories, the shared one however long
+ * they run. Where a part does not build or a host's filter refuses one, nothing is dispatched. */
+export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly EditPart[]): void {
+  if (view.isDestroyed || !view.editable || !partsApply(view.state, parts)) return;
+  const manager = sharedManagerOf(view);
+  const timeout = manager?.captureTimeout;
+  if (manager !== undefined) manager.captureTimeout = Number.POSITIVE_INFINITY;
   try {
-    dispatchParts(view, parts, prepare);
+    dispatchParts(view, parts);
   } finally {
+    if (manager !== undefined && timeout !== undefined) manager.captureTimeout = timeout;
     separateUndoStep(view);
   }
 }

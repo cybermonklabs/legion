@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { isPendingPictureAddress } from "@legion/contracts";
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
@@ -273,14 +273,10 @@ for (const [undo, options] of [
         const { alice, sync } = room;
         const texts = () => alice.state.doc.content.content.map((node) => node.textContent);
         const before = texts();
-        dispatchPartsAsOwnUndoStep(
-          alice,
-          [
-            (state) => state.tr.insertText("X", inTextblock(state.doc, "H1", 2)),
-            (state) => state.tr.insertText("Y", inTextblock(state.doc, "after", 5)),
-          ],
-          () => {}
-        );
+        dispatchPartsAsOwnUndoStep(alice, [
+          (state) => state.tr.insertText("X", inTextblock(state.doc, "H1", 2)),
+          (state) => state.tr.insertText("Y", inTextblock(state.doc, "after", 5)),
+        ]);
         sync();
         expect(texts()).toEqual(["H1XH2a", "afterY text"]);
         expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
@@ -291,6 +287,55 @@ for (const [undo, options] of [
     );
   });
 }
+
+test("U22: an edit's parts make one shared Undo step however far apart they run", async () => {
+  await withTwoEditors(
+    DOCUMENT,
+    (room) => {
+      const { alice, sync } = room;
+      const texts = () => alice.state.doc.content.content.map((node) => node.textContent);
+      const before = texts();
+      try {
+        dispatchPartsAsOwnUndoStep(alice, [
+          (state) => state.tr.insertText("X", endOfParagraph(state.doc, 0)),
+          (state) => {
+            // Past the shared history's 500 ms capture window.
+            setSystemTime(new Date(Date.now() + 5_000));
+            return state.tr.insertText("Y", endOfParagraph(state.doc, 1));
+          },
+        ]);
+      } finally {
+        setSystemTime();
+      }
+      sync();
+      expect(texts()).toEqual(["AlphaX", "BravoY"]);
+      expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
+      sync();
+      expect(texts()).toEqual(before);
+    },
+    SHARED_UNDO
+  );
+});
+
+test("U23: an edit with a part that cannot be built writes none of its parts", async () => {
+  await withTwoEditors(
+    DOCUMENT,
+    (room) => {
+      const { alice, sync } = room;
+      const texts = () => alice.state.doc.content.content.map((node) => node.textContent);
+      const before = texts();
+      dispatchPartsAsOwnUndoStep(alice, [
+        (state) => state.tr.insertText("X", endOfParagraph(state.doc, 0)),
+        () => {
+          throw new Error("its block is gone");
+        },
+      ]);
+      sync();
+      expect(texts()).toEqual(before);
+    },
+    SHARED_UNDO
+  );
+});
 
 test("U7: a second Mod+Z on the emptied shared stack is taken and leaves ProseMirror history alone", async () => {
   await withTwoEditors(
