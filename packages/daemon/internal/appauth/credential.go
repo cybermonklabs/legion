@@ -235,12 +235,10 @@ func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames g
 
 // walkInstallations is one walk's source (GitHubBundles): source itself, with the owners an App
 // whose leases tell their role (names) is installed on read once for the walk. Such an App's roles
-// each have a bundle of their own, where they shared one while its leases told none, and each
-// build opens with that read (installedLayout), which in token mode is a run of the App's
-// token_command releasing every installation; so the walk asks it once per App, as it did before.
-// A read that fails is not kept, so the walk's next bundle of that App reads again, as a failed
-// build is not kept either. An App whose leases tell no role is read at each build, as before. A
-// walk is one goroutine, so it needs no lock.
+// each have a bundle of their own, and each build opens with that read (installedLayout), which in
+// token mode is a run of the App's token_command releasing every installation; so the walk asks it
+// once per App. A read that fails is not kept, so the walk's next bundle of that App reads again,
+// as a failed build is not kept either. A walk is one goroutine, so it needs no lock.
 type walkInstallations struct {
 	Source
 	names func(AppRole) bool

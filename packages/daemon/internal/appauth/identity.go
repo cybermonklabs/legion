@@ -145,7 +145,7 @@ func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRol
 // lease is role's App for a claim of issue (Of) and the role its leases tell that App's
 // token_command (LeaseRoleFor), from one read of the plan. named says whether the App's leases
 // tell their role (leaseRoleNamer); where it says not, as for an App the daemon holds a key for, no
-// role is chosen and none is answered, so the App alone decides that role's bundle, as before.
+// role is chosen and none is answered, so the App alone decides that role's bundle.
 func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, named func(AppRole) bool) (AppRole, string, error) {
 	planned, err := a.planned(ctx, issue, role)
 	if err != nil {
