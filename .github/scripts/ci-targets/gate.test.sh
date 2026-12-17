@@ -185,6 +185,44 @@ class Decide(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn('gate-record: {"check":"ci-ok","decision":"test"', failed.stderr)
 
+    def read_log(self, text, run_id=RUN_ID, attempt="2"):
+        log = Path(tempfile.mkdtemp(prefix="gate-log-")) / "gate.log"
+        log.write_text(text)
+        return subprocess.run([sys.executable, str(GATE), "record", "--log", str(log), "--run-id", run_id,
+                               "--run-attempt", attempt], capture_output=True, text=True)
+
+    def test_an_attempts_record_is_read_from_its_one_log_line(self):
+        # The record a real decide prints, inside a log as GitHub serves it (each line led by a
+        # timestamp), reads back whole; a missing, a second, a malformed and another run's or
+        # attempt's line are UNREAD, never a decision.
+        result, record, _ = self.run_decide(event(), state(review="REVIEW_REQUIRED"))
+        line = next(line for line in result.stderr.splitlines() if line.startswith("gate-record: "))
+        stamp = "2026-12-17T13:49:53.1710565Z "
+        log = f"{stamp}##[group]Run .github/scripts/ci-targets/gate.sh\n{stamp}{line}\n{stamp}gate: unapproved: ...\n"
+        read = self.read_log(log)
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(json.loads(read.stdout), record)
+        other = line.replace(f'"run_id":"{RUN_ID}"', '"run_id":"46000000002"')
+        self.assertNotEqual(other, line)
+        for name, text, attempt, want in (
+                ("missing", f"{stamp}gate: unapproved: ...\n", "2", "holds no gate-record: line"),
+                ("duplicate", log + f"{stamp}{line}\n", "2", "holds 2 gate-record: lines, not one"),
+                ("malformed", f"{stamp}gate-record: {{\"decision\": \n", "2", "is no JSON"),
+                ("not a record", f"{stamp}gate-record: {{\"decision\": \"test\"}}\n", "2", "is no gate record"),
+                ("another run", f"{stamp}{other}\n", "2", "names run 46000000002 attempt 2"),
+                ("another attempt", log, "1", f"names run {RUN_ID} attempt 2")):
+            with self.subTest(name):
+                read = self.read_log(text, attempt=attempt)
+                self.assertEqual(read.returncode, 1, read.stdout)
+                self.assertIn("::error::UNREAD: ", read.stderr)
+                self.assertIn(want, read.stderr)
+        # The control: a reader that took the first of two lines reads the duplicate as a decision.
+        loose = planted('    if len(lines) > 1:\n', '    if False:\n')
+        log_path = Path(tempfile.mkdtemp(prefix="gate-log-")) / "gate.log"
+        log_path.write_text(log + f"{stamp}{line}\n")
+        self.assertEqual(subprocess.run([sys.executable, str(loose), "record", "--log", str(log_path), "--run-id", RUN_ID,
+                                         "--run-attempt", "2"], capture_output=True, text=True).returncode, 0)
+
     def test_what_the_gate_refuses(self):
         for why, payload, read, runs in (
                 ("another label's event", event("labeled", "ci:extra"), state(), None),
