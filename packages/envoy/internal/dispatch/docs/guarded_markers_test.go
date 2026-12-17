@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -294,6 +295,7 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 					page.statuses, page.ended, live.PendingStats(), logs.Lines("dispatch: refuse"))
 			}
 			waitForLandedAppends(t, s, room)
+			waitForGuardMoves(t, s)
 			if guardedMarkerCount(t, s.store, room) != 0 {
 				t.Fatal("the accepted landing left guarded markers")
 			}
@@ -315,6 +317,7 @@ func TestALoadWhoseHistoryHoldsThePredecessorLandsTheGroupAndStoresIt(t *testing
 		t.Fatal(err)
 	}
 	waitForLandedAppends(t, s, room)
+	waitForGuardMoves(t, s)
 	if guardedMarkerCount(t, db, room) != 0 {
 		t.Fatal("stored landing left pending markers")
 	}
@@ -406,6 +409,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 		t.Fatalf("the catch-up made %d landing commits, want one", landed.Load())
 	}
 	waitForLandedAppends(t, s, room)
+	waitForGuardMoves(t, s)
 	requireGuardedRead(t, crdt.EncodeStateAsUpdateV1(live, nil), true)
 	if guardedMarkerCount(t, database, room) != 0 {
 		t.Fatal("catch-up landing left its marker")
@@ -475,6 +479,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitForLandedAppends(t, s, room)
+			waitForGuardMoves(t, s)
 			if guardedMarkerCount(t, db, room) != 0 {
 				t.Fatal("stored landing left pending markers")
 			}
@@ -569,6 +574,7 @@ func TestTheCatchUpStatementReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitForLandedAppends(t, s, room)
+			waitForGuardMoves(t, s)
 			return db, p, room
 		}},
 		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
@@ -624,45 +630,54 @@ func TestTheCatchUpStatementReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 	}
 }
 
-func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
+// A landing's transaction, a room's own or one a caller joined, stores the landing's row and leaves
+// the marker of the part it landed standing; once its move has run (moveLandedGuards), no marker
+// names the part, the row that guarded it holds it no longer, the landing's row does, and the stored
+// order replays clean. What a reader reads between the two is
+// TestReadersBetweenALandingAndItsMoveReadWhatItsMoveLeaves's.
+func TestALandedPartLosesItsMarkerOnceItsMoveHasRun(t *testing.T) {
 	t.Parallel()
 	for _, joined := range []bool{false, true} {
 		t.Run(fmt.Sprint("joined=", joined), func(t *testing.T) {
 			db, p, room, f := storeGuardedHistory(t, false, true)
+			ctx := context.Background()
 			ranges, err := insertedRanges(f.update)
 			if err != nil {
 				t.Fatal(err)
 			}
-			u := []BrowserUpdate{{Update: f.update, ContentChanged: true, landed: ranges}}
+			u := []BrowserUpdate{{Update: f.update, ContentChanged: true}}
+			var version persistence.Version
 			if joined {
-				tx, err := db.Pool.Begin(context.Background())
+				tx, err := db.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer tx.Rollback(context.Background())
-				if err := lockDocumentRoom(context.Background(), tx, room); err != nil {
+				defer tx.Rollback(ctx)
+				if err := lockDocumentRoom(ctx, tx, room); err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := p.AppendRoomUpdatesTx(context.Background(), tx, room, nil, u); err != nil {
+				if version, _, err = p.AppendRoomUpdatesTx(ctx, tx, room, nil, u); err != nil {
 					t.Fatal(err)
 				}
-				// The pending marker remains visible to another reader until this append commits.
-				if guardedMarkerCount(t, db, room) == 0 {
-					t.Fatal("uncommitted append exposed its marker deletion")
-				}
-				if err := tx.Commit(context.Background()); err != nil {
+				if err := tx.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := p.AppendUpdatesWithCredit(context.Background(), room, u); err != nil {
+			} else if version, err = p.AppendUpdatesWithCredit(ctx, room, u); err != nil {
+				t.Fatal(err)
+			}
+			if guardedMarkerCount(t, db, room) == 0 {
+				t.Fatal("the landing's transaction dropped the marker its move drops")
+			}
+			if err := p.moveLandedGuards(ctx, room, guardLanding{holder: int64(version), ranges: ranges}); err != nil {
 				t.Fatal(err)
 			}
 			if guardedMarkerCount(t, db, room) != 0 {
-				t.Fatal("landing left its marker")
+				t.Fatal("a marker names the landed part once its move has run")
 			}
 			rows := storedRows(t, db, room)
 			requireGuardedClient(t, rows[1].update, f.client, f.clock, false)
 			requireGuardedClient(t, rows[len(rows)-1].update, f.client, f.clock, true)
-			report, err := CheckStoredOrder(context.Background(), db.Pool, room, time.Time{})
+			report, err := CheckStoredOrder(ctx, db.Pool, room, time.Time{})
 			if err != nil || !report.Clean() {
 				t.Fatalf("landing order = %+v, %v", report, err)
 			}
@@ -1178,6 +1193,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 		}
 	}
 	waitForLandedAppends(t, s, room)
+	waitForGuardMoves(t, s)
 	loaded, err := p.Load(context.Background(), room)
 	if err != nil {
 		t.Fatal(err)

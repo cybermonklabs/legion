@@ -80,7 +80,6 @@ type BrowserUpdate struct {
 	Credit         *UpdateCredit
 	Observed       time.Time
 	guarded        []guardedRange
-	landed         []guardedRange
 }
 
 // AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory
@@ -134,10 +133,10 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // that takes the document's session-level advisory lock, begins and reads the gate
 // (queueAppendGate); the gate read again under a prune checkpoint's ceiling when the first read
 // finds one; once gateAppend has passed the run where a room cursor gates it, cutRefusedGuards's
-// read of doc_refused_clients when the run holds a guarded update and landedGuardRewrites's read of
-// the rows a guarded landing moves (landedGuardRowsStatement, inside appendWrites) when it holds a
-// landing; and a pipeline of the writes (appendWrites) and the commit. It takes no
-// pg_advisory_xact_lock: the session holds the document's lock already.
+// read of doc_refused_clients when the run holds a guarded update; and a pipeline of the writes
+// (appendWrites) and the commit. It takes no pg_advisory_xact_lock: the session holds the
+// document's lock already. A landing's row is stored with its markers as they stand, and its move
+// (moveLandedGuards) runs once this has given every lock back.
 //
 // The gate's one slow step, the check of a stored history replaced under the room
 // (heldHistoryHolds), decodes the whole stored document, and so runs with no transaction open: the
@@ -145,15 +144,16 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // the transaction is rolled back first, the check reads the history as a load does, and the
 // writes pipeline then begins a transaction of its own. The session keeps the document's lock
 // across all three, so no writer changes the history the gate read in between. That path costs
-// one round trip more, and so does each of the two reads of a guarded run; every other run keeps
-// the three.
+// one round trip more, and so does the read of doc_refused_clients of a guarded run; every other
+// run keeps the three.
 //
 // Once the writes pipeline and its commit have returned without error, before the unlock, it
 // records what it stored: for a flush, the run and its cut on flush (RoomFlush.appendedRun,
 // RoomFlush.cut), the versions on the instance's cursor, the stored classes marked stored with
 // each credit held and landed (RoomFlush.markStored), the room's shadow dropped if drained
 // (dropDrainedShadowLocked) and the batch counted (committed); for given updates, their credits
-// held and the versions on ctx's room cursor.
+// held and the versions on ctx's room cursor. A flush's landings (RoomFlush.landings) go to their
+// move once the append holds no lock (Service.moveLandedLater).
 //
 // On an error it returns zero and the error of holdRoom, a pipeline, the gate read, gateAppend
 // (ErrDocumentDeleted, ErrIssueClosed when it admits no update of the run, ErrRoomBehindHead) or
@@ -200,13 +200,17 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			p.afterAppendRelease(room)
 		}
 	}()
-	// stored is the last version the transaction committed, -1 while it has committed none.
-	// Deferred before release, the compaction note (PgVersioned.noted) runs after it, once the
-	// append holds no lock.
+	// stored is the last version the transaction committed, -1 while it has committed none, and
+	// landings the landings a flush stored. Deferred before release, the compaction note
+	// (PgVersioned.noted) and the landings' move run after it, once the append holds no lock.
 	stored := int64(-1)
+	var landings []guardLanding
 	defer func() {
 		if stored >= 0 {
 			p.noted(room, stored)
+		}
+		if len(landings) > 0 {
+			flush.service.moveLandedLater(room, landings)
 		}
 	}()
 	defer release()
@@ -354,7 +358,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	first = persistence.Version(head + 1)
 	// nil tx: this batch commits on its own connection, not in a caller's transaction.
-	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, nil, room, head, updates, owes)
 	if err != nil {
 		return 0, err
 	}
@@ -408,6 +412,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	for _, unlanded := range flush.markStored(nil) {
 		unlanded.landed()
 	}
+	landings = flush.landings()
 	state := flush.state
 	state.mu.Lock()
 	dropped := state.dropDrainedShadowLocked()

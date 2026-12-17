@@ -601,6 +601,17 @@ type Service struct {
 	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
 	// joins them before the store goes.
 	refusals duty.Work
+	// guardMoves counts the rooms whose moves of landed guarded parts out of their guarded rows
+	// are queued or running (moveGuardsLater). They run outside every lock of the room once their
+	// landing has committed, and Shutdown joins them before the store goes.
+	guardMoves duty.Work
+	// guardMovesMu guards roomMoves, the moves each room whose moves are queued or running still
+	// owes; moveQueue, the rooms waiting for a mover, in the order they came; and movers, how many
+	// movers run (moveGuardsLater, runGuardMoves).
+	guardMovesMu sync.Mutex
+	roomMoves    map[string][]guardMoveFind
+	moveQueue    []string
+	movers       int
 	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
 	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
 	pageApplies sync.Map
@@ -609,9 +620,10 @@ type Service struct {
 	// afterGuardedRefusal runs after a guarded refusal's transaction; nil outside tests.
 	afterGuardedRefusal func(room string, won []crdt.ID, err error)
 	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
-	// settles, evictions and refusals under it, and every new admission of each takes its Begin
-	// under it, so an admission comes wholly before that stop, counted, or wholly after it,
-	// refused by every group, and no admission succeeds once a reader of stopping can see it set.
+	// settles, evictions, refusals and guarded moves under it, and every new admission of each
+	// takes its Begin under it, so an admission comes wholly before that stop, counted, or wholly
+	// after it, refused by every group, and no admission succeeds once a reader of stopping can
+	// see it set.
 	//
 	// Lock order: a room's mu is taken BEFORE this - failRoomLocked and
 	// scheduleSettleAfterLocked both run under it - so nothing may take a room's mu while
@@ -1666,8 +1678,9 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
 	// room through the store, so it has to finish before the store can go.
 	s.waitEvictions(ctx)
-	// A guarded refusal rewrites stored blobs through the store too.
+	// A guarded refusal rewrites stored blobs through the store too, and so does a landing's move.
 	_ = s.refusals.WaitContext(ctx)
+	_ = s.guardMoves.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
@@ -2883,11 +2896,11 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	return report
 }
 
-// stopAccepting closes the gate: it stores stopping and stops settles, evictions and refusals in
-// one hold of gateMu, so after it returns every new admission of each is refused, the groups
-// having stopped at one moment, and a wait that follows waits only for what was admitted before.
-// It holds gateMu around the stop alone - never across work that locks a room, which would invert
-// the room-then-gate order.
+// stopAccepting closes the gate: it stores stopping and stops settles, evictions, refusals and
+// guarded moves in one hold of gateMu, so after it returns every new admission of each is refused,
+// the groups having stopped at one moment, and a wait that follows waits only for what was
+// admitted before. It holds gateMu around the stop alone - never across work that locks a room,
+// which would invert the room-then-gate order.
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
@@ -2895,6 +2908,7 @@ func (s *Service) stopAccepting() {
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
+	s.guardMoves.Stop()
 }
 
 // admit counts one unit of work in group under gateMu, the hold stopAccepting stops every group

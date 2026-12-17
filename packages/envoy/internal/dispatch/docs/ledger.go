@@ -1549,7 +1549,8 @@ func flushCapture(flush *RoomFlush) roomCapture {
 // order, so two transactions versioning the same two documents cannot deadlock. ended runs once
 // the commit returns, with its error and the states still locked; a capture with no state locks
 // nothing. A commit that fails marks nothing: the room's persistence stores the flushed updates
-// later.
+// later. Once the states are unlocked, the landings the flushes stored (RoomFlush.landings) go to
+// their move (Service.moveLandedLater).
 func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
@@ -1566,11 +1567,13 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 	err := tx.Commit(ctx)
 	var unlanded []*UpdateCredit
 	var dropped []*roomShadow
+	var landed []*RoomFlush
 	if err == nil {
 		for _, written := range captures {
 			written.capture.consumeLocked()
 			if written.flush != nil {
 				unlanded = append(unlanded, written.flush.markStored(holds)...)
+				landed = append(landed, written.flush)
 				if state := written.capture.state; state != nil {
 					dropped = append(dropped, state.dropDrainedShadowLocked())
 				}
@@ -1593,6 +1596,9 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 	}
 	for _, credit := range unlanded {
 		credit.landed()
+	}
+	for _, flush := range landed {
+		s.moveLandedLater(flush.room, flush.landings())
 	}
 	return err
 }
