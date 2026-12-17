@@ -10,7 +10,12 @@
  */
 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
-import { type DocumentJSON, drawDisplayTree, findBlockHost } from "@legion/proof-editor/display";
+import {
+  type DocumentJSON,
+  drawDisplayTree,
+  findBlockHost,
+  type ProseMirrorNode,
+} from "@legion/proof-editor/display";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import {
   hashKey,
@@ -1028,11 +1033,12 @@ function earlyDecisionOf(
 /**
  * Whether the answer the query `queryKey` names holds was composed before a change an event
  * reported. An event's refresh marks the reads it can change stale and records the read it owes
- * them (`refreshQueries`, `owesRefresh`). An answer is superseded while it is marked, and when it
- * lands while that read is still owed: a read already out when the event came lands composed
- * before it, and its success clears the mark, as it does after a second event that came while a
- * read was out and marked nothing more. It stays superseded until the owed read, or one after it,
- * lands.
+ * them (`refreshQueries`, `owesRefresh`), and the debt holds from the event's arrival, before the
+ * feed's batch hands the refresh over (`hearRefresh`, read with `heard`). An answer is superseded
+ * while it is marked, and when it lands while that read is still owed: a read already out when
+ * the event came lands composed before it, and its success clears the mark, as it does after a
+ * second event that came while a read was out and marked nothing more. It stays superseded until
+ * the owed read, or one after it, lands.
  */
 function useSupersededAnswer(queryKey: QueryKey): boolean {
   const client = useQueryClient();
@@ -1049,7 +1055,8 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
         // answer, so it stands.
         return (
           isInvalidated ||
-          (dataUpdatedAt === owedAt && (owesRefresh(client, query) || fetchStatus !== "idle"))
+          (dataUpdatedAt === owedAt &&
+            (owesRefresh(client, query, true) || fetchStatus !== "idle"))
         );
       },
       subscribe: (changed: () => void) =>
@@ -1063,7 +1070,7 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
             // queued ahead of the render `changed` asks for.
             const at = query.state.dataUpdatedAt;
             queueMicrotask(() => {
-              if (query.state.dataUpdatedAt !== at || !owesRefresh(client, query)) return;
+              if (query.state.dataUpdatedAt !== at || !owesRefresh(client, query, true)) return;
               owedAt = at;
               changed();
             });
@@ -1290,6 +1297,14 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
           document.isClosed,
           { artifactId, ask: decisionAsk, blockId }
         );
+  // A malformed block's early form draws the block's own content, every paragraph and list of it,
+  // as the base's placed block does above its malformed footer; a well-formed one draws its
+  // question alone, its options being the footer's.
+  const malformed = earlyForm?.kind === "ready" && earlyForm.facts.malformedReason !== undefined;
+  const malformedNode = useMemo(
+    () => (malformed && readinessAnswer !== undefined ? readinessNode(readinessAnswer) : undefined),
+    [malformed, readinessAnswer]
+  );
   // A decision whose early form's reads stay out past the open's target is built into its
   // document then, as a thread whose own read does (`placement.reading`).
   const earlyReadsOut = decision !== undefined && earlyForm?.kind === "waiting";
@@ -1491,18 +1506,22 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     },
     [host]
   );
+  const hasDecision = decision !== undefined;
   const holdUnderBlock = useCallback(
     (target: HTMLElement) => {
       const column = scroller.current;
       const opened = theirTurn.current;
       // A reader who has not acted reads the turn the early stage opened at, where it was kept;
-      // one who has taken the column over reads whatever turn they left in view.
+      // one who has taken the column over reads whatever turn they left in view: of a decision,
+      // its question, which its block draws again in the live editor.
       if (
         column !== null &&
         early?.holds() === true &&
         (!writes() || opened === undefined || !host.contains(opened.element))
       ) {
-        theirTurn.current = turnInView(host, column);
+        theirTurn.current =
+          (hasDecision && !writes() ? questionTurn(questionHost, target, column) : undefined) ??
+          turnInView(host, column);
       }
       moveThreadHost(host, target);
       placedRef.current = true;
@@ -1514,7 +1533,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         setPlaced(false);
       };
     },
-    [early, host, scroller, writes]
+    [early, hasDecision, host, questionHost, scroller, writes]
   );
   // The element left the early stage, which goes once this commit draws: the turn the reader was
   // reading is put back where it stood, whether or not they have taken the column over since,
@@ -1797,17 +1816,21 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         ? createPortal(
             <InboxOpenPaintScope threadId={item}>
               {decisionHeader}
-              <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
-                {markdownText({
-                  markdown: earlyForm.facts.question,
-                  source: askTextSource(decisionAsk),
-                  surface: "ask-card-question",
-                  tree:
-                    earlyForm.facts.question === decisionAsk.question
-                      ? decisionAsk.question_tree
-                      : undefined,
-                })}
-              </div>
+              {malformedNode === undefined ? (
+                <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
+                  {markdownText({
+                    markdown: earlyForm.facts.question,
+                    source: askTextSource(decisionAsk),
+                    surface: "ask-card-question",
+                    tree:
+                      earlyForm.facts.question === decisionAsk.question
+                        ? decisionAsk.question_tree
+                        : undefined,
+                  })}
+                </div>
+              ) : (
+                <BlockContent node={malformedNode} />
+              )}
             </InboxOpenPaintScope>,
             questionHost
           )
@@ -1827,6 +1850,26 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     </PaneFrame>
   );
 });
+
+/** A decision block's own content - its paragraphs and lists - drawn read-only by proof-editor's
+ *  display entry as the editor draws the block's content, with none of the block's chrome. */
+function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    const engine = loadedEngine();
+    if (element === null || engine === undefined) return;
+    const drawn = drawDisplayTree(engine.schema.topNodeType.create(null, node), {
+      schema: engine.schema,
+      serializer: engine.serializer,
+    });
+    const content = drawn.querySelector("[data-proof-block-content]");
+    element.replaceChildren(...(content === null ? [] : [...content.childNodes]));
+  }, [node]);
+  return (
+    <div className="dispatch-markdown mt-2" ref={root} {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }} />
+  );
+}
 
 /**
  * A retired document's current text, which no live room opens: drawn read-only by proof-editor's
@@ -2020,6 +2063,27 @@ function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefin
     [...turns].find((turn) => turn.getBoundingClientRect().bottom > top) ??
     host.querySelector<HTMLElement>("[data-inbox-thread]");
   return element === null ? undefined : turnAt(element, column);
+}
+
+/** A decision's question as the reader's turn once its footer moves into `footerSlot`: the
+ *  question the block draws in the live editor, held where the early form's question stands under
+ *  the column's visible top now. Undefined where the block shows no question of its own - a
+ *  retired document's context hides its block's text and takes the early form's question itself.
+ */
+function questionTurn(
+  questionHost: HTMLElement,
+  footerSlot: HTMLElement,
+  column: HTMLElement
+): TheirTurn | undefined {
+  const early = questionHost.querySelector<HTMLElement>("[data-ask-question]");
+  const content = footerSlot
+    .closest("[data-dispatch-ask-block]")
+    ?.querySelector<HTMLElement>(":scope > [data-proof-block-content]");
+  const question = content?.firstElementChild;
+  if (early === null || content == null || content.hidden || !(question instanceof HTMLElement)) {
+    return undefined;
+  }
+  return { element: question, top: early.getBoundingClientRect().top - visibleTop(column) };
 }
 
 /** Whether `element`, drawn in `column`'s content, would stand wholly outside the column's visible
