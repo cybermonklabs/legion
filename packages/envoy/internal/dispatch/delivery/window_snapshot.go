@@ -54,12 +54,22 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's snapshots
 // through the process's own Attributor.
 func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
+	return a.loadWindowSnapshot(ctx, db, repo, now, false)
+}
+
+// LoadEveryWindowSnapshot is LoadWindowSnapshot for a repository whose merge bot is on, which
+// judges every open pull request that is not a draft, approved or not (readWindow's every).
+func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
+	return a.loadWindowSnapshot(ctx, db, repo, now, true)
+}
+
+func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time, every bool) (mergewindow.Snapshot, error) {
 	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	defer tx.Rollback(ctx)
-	read, err := readWindow(ctx, tx, a.windowQuery, repo, a.approvalCheck)
+	read, err := readWindow(ctx, tx, a.windowQuery, repo, a.approvalCheck, every)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}

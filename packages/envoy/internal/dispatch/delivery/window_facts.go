@@ -623,13 +623,15 @@ func windowReviewer(login string) string {
 // every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
 // both (readWindow).
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
-	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{})
+	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
 
 // readWindow is ReadWindow with pulls, a windowPullRequestsQuery, as its statement of the head rows,
 // and check, the deployment's approval check, by which it also answers, in a repository in check
-// mode, each pull request with that mode's approval evidence (windowSubject).
-func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck) (WindowRead, error) {
+// mode, each pull request with that mode's approval evidence (windowSubject). With every, it
+// answers each open pull request that is not a draft for itself too, as a repository whose merge
+// bot is on judges every one (Attributor.LoadEveryWindowSnapshot).
+func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
 	read := WindowRead{ApprovalCheck: check}
 	var repository WindowRepository
 	err := q.QueryRow(ctx, `
@@ -649,7 +651,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	byHeadRef := windowLayers(all)
 	selected := make([]bool, len(all))
 	for i, p := range all {
-		if !windowSubject(p, read.Repository, check) {
+		if !windowSubject(p, read.Repository, check) && !(every && windowEverySubject(p, read.Repository)) {
 			continue
 		}
 		for layer := i; !selected[layer]; {
@@ -730,6 +732,20 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository, check merg
 	reviewsUnread := p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews)
 	queueUnread := p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadQueue)
 	if !approved && !reviewsUnread && !queueUnread && (p.Facts == nil || !p.Facts.Queued) && !windowCheckEvidence(p, repository, check) {
+		return false
+	}
+	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
+		return true
+	}
+	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef
+	return !known || (p.Facts.StackBaseRef != nil && *p.Facts.StackBaseRef == repository.DefaultBranch)
+}
+
+// windowEverySubject is whether an open pull request that is no subject of windowSubject's is one
+// for a repository whose merge bot is on: not a draft as its facts last said, and landing on the
+// default branch as windowSubject lands it. A row with no facts yet is one, its state unread.
+func windowEverySubject(p WindowPullRequest, repository *WindowRepository) bool {
+	if p.Facts != nil && p.Facts.Draft != nil && *p.Facts.Draft {
 		return false
 	}
 	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
