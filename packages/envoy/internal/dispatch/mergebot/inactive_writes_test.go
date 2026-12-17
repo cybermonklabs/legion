@@ -41,11 +41,11 @@ func (w *modeWritePaths) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 	}
 	return nil
 }
-func (w *modeWritePaths) ContentsWriteToken(context.Context, string) (string, error) {
+func (w *modeWritePaths) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.tokens++
-	return "test-scoped-token", nil
+	return mergebot.StagingAccess{Token: "test-scoped-token"}, nil
 }
 func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
 	w.mu.Lock()
@@ -188,6 +188,8 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	database := storetest.Open(t)
 	seedModeStagings(t, database.Pool)
 	g, client := newRecordingGitHub(t)
+	// The staging's push reads its member's changed files, which choose its access.
+	g.pull(1, time.Time{}, "a/a.go")
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)

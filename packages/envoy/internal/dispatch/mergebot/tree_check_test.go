@@ -155,8 +155,16 @@ func (w *treeWrites) DeleteStagingRefs(_ context.Context, req conflicts.DeleteRe
 	w.deleted = append(w.deleted, req.Refs...)
 	return nil
 }
-func (w *treeWrites) ContentsWriteToken(context.Context, string) (string, error) {
-	return "contents-write", nil
+func (w *treeWrites) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	return mergebot.StagingAccess{Token: "contents-write"}, nil
+}
+
+// plainChanges is every member's change at any head as one file outside .github/workflows/, so
+// each tree check push takes the plain access.
+type plainChanges struct{ mergebot.StagingReads }
+
+func (plainChanges) Changes(_ context.Context, _ string, n int, _ string) (mergebot.MemberChange, error) {
+	return mergebot.MemberChange{Number: n, Files: []string{"pkg/x.go"}}, nil
 }
 
 type treeHarness struct {
@@ -174,7 +182,7 @@ func newTreeHarness(t *testing.T) *treeHarness {
 	st := mergebotstore.New(pool)
 	gh := &treeGitHub{tree: "tree", checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}, jobs: []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: groupCommit, Status: "completed", Conclusion: "success"}}}
 	w := &treeWrites{gh: gh, visible: true}
-	return &treeHarness{t, pool, st, &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: st, TreeGitHub: gh, Writes: w, Builder: w, Tokens: w, Now: func() time.Time { panic("tree check read the pod clock") }}, gh, w}
+	return &treeHarness{t, pool, st, &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: st, TreeGitHub: gh, StagingGitHub: plainChanges{}, Writes: w, Builder: w, Tokens: w, Now: func() time.Time { panic("tree check read the pod clock") }}, gh, w}
 }
 func (h *treeHarness) exec(q string, args ...any) {
 	h.t.Helper()
@@ -523,7 +531,7 @@ func TestMergeBotGroupCheckAStopAfterGitHubAcceptedThePostPostsOnce(t *testing.T
 		t.Fatalf("stop was retried within one step: %+v", h.row())
 	}
 	h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '2 minutes' where kind='merge_group'`)
-	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: h.w, Builder: h.w, Tokens: h.w, Now: func() time.Time { panic("tree check read the pod clock") }}
+	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, StagingGitHub: plainChanges{}, Writes: h.w, Builder: h.w, Tokens: h.w, Now: func() time.Time { panic("tree check read the pod clock") }}
 	h.step()
 	if len(h.w.posts) != 1 || h.row().CheckRun != 501 {
 		t.Fatalf("POSTs=%d row=%+v", len(h.w.posts), h.row())
@@ -820,8 +828,8 @@ func TestMergeBotGroupCheckConcurrentPodsPostOneCheck(t *testing.T) {
 	}
 	barrier := &checkLookupBarrier{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
 	writes := &serialCheckWrites{LandWrites: h.w}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes, Builder: h.w, Tokens: h.w}
-	second := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes, Builder: h.w, Tokens: h.w}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, StagingGitHub: plainChanges{}, Writes: writes, Builder: h.w, Tokens: h.w}
+	second := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, StagingGitHub: plainChanges{}, Writes: writes, Builder: h.w, Tokens: h.w}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
 	awaitTreeBarrier(t, barrier.started, barrier.release, "concurrent check lookup")

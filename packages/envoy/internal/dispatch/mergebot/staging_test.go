@@ -233,8 +233,8 @@ type stagingTokens struct {
 	err error
 }
 
-func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "test-token", g.err
+func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
 type stagingTeller struct{ pool *store.Pool }

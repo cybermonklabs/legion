@@ -503,11 +503,19 @@ func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck) error {
 	if err != nil {
 		return err
 	}
-	token, err := b.Tokens.ContentsWriteToken(ctx, c.Repo)
+	members, err := treeCheckMembers(c)
 	if err != nil {
 		return err
 	}
-	answer, err := b.Builder.Stage(ctx, conflicts.StageRequest{Repo: c.Repo, Token: token, Base: c.HeadSHA,
+	workflows, err := b.membersChangeWorkflows(ctx, c.Repo, members)
+	if err != nil {
+		return err
+	}
+	access, err := b.Tokens.StagingAccess(ctx, c.Repo, workflows)
+	if err != nil {
+		return err
+	}
+	answer, err := b.Builder.Stage(ctx, conflicts.StageRequest{Repo: c.Repo, Token: access.Token, Proxy: access.Proxy, Base: c.HeadSHA,
 		Push: true, Ref: ref, ExpectSHA: c.HeadSHA})
 	if err != nil {
 		return err
@@ -548,11 +556,29 @@ func (b *treePass) deleteTreeCIRefs(ctx context.Context, c TreeCheck) error {
 		}
 		refs[n] = ref
 	}
-	token, err := b.Tokens.ContentsWriteToken(ctx, c.Repo)
+	// A ref delete changes no workflow file, so it takes the plain access.
+	access, err := b.Tokens.StagingAccess(ctx, c.Repo, false)
 	if err != nil {
 		return err
 	}
-	return b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: c.Repo, Token: token, Refs: refs})
+	return b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: c.Repo, Token: access.Token, Proxy: access.Proxy, Refs: refs})
+}
+
+// treeCheckMembers is the pull requests whose change c's push carries: the head of a head check,
+// and the bound members of a merge group's. A group check with no bound members pushes nothing,
+// since no read can decide whether its push changes a workflow file.
+func treeCheckMembers(c TreeCheck) ([]Member, error) {
+	if c.Kind == TreeKindHead {
+		return []Member{{Number: c.Number, Head: c.HeadSHA}}, nil
+	}
+	if len(c.Members) == 0 {
+		return nil, errors.New("the merge group's members are not bound, so its push waits")
+	}
+	members := make([]Member, len(c.Members))
+	for i, entry := range c.Members {
+		members[i] = Member{Number: entry.Number, Head: entry.Head}
+	}
+	return members, nil
 }
 
 func (b *treePass) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, error) {

@@ -236,7 +236,13 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 		if head != member.Head || base != seen.snapshot.DefaultBranch || closed || merged {
 			return b.failLandingFor(ctx, store, reads, writes, s, member, "member changed before queue entry")
 		}
-		position, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10))
+		// An entry whose change list cannot be read waits for the next step: no queue write takes
+		// an access its read did not decide.
+		workflows, err := b.membersChangeWorkflows(ctx, s.Repo, []Member{member})
+		if err != nil {
+			return err
+		}
+		position, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10), workflows)
 		if err != nil {
 			var refusal *QueueRefusal
 			if !errors.As(err, &refusal) {

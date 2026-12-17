@@ -154,6 +154,10 @@ type Bot struct {
 	Intervals Intervals
 
 	stagingLogs stagingLogState
+	// workflowHeads is whether each member head read changes a workflow file, by
+	// "repo#number@head" (membersChangeWorkflows): a head's change list never changes, so one
+	// complete read decides it for every later write.
+	workflowHeads sync.Map
 
 	once         sync.Once
 	wake         chan struct{}
@@ -178,8 +182,18 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
+// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
+// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
+// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
+// commits change a workflow file.
 type StagingTokens interface {
-	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
+}
+
+// StagingAccess is the token one git write carries and the proxy it goes through, nil for none.
+type StagingAccess struct {
+	Token string
+	Proxy *conflicts.Proxy
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.

@@ -115,8 +115,8 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 
 type stagingRequestTestTokens struct{}
 
-func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "contents-write", nil
+func (stagingRequestTestTokens) StagingAccess(context.Context, string, bool) (StagingAccess, error) {
+	return StagingAccess{Token: "contents-write"}, nil
 }
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {

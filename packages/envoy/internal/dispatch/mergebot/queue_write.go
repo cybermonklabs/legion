@@ -59,7 +59,9 @@ type QueueReads interface {
 	QueueRemovalHistory(context.Context, string, int, time.Time) (string, time.Time, error)
 }
 
+// QueueWrites enters and removes the bot's entries in GitHub's merge queue. Enqueue's workflows
+// says the entry changes a workflow file, whose entry GitHub takes only with workflows write.
 type QueueWrites interface {
-	Enqueue(context.Context, string, string, string, string) (int, error)
+	Enqueue(ctx context.Context, repo, node, head, intent string, workflows bool) (int, error)
 	Dequeue(context.Context, string, string, string, string) (int, error)
 }

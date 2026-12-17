@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -16,24 +17,30 @@ const dequeueQueueMutation = `mutation($id:ID!,$intent:String!){dequeuePullReque
 
 // Enqueue supplies GitHub's expectedHeadOid; GitHub refuses a changed head.
 // https://docs.github.com/en/graphql/reference/pulls#enqueuepullrequestinput
-// The caller records the intent before sending.
-func (w LandWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (int, error) {
-	return w.queueMutation(ctx, repo, node, head, intent, true)
+// The caller records the intent before sending. workflows says the entry changes a workflow
+// file, which takes GITHUB_MERGE_BOT_QUEUE_WORKFLOWS.
+func (w LandWrites) Enqueue(ctx context.Context, repo, node, head, intent string, workflows bool) (int, error) {
+	profile := brokertokens.GITHUB_MERGE_BOT_QUEUE
+	if workflows {
+		profile = brokertokens.GITHUB_MERGE_BOT_QUEUE_WORKFLOWS
+	}
+	return w.queueMutation(ctx, repo, node, head, intent, profile, true)
 }
 
+// Dequeue removes an entry, which writes no ref, so it takes GITHUB_MERGE_BOT_QUEUE.
 func (w LandWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (int, error) {
-	return w.queueMutation(ctx, repo, node, head, intent, false)
+	return w.queueMutation(ctx, repo, node, head, intent, brokertokens.GITHUB_MERGE_BOT_QUEUE, false)
 }
 
-func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent string, enqueue bool) (int, error) {
+func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent, profile string, enqueue bool) (int, error) {
 	if node == "" || head == "" || intent == "" {
 		return 0, &mergebot.QueueRefusal{Reason: "queue mutation lacks a node, tested head or intent"}
 	}
-	ctx, owner, name, err := botRepo(ctx, repo)
+	ctx, _, _, err := botRepo(ctx, repo)
 	if err != nil {
 		return 0, err
 	}
-	token, _, err := w.client.RepositoryQueueToken(ctx, owner, name)
+	ctx, token, _, err := w.grant(ctx, profile)
 	if err != nil {
 		return 0, err
 	}

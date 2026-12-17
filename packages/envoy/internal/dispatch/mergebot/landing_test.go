@@ -91,7 +91,7 @@ type landingWrites struct {
 	sends, dequeues map[int]int
 }
 
-func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (int, error) {
+func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string, _ bool) (int, error) {
 	id, err := strconv.ParseInt(intent, 10, 64)
 	if err != nil {
 		return 0, err
