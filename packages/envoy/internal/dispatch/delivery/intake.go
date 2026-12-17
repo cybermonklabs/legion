@@ -627,9 +627,11 @@ func consumerGenerationMetadata() map[string]string {
 //
 // A merge, or a settlement of a merged head, whose final head's CI runs the intake could not keep
 // (errMergedHeadCINotKept, keepMergedHeadCI) is handed back the same way, under the same bound:
-// once the listener's record of the head expires nothing else holds those runs. A redelivery folds
-// the record into the kept runs again, which writes nothing they hold already (RecordMergedHeadCI),
-// and repeats the head write's claimed no-op or the settlement's mark.
+// once the listener's record of the head expires nothing else holds those runs. A redelivery of a
+// merge finds its head write claimed, so it writes nothing for the head and reads nothing for it,
+// GitHub's commit list included (recordPullRequestHead); a redelivery of a settlement marks its
+// issues again. Either then folds the record into the kept runs again, which writes nothing they
+// hold already (RecordMergedHeadCI).
 //
 // A merge group event of a repository the merge-group cancel acts on whose record could not be
 // written (errMergeGroupNotRecorded, recordMergeGroupCancel) is handed back the same way, under the
@@ -879,10 +881,17 @@ var errCheckStatesNotMarked = errors.New("the check states of the issues holding
 // The pull request is named by the repository the envelope names, and
 // check_states_owe_pull_request reads the one row of the pull request that wins across the case
 // spellings of that repository: a pull request whose winning row is not open, or that no issue
-// holds, has no state to change, and nothing is marked. A failure of the
-// mark is errCheckStatesNotMarked, which deliver hands back; a number that does not parse is not,
-// since every delivery of the envelope carries it. It reads no setting, so it marks with no
-// settings saved as well, and it makes no call to GitHub.
+// holds, has no state to change, and nothing is marked. A failure of the mark is
+// errCheckStatesNotMarked, which deliver hands back; a number that does not parse is not, since
+// every delivery of the envelope carries it.
+//
+// Where Dispatch holds the pull request merged at the settled commit, its final head, the
+// settlement then folds the listener's record of that head into the runs Dispatch keeps of it
+// (keepMergedHeadCI, RecordMergedHeadCI), so a run that ended, or was rerun, after the merge
+// reaches them. The fold keeps the higher-ranked of two copies of a run, so a repeat writes nothing,
+// and the keep claims no effect of the delivery. A failure to keep them is errMergedHeadCINotKept,
+// which deliver hands back as well. It reads no setting, so it marks and keeps with no settings
+// saved as well, and it makes no call to GitHub.
 func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]string) error {
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
@@ -944,6 +953,15 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 // included, is no failure of this write at all: the row is written from the envelope alone,
 // incomplete and unstamped, and the reconcile's own pass reads it again.
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
+//
+// A `closed` envelope then keeps the CI runs of the pull request's final head, where the head row
+// holds the pull request merged at the envelope's head (keepMergedHeadCI): the listener's record of
+// a head leaves its bucket a week after its last write. The keep runs after the head write has
+// committed, in a transaction of its own, and before the settings guard, so it keeps with no
+// settings saved as well. It claims no effect of the delivery: it folds the record into what is kept
+// (RecordMergedHeadCI), so a redelivery writes nothing kept already. A failure to keep them is
+// errMergedHeadCINotKept, which deliver hands back under the head write's bound; the redelivery
+// finds the head write claimed, so it writes and reads nothing for the head (recordPullRequestHead).
 //
 // An `edited` envelope of a merged pull request first marks the attribution inputs of its
 // delivery rows stale, every spelling of its repository (ForgetAttributionInputs), so the backfill reads the edited text from
