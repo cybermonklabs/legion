@@ -56,6 +56,7 @@ go_library(
 go_test(
     name = "claudebridge_test",
     srcs = [
+        "acked_settled_test.go",
         "background_result_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
