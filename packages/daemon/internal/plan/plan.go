@@ -248,11 +248,10 @@ type Plan struct {
 }
 
 // Deployment is what the deployment gives a plan: the roles a step can name, by name, which are
-// Legion's own (BuiltinRoles) and each role the deployment's settings define
-// (config.Config.Deployment), with each role an issue's plan defines where a reader of that issue
-// adds them (RolesOf), and the models a role may name. The owner of a task runs on the default
-// model, as every role of Legion's does, so a step of the key owner is held to that model
-// (agentReasons).
+// Legion's own (BuiltinRoles, config.Config.Deployment), with each role an issue's plan defines
+// where a reader of that issue adds them (RolesOf), and the models a role may name. The owner of a
+// task runs on the default model, as every role of Legion's does, so a step of the key owner is
+// held to that model (agentReasons).
 type Deployment struct {
 	Roles map[string]RoleDef
 	// Models are the raw model names the deployment accepts (Lists), never printed by Listed.
@@ -271,6 +270,10 @@ type Deployment struct {
 	// files, named `<claim>-gh` (the tmux runtime's runtime.GHConfigDir), where the claim of a role
 	// `<n>-gh` writes its own file at the path of agent `<n>`'s directory (ghReasons).
 	GHDirBesideFiles bool
+	// DefaultSteps says the plan judged is a project's default steps (config's checkDefaultSteps),
+	// which name Legion's roles alone: no plan and no repository role file adds a role to them, so
+	// a step of a role Roles lacks is refused as none of Legion's.
+	DefaultSteps bool
 }
 
 // Source is whose definition a role's name takes for one issue (RoleOf).

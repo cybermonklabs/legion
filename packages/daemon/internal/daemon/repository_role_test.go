@@ -460,10 +460,12 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 // its type, its model and its prompt. A name the repository holds no file for defines nothing. A
 // file that defines no role — a type none of the types given, no type, or a mode — is a refusal
 // naming the file, the repository, the commit and what is wrong, never a role and never a read
-// that fails. A read that fails with no copy kept is the error, naming the repository and the
-// role. The control is the mode: a read that judged the file as an overlay of one of Legion's
-// roles (prompts.ParseRepositoryRole) would refuse `mode: merge` as a read that fails, so the
-// second read would answer an error rather than three refusals.
+// that fails. A read that fails is the error, naming the file and the repository, whether or not an
+// earlier read of the file is kept: the plan records the role, so a copy GitHub did not answer for
+// this read would pin the plan to a file the repository may have changed since. The control is the
+// mode: a read that judged the file as an overlay of one of Legion's roles
+// (prompts.ParseRepositoryRole) would refuse `mode: merge` as a read that fails, so the second read
+// would answer an error rather than three refusals.
 func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 	t.Parallel()
 	const roles = "/repos/acme/widgets/contents/.legion/roles/"
@@ -511,10 +513,11 @@ func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 	}
 
 	github.answer(http.StatusBadGateway)
-	fresh := newTestRoleFiles(github, nil, &logs)
-	if defined, refused, err := fresh.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"}, types); err == nil ||
-		!strings.Contains(err.Error(), "acme/widgets") || !strings.Contains(err.Error(), "fuzzer") {
-		t.Fatalf("definitions while GitHub refuses, with no copy kept = %+v, %+v, %v; want a failure naming the repository and the role", defined, refused, err)
+	for what, roleFiles := range map[string]*repositoryRoles{"with the copy kept": files, "with no copy kept": newTestRoleFiles(github, nil, &logs)} {
+		defined, refused, err := roleFiles.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"}, types)
+		if err == nil || !strings.Contains(err.Error(), ".legion/roles/fuzzer.md") || !strings.Contains(err.Error(), "acme/widgets") {
+			t.Fatalf("definitions while GitHub refuses, %s = %+v, %+v, %v; want a failure naming the file and the repository", what, defined, refused, err)
+		}
 	}
 }
 

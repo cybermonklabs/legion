@@ -111,11 +111,12 @@ func checkDeploymentRoleKeys(cfg Config) error {
 
 // checkDefaultSteps holds each project's `default_steps` to the checks a plan of the one task
 // `default` with those steps passes against Legion's roles (plan.Refusals: plan.Supported, then
-// plan.Validate), so the steps a task with none runs are steps this release carries out. The
-// projects are judged in the order of their keys, and a refusal names the key, then gives every
-// reason of both checks.
+// plan.Validate, judged as default steps, plan.Deployment.DefaultSteps), so the steps a task with
+// none runs are steps this release carries out. The projects are judged in the order of their
+// keys, and a refusal names the key, then gives every reason of both checks.
 func checkDefaultSteps(cfg Config) error {
 	deployment := cfg.Deployment()
+	deployment.DefaultSteps = true
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		steps := cfg.Projects[key].DefaultSteps
 		if steps == nil {

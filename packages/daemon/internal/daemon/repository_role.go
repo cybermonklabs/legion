@@ -80,7 +80,8 @@ func repositoryRolePath(role claim.Role) string {
 // prompts.ParseRepositoryRole refuses, such as one naming a mode that is neither overlay nor
 // replace: no launch reads a file as other than its writer meant. With no copy kept the read
 // fails, naming the repository and the role, and so does the launch, which the supervisor retries
-// after its backoff. A read whose context ended is that end and never a fallback.
+// after its backoff. A read whose context ended is that end and never a fallback. register_plan's
+// read of a role a file defines takes no kept copy for a read that fails (definitions).
 type repositoryRoles struct {
 	tokens    appauth.Tokens
 	repos     *repositories
@@ -296,23 +297,26 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 
 // definitions is the role each of names, a name none of Legion's, that repo's role file for it
 // defines at the commit branch stands at: register_plan's read (api.Options.RepositoryRoles,
-// workflowRuntime.repositoryRoleDefinitions). Each file is read as a launch reads a role file
-// (readFile), so a read that fails is answered from the copy kept, and read as the role it defines
+// workflowRuntime.repositoryRoleDefinitions). Each file is read at that commit as a launch reads a
+// role file, but never answered from the copy kept where GitHub's read fails (readCurrent): the
+// plan records the role it defines, so a copy GitHub did not answer for this read would pin the
+// plan to a file the repository may have changed since. Each is read as the role it defines
 // (prompts.ParseRepositoryRoleDefinition), whose type is one of types. A name whose file GitHub
 // answers missing, or whose file holds no text, defines nothing. A file that defines no role is one
 // refusal of the plan, naming the file, the repository, the commit and what is wrong. A read that
-// fails with no copy kept fails, and so does a 404 that says neither that the commit holds no such
-// file nor that GitHub knows no such commit, since the plan would then be judged on a guess.
+// fails is the error, naming the file and the repository, and so is a 404 that says neither that
+// the commit holds no such file nor that GitHub knows no such commit, since the plan would then be
+// judged on a guess; register_plan answers either as one to retry.
 func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string,
 	types []stepplan.Type) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
 	var defined []stepplan.PlanRole
 	var refused []stepplan.Refusal
 	for _, name := range names {
 		role := claim.Role(name)
-		file, err := r.readFile(ctx, repo, branch, role)
+		file, err := r.readCurrent(ctx, repo, branch, role)
 		switch {
 		case err != nil:
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("read %s of %s: %w", repositoryRolePath(role), repo, err)
 		case file.unsure:
 			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 says neither that the commit holds no such file nor that GitHub knows no such commit",
 				repositoryRolePath(role), repo, file.commit)
@@ -343,10 +347,20 @@ func (w *workflowRuntime) repositoryRoleDefinitions(types []stepplan.Type) func(
 	}
 }
 
-// readFile is read's answer with the commit it was read at: the copy kept from an earlier read
-// where the daemon holds the commit branch stands at and the copy was read at it, else GitHub's,
-// logged and kept (keep), or that copy where GitHub's read fails (fallBack).
+// readFile is read's answer with the commit it was read at: readCurrent's, or the copy kept from
+// an earlier read where GitHub's read fails (fallBack).
 func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
+	file, err := r.readCurrent(ctx, repo, branch, role)
+	if err == nil || ctx.Err() != nil {
+		return file, err
+	}
+	return r.fallBack(roleFileKey(repo, role), repo.String(), role, err)
+}
+
+// readCurrent is the role file of repo for role at the commit branch stands at: the copy kept from
+// an earlier read where the daemon holds that commit and the copy was read at it, else GitHub's,
+// logged and kept (keep); a read GitHub fails is the error.
+func (r *repositoryRoles) readCurrent(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	key := roleFileKey(repo, role)
 	head := r.knownHead(repo, branch)
 	if kept := r.keptFile(key); head != "" && kept.commit == head {
@@ -355,19 +369,16 @@ func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, 
 		return kept, nil
 	}
 	file, err := r.fetch(ctx, repo, branch, head, role)
-	switch {
-	case err == nil:
-		r.keep(key, file)
-		if head == "" {
-			r.learnHead(repo, branch, file.commit)
-		}
-		r.log.Info("legion launch reads the repository role file at the commit its default branch stands at",
-			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", file.commit, "skillFiles", len(file.skills))
-		return file, nil
-	case ctx.Err() != nil:
+	if err != nil {
 		return roleFile{}, err
 	}
-	return r.fallBack(key, repo.String(), role, err)
+	r.keep(key, file)
+	if head == "" {
+		r.learnHead(repo, branch, file.commit)
+	}
+	r.log.Info("legion launch reads the repository role file at the commit its default branch stands at",
+		"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", file.commit, "skillFiles", len(file.skills))
+	return file, nil
 }
 
 // controller is the role the controller composes of its role file: specs.controllerRoleFile

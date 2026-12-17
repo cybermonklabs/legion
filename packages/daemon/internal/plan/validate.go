@@ -185,6 +185,23 @@ type reasons struct {
 	named []namedReason
 	found [causes]int // the causes of each kind found, named or not
 	last  [causes]int // the place in named of each kind's last reason
+	// defaultSteps is Deployment.DefaultSteps of the plan judged, which words the count of the
+	// roles nobody defines (undefinedRoleWords).
+	defaultSteps bool
+}
+
+// undefinedRoleWords is where a role a step names could come from, as a refusal of one nobody
+// defines says it: Legion, the plan or the repository's role files for a plan an owner gives, and
+// Legion's step roles alone for a project's default steps (Deployment.DefaultSteps).
+func undefinedRoleWords(defaultSteps bool) string {
+	if !defaultSteps {
+		return "which neither Legion, the plan nor the repository's .legion/roles defines"
+	}
+	names := make([]string, len(builtinRoles))
+	for i, role := range builtinRoles {
+		names[i] = role.Name
+	}
+	return "which is none of the roles of Legion's a project's default steps may name (" + strings.Join(names, ", ") + ")"
 }
 
 // namedReason is a reason the refusal names, with the kind of its cause.
@@ -219,8 +236,12 @@ func (r *reasons) refusals() []Refusal {
 	for at, named := range r.named {
 		refusals = append(refusals, named.Refusal)
 		if left := r.found[named.kind] - MostReasons; left > 0 && r.last[named.kind] == at {
+			words := causeWords[named.kind]
+			if named.kind == undefinedRole && r.defaultSteps {
+				words = "roles " + undefinedRoleWords(r.defaultSteps)
+			}
 			refusals = append(refusals, Refusal{Reason: fmt.Sprintf(
-				"Legion leaves out %d more of the %s: this answer names the first %d.", left, causeWords[named.kind], MostReasons)})
+				"Legion leaves out %d more of the %s: this answer names the first %d.", left, words, MostReasons)})
 		}
 	}
 	return refusals
@@ -251,7 +272,7 @@ func (r *reasons) refusals() []Refusal {
 // block that Supported refuses in this release, so the release that lifts that refusal adds them
 // here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
-	var found reasons
+	found := reasons{defaultSteps: d.DefaultSteps}
 	if len(p.Tasks) == 0 {
 		found.add(noTaskBlock, "", func() string { return noTask })
 		return found.refusals()
@@ -321,7 +342,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 			}
 			refused[step.Role] = true
 			found.add(undefinedRole, task.ID, func() string {
-				return fmt.Sprintf("step %d of task %s names the role %s, which neither Legion, the plan nor the repository's .legion/roles defines.", i+1, task.ID, quoted(step.Role))
+				return fmt.Sprintf("step %d of task %s names the role %s, %s.", i+1, task.ID, quoted(step.Role), undefinedRoleWords(d.DefaultSteps))
 			})
 		}
 		joinKeyReasons(task, &found)

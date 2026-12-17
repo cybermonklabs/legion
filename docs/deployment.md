@@ -1128,13 +1128,13 @@ A front matter that names a `mode` defines no role, since `mode` says how a file
 `register_plan` reads such a file for each role a step of the plan names that neither Legion nor the plan defines, from the issue's repository at the commit its default branch stands at, as a launch reads a role file.
 It records the role with that version of the plan, as a role the plan defines, so every later reader of the plan takes it as one; a later change of the file reaches the issue only with a later version of the plan.
 A file that defines no role, such as one with no front matter, no type, another type or no prompt, refuses the plan with `409 PLAN_REFUSED`, naming the file, the commit and what is wrong.
-A read of GitHub that fails, with no copy of the file kept from an earlier read, is answered `502 REPOSITORY_READ_FAILED`, and the same registration given again reads the file again.
+A read of GitHub that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file, and the same registration given again reads the file again; unlike a launch, `register_plan` never takes a copy of the file kept from an earlier read, since the plan records the role it defines.
 A step that names a role neither Legion, the plan nor a role file of the repository defines refuses the plan, naming the step and the role.
 
 `role_types` lists the types of a step a deployment adds to Legion's five, each named once; the loader and `legion config check` judge it, and the state's `settings` show it.
 A role an issue's plan defines may have any type of the role grammar; a role a repository's file defines has one of Legion's five types or one `role_types` adds.
 `worker_backends` takes Legion's issue roles alone, `role_config_files` and `worker_stall_backstop_hours` take those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
-The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan defines.
+The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.

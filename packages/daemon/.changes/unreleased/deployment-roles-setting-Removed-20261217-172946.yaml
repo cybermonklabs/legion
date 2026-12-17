@@ -15,9 +15,11 @@ body: |-
     `model`, and whose text is its prompt: `register_plan` reads it from the issue's repository at
     its default branch's head for a step whose role neither Legion nor the plan defines, records it
     with that version of the plan, refuses a file that defines no role with `409 PLAN_REFUSED`
-    naming the file, and answers a failed read `502 REPOSITORY_READ_FAILED`; a step whose role
-    nobody defines is refused as `… which neither Legion, the plan nor the repository's
-    .legion/roles defines.`
+    naming the file, and answers a read GitHub fails `502 REPOSITORY_READ_FAILED` naming the file,
+    never from a copy kept from an earlier read; a step whose role nobody defines is refused as
+    `… which neither Legion, the plan nor the repository's .legion/roles defines.`, and a
+    project's `default_steps` that names such a role as `… which is none of the roles of Legion's a
+    project's default steps may name (planner, implementer, tester, reviewer, acceptance).`
     `GET /legion/v1/state` serves `settings` with no `roles` key (daemon API contract entry
     20261217170432).
 time: 2026-12-17T17:29:46Z
