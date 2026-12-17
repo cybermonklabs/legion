@@ -127,7 +127,8 @@ type codeFlowClient struct {
 // the next authorization requests and the one used when none is queued, and
 // the codes and refresh tokens issued. Everything that is not a client's own is
 // the issuer's, shared by every client it serves: one queue of sign-ins, one
-// token failure, one revocation state.
+// token failure, one revocation state, and one set of the people whose
+// refreshes are held back or failed.
 type codeFlow struct {
 	clients         map[string]*codeFlowClient
 	queued          []map[string]any
@@ -153,6 +154,11 @@ type codeFlow struct {
 	// spoil changes the claims of every ID token the token endpoint mints,
 	// after the issuer has filled them in (SpoilIDTokens).
 	spoil func(claims map[string]any)
+	// refreshDelays and refreshFailures are how long the refreshes of a person's tokens wait
+	// (DelayRefreshOf) and the status they answer instead of a grant (FailRefreshOf), each keyed
+	// by the person's address lowercased (personKey).
+	refreshDelays   map[string]time.Duration
+	refreshFailures map[string]int
 }
 
 // tokenFailure is how the token endpoint answers every grant instead of
@@ -206,10 +212,13 @@ type codeGrant struct {
 
 // refreshGrant is one refresh token: the client it was issued to, the claims
 // each refresh's ID token carries, which UpdateGrants changes the way a pool
-// changes a user, and whether RevokeGrants has ended it.
+// changes a user, the email of the sign-in it was issued to, which
+// RefuseRefreshOf, DelayRefreshOf and FailRefreshOf name it by, and whether
+// RevokeGrants or RefuseRefreshOf has ended it.
 type refreshGrant struct {
 	clientID string
 	claims   map[string]any
+	email    string
 	revoked  bool
 }
 
@@ -260,9 +269,9 @@ func New(t TB) *Issuer {
 // it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
 // token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
 // Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
-// (oidc.NewOn) reads no moment of the wall clock. The waits before
-// an answer are not moments and stay on the wall clock (DelayDiscovery, DelayKeys,
-// DelayRevocation), but the token endpoint's, which runs on the clock DelayTokenOn names and
+// (oidc.NewOn) reads no moment of the wall clock. The waits before an answer are not moments and
+// stay on the wall clock (DelayDiscovery, DelayKeys, DelayRevocation, DelayRefreshOf), but the
+// token endpoint's, which runs on the clock DelayTokenOn names and
 // DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token endpoint
 // back passes that fake to DelayTokenOn.
 func NewOn(t TB, c clock.Clock) *Issuer {
@@ -479,10 +488,12 @@ func (i *Issuer) EnableDeviceFlow(key *Key, clientID, clientSecret string) {
 func (i *Issuer) enableClient(client *codeFlowClient, clientID string) {
 	if i.codeFlow == nil {
 		i.codeFlow = &codeFlow{
-			clients:     map[string]*codeFlowClient{},
-			codes:       map[string]codeGrant{},
-			grants:      map[string]*refreshGrant{},
-			deviceCodes: map[string]*deviceGrant{},
+			clients:         map[string]*codeFlowClient{},
+			codes:           map[string]codeGrant{},
+			grants:          map[string]*refreshGrant{},
+			deviceCodes:     map[string]*deviceGrant{},
+			refreshDelays:   map[string]time.Duration{},
+			refreshFailures: map[string]int{},
 		}
 	}
 	i.codeFlow.clients[clientID] = client
@@ -742,6 +753,62 @@ func (i *Issuer) RevokeGrants() {
 	for _, grant := range i.codeFlow.grants {
 		grant.revoked = true
 	}
+}
+
+// RefuseRefreshOf ends every refresh token issued so far to a sign-in whose email is email,
+// whatever its case: the next refresh with any of them answers invalid_grant, as Google does once
+// the account is suspended or deleted. The refresh token of a sign-in that address completes
+// afterwards is served, and so is every other person's. An empty email refuses nothing.
+func (i *Issuer) RefuseRefreshOf(email string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, grant := range i.codeFlow.grants {
+		if email != "" && personKey(grant.email) == personKey(email) {
+			grant.revoked = true
+		}
+	}
+}
+
+// DelayRefreshOf makes each refresh with a token issued to a sign-in whose email is email, whatever
+// its case, before or after the call, wait d on the wall clock after any wait DelayToken set, or
+// until the client hangs up, and then answer as the issuer's state gives: a Google slow to answer
+// for one account. Every other grant, that person's own sign-in included, waits no longer. A d of
+// zero holds that person's refreshes back no more, and an empty email holds back nobody's.
+func (i *Issuer) DelayRefreshOf(email string, d time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	setForPerson(i.codeFlow.refreshDelays, email, d)
+}
+
+// FailRefreshOf makes each refresh with a token issued to a sign-in whose email is email, whatever
+// its case, before or after the call, answer status with no OAuth error instead of a grant: a 5xx,
+// a 408 or a 429 is a Google that cannot answer for that account now. Every other grant, that
+// person's own sign-in included, is answered as before. A status of zero serves that person's
+// refreshes again, and an empty email fails nobody's.
+func (i *Issuer) FailRefreshOf(email string, status int) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	setForPerson(i.codeFlow.refreshFailures, email, status)
+}
+
+// setForPerson sets email's entry of byPerson to value, or removes it for the zero value. An empty
+// email names nobody, so it sets nothing.
+func setForPerson[V comparable](byPerson map[string]V, email string, value V) {
+	if email == "" {
+		return
+	}
+	var zero V
+	if value == zero {
+		delete(byPerson, personKey(email))
+		return
+	}
+	byPerson[personKey(email)] = value
+}
+
+// personKey is the key of a person's address in the per-person refresh state: the address
+// lowercased, since Google's addresses name one account whatever their case.
+func personKey(email string) string {
+	return strings.ToLower(email)
 }
 
 // Refreshes counts the refresh-token grants the token endpoint has answered,
