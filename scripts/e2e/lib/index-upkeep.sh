@@ -174,19 +174,27 @@ if [ "$mode" != copy-inputs ]; then
   build dispatch-head "$root" ./cmd/dispatch
 fi
 
-# control <wrong build> <case> <predicate> runs one case against a wrong build's server on a database
-# of its own; it must fail on its named behavioral predicate. A build, migration, boot or
-# prerequisite failure is never a kill. An expected exit 1 must not hide a failed checkpoint, so the
-# driver gets no RT_STORE here and this helper checkpoints its closed JSON evidence itself.
+# control <wrong build> <case> <predicate> [driver] runs one case against a wrong build's server on a
+# database of its own; it must fail on its named behavioral predicate. With driver, the case's driver
+# is built from the wrong build too, for a change in code both run, where the release the case judges
+# is the driver's own (pgmigrate's retry). A build, migration, boot or prerequisite failure is never
+# a kill. An expected exit 1 must not hide a failed checkpoint, so the driver gets no RT_STORE here
+# and this helper checkpoints its closed JSON evidence itself.
 control() {
-  local mutant=$1 scenario=$2 predicate=$3 stored=0 evidence store_rc
+  local mutant=$1 scenario=$2 predicate=$3 also=${4:-} stored=0 evidence store_rc driver="$output/bin/upkeep-test"
   local dir="$output/controls/$mutant-$scenario"
   [ -f "$output/mutants/$mutant/overlay.json" ] || { echo "no wrong build $mutant" >&2; return 1; }
   if [ ! -x "$output/bin/$mutant" ]; then
     build "$mutant" "$root" ./cmd/dispatch -overlay "$output/mutants/$mutant/overlay.json" || return $?
   fi
+  if [ "$also" = driver ]; then
+    driver="$output/bin/upkeep-test-$mutant"
+    if [ ! -x "$driver" ]; then
+      build "upkeep-test-$mutant" "$root" ./cmd/dispatch-upkeep-test -overlay "$output/mutants/$mutant/overlay.json" || return $?
+    fi
+  fi
   run_stage "control-$mutant-$scenario" "$output/controls-$mutant-$scenario.log" \
-    env -u RT_STORE "$output/bin/upkeep-test" --mode rebuild --case "$scenario" --binary "$output/bin/$mutant" \
+    env -u RT_STORE "$driver" --mode rebuild --case "$scenario" --binary "$output/bin/$mutant" \
     --root "$root" --output "$dir" --timeout 2h || :
   for evidence in "$dir/server.json" "$dir/$scenario/"*.json; do
     if [ -f "$evidence" ]; then
@@ -251,9 +259,9 @@ case "$mode" in
     controlled=()
     failed_controls=()
     for row in "${controls[@]}"; do
-      read -r mutant scenario predicate <<< "$row"
+      read -r mutant scenario predicate also <<< "$row"
       if [ "$which" = all ] || [ "$which" = "$scenario" ]; then
-        control "$mutant" "$scenario" "$predicate" || failed_controls+=("$row")
+        control "$mutant" "$scenario" "$predicate" "$also" || failed_controls+=("$row")
       fi
     done
     if [ "${#failed_controls[@]}" -gt 0 ]; then
