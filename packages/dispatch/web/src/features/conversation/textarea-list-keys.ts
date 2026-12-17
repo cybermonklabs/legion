@@ -34,17 +34,6 @@ function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean
   );
 }
 
-/** Whether the list's own native edit runs now (`makeListEdit`). */
-let listCommandRuns = false;
-
-/** Whether the list's own native edit runs now, for a host that records each edit's input type
- *  from the box's `beforeinput`: WebKit fires one for the edit's command, unlike Chromium and
- *  Firefox, and the command stands in for the paste or the drop whose words it writes, so the host
- *  keeps that input's type (`listCommandRuns`). */
-export function listEditRuns(): boolean {
-  return listCommandRuns;
-}
-
 /** Makes a list edit of the box's text, `edit.text` for `edit.start`..`edit.end`, as one native
  *  edit (`replaceNatively`), which the box's undo history records as one step of its own: its undo
  *  puts back the selection the box held before the edit, and its redo `selection`, which the edit
@@ -62,12 +51,8 @@ function makeListEdit(
   if (exceedsMaxLength(field, edit)) return "tooLong";
   if (edit.start === edit.end && edit.text === "") return "made";
   const { scrollTop } = field;
-  listCommandRuns = true;
-  try {
-    const made = replaceNatively(field, edit.start, edit.end, edit.text, selection, ofDrop);
-    if (made !== "made") return "refused";
-  } finally {
-    listCommandRuns = false;
+  if (replaceNatively(field, edit.start, edit.end, edit.text, selection, ofDrop) !== "made") {
+    return "refused";
   }
   if (keepScroll) moveTheBox(field, scrollTop - field.scrollTop);
   return "made";

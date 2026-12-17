@@ -37,10 +37,9 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { replaceInTextareaOrNote } from "./textarea-edit";
+import { nativeEditOf, replaceInTextareaOrNote } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
 import {
-  listEditRuns,
   listenListTyping,
   type NewlineKey,
   textareaListKey,
@@ -406,8 +405,9 @@ export function MentionField({
   // paste's or a drop's words with its own native edit. Chromium and Firefox fire only `input`
   // for that edit, so the paste's or the drop's record stays pending until `changed` consumes
   // it, and `editRange` keeps its range only where the text outside it is unchanged, else reads
-  // the range from the texts before and after. WebKit also fires `beforeinput` for the edit
-  // (`listEditRuns`), and while it runs the record keeps the pending paste's or drop's input type.
+  // the range from the texts before and after. WebKit also fires `beforeinput` for the edit, an
+  // edit of the app's own (`nativeEditOf`): no other runs while a paste's or a drop's record is
+  // pending, and while it runs the record keeps the pending paste's or drop's input type.
   // A paste's own `beforeinput` was cancelled, so the edit's range is one of the text the host
   // holds, and the record takes it. A drop's words are already in the box, so the edit's range
   // is one of the dropped text, which the host has not read: the record takes no range, and
@@ -430,7 +430,8 @@ export function MentionField({
           end = Math.min(node.value.length, end + 1);
         // A pending paste's or drop's type is kept only while the list's edit runs in its place,
         // and a drop's record then takes no range.
-        const pending = listEditRuns() ? pendingTextEdit.current?.inputType : undefined;
+        const pending =
+          nativeEditOf(node) !== undefined ? pendingTextEdit.current?.inputType : undefined;
         const inputType =
           pending === "insertFromPaste" || pending === "insertFromDrop" ? pending : input.inputType;
         pendingTextEdit.current = {
