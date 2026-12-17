@@ -331,7 +331,7 @@ var nextPendingDue = `
 // which the index holds the entries of rows no longer pending alone, the rows the queue embedded
 // that a vacuum has not yet removed, so that no read walks them (claimBoundStatement moves it).
 func pendingHeadBound(e string) string {
-	return e + `.next_attempt_at >= (select next_attempt_at from embeddings_pending_head)`
+	return "true"
 }
 
 // pendingHeadSlack is how far behind the first pending row, the oldest start of a transaction that
