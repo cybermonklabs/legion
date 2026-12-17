@@ -157,10 +157,6 @@ func (p *PgVersioned) moveLandedBatch(ctx context.Context, conn *pgxpool.Conn, r
 	var keyVersions, keyClients, keyClocks []int64
 	for _, marker := range batch {
 		keyVersions, keyClients, keyClocks = append(keyVersions, marker.version), append(keyClients, marker.client), append(keyClocks, marker.clock)
-		if marker.row == move.landing.holder {
-			// A fold that took the landing's row in names it: the fold holds the bytes, landed.
-			continue
-		}
 		if cuts[marker.row] == nil {
 			cuts[marker.row] = make(map[crdt.ClientID][]crdt.ClockRange)
 		}
