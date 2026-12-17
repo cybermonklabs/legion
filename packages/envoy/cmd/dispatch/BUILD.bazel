@@ -310,6 +310,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",  # keep
         # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
+        "//packages/envoy/internal/dispatch/asks:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergebot:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",  # keep
