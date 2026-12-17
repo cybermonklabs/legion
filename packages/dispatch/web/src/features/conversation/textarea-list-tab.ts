@@ -133,20 +133,14 @@ function pastBoxBelow(text: string, item: Item, head: ListMarker): number | unde
 }
 
 /** Where the words of `item` start where its marker line holds none of them, as the Proof editor
- *  reads them: past the task's box GFM reads on the next line (`pastBoxBelow`), or at the start of
- *  the first paragraph there, with a box GFM reads as words (`openingWords`), in both past the
- *  opening delimiters of the marks the words open with (`afterOpeners`), where the editor's caret
- *  stands. Undefined for any other item. */
+ *  reads them: past the task's box GFM reads on the next line (`boxBelowMarker`), or at the start
+ *  of the first paragraph there, with a box GFM reads as words (`openingWords`), before the opening
+ *  delimiters of the marks they open with. Undefined for any other item. */
 function wordsBelowMarker(text: string, item: Item): number | undefined {
   const at = item.position?.start.offset;
   const head = at === undefined ? undefined : markerAt(text, at);
   if (head === undefined) return undefined;
-  const box = pastBoxBelow(text, item, head);
-  if (box !== undefined) return box;
-  const words = openingWords(text, item, head);
-  const first = item.children[0];
-  if (words === undefined || first?.type !== "paragraph") return words;
-  return afterOpeners(text, first.children, words);
+  return boxBelowMarker(text, item, head)?.words ?? openingWords(text, item, head);
 }
 
 /** `edit`, a list key's edit of `text`, with a space put at `at`, right after the bare marker, or
@@ -427,15 +421,16 @@ export function listSelectionTabEdit(
  *  nothing, and the text and the selection stay as they were. The disjoint source edits share one
  *  replacement and position map, so the browser owns a single insertText and Undo. Where the key
  *  moves an item, `map` puts an end that stood before its item's words on their line where the
- *  Proof editor's caret stands, which has no place there: at their start, past the opening
- *  delimiters of the marks they open with (`afterOpeners`), so typing over the selection keeps the
- *  marker; any other end it keeps. An end at the one place of an empty item whose marker or task's
- *  box ends its line with nothing after it gets a space there and goes past it, as a caret there
- *  does, where the key moves that item (`needsSpaceAt`, `spaceAfterMarker`). A line that is no list
- *  item line, of a heading, a quote, a table or code inside an item, makes no item touched
- *  (`touchesItem`, `blockLines`), so a selection that holds only such lines is the browser's own.
- *  `tree` is the whole of `text` as the box reads it (`boxBlocks`), as for a caret
- *  (`listTabEdit`). */
+ *  Proof editor's selection stands, which has no place there: the selection's start past the
+ *  opening delimiters of the marks the words open with (`afterOpeners`), where a typed word takes
+ *  their marks, and its end at their start, before those delimiters, so typing over the selection
+ *  keeps the marker and the marks; any other end it keeps. An end at the one place of an empty
+ *  item whose marker or task's box ends its line with nothing after it gets a space there and goes
+ *  past it, as a caret there does, where the key moves that item (`needsSpaceAt`,
+ *  `spaceAfterMarker`). A line that is no list item line, of a heading, a quote, a table or code
+ *  inside an item, makes no item touched (`touchesItem`, `blockLines`), so a selection that holds
+ *  only such lines is the browser's own. `tree` is the whole of `text` as the box reads it
+ *  (`boxBlocks`), as for a caret (`listTabEdit`). */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -467,7 +462,7 @@ function selectionTabEdit(
     const caret = from === to ? afterOpeners(text, wordsAt(tree, from), from) : undefined;
     const fromPlace =
       caret ?? (from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from));
-    const toPlace = caret ?? (to === givenTo ? to : afterOpeners(text, wordsAt(tree, to), to));
+    const toPlace = caret ?? to;
     return {
       ...spaced,
       map: (position) =>
