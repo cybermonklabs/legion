@@ -170,11 +170,10 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	if summary.HandedOver {
 		labels = []string{dispatch.LegionLabel}
 	}
+	// Dispatch's issue payload always names its parent, null for a root (model.Issue's parent has no
+	// omitempty), and the daemon reads an event that omits it as partial.
 	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": labels,
-		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}}
-	if summary.Parent != nil {
-		payload["parent"] = *summary.Parent
-	}
+		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}, "parent": summary.Parent}
 	raw := issueEvent(key, summary.LastSeq, "issue.updated", by, payload)
 	if d.logs == nil {
 		d.logs = map[string][]json.RawMessage{}
