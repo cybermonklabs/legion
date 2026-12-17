@@ -351,12 +351,14 @@ def handOffs (s : State) : List (String × Int64) :=
   (s.tasks.filter fun t => t.state == TaskRunning && (stepAt t t.«at»).2 && (t.wait == "" || t.wait == WaitAgent)).map
     fun t => (t.id, t.«at»)
 
-/-- A re-admission into a new generation (`corerun/workflowcore/carry.go`, CarryPlan): the tasks are carried with
-their ids, lines and places, the runs of the old generation are not the new one's (`State.runs` holds the current
-generation's runs alone, `UnreadRules.lean:13-16`), and every other field is the old state's. -/
+/-- A re-admission into a new generation (`record/plan.go:1536-1600` `CarryPlan` with `carried`): the tasks are carried
+with their ids, lines, places, states and waits (`record/plan.go:1557-1571`), the runs of the old generation are not the
+new one's (`State.runs` holds the current generation's runs alone, `UnreadRules.lean:13-16`), and every other field is
+the old state's. -/
 def Readmitted (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.map (·.id) = s.tasks.map (·.id) ∧
-    s'.tasks.map (·.line) = s.tasks.map (·.line) ∧
+    s'.tasks.map (·.line) = s.tasks.map (·.line) ∧ s'.tasks.map (·.«at») = s.tasks.map (·.«at») ∧
+    s'.tasks.map (·.state) = s.tasks.map (·.state) ∧ s'.tasks.map (·.wait) = s.tasks.map (·.wait) ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks }
 
 /-- `s` with its task at index `i` written as `t`. -/
@@ -387,9 +389,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `workflow/steps.go:369`, `record/step_starts.go:561-571`): in the transaction that applies the core's `owe_task`
   (`corerun/workflowcore/carry.go:166-202`), after a `SettleStart` (`workflow/steps.go:344-369`), and at a join's start
   (`taskJoined`'s `startWaited`). It gives the start of that task and place, where the task stands at that place
-  running, waiting for nothing (the engine starts the step of a task that runs there, `workflow/steps.go:344-369`). -/
+  running at that step, waiting for nothing (the engine starts the step its task stands at, `workflow/steps.go:319-369`
+  `standingStep`). -/
   | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
-      (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place → t.state = TaskRunning → t.wait = "") →
+      (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
+        t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
       EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
   /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
   run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from
@@ -412,10 +416,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | readmit (s s' : State) : Readmitted s s' → EngineWrite s s' (handOffs s') []
   /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498-1535`
   `closeMerged`/`takeMerge`), or to a step where it runs, its start given in the same fact (the sign-off of an
-  acceptance, `workflow/engine_acceptance.go:285-321`). Its id and line stay. -/
+  acceptance, `workflow/engine_acceptance.go:285-321`). Its id and line stay, and the move ends its step wait
+  (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`). -/
   | engineMove (s : State) (i : Nat) (t : Task) :
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
-      (Finished t = true ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
+      (Finished t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
       EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)]) []
   /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:84` `record.InWorkflow`):
   coming back leaves the fact to give the core each running task's start. -/
