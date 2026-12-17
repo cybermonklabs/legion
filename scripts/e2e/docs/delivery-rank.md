@@ -16,6 +16,8 @@ This proof drives Dispatch and the whole daemon through real API calls and JetSt
 Each step uses fresh projects and isolated databases.
 The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
 The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
+Each `legion state` call uses that daemon's fixture operator-token file.
+Dispatch's whole-state reads use each project's URL-bound, read-only fixture bearer.
 No agent, Docker, live GitHub App or deployed Dispatch is required.
 
 Run it on Linux with Go, git, jj, tmux, jq, awk, tar, Python 3 and libpq.
@@ -27,6 +29,7 @@ Set `LEGION_E2E_NATS_BIN` to use an installed server instead of building the pin
 It defaults to the merge base with `origin/main`.
 The proof fetches main without blobs if the checkout is shallow or lacks `origin/main`.
 If the merge base already contains the reader, the proof uses the newest first-parent commit of main without it.
+Each archived daemon migrates a fresh database; an upgrade then opens that same database with the current daemon.
 The archived base costs two serial Go builds, one for `legion` and one for Dispatch, plus the disk space for the extracted tree.
 The proof pays that cost once per run that selects steps requiring a base.
 
@@ -38,6 +41,9 @@ The first two check that a holder inherits its dependent's rank without becoming
 The third checks that a holder's board move during a read makes the daemon read again before it counts the holders below the first waiter.
 `DELIVERY_RANK_STEPS=c-unread-waiting` selects the step in which a prerequisite finishes during a read, so one more issue waits for a slot.
 It checks that the daemon takes the answer in flight with no count of the holders below the first waiter, and counts them from the next read.
+`DELIVERY_RANK_STEPS=c-own-place` checks that a released child competes at its own delivery rank, not its parent's.
+Both cases wait for Dispatch's decision to rank both contenders before they free the occupied slot.
+An issue visible in the waiting line can still be absent from the last decision and wait behind the issues it ranks.
 The script stops at the first failure.
 `DELIVERY_RANK_EVIDENCE_DIR` keeps the transcript, driver output, and NATS, daemon and Dispatch logs.
 If unset, the script creates and prints a directory under `TMPDIR`.

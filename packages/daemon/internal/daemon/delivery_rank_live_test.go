@@ -138,8 +138,10 @@ func TestDeliveryRankLive(t *testing.T) {
 
 type rankBoardRig struct {
 	*deliveryRankProof
-	server *scratchDispatch
-	pool   *pgxpool.Pool
+	server      *scratchDispatch
+	pool        *pgxpool.Pool
+	stateTokens string
+	stateURLs   map[string]string
 }
 
 func (p *deliveryRankProof) board(env ...string) *rankBoardRig {
@@ -152,7 +154,7 @@ func (p *deliveryRankProof) withBoard(server *scratchDispatch) *rankBoardRig {
 		p.t.Fatal(err)
 	}
 	p.t.Cleanup(pool.Close)
-	return &rankBoardRig{p, server, pool}
+	return &rankBoardRig{deliveryRankProof: p, server: server, pool: pool, stateTokens: p.t.TempDir(), stateURLs: make(map[string]string)}
 }
 
 // rankProject uses the handover rig's API calls, on this step's shared Dispatch and its own daemon database.
@@ -168,6 +170,7 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = cap
+	cfg.StateTokenFile = rankWriteFile(t, "state-reader", "delivery-rank-read-only-fixture\n")
 	cfg.ControllerWakeInterval = time.Hour
 	p0Bound := 1
 	cfg.AdmissionP0Bound = &p0Bound
@@ -493,7 +496,7 @@ func belowFirst(decision record.RankDecision, holder string) bool {
 func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below int, holding ...string) api.State {
 	p.t.Helper()
 	url := "LEGION_DAEMON_URL=" + r.d.base
-	out := rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")
+	out := rankRun(p.t, p.root, "env", url, p.legion, "state", "--operator-token-file", r.cfg.OperatorTokenFile, "--json")
 	var state api.State
 	if err := json.Unmarshal([]byte(out), &state); err != nil {
 		p.t.Fatalf("legion state --json: %v", err)
@@ -520,7 +523,7 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 	if below == 1 {
 		reason = fmt.Sprintf("1 holder ranks below %s, which waits for a slot.", first)
 	}
-	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	text := rankRun(p.t, p.root, "env", url, p.legion, "state", "--operator-token-file", r.cfg.OperatorTokenFile)
 	prefix := fmt.Sprintf("slots: %d of %d in use (0 P0): ", len(holding), len(holding))
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
@@ -541,7 +544,7 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 	p.t.Helper()
 	url := "LEGION_DAEMON_URL=" + r.d.base
 	var state api.State
-	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")), &state); err != nil {
+	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, "env", url, p.legion, "state", "--operator-token-file", r.cfg.OperatorTokenFile, "--json")), &state); err != nil {
 		p.t.Fatalf("legion state --json: %v", err)
 	}
 	slots := state.Admission.Slots
@@ -549,7 +552,7 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 		p.t.Fatalf("legion state --json slots = %+v, want no first waiter and no count without a current decision", slots)
 	}
 	const waits = "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
-	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	text := rankRun(p.t, p.root, "env", url, p.legion, "state", "--operator-token-file", r.cfg.OperatorTokenFile)
 	for line := range strings.SplitSeq(text, "\n") {
 		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "slots: ") {
 			continue
@@ -563,6 +566,7 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 	p.t.Fatalf("legion state printed no slots line:\n%s", text)
 }
 
+// A released child competes at its own delivery rank, not its parent's board place.
 func (p *deliveryRankProof) ownPlace(setting string) {
 	r := p.board().project("A", setting, 1)
 	parent := r.file("Parent tree", 2, nil)
@@ -585,6 +589,9 @@ func (p *deliveryRankProof) ownPlace(setting string) {
 	r.wait("both starts waiting", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, child.Key) && slices.Contains(s.Admission.Waiting, other.Key)
 	})
+	// A newly visible waiter follows the last decision's ranked issues until the next
+	// decision ranks it. Compare both contenders only once that decision has arrived.
+	r.line(setting, other, child)
 	r.free(holder, "backlog")
 	state := r.slot(other)
 	awaitDispatchStatus(r.t, r.baseURL, other.Key, "in_progress")

@@ -5,12 +5,14 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -65,6 +67,27 @@ func rankBlockText(b rankStoredBlock) string {
 }
 
 func (r *rankProject) legionSetting(base string) {
+	r.t.Helper()
+	token, err := os.ReadFile(r.cfg.StateTokenFile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.board.stateTokens, r.cfg.Project), token, 0600); err != nil {
+		r.t.Fatal(err)
+	}
+	r.board.stateURLs[r.cfg.Project] = base
+	bindings := make([]string, 0, len(r.board.stateURLs))
+	for _, key := range slices.Sorted(maps.Keys(r.board.stateURLs)) {
+		bindings = append(bindings, key+"="+r.board.stateURLs[key])
+	}
+	// Dispatch binds reader credentials at boot, before its project's setting starts the read.
+	if !r.board.server.stop() {
+		r.t.Fatal("stop Dispatch before configuring its fixture state readers")
+	}
+	r.board.server.env = append(r.board.server.env,
+		"DISPATCH_LEGION_STATE_TOKEN_DIR="+r.board.stateTokens,
+		"DISPATCH_LEGION_STATE_TOKEN_URLS="+strings.Join(bindings, ","))
+	r.board.server.start()
 	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/legion/daemon", map[string]string{"state_url": base}, nil, asPerson)
 }
 

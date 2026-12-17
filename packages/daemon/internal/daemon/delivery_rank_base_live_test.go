@@ -21,11 +21,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -123,10 +126,18 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
-// startBase runs the archived executable with the same daemon database the new build can open
-// after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model.
+// startBase lets the archived executable migrate its own fresh database, which the new build
+// upgrades after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	t := p.t
+	r.cfg.PostgresDSN = testdb.PlainDatabase(t, "legion_rank_base")
+	raw, err := pgxpool.New(t.Context(), r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.pool.Close()
+	r.pool = store.NewPool(raw)
+	t.Cleanup(r.pool.Close)
 	home := shortTempDir(t)
 	wrapper, standinLog := standinOMP(t, home, p.baseContract, p.baseStandin)
 
@@ -417,7 +428,7 @@ func (p *deliveryRankProof) upgrade() {
 }
 
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {
-	out := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--json")
+	out := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--operator-token-file", r.cfg.OperatorTokenFile, "--json")
 	var s struct {
 		Admission struct {
 			Rank json.RawMessage `json:"rank"`
