@@ -562,11 +562,11 @@ func publish(args []string) error {
 	return nil
 }
 
-// nonce is step (3): the subscriber subscribes a subject under _INBOX., the peer, a client of the
-// subscriber's own account, publishes one nonce on it, and the foreign client, a client of another
-// account, publishes a different nonce on the identical subject. It prints how many of each the
-// subscriber received within -wait, and the verdict of the isolation assertion: it holds when the
-// subscriber received its own nonce and no copy of the foreign one.
+// nonce shows whose replies a reader's reply subject receives: the subscriber subscribes a subject
+// under _INBOX., its peer publishes one nonce on it, and another identity publishes a different
+// nonce on the identical subject. It prints how many of each the subscriber received within -wait,
+// and the verdict of the isolation assertion: it holds when the subscriber received its own nonce
+// and no copy of the other identity's.
 func nonce(args []string) error {
 	flags := flag.NewFlagSet("nonce", flag.ContinueOnError)
 	urls := flags.String("urls", "", "the servers")
@@ -684,8 +684,8 @@ func pull(args []string) error {
 }
 
 // traceLine is one nats-server trace line of a client's protocol: its connection id, and what the
-// client sent.
-var traceLine = regexp.MustCompile(`- cid:(\d+) - .*<<- \[(CONNECT|PUB|HPUB|SUB) ([^\]]*)\]`)
+// client sent, up to the line's last ], since a CONNECT's redacted password ("[REDACTED]") holds one.
+var traceLine = regexp.MustCompile(`- cid:(\d+) - .*<<- \[(CONNECT|PUB|HPUB|SUB) (.*)\]$`)
 
 // normalized is subject with the parts that differ between connections and messages written as a
 // wildcard: a reply inbox and an acknowledgement's tokens past its stream and durable.
@@ -705,14 +705,16 @@ func normalized(subject string) string {
 // subjects reads the servers' trace logs and prints every subject ClickHouse's own connections
 // published or subscribed, each once, normalized: a connection is ClickHouse's when its CONNECT
 // names the C client (libnats, "lang":"C") and the user clickhouse. A connection's id is the
-// server's own, so each log is read apart.
+// server's own and starts again with each start of the server, which appends to the same log, so
+// each log is read apart, a start forgets every id, and a CONNECT of anyone else takes its id from
+// ClickHouse.
 func subjects(args []string) error {
 	flags := flag.NewFlagSet("subjects", flag.ContinueOnError)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	published, subscribed := map[string]bool{}, map[string]bool{}
-	connections := 0
+	connects := 0
 	for _, path := range flags.Args() {
 		file, err := os.Open(path)
 		if err != nil {
@@ -722,15 +724,20 @@ func subjects(args []string) error {
 		scanner := bufio.NewScanner(file)
 		scanner.Buffer(make([]byte, 1<<20), 1<<24)
 		for scanner.Scan() {
-			match := traceLine.FindStringSubmatch(scanner.Text())
+			text := scanner.Text()
+			if strings.Contains(text, "Starting nats-server") {
+				clear(clickHouse)
+				continue
+			}
+			match := traceLine.FindStringSubmatch(text)
 			if match == nil {
 				continue
 			}
 			cid, verb, rest := match[1], match[2], match[3]
 			if verb == "CONNECT" {
-				if strings.Contains(rest, `"lang":"C"`) && strings.Contains(rest, `"user":"clickhouse"`) {
-					clickHouse[cid] = true
-					connections++
+				clickHouse[cid] = strings.Contains(rest, `"lang":"C"`) && strings.Contains(rest, `"user":"clickhouse"`)
+				if clickHouse[cid] {
+					connects++
 				}
 				continue
 			}
@@ -752,11 +759,11 @@ func subjects(args []string) error {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 	}
-	if connections == 0 {
+	if connects == 0 {
 		fmt.Println("subjects: UNKNOWN: no ClickHouse connection found in the trace logs")
 		return nil
 	}
-	fmt.Printf("subjects: %d ClickHouse connections\n", connections)
+	fmt.Printf("subjects: %d CONNECTs of ClickHouse's reader\n", connects)
 	for _, subject := range slices.Sorted(maps.Keys(published)) {
 		fmt.Printf("subjects: PUB %s\n", subject)
 	}
