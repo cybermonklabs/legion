@@ -508,6 +508,28 @@ func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
 	}
 }
 
+// No snapshot reaches OnPartial after Run returns: the run waits for the snapshots' own stream,
+// so a caller that writes its terminal frame once Run returns writes it after every snapshot.
+func TestNoSnapshotReachesOnPartialAfterRunReturns(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, proseDeltas...)), OpenAIChat, 1)
+	f.req.Tools, f.req.Final = nil, json.RawMessage(proseSchema)
+	var told atomic.Int64
+	f.req.OnPartial = func(int, json.RawMessage) error {
+		time.Sleep(20 * time.Millisecond)
+		told.Add(1)
+		return nil
+	}
+	if _, err := Run(context.Background(), f.req); err != nil {
+		t.Fatal(err)
+	}
+	atReturn := told.Load()
+	time.Sleep(300 * time.Millisecond)
+	if after := told.Load(); after != atReturn || atReturn == 0 {
+		t.Fatalf("OnPartial was told %d snapshots by the time Run returned and %d after, want them all before it returned", atReturn, after)
+	}
+}
+
 // A call that is not the run's last, cut cleanly after a whole tool_use block and before its
 // message_stop, is a stream that broke too: the run ends with FaultProviderError before the tool
 // runs, and the whole call after it is never made.

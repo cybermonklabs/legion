@@ -1,6 +1,10 @@
 package chips
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 // TestABareKeyAReadReturnedIsLinked: LinkBareKeys
 // writes each key that stands bare in an answer's text, and that a read of the run returned, as
@@ -64,6 +68,20 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 				t.Errorf("LinkBareKeys of what it wrote, %q, is %q", got, again)
 			}
 		})
+	}
+}
+
+// An answer of many '[' that nothing closes is read in time linear in its length: 200,000 of
+// them take well under a second, where a scan to the end from each would take minutes.
+func TestAnAnswerOfManyUnclosedBracketsIsReadFast(t *testing.T) {
+	answer := strings.Repeat("[", 200_000) + " DEMO-21"
+	start := time.Now()
+	got := LinkBareKeys(answer, func(string) bool { return true })
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("LinkBareKeys took %s over %d bytes, want linear time", elapsed, len(answer))
+	}
+	if !strings.HasSuffix(got, "[DEMO-21](dispatch://DEMO-21)") {
+		t.Errorf("LinkBareKeys left the key bare: %q", got[len(got)-40:])
 	}
 }
 

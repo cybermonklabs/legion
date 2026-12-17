@@ -1,19 +1,69 @@
-import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { expect, test } from "bun:test";
+import { chmod, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { firstDifference } from "./same-code";
 
 const SCRIPT = resolve(import.meta.dir, "same-code.ts");
 
-const scratchDirectories: string[] = [];
+const scratch = temporaryDirectories("same-code");
 
-afterEach(async () => {
-  await Promise.all(
-    scratchDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
+// A scratch git repository of its own, with the git binary that git on PATH runs (gitPath) and an
+// environment that reads none of the developer's or the pod's git configuration; the checker the
+// test starts runs that same git, first on its PATH.
+interface Repository {
+  directory: string;
+  gitPath: string;
+  env: Record<string, string | undefined>;
+}
+
+async function repository(): Promise<Repository> {
+  const directory = scratch();
+  const gitPath = await gitBinary(directory);
+  const env = {
+    ...process.env,
+    ...versionControlEnvironment(scratch()),
+    PATH: `${dirname(gitPath)}:${process.env.PATH ?? ""}`,
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.test",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.test",
+  };
+  const repo = { directory, gitPath, env };
+  git(repo, "init", "-q");
+  return repo;
+}
+
+function git(repo: Repository, ...args: string[]): string {
+  const result = Bun.spawnSync(
+    [repo.gitPath, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args],
+    {
+      cwd: repo.directory,
+      env: repo.env,
+    }
   );
-});
+  if (result.exitCode !== 0) throw new Error(`git ${args[0]}: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim();
+}
+
+async function commitFile(
+  repo: Repository,
+  name: string,
+  contents: string | Uint8Array
+): Promise<string> {
+  await writeFile(join(repo.directory, name), contents);
+  git(repo, "add", name);
+  git(repo, "commit", "-q", "-m", "x");
+  return git(repo, "rev-parse", "HEAD");
+}
+
+function sameCode(repo: Repository, from: string, to: string) {
+  return Bun.spawnSync(["bun", SCRIPT, from, to], { cwd: repo.directory, env: repo.env });
+}
 
 const goBefore = `package demo
 
@@ -278,43 +328,20 @@ for (const [name, path, before, after] of onlyComments) {
   });
 }
 
-function git(directory: string, ...args: string[]): string {
-  const result = Bun.spawnSync(
-    ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args],
-    {
-      cwd: directory,
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "t",
-        GIT_AUTHOR_EMAIL: "t@example.test",
-        GIT_COMMITTER_NAME: "t",
-        GIT_COMMITTER_EMAIL: "t@example.test",
-      },
-    }
-  );
-  if (result.exitCode !== 0) throw new Error(`git ${args[0]}: ${result.stderr.toString()}`);
-  return result.stdout.toString().trim();
-}
-
-async function commit(directory: string, text: string): Promise<string> {
-  await writeFile(join(directory, "sum.go"), text);
-  git(directory, "add", "sum.go");
-  git(directory, "commit", "-q", "-m", "x");
-  return git(directory, "rev-parse", "HEAD");
-}
-
 test("the command prints same for two commits that differ only in comments, and the first difference otherwise", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "same-code-"));
-  scratchDirectories.push(directory);
-  git(directory, "init", "-q");
-  const first = await commit(directory, goBefore);
-  const second = await commit(directory, goCommentsRemoved);
-  const third = await commit(directory, goCommentsRemoved.replace("total += v", "total -= v"));
+  const repo = await repository();
+  const first = await commitFile(repo, "sum.go", goBefore);
+  const second = await commitFile(repo, "sum.go", goCommentsRemoved);
+  const third = await commitFile(
+    repo,
+    "sum.go",
+    goCommentsRemoved.replace("total += v", "total -= v")
+  );
 
-  const same = Bun.spawnSync(["bun", SCRIPT, first, second], { cwd: directory });
+  const same = sameCode(repo, first, second);
   expect([same.exitCode, same.stdout.toString()]).toEqual([0, "same\n"]);
 
-  const differs = Bun.spawnSync(["bun", SCRIPT, second, third], { cwd: directory });
+  const differs = sameCode(repo, second, third);
   expect(differs.exitCode).toBe(1);
   expect(differs.stdout.toString()).toBe(
     `sum.go differs:\n  ${second}:6: total += v\n  ${third}:6: total -= v\n`
@@ -322,17 +349,15 @@ test("the command prints same for two commits that differ only in comments, and 
 }, 60_000);
 
 test("the command names a change of a file's mode alone as a difference", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "same-code-"));
-  scratchDirectories.push(directory);
-  git(directory, "init", "-q");
-  git(directory, "config", "core.fileMode", "true");
-  const runnable = await commit(directory, goBefore);
-  await chmod(join(directory, "sum.go"), 0o755);
-  git(directory, "add", "sum.go");
-  git(directory, "commit", "-q", "-m", "x");
-  const changed = git(directory, "rev-parse", "HEAD");
+  const repo = await repository();
+  git(repo, "config", "core.fileMode", "true");
+  const runnable = await commitFile(repo, "sum.go", goBefore);
+  await chmod(join(repo.directory, "sum.go"), 0o755);
+  git(repo, "add", "sum.go");
+  git(repo, "commit", "-q", "-m", "x");
+  const changed = git(repo, "rev-parse", "HEAD");
 
-  const differs = Bun.spawnSync(["bun", SCRIPT, runnable, changed], { cwd: directory });
+  const differs = sameCode(repo, runnable, changed);
   expect([differs.exitCode, differs.stdout.toString()]).toEqual([
     1,
     `sum.go changes mode from 100644 to 100755 between ${runnable} and ${changed}\n`,
@@ -340,19 +365,11 @@ test("the command names a change of a file's mode alone as a difference", async 
 }, 60_000);
 
 test("the command compares a file that is not UTF-8 text byte for byte", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "same-code-"));
-  scratchDirectories.push(directory);
-  git(directory, "init", "-q");
-  const write = async (bytes: number[]) => {
-    await writeFile(join(directory, "blob.bin"), new Uint8Array(bytes));
-    git(directory, "add", "blob.bin");
-    git(directory, "commit", "-q", "-m", "x");
-    return git(directory, "rev-parse", "HEAD");
-  };
-  const first = await write([0x61, 0xff, 0x62]);
-  const second = await write([0x61, 0xfe, 0x62]);
+  const repo = await repository();
+  const first = await commitFile(repo, "blob.bin", new Uint8Array([0x61, 0xff, 0x62]));
+  const second = await commitFile(repo, "blob.bin", new Uint8Array([0x61, 0xfe, 0x62]));
 
-  const differs = Bun.spawnSync(["bun", SCRIPT, first, second], { cwd: directory });
+  const differs = sameCode(repo, first, second);
   expect([differs.exitCode, differs.stdout.toString()]).toEqual([
     1,
     `blob.bin is not UTF-8 text, and its bytes differ between ${first} and ${second}\n`,

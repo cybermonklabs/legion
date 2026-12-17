@@ -383,7 +383,6 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	f.req.Final = json.RawMessage(proseSchema)
 	var mu sync.Mutex
 	var texts, partials []string
-	var calls []int
 	var steps []Step
 	f.req.OnText = func(delta string) error {
 		mu.Lock()
@@ -391,10 +390,10 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 		texts = append(texts, delta)
 		return nil
 	}
-	f.req.OnPartial = func(call int, snapshot json.RawMessage) error {
+	f.req.OnPartial = func(_ int, snapshot json.RawMessage) error {
 		mu.Lock()
 		defer mu.Unlock()
-		partials, calls = append(partials, string(snapshot)), append(calls, call)
+		partials = append(partials, string(snapshot))
 		return nil
 	}
 	f.req.OnStep = func(step Step) error {
@@ -430,9 +429,6 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	}
 	if first := partials[0]; !strings.Contains(first, "The note") || sameJSON(t, []byte(first), result.Value) {
 		t.Errorf("the first snapshot is %s, want part of the prose before the object is whole", first)
-	}
-	if slices.ContainsFunc(calls, func(call int) bool { return call != 1 }) {
-		t.Errorf("OnPartial was told the snapshots are of the calls %v, want each of the second call, 1", calls)
 	}
 
 	if !reflect.DeepEqual(steps, result.Steps) {

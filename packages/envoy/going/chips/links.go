@@ -136,6 +136,7 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 	// plain is where the run of plain text that the next code span, escaped character, picture or
 	// link ends starts.
 	plain := 0
+	closes := bracketCloses(markdown)
 	// endText writes the run of plain text that ends at at with text, before what stands from at,
 	// and starts the next run at end, after it.
 	endText := func(at, end int) {
@@ -157,14 +158,14 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 			at = end
 		case c == '!' && strings.HasPrefix(markdown[at+1:], "["):
 			end := at + 2
-			if linkEnd, _, _, ok := inlineLink(markdown, at+1); ok {
+			if linkEnd, _, _, ok := inlineLink(markdown, at+1, closes); ok {
 				end = linkEnd
 			}
 			endText(at, end)
 			out.WriteString(markdown[at:end])
 			at = end
 		case c == '[':
-			end, words, href, ok := inlineLink(markdown, at)
+			end, words, href, ok := inlineLink(markdown, at, closes)
 			if !ok {
 				at++
 				continue
@@ -217,26 +218,38 @@ func codeSpanEnd(markdown string, start int) int {
 	return run
 }
 
-// inlineLink reads the inline link whose words open at the '[' at open: its words to their
-// matching ']', then '(', the href (in angle brackets or bare, its parentheses balanced), an
-// optional title, and ')'. It answers where the link ends, its words as written and its href, and
-// false where open starts no inline link.
-func inlineLink(markdown string, open int) (int, string, string, bool) {
-	depth, at := 0, open
-	for ; at < len(markdown); at++ {
+// bracketCloses is, for each '[' of markdown that a ']' closes, where that ']' stands: brackets
+// nest, and an escaped one or one in a code span counts for nothing. It reads markdown once, so a
+// text of many '[' that nothing closes costs no more than its length.
+func bracketCloses(markdown string) map[int]int {
+	closes := map[int]int{}
+	var open []int
+	for at := 0; at < len(markdown); at++ {
 		switch markdown[at] {
 		case '\\':
 			at++
 		case '`':
 			at = codeSpanEnd(markdown, at) - 1
 		case '[':
-			depth++
+			open = append(open, at)
 		case ']':
-			depth--
+			if len(open) > 0 {
+				closes[open[len(open)-1]] = at
+				open = open[:len(open)-1]
+			}
 		}
-		if depth == 0 {
-			break
-		}
+	}
+	return closes
+}
+
+// inlineLink reads the inline link whose words open at the '[' at open: its words to their
+// matching ']' (closes, bracketCloses of markdown), then '(', the href (in angle brackets or bare,
+// its parentheses balanced), an optional title, and ')'. It answers where the link ends, its
+// words as written and its href, and false where open starts no inline link.
+func inlineLink(markdown string, open int, closes map[int]int) (int, string, string, bool) {
+	at, closed := closes[open]
+	if !closed {
+		return 0, "", "", false
 	}
 	if at+1 >= len(markdown) || markdown[at+1] != '(' {
 		return 0, "", "", false
