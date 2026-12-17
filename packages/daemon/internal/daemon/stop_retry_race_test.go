@@ -242,8 +242,11 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 			t.Fatalf("the tester's launch waited at the pod's gate %d times and at the pause's %d times, want 0 and 1; log:\n%s",
 				pod, paused, logs.String())
 		}
-		if got := p.stops(pause.ID, claim.RoleTester); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped, owed: true}) {
-			t.Fatalf("the tester's stops = %+v, want one stopped and owed the launch the retry made", got)
+		// The pause's transaction read the tester failed, so it opened no stop record of it, and
+		// the hand-made row's stop of the retry's launch writes none: a pause records its stops of
+		// the live claims the database holds alone (store.Pause).
+		if got := p.stops(pause.ID, claim.RoleTester); len(got) != 0 {
+			t.Fatalf("the tester's stops = %+v, want none: the pause read it failed", got)
 		}
 	})
 }
