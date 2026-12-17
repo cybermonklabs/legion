@@ -446,7 +446,6 @@ REACH = (
     "packages/dispatch/e2e/visual-run.sh",
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
     "scripts/e2e/stage1-skeleton.sh",
-    "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/automatic-upgrade-kind.sh",
     "scripts/e2e/role-profile-kind.sh",
