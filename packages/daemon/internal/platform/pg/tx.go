@@ -15,7 +15,6 @@ import (
 // opener began. Every statement passes the argument rule, as each statement of the pool's own
 // transactions does (storeTx).
 type Tx interface {
-	// Exec sends s and returns its command tag.
 	Exec(ctx context.Context, s Statement) (CommandTag, error)
 	// Query sends s and returns its rows, which hold the transaction's connection until they close.
 	Query(ctx context.Context, s Statement) (Rows, error)
@@ -49,7 +48,6 @@ const (
 	Serializable
 )
 
-// level is the driver's name of the level.
 func (i Isolation) level() (pgx.TxIsoLevel, error) {
 	switch i {
 	case ReadCommitted:
@@ -83,8 +81,6 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 	return p.transact(ctx, pgx.TxOptions{IsoLevel: level, AccessMode: pgx.ReadOnly}, fn)
 }
 
-// transact runs fn in one transaction of p, opened with options, as TransactRaw runs a store door's
-// body.
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
 	class := ClassOf(ctx)
 	return TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
@@ -100,7 +96,6 @@ func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 	return b.pool.BeginRaw(ctx, options)
 }
 
-// PG is the pool b begins on.
 func (b begins) PG() *Pool { return b.pool }
 
 // ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
@@ -119,7 +114,8 @@ func FromRaw(tx pgx.Tx, class Class) Tx {
 	return &typedTx{raw: tx, class: class, readOnly: own.readOnly}
 }
 
-// typedTx is Tx over a pgx transaction of this layer.
+// typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
+// FromRaw was given that this layer did not open, which refuses every statement and savepoint.
 type typedTx struct {
 	raw          pgx.Tx
 	class        Class
@@ -127,67 +123,61 @@ type typedTx struct {
 	unrecognized bool
 }
 
-// admit refuses s before it is sent: a statement of no class, a refusal its constructor found
-// (Lock), the fact lock on a connection that does not count in facts, and in a read-only
-// transaction a Write.
-func (t *typedTx) admit(s Statement) error {
+// admit is the one rule a statement, a batch and a copy pass before anything of them is sent. It
+// refuses each on a transaction this layer did not open; then for refused, a refusal found before
+// (a Statement no constructor made, its constructor's refusal, or a batch's first such); then the
+// fact lock (fact) on a connection that does not count in facts; and in a read-only transaction a
+// Write or a Copy, naming what was refused.
+func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error {
 	switch {
 	case t.unrecognized:
 		return ErrUnrecognizedRawTx
-	case s.kind == 0:
-		return errNoClass
-	case s.err != nil:
-		return s.err
-	case s.fact && !factCounted(t.raw):
+	case refused != nil:
+		return refused
+	case fact && !factCounted(t.raw):
 		return errFactLockClass
-	case t.readOnly && s.kind == KindWrite:
-		return fmt.Errorf("%w: %s", ErrStatementClass, s.kind)
+	case t.readOnly && (kind == KindWrite || kind == KindCopy):
+		return fmt.Errorf("%w: %s", ErrStatementClass, what)
 	default:
 		return nil
 	}
 }
 
+func (t *typedTx) admitStatement(s Statement) error {
+	return t.admit(s.kind, s.fact, s.refusal(), s.kind.String())
+}
+
 func (t *typedTx) Exec(ctx context.Context, s Statement) (CommandTag, error) {
-	if err := t.admit(s); err != nil {
+	if err := t.admitStatement(s); err != nil {
 		return CommandTag{}, err
 	}
 	return t.raw.Exec(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) Query(ctx context.Context, s Statement) (Rows, error) {
-	if err := t.admit(s); err != nil {
+	if err := t.admitStatement(s); err != nil {
 		return errRows{err}, err
 	}
 	return t.raw.Query(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
-	if err := t.admit(s); err != nil {
+	if err := t.admitStatement(s); err != nil {
 		return errRow{err: err}
 	}
 	return t.raw.QueryRow(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
-	switch {
-	case t.unrecognized:
-		return errBatch{err: ErrUnrecognizedRawTx}
-	case b.err != nil:
-		return errBatch{err: b.err}
-	case b.fact && !factCounted(t.raw):
-		return errBatch{err: errFactLockClass}
-	case t.readOnly && b.write:
-		return errBatch{err: fmt.Errorf("%w: a %s that holds a %s", ErrStatementClass, KindBatch, KindWrite)}
+	if err := t.admit(b.Kind(), b.fact, b.err, "a batch that holds a write"); err != nil {
+		return errBatch{err: err}
 	}
 	return t.raw.SendBatch(ctx, &b.queued)
 }
 
 func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error) {
-	if t.unrecognized {
-		return 0, ErrUnrecognizedRawTx
-	}
-	if t.readOnly {
-		return 0, fmt.Errorf("%w: %s", ErrStatementClass, KindCopy)
+	if err := t.admit(KindCopy, false, nil, KindCopy.String()); err != nil {
+		return 0, err
 	}
 	return t.raw.CopyFrom(ctx, table, columns, src)
 }

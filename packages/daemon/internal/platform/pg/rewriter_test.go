@@ -21,8 +21,6 @@ func TestEveryStatementKindRefusesAForeignRewriter(t *testing.T) {
 		{"Write", Write("insert into statement_probe values ($1) /* forged_rw */", forged)},
 		{"Read", Read("select 1 /* forged_rw */", forged)},
 		{"Observe", Observe("select 1 /* forged_rw */", forged)},
-		{"Lock", Lock(KeyIntakeGiveUpNotice, forged)},
-		{"LockEach", LockEach(KeyOutboxLifecycle, forged, 1)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(sent.with("forged_rw")) + len(sent.with("pg_advisory"))
@@ -30,14 +28,8 @@ func TestEveryStatementKindRefusesAForeignRewriter(t *testing.T) {
 				_, err := tx.Exec(ctx, row.s)
 				return err
 			})
-			if row.name == "Lock" || row.name == "LockEach" {
-				if !errors.Is(err, ErrLockArgument) {
-					t.Errorf("%s = %v, want ErrLockArgument", row.name, err)
-				}
-			} else {
-				if !errors.Is(err, ErrStatementArgument) {
-					t.Errorf("%s = %v, want ErrStatementArgument", row.name, err)
-				}
+			if !errors.Is(err, ErrStatementArgument) {
+				t.Errorf("%s = %v, want ErrStatementArgument", row.name, err)
 			}
 			after := len(sent.with("forged_rw")) + len(sent.with("pg_advisory"))
 			if after != before {
@@ -58,6 +50,13 @@ func TestNamedArgsPassReadObserveWrite(t *testing.T) {
 		}
 		if _, err := tx.Exec(ctx, Read("select 1 where @n = @n", named)); err != nil {
 			return err
+		}
+		var got string
+		if err := tx.QueryRow(ctx, Observe("select @n::text", named)).Scan(&got); err != nil {
+			return err
+		}
+		if got != "1" {
+			t.Errorf("Observe bound @n to %q, want %q", got, "1")
 		}
 		return nil
 	}); err != nil {

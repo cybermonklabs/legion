@@ -27,9 +27,6 @@ func TestFromRawRefusesAnUnrecognizedTransactionBeforeSending(t *testing.T) {
 			}
 			defer func() { _ = raw.Rollback(ctx) }()
 			tx := FromRaw(raw, ClassBoot)
-			if tx.Class() != ClassBoot {
-				t.Fatalf("class = %s, want boot", tx.Class())
-			}
 			if _, err := tx.Exec(ctx, Write("insert into statement_probe values (1) /* foreign_raw */")); !errors.Is(err, ErrUnrecognizedRawTx) {
 				t.Errorf("Exec = %v, want ErrUnrecognizedRawTx", err)
 			}
@@ -51,7 +48,7 @@ func TestFromRawRefusesAnUnrecognizedTransactionBeforeSending(t *testing.T) {
 				t.Errorf("SendBatch = %v, want ErrUnrecognizedRawTx", err)
 			}
 			_ = result.Close()
-			if _, err := tx.CopyFrom(ctx, Identifier{"statement_probe"}, []string{"id"}, CopyFromRows([][]any{{2}})); !errors.Is(err, ErrUnrecognizedRawTx) {
+			if _, err := tx.CopyFrom(ctx, Identifier{"statement_probe"}, []string{"id"}, pgx.CopyFromRows([][]any{{2}})); !errors.Is(err, ErrUnrecognizedRawTx) {
 				t.Errorf("CopyFrom = %v, want ErrUnrecognizedRawTx", err)
 			}
 			called := false

@@ -60,9 +60,9 @@ func (k Kind) String() string {
 // before it stores the text, because pgx removes such a leading argument and a rewriter replaces
 // the statement's SQL, which the layer cannot read. Read, Write and Observe allow pgx.NamedArgs and
 // pgx.StrictNamedArgs, which only bind named placeholders the text names; Lock and LockEach refuse
-// those too, because registry lock SQL uses positional placeholders. Every constructor copies the
-// arguments it is given before it checks them, so a later change to the caller's slice reaches no
-// statement: what is sent is what was checked.
+// those too, because registry lock SQL uses positional placeholders. Every constructor builds its
+// statement through build, which copies the arguments before they are checked, so a later change to
+// the caller's slice reaches no statement: what is sent is what was checked.
 type Statement struct {
 	kind Kind
 	sql  string
@@ -91,68 +91,70 @@ var ErrStatementArgument = errors.New("platform/pg: a typed statement refuses qu
 var errNoClass = errors.New("platform/pg: the statement has no class; build it with Write, Read, Observe, Lock or LockEach")
 
 // Write is a statement that writes: INSERT, UPDATE, DELETE or MERGE, or a SELECT that locks rows.
-func Write(sql string, args ...any) Statement {
-	args = slices.Clone(args)
-	if err := checkStatementArgs(args); err != nil {
-		return Statement{kind: KindWrite, err: err}
-	}
-	return Statement{kind: KindWrite, sql: sql, args: args}
-}
+func Write(sql string, args ...any) Statement { return typed(KindWrite, sql, args) }
 
 // Read is a SELECT that locks no row.
-func Read(sql string, args ...any) Statement {
-	args = slices.Clone(args)
-	if err := checkStatementArgs(args); err != nil {
-		return Statement{kind: KindRead, err: err}
-	}
-	return Statement{kind: KindRead, sql: sql, args: args}
-}
+func Read(sql string, args ...any) Statement { return typed(KindRead, sql, args) }
 
 // Observe is a read of the server's own state, such as pg_stat_activity, pg_locks or a setting.
-func Observe(sql string, args ...any) Statement {
-	args = slices.Clone(args)
-	if err := checkStatementArgs(args); err != nil {
-		return Statement{kind: KindObserve, err: err}
-	}
-	return Statement{kind: KindObserve, sql: sql, args: args}
-}
+func Observe(sql string, args ...any) Statement { return typed(KindObserve, sql, args) }
 
 // Lock takes key, a transaction key of the registry, with its parameters as bound arguments. A key
 // the registry does not hold is refused with ErrUnknownKey, a session key (merge_read, daemon) and
 // a count of parameters other than the key's are refused too, each before anything is sent.
 func Lock(key Key, params ...any) Statement {
-	params = slices.Clone(params)
-	if !registered(key) {
-		return Statement{kind: KindLock, err: fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())}
-	}
-	sql, err := takeSQL(key)
-	if err == nil {
-		err = checkLockArgs(key, sql, params)
-	}
-	if err != nil {
-		return Statement{kind: KindLock, err: err}
-	}
-	return Statement{kind: KindLock, sql: sql, args: params, fact: key == KeyApplyFact}
+	s := build(KindLock, params, func(params []any) (string, error) { return lockText(key, takeSQL, params) })
+	s.fact = s.err == nil && key == KeyApplyFact
+	return s
 }
 
 // LockEach takes the registry's per-row lock for key, with args bound in its statement.
 func LockEach(key Key, args ...any) Statement {
-	args = slices.Clone(args)
-	if !registered(key) {
-		return Statement{kind: KindLock, err: fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())}
-	}
-	sql, err := takeEachByKey(key)
-	if err == nil {
-		err = checkLockArgs(key, sql, args)
-	}
-	if err != nil {
-		return Statement{kind: KindLock, err: err}
-	}
-	return Statement{kind: KindLock, sql: sql, args: args}
+	return build(KindLock, args, func(args []any) (string, error) { return lockText(key, takeEachByKey, args) })
 }
 
-// Kind is the statement's class.
+// typed is a Write, Read or Observe statement of sql: it takes named-argument binding and refuses
+// every other pgx option and rewriter (checkStatementArgs).
+func typed(kind Kind, sql string, args []any) Statement {
+	return build(kind, args, func(args []any) (string, error) { return sql, checkStatementArgs(args) })
+}
+
+// lockText is key's registry statement as text selects it, for a key of the registry whose
+// statement binds exactly args (checkLockArgs).
+func lockText(key Key, text func(Key) (string, error), args []any) (string, error) {
+	if !registered(key) {
+		return "", fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())
+	}
+	sql, err := text(key)
+	if err != nil {
+		return "", err
+	}
+	return sql, checkLockArgs(key, sql, args)
+}
+
+// build is the one place a constructor's Statement is made. It copies args, then asks text for the
+// statement's text against the copy, so the arguments the statement sends are the ones text
+// checked. A refusal text returns is kept in the statement, which a transaction returns before it
+// sends anything.
+func build(kind Kind, args []any, text func(args []any) (string, error)) Statement {
+	args = slices.Clone(args)
+	sql, err := text(args)
+	if err != nil {
+		return Statement{kind: kind, err: err}
+	}
+	return Statement{kind: kind, sql: sql, args: args}
+}
+
 func (s Statement) Kind() Kind { return s.kind }
+
+// refusal is what a transaction refuses s for before it sends anything: errNoClass for a Statement
+// no constructor made, else the refusal its constructor found, if any.
+func (s Statement) refusal() error {
+	if s.kind == 0 {
+		return errNoClass
+	}
+	return s.err
+}
 
 // registered reports whether key is a key of the registry: the same key, not one with the same
 // name or the same text.
@@ -198,7 +200,6 @@ func checkStatementArgs(args []any) error {
 	return nil
 }
 
-// placeholder is a bound parameter of a statement's text.
 var placeholder = regexp.MustCompile(`\$([0-9]+)`)
 
 // placeholders is the highest $n bound by a registry statement.
@@ -225,16 +226,12 @@ type Batch struct {
 	err    error
 }
 
-// Queue adds s to the batch.
 func (b *Batch) Queue(s Statement) {
-	switch {
-	case b.err != nil:
+	if b.err != nil {
 		return
-	case s.kind == 0:
-		b.err = errNoClass
-		return
-	case s.err != nil:
-		b.err = s.err
+	}
+	if err := s.refusal(); err != nil {
+		b.err = err
 		return
 	}
 	b.write = b.write || s.kind == KindWrite
@@ -242,10 +239,6 @@ func (b *Batch) Queue(s Statement) {
 	b.queued.Queue(s.sql, s.args...)
 }
 
-// Len is the number of statements queued.
-func (b *Batch) Len() int { return b.queued.Len() }
-
-// Kind is KindWrite when the batch holds a Write, else KindBatch.
 func (b *Batch) Kind() Kind {
 	if b.write {
 		return KindWrite

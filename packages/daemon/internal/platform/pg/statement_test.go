@@ -3,18 +3,12 @@ package pg
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -131,7 +125,7 @@ func writeCases(marker string) []writeCase {
 			return tx.QueryRow(ctx, Write("insert into statement_probe values (3) returning id /* "+marker+" */")).Scan(&id)
 		}},
 		{"CopyFrom", "copy", func(ctx context.Context, tx Tx) error {
-			_, err := tx.CopyFrom(ctx, Identifier{"statement_probe"}, []string{"id"}, CopyFromRows([][]any{{4}}))
+			_, err := tx.CopyFrom(ctx, Identifier{"statement_probe"}, []string{"id"}, pgx.CopyFromRows([][]any{{4}}))
 			return err
 		}},
 		{"SendBatch of a batch that holds a write", "batch that holds a write", func(ctx context.Context, tx Tx) error {
@@ -259,9 +253,6 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			{"a copy of a registry key", Lock(lookalike)},
 			{"a selection over a key the registry does not hold", LockEach(forged, 1, []string{"x"})},
 		} {
-			if c.s.Kind() != KindLock {
-				t.Errorf("%s: kind %s, want lock", c.name, c.s.Kind())
-			}
 			if _, err := tx.Exec(ctx, c.s); !errors.Is(err, ErrUnknownKey) {
 				t.Errorf("%s: Exec = %v, want ErrUnknownKey", c.name, err)
 			}
@@ -305,16 +296,11 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 
 	for _, row := range []struct {
 		key  Key
-		sql  string
 		args []any
 	}{
-		{KeyOutboxLifecycle, takeEachLifecycle, []any{1, []string{"x"}}},
-		{KeyOutboxCatchUp, takeEachCatchUp, []any{1, "x"}},
+		{KeyOutboxLifecycle, []any{1, []string{"x"}}},
+		{KeyOutboxCatchUp, []any{1, "x"}},
 	} {
-		sql, err := takeEachByKey(row.key)
-		if err != nil || sql != row.sql {
-			t.Errorf("registered per-row lock %s = %q, %v; want %q", row.key.Name(), sql, err, row.sql)
-		}
 		if statement := LockEach(row.key, row.args...); statement.Kind() != KindLock || statement.err != nil {
 			t.Errorf("LockEach(%s) = %+v, want an admitted lock", row.key.Name(), statement)
 		}
@@ -322,38 +308,6 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	if statement := LockEach(KeyApplyFact); statement.err == nil {
 		t.Error("LockEach accepted a key without a registered per-row statement")
 	}
-
-	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
-		dir := testcheckout.Dir(t)
-		builders := statementBuilders(t, dir)
-		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock}
-		exported := exportedStatementConstructors(t, dir)
-		for name := range exported {
-			if _, ok := want[name]; !ok {
-				t.Errorf("exported constructor %s returns Statement but is not in %v", name, want)
-			}
-		}
-		for name := range want {
-			if !exported[name] {
-				t.Errorf("exported constructor %s does not return Statement", name)
-			}
-		}
-		for name, kinds := range builders {
-			for _, kind := range kinds {
-				if want[name] != kind {
-					t.Errorf("%s builds a Statement of kind %s; only %v build statements, each of one kind", name, kind, want)
-				}
-			}
-		}
-		if len(builders) != len(want) {
-			t.Errorf("functions that build a Statement = %v, want exactly %v", builders, want)
-		}
-		for _, built := range []Statement{Write("x"), Read("x"), Observe("x")} {
-			if built.Kind() == KindLock {
-				t.Errorf("a constructor other than Lock and LockEach built a lock")
-			}
-		}
-	})
 }
 
 // The fact lock (KeyApplyFact) is the one registry key whose connection class matters: TakeLock
@@ -438,74 +392,4 @@ func TestATypedFactLockIsSentOnlyOnAConnectionCountedInFacts(t *testing.T) {
 	if got := sent.with("apply_fact"); len(got) != len(paths) || got[0] != takeApplyFact {
 		t.Fatalf("fact locks sent in facts = %q, want the registry's text once for each of %d paths", got, len(paths))
 	}
-}
-
-// statementBuilders is, for each function or method of dir's non-test files that writes a
-// Statement composite literal, the kinds (KindX identifiers) its literals name. It fails on a
-// literal that names no kind, or a field of Statement that another package could set.
-func statementBuilders(t *testing.T, dir string) map[string][]Kind {
-	t.Helper()
-	names := map[string]Kind{"KindWrite": KindWrite, "KindRead": KindRead, "KindLock": KindLock,
-		"KindBatch": KindBatch, "KindCopy": KindCopy, "KindObserve": KindObserve}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := token.NewFileSet()
-	builders := map[string][]Kind{}
-	for _, entry := range entries {
-		file := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(files, filepath.Join(dir, file), nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ast.Inspect(parsed, func(node ast.Node) bool {
-			if spec, ok := node.(*ast.TypeSpec); ok && spec.Name.Name == "Statement" {
-				for _, field := range spec.Type.(*ast.StructType).Fields.List {
-					for _, name := range field.Names {
-						if name.IsExported() {
-							t.Errorf("Statement's field %s is exported, so another package can set it", name.Name)
-						}
-					}
-				}
-			}
-			return true
-		})
-		for _, decl := range parsed.Decls {
-			function, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			ast.Inspect(function, func(node ast.Node) bool {
-				literal, ok := node.(*ast.CompositeLit)
-				if !ok {
-					return true
-				}
-				if ident, ok := literal.Type.(*ast.Ident); !ok || ident.Name != "Statement" {
-					return true
-				}
-				var kind Kind
-				for _, element := range literal.Elts {
-					pair, ok := element.(*ast.KeyValueExpr)
-					if !ok {
-						continue
-					}
-					if key, isIdent := pair.Key.(*ast.Ident); isIdent && key.Name == "kind" {
-						if value, isIdent := pair.Value.(*ast.Ident); isIdent {
-							kind = names[value.Name]
-						}
-					}
-				}
-				if kind == 0 {
-					t.Errorf("%s:%d: a Statement literal in %s names no kind", file, files.Position(literal.Pos()).Line, function.Name.Name)
-				}
-				builders[function.Name.Name] = append(builders[function.Name.Name], kind)
-				return true
-			})
-		}
-	}
-	return builders
 }

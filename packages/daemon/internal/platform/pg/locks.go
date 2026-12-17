@@ -38,7 +38,6 @@ const (
 // it alike.
 var errFactLockClass = errors.New("pg: fact lock requires a connection counted in facts")
 
-// TakeLock takes key, a transaction key of the registry, in q's transaction.
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	if key == KeyApplyFact && !factCounted(q) {
 		return errFactLockClass
@@ -92,7 +91,6 @@ func takeSQL(key Key) (string, error) {
 	}
 }
 
-// TakeLockEach takes the registry's per-row lock for key in q's transaction.
 func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
 	sql, err := takeEachByKey(key)
 	if err != nil {
@@ -105,7 +103,6 @@ func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
 	return err
 }
 
-// takeEachByKey selects the registered per-row statement for a key.
 func takeEachByKey(key Key) (string, error) {
 	switch key {
 	case KeyOutboxLifecycle:

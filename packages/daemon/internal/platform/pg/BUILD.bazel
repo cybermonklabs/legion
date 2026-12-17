@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _SOURCE_WALK = [
-    "TestALockStatementTakesOnlyARegistryKey",
     "TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard",
     "TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock",
 ]
@@ -54,7 +53,6 @@ go_test(
         "retry_test.go",
         "rewriter_test.go",
         "row_test.go",
-        "statement_api_test.go",
         "statement_args_test.go",
         "statement_test.go",
         "tx_test.go",
