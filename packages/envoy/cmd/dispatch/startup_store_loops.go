@@ -194,9 +194,6 @@ func (startup *startupState) startStoreLoops() {
 	// The worker owns one counted direct connection, not a shared request connection.
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
-	// The index upkeep's leased pass, every minute from a tick at start; its maintenance statements
-	// run on the one counted direct connection its Upkeep owns.
-	startup.startIndexUpkeep()
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
