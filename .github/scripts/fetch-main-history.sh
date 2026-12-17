@@ -4,10 +4,10 @@
 # resolve the previous release (`--previous-release`) and build it from git. Run from the
 # repository root: .github/scripts/fetch-main-history.sh
 #
-# The step "Fetch main's history and the release tags, without their files" of
-# ci-job-dispatch-two-builds.yaml (both of its jobs) and of dispatch-browser.yaml's multiprocess
-# job runs it, each within its two-minute budget
-# (.github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags).
+# The step "Fetch main's history and the release tags, without their files" of ci.yaml's
+# test-x86_64 legs runs it within its two-minute budget, before the two-build tests resolve and
+# prepare their builds (.github/ci-notes/ci-job-test-x86_64.md#earlier-dispatch-builds). The
+# repository is public, so the fetch needs no token and the checkout keeps none.
 # A shallow checkout (actions/checkout's one commit) is unshallowed; `--filter=blob:none` leaves
 # every file out, which the builds fetch later, commit by commit, as they read them.
 #

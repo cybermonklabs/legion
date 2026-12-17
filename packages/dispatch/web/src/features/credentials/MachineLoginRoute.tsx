@@ -22,7 +22,7 @@ const MachineLoginPage = lazy(() =>
  * The gate is the route `app.tsx` names, and the page behind it is this module's own `lazy()`:
  * the gate is a few lines and the ask for the deployment's capabilities starts with the route,
  * while the page stays a chunk of its own, loaded only where the deployment serves it
- * (`e2e/two-builds-routes.ts` walks the route under this name).
+ * (`e2e/walk-routes.ts` lists the route under this name).
  */
 export function MachineLoginRoute(): ReactNode {
   const capabilities = useQuery(credentialCapabilitiesQuery());

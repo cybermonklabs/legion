@@ -453,9 +453,10 @@ read-back, or a digest mismatch, which leaves the tag naming another digest.
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
 The release just tagged is the previous build every pull request and merge group from now on
-resolves for ci.yaml's dispatch-two-builds job, and that job only restores it: the fill of this push
-in .github/workflows/ci-caches.yaml ran before the tag existed and built the release before. So the
-step asks ci-caches.yaml on main to fill the Dispatch builds alone (`only: dispatch-builds`). A
+resolves for the two-build tests of ci.yaml's test-x86_64 legs, and those legs only restore it: the
+fill of this push in .github/workflows/ci-caches.yaml ran before the tag existed and built the
+release before. So the step asks ci-caches.yaml on main to fill the Dispatch builds alone
+(`only: dispatch-builds`). A
 workflow_dispatch made with release_publish's GITHUB_TOKEN creates a run, and actions: write lets
 the token make it. Plain gh, as release_publish runs no script but release-push.sh
 (check-release-credentials.sh rule 1). A refused dispatch costs builds, not the release, so it warns

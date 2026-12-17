@@ -1998,9 +1998,7 @@ DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
-on one Postgres and one NATS, and for the browser suite's cross-build run
-(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
-the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
+on one Postgres and one NATS. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and builds each part as that commit's own image build does:
 `bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun run build:web`, the
 commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
@@ -2018,7 +2016,7 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--
 `git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
 builds the current branch the same way.
 Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
+A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build the two-build test or the browser harness
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
 assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
@@ -2049,8 +2047,8 @@ Without `--receipt` it writes neither a receipt file nor a snapshot, since calle
 `--resolve` rejects `--receipt`.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
-sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys
-its cache of the build by before it builds.
+sha the script would build, which the steps with id `builds` of `.github/workflows/ci.yaml` and
+`.github/workflows/ci-caches.yaml` key their caches of the build by before it builds.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve

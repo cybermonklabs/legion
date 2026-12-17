@@ -386,7 +386,7 @@ fi
 # (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
 # scripts/e2e/dispatch-two-builds.sh gives the build of an older commit so a base build and this
 # one run against one database, and which the browser harness gives B from DISPATCH_E2E_BINARY_B,
-# a previous release's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
+# an earlier commit's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
 # two builds at once. That build gets the same environment: a release ignores a setting it does
 # not know and refuses only the ones it removed, none of which is set here. A build the harness
 # gives must be legion-envoy-v30.11.0 or later (build-dispatch-build.sh refuses an older one):

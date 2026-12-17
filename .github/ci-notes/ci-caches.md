@@ -82,9 +82,8 @@ Six Go families are keyed on the runner's OS and architecture and the Go version
 module installs; go-envoy-infra also keys on the hash of its module files. Their readers are:
 
 - go-daemon: ci.yaml's test legs, for targets that run host Go, and release.yaml's `legion_build`.
-- go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs.
-- go-envoy-test: ci.yaml's test legs, for targets that run host Go, and the browser multiprocess
-  job, which builds the previous release's Dispatch server with cgo enabled.
+- go-envoy: ci.yaml's pull-request quality report and the browser nightly's re-record job.
+- go-envoy-test: ci.yaml's test legs, for targets that run host Go.
 - go-envoy-race: the retained race/docs lane and ci.yaml's arm64 test legs, for host-Go race builds.
 - go-envoy-infra: the release-envoy-infra build and ci.yaml's test legs that need the infra module's
   host-Go vets or provider build.

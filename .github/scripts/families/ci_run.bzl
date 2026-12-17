@@ -175,8 +175,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the fetch of main's history and the release tags that the two-build jobs and
-    # the browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
+    # Job test-arm64: the fetch of main's history and the release tags that the test-x86_64 legs
+    # run before the two-build tests (a fixture git remote; pkill and pgrep stand-ins).
     harness_test(
         name = "fetch_main_history_test",
         src = "fetch-main-history.test.sh",

@@ -11,9 +11,8 @@
 #
 # --build prepares <build> (previous, first-rollout, base, retry-rollback or same, as
 #   packages/envoy/scripts/dispatch-build-prepare.sh names them) into $TEST_TMPDIR/dispatch-<build>
-#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD,
-#   DISPATCH_FIRST_ROLLOUT_BUILD and DISPATCH_RETRY_ROLLBACK_BUILD are what cmd/dispatch's
-#   twobuild tests read.
+#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD and
+#   DISPATCH_RETRY_ROLLBACK_BUILD are what cmd/dispatch's twobuild tests read.
 # --base prepares the base release into $TEST_TMPDIR/dispatch-base, links its server as
 #   $TEST_TMPDIR/tmp/base-dispatch and runs the tests with TMPDIR=$TEST_TMPDIR/tmp, where
 #   baseRelease (previous_build_answer_test.go) reads it.

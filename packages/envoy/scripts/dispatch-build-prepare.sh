@@ -34,8 +34,8 @@
 # builder is the step of //packages/envoy/scripts:dispatch_previous_build and
 # :dispatch_first_rollout_build. Where the build's output variable is set (DISPATCH_PREVIOUS_BUILD,
 # DISPATCH_FIRST_ROLLOUT_BUILD), it builds the commit of PREVIOUS_COMMIT or FIRST_ROLLOUT_COMMIT
-# into that directory, as ci-job-dispatch-two-builds.yaml's steps run it. Where it is unset, it
-# prepares the build into $TEST_TMPDIR/dispatch-<build>, as prepare does.
+# into that directory, as .github/workflows/ci-caches.yaml's dispatch-builds steps build it. Where
+# it is unset, it prepares the build into $TEST_TMPDIR/dispatch-<build>, as prepare does.
 #
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
 # the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
@@ -96,7 +96,7 @@ resolve() {
     tag=$(pin FIRST_ROLLOUT_TAG)
     resolved=$("$build_script" --commit "$tag" --resolve)
     [[ "$resolved" == "$commit" ]] ||
-      fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit, and firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
+      fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit. Move the tag back to $commit, or change the pin."
     printf '%s\n' "$commit"
     ;;
   base) "$build_script" --commit "$(commit_pin BASE_COMMIT)" --resolve ;;

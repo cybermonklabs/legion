@@ -24,7 +24,7 @@ module: packages/dispatch/e2e
 
 ## Evidence
 
-Pull request #2323, `packages/dispatch/e2e/two-builds.multiprocess.e2e.ts:516-556`. Before the
+Pull request #2323, the two-process route walk of the Dispatch browser suite. Before the
 change the walk with its page from one process and its assets from the other failed 4 of 4 runs
 from `/issues/CORE-1/spec` on with `Timeout 15000ms exceeded while waiting on the predicate`; the
 trace showed the departing overview requesting `lib-*.js` and its stylesheet after the new page's
