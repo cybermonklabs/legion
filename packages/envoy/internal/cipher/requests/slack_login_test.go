@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -161,6 +162,46 @@ func TestASlackRefusalOfARefreshFailsTheReleaseAndKeepsTheSecretServed(t *testin
 	}
 	if sent := slack.refreshes(); len(sent) != 2 || sent[0] != "seed-refresh" || sent[1] != "seed-refresh" {
 		t.Fatalf("the refreshes sent %v; want the sign-in's refresh token twice", sent)
+	}
+}
+
+// TestASlackRefusalThatArrivesAfterTheCallerLeftIsLogged: the Slack minter's refresh runs on when
+// its release's caller goes away, so Slack's refusal can arrive after the caller left. That refusal
+// is Slack's answer, not the caller's leaving, and writes its MintFailedMessage line of class
+// refused at once, not at the next release whose caller waits.
+//
+// The named revert: count every failure of a release whose caller left as its leaving, and this
+// release writes no line.
+func TestASlackRefusalThatArrivesAfterTheCallerLeftIsLogged(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	slack := newSlackStandIn(t)
+	slack.refuse, slack.hold = true, make(chan struct{})
+	m.Minters = map[string]Minter{policy.TypeSlackLogin: slack.minter(m)}
+	retag(t, m, expiredSlackLogin("SLACK_LEFT", policy.TierAgent))
+	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read Slack", "SLACK_LEFT"), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want a grant", request, err)
+	}
+	capture := captureRecords(m)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := m.Values(ctx, *request.GrantID, enr, ReleaseCall{})
+		ended <- err
+	}()
+	<-slack.arrived
+	cancel()
+	close(slack.hold)
+	if err := <-ended; !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
+		t.Fatalf("Values = %v (class %s); want Slack's refusal", err, secrets.MintErrorClass(err))
+	}
+	if lines := loggedLines(t, capture, MintFailedMessage); len(lines) != 1 || lines[0].level != slog.LevelError {
+		t.Fatalf("the log holds\n%s\nwant one %q line at ERROR", loggedText(capture), MintFailedMessage)
+	}
+	if want := MintFailedMessage + " name=SLACK_LEFT type=slack-login class=refused"; !strings.Contains(loggedText(capture), want) {
+		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
 }
 

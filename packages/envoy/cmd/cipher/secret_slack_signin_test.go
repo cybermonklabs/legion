@@ -292,7 +292,7 @@ func requireNoCredential(t *testing.T, output string, verifier string) {
 // Slack's method or without the resource, an expiry not counted from the exchange, and a create
 // that reads standard input as the value.
 func TestASlackSignInPastedBackIsStoredAsASlackLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL).
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		redirect, held := refusedRedirect(t)
@@ -328,7 +328,7 @@ func TestASlackSignInPastedBackIsStoredAsASlackLogin(t *testing.T) {
 // The production change that fails it: a set that reads standard input, or keeps the value it
 // held, when --slack-client-id is given.
 func TestSecretSetSignsInToSlackOverASlackLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL).
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		putSecret(t, store, policytest.TypeSecret("SLACK_LOGIN", "ada@example.com", policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin)))
@@ -365,7 +365,7 @@ func TestSecretSetSignsInToSlackOverASlackLogin(t *testing.T) {
 // code at all or not named, Slack's "ok": false read as an answer, a sign-in stored without a
 // refresh token, and a form that waits on with no listener and no standard input left.
 func TestASlackSignInThatIsRefusedStoresNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL).
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	for _, row := range []struct {
 		name   string
 		answer string
@@ -431,7 +431,7 @@ func TestASlackSignInThatIsRefusedStoresNothing(t *testing.T) {
 // out, a redirect check that takes https, another host, no port or no path, and a check made only
 // after the sign-in ran.
 func TestTheSlackSignInFlagsAreRefusedWhereTheyDoNotApply(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL).
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	const stdin = "a value the refused form must not read"
 	create := func(extra ...string) []string {
 		return append([]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", policy.TierAgent}, extra...)
@@ -492,7 +492,7 @@ func TestTheSlackSignInFlagsAreRefusedWhereTheyDoNotApply(t *testing.T) {
 // The production change that fails it: a sign-in run for every slack-login create rather than for
 // one given --slack-client-id.
 func TestASlackLoginCreatedWithoutTheClientIDTakesItsValueFromStandardInput(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL).
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	value := policytest.TypeValue(policy.TypeSlackLogin)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
@@ -516,7 +516,7 @@ func TestASlackLoginCreatedWithoutTheClientIDTakesItsValueFromStandardInput(t *t
 // The production changes that fail it: a sign-in handed no deadline, or a rerun command without
 // --slack-client-id.
 func TestASlackSignInEndsAtTheCreatesWindow(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv) and package variables the package's other tests read (valueReadWindow, secretStdin, slackTokenURL); it holds the create to an upper bound on a measured time (endsByItsDeadline).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv) and package variables the package's other tests read (valueReadWindow, secretStdin, slackTokenURL, slackResourceMetadataURL); it holds the create to an upper bound on a measured time (endsByItsDeadline).
 	restore := valueReadWindow
 	valueReadWindow = 300 * time.Millisecond
 	t.Cleanup(func() { valueReadWindow = restore })

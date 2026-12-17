@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -650,5 +651,44 @@ func TestARefreshOutlivesACallerThatWentAway(t *testing.T) {
 	defer mu.Unlock()
 	if len(sent) != 2 || sent[1] != "refresh-2" {
 		t.Fatalf("the refreshes sent %v; want the refresh token Slack rotated to second", sent)
+	}
+}
+
+// deadlineChains is memoryChains that records the deadline of the context each use runs under.
+type deadlineChains struct {
+	memoryChains
+	deadline time.Time
+	bounded  bool
+}
+
+func (c *deadlineChains) WithSlackLoginChain(ctx context.Context, source, chain string, seed []byte, use func([]byte) ([]byte, error)) error {
+	c.deadline, c.bounded = ctx.Deadline()
+	return c.memoryChains.WithSlackLoginChain(ctx, source, chain, seed, use)
+}
+
+// TestASlackLoginsWorkEndsWithinTheBrokersWriteMargin: the chain's work outlives its caller's
+// deadline by the margin the broker gives a write it began (wire.RequestWriteMargin), and no more,
+// so it stays inside the server's write timeout and its stop budget; under a caller with no
+// deadline it runs to a minute.
+func TestASlackLoginsWorkEndsWithinTheBrokersWriteMargin(t *testing.T) {
+	slack := newFakeSlack(t, rotated("access-2", "refresh-2"))
+	clock := slackNow
+	chains := &deadlineChains{}
+	minter := slackMinter(chains, slack, &clock)
+	callerEnd := time.Now().Add(20 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), callerEnd)
+	defer cancel()
+	if _, err := minter.Mint(ctx, slackRequest(slackValue(t, nil))); err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+	if !chains.bounded || chains.deadline.Before(callerEnd) || chains.deadline.After(callerEnd.Add(wire.RequestWriteMargin)) {
+		t.Fatalf("the work ran to %v (bounded %v); want after the caller's deadline %v and no later than %v past it", chains.deadline, chains.bounded, callerEnd, wire.RequestWriteMargin)
+	}
+	before := time.Now()
+	if _, err := minter.Mint(context.Background(), slackRequest(slackValue(t, nil))); err != nil {
+		t.Fatalf("Mint with no deadline: %v", err)
+	}
+	if !chains.bounded || chains.deadline.After(time.Now().Add(time.Minute)) || chains.deadline.Before(before.Add(time.Minute)) {
+		t.Fatalf("under a caller with no deadline the work ran to %v (bounded %v); want a minute on", chains.deadline, chains.bounded)
 	}
 }

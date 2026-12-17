@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // SlackLoginRefreshMargin is how much of an access token's life is left when a release of its
@@ -157,11 +159,16 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, fmt.Errorf("%w: wait for another release of this Slack login: %w", ErrMintUpstream, err)
 	}
 	defer release()
-	// From the lock on, the work runs to a bound of its own (slackWorkBound), neither to the
-	// caller's leaving nor to its deadline: either one, falling once Slack had rotated the chain,
-	// would drop Slack's answer or the write of it, and lose the pair, whose replaced refresh token
-	// then works only within Slack's grace period.
-	work, stop := context.WithTimeout(context.WithoutCancel(ctx), slackWorkBound)
+	// From the lock on, the work does not end with the caller's leaving, and outlives its deadline
+	// by the margin the broker gives a write it began (wire.RequestWriteMargin), within which the
+	// server's write timeout and stop budget hold: a caller that went away, or a deadline that fell,
+	// once Slack had rotated the chain would drop Slack's answer or the write of it, and lose the
+	// pair, whose replaced refresh token then works only within Slack's grace period.
+	end := time.Now().Add(slackWorkBound)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(wire.RequestWriteMargin).Before(end) {
+		end = deadline.Add(wire.RequestWriteMargin)
+	}
+	work, stop := context.WithDeadline(context.WithoutCancel(ctx), end)
 	defer stop()
 	var served slackChain
 	refreshed := false
@@ -263,9 +270,9 @@ func (m *SlackLogin) refresh(ctx context.Context, secretType string, signIn Slac
 	return next, nil
 }
 
-// slackWorkBound bounds a chain's read, refresh and write once its lock is taken. The refresh's own
-// attempts are bounded (mintAttemptTimeout, mintWaitBudget), so this bounds the database's part,
-// with room for both.
+// slackWorkBound bounds a chain's work under a caller with no deadline, as the airlock's proxy mints:
+// the wait for a database connection and for another broker pod's row lock, the read, the refresh
+// and the write. The refresh's own attempts are bounded (mintAttemptTimeout, mintWaitBudget).
 const slackWorkBound = time.Minute
 
 func (m *SlackLogin) now() time.Time {

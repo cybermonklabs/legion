@@ -868,10 +868,12 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, err
 	}
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {
+		if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) && !errors.Is(err, secrets.ErrMintRefused) {
 			// The release's caller went away first, so this failure is its leaving, not the
 			// upstream's: it writes no line. A refusal of the stored value is not one: the minter
-			// made it before any call, and the value is as bad whoever waits.
+			// made it before any call, and the value is as bad whoever waits. Nor is an upstream's
+			// refusal, which a minter whose call outlives its caller (secrets.SlackLogin) can be
+			// answered after the caller left.
 			return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
 		}
 		// The minter's error names its class and why, never the stored value or a token, so the

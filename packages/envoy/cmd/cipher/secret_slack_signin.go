@@ -48,7 +48,8 @@ const (
 	// slackResource is the RFC 8707 resource the sign-in asks for, the Slack MCP server; the broker
 	// asks for it again at each refresh.
 	slackResource = "https://mcp.slack.com"
-	// slackAnswerLimit bounds how much of Slack's answer to the exchange is read.
+	// slackAnswerLimit bounds how much of Slack's answer to the exchange, and of the Slack MCP
+	// server's metadata, is read.
 	slackAnswerLimit = 1 << 20
 	// slackCodeLimit bounds the length of a code of Slack's that a refusal names.
 	slackCodeLimit = 64

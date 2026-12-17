@@ -28,7 +28,7 @@ import (
 // redirect's, one that ends the sign-in on a request for another path, and one that answers the
 // browser nothing.
 func TestASlackSignInTheBrowserBringsBackIsStored(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL).
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
