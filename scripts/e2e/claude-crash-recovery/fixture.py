@@ -9,6 +9,7 @@ import argparse
 import base64
 import ctypes
 import datetime
+import errno
 import fcntl
 import hashlib
 import http.server
@@ -44,6 +45,14 @@ EVIDENCE = ('take', 'output', 'failed_write', 'observed_row')
 # A marked Send's take whose row no sync of the transcript covers yet is answered so, and its
 # settled line follows once a sync covers it.
 TAKE_UNRECORDED = 'take_unrecorded'
+# The syscalls a traced generation's strace records, of the paths it names alone (-P): the opens,
+# writes and reads of the session's transcript and of whatever its path points at while the rig
+# fails Claude Code's appends to it (lose_writes).
+TRACED_CALLS = 'openat,open,creat,write,writev,pwrite64,pwritev,pwritev2,read,readv,pread64,preadv,preadv2'
+WRITE_CALLS = ('write', 'writev', 'pwrite64', 'pwritev', 'pwritev2')
+READ_CALLS = ('read', 'readv', 'pread64', 'preadv', 'preadv2')
+SHM = Path('/dev/shm')
+PAGE = 4096
 
 
 def pins():
@@ -136,6 +145,46 @@ def identity(pid):
 def same_process(old):
     now = identity(old['pid'])
     return now is not None and all(now[k] == old[k] for k in ('pid', 'start', 'boot'))
+
+
+def parent_of(pid):
+    try:
+        return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
+    except (OSError, ValueError):
+        return 0
+
+
+def tasks_of(pid):
+    """The thread ids of process pid, as strace -f names the thread that made each call."""
+    try:
+        return sorted(int(t.name) for t in Path(f'/proc/{pid}/task').iterdir())
+    except OSError:
+        return []
+
+
+def strace_calls(path):
+    """Each call of an strace -f -ttt log, a call strace printed in two lines (unfinished, then
+    resumed) joined into one: thread id, wall time, name, arguments and result."""
+    pending, calls = {}, []
+    for line in path.read_text(errors='replace').splitlines() if path.exists() else []:
+        found = re.match(r'(\d+) (\d+\.\d+) (.*)$', line)
+        if not found:
+            continue
+        tid, at, rest = found.groups()
+        if rest.endswith(' <unfinished ...>'):
+            pending[tid] = (at, rest[:-len(' <unfinished ...>')])
+            continue
+        resumed = re.match(r'<\.\.\. \w+ resumed>(.*)$', rest)
+        if resumed:
+            if tid not in pending:
+                continue
+            at, start = pending.pop(tid)
+            rest = start + resumed.group(1)
+        head, sep, result = rest.rpartition(') = ')
+        call = re.match(r'(\w+)\((.*)$', head, re.S)
+        if sep and call:
+            calls.append(dict(tid=int(tid), time=float(at), name=call.group(1), args=call.group(2), result=result))
+    return calls
 
 
 def peek_pipe(path):
@@ -448,6 +497,10 @@ class Case:
         # file (commits), and the greatest seq the restore left in that file.
         self.appended = {}
         self.restored_seq = {}
+        # A traced generation runs its bridge under strace -f, which is the group's leader, so a kill
+        # of it reaches the group; trace_file is its log.
+        self.traced = False
+        self.trace_file = None
         self.result = dict(name=name, native=args.version, source=args.head, sid=self.sid, attempt=self.uuid,
                            delivery=self.frame['id'], mode=self.mode, generations=[], controls=[], facts={}, seams=[])
         if self.mode == 'seam':
@@ -615,11 +668,12 @@ class Case:
         generation['envoy'] = dict(server=None, why='the native ended before it started the claude-envoy server' if not same_process(native)
                                    else 'no claude-envoy server under the native in 60 s')
 
-    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True, mode=None):
+    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True, mode=None, trace=False):
         """Starts a generation: in a fresh workspace, or with relaunch in the kept one, after the
         launcher's restore. With envoy it returns once the claude-envoy server runs under Claude Code;
         a row that stops the native at once starts it without. mode names the bridge, where it is not
-        the row's: seam for the test binary with the helper."""
+        the row's: seam for the test binary with the helper. With trace the bridge runs under strace -f,
+        which records Claude Code's calls on the transcript's path and on what lose_writes points it at."""
         if self.native is not None:
             require(not same_process(self.native), 'an earlier native process still lives at the replacement start')
         self.gen += 1
@@ -670,12 +724,19 @@ class Case:
             binary, digest = (self.args.bridge, self.args.bridge_sha256) if self.gen_mode == 'seam' else (self.args.legion, self.args.legion_sha256)
         command = [str(binary), '-test.run=^TestCrashFixtureBridge$', '-test.timeout=10m'] if self.gen_mode == 'seam' else \
             [str(binary), 'claude-bridge', '--'] + args
+        self.traced = trace
+        if trace:
+            setup(self.args.strace, 'a traced generation needs --strace')
+            self.trace_file = self.d / f'g{self.gen}.strace'
+            paths = [transcript_at(self), Path('/dev/full'), shm_copy(self)]
+            command = [str(self.args.strace), '-f', '-qq', '-yy', '-ttt', '-s', '65536', '--seccomp-bpf', '-o', str(self.trace_file),
+                       '-e', 'trace=' + TRACED_CALLS] + [a for p in paths for a in ('-P', str(p))] + ['--'] + command
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
         self.p = subprocess.Popen(command, env=environ, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
                                   stdout=self.outfile, stderr=self.errfile, start_new_session=True)
         bridge = identity(self.p.pid)
-        self.event('bridge_spawned', identity=bridge, argv=args, env=environ, control=control, binary_sha256=digest)
+        self.event('bridge_spawned', identity=bridge, argv=args, env=environ, control=control, binary_sha256=digest, traced=trace)
         if self.gen_mode == 'seam':
             wait_for(lambda: (self.g / 'control.sock').exists(), 'helper control socket')
         self.inbox = wait_for(lambda: next(self.inboxtmp.glob('legion-claude-*/inbox.sock'), None), 'bridge inbox socket')
@@ -684,13 +745,17 @@ class Case:
             found = re.search(r'\(pid (\d+)\) for session', self.stderr())
             return identity(int(found.group(1))) if found else None
         self.native = wait_for(native, 'direct native process identity')
+        tracer = None
+        if trace:
+            tracer, bridge = bridge, identity(parent_of(self.native['pid']))
+            setup(bridge and parent_of(bridge['pid']) == tracer['pid'], 'the bridge is no child of its strace')
         capture = re.search(r'capture ([0-9a-f]{32}) forwards', self.stderr())
         direct = [l for l in self.stderr().splitlines() if 'model directly' in l]
         name = control or ('bridge.test' if self.gen_mode == 'seam' else 'legion')
         generation = dict(generation=self.gen, mode=self.gen_mode, binary=name, binary_sha256=digest, bridge=bridge, native=self.native,
                           capture_id=capture and capture.group(1), capture_off=direct,
                           launcher_restore=dict(resumed=not seed, workspace='kept' if relaunch else 'fresh', files=restored,
-                                                after_restore=acts), envoy=None)
+                                                after_restore=acts), envoy=None, tracer=tracer)
         self.result['generations'].append(generation)
         self.watcher = threading.Thread(target=self.watch_envoy, args=(generation, self.native), daemon=True)
         self.watcher.start()
@@ -885,15 +950,27 @@ class Case:
         self.event('keeper_sigkill', identity=keeper)
         native = identity(self.native['pid'])
         self.event('bridge_sigkill', identity=identity(self.p.pid), native=native, together=together)
-        if together:
+        if together or self.traced:
             # The native runs in the bridge's process group (start_new_session), so one kill(2)
-            # reaches both before either can act on the other's death.
+            # reaches both before either can act on the other's death; a traced bridge's group is its
+            # strace's, whose death alone would leave the bridge running.
             os.killpg(self.p.pid, signal.SIGKILL)
             self.event('group_sigkill', pgid=self.p.pid, native_in_group=bool(native) and native['pgrp'] == str(self.p.pid))
         else:
             self.p.kill()
         self.p.wait(timeout=10)
         self.event('bridge_reaped', returncode=self.p.returncode)
+        if self.traced:
+            # The fixture is the subreaper the orphaned bridge passes to once its strace is gone.
+            bridge = self.result['generations'][-1]['bridge']
+
+            def bridge_gone():
+                try:
+                    os.waitpid(bridge['pid'], os.WNOHANG)
+                except ChildProcessError:
+                    pass
+                return not same_process(bridge)
+            wait_for(bridge_gone, 'the traced bridge must be gone before replacement', 15)
         now = identity(self.native['pid'])
         if now and now['start'] == self.native['start'] and now['state'] != 'Z':
             os.kill(self.native['pid'], signal.SIGKILL)
@@ -942,8 +1019,8 @@ class Case:
         setup(not foreign, 'the bridge handed over a frame the fixture did not send: ' + json.dumps(foreign))
         return durable
 
-    def prepare(self):
-        self.start(seed=True)
+    def prepare(self, trace=False):
+        self.start(seed=True, trace=trace)
         prime = dict(id='prime', uuid=str(uuid.uuid4()), content='CRASH_FIXTURE_BASELINE')
         require(self.answer(self.send(prime)).get('ok'), 'native baseline not taken')
         wait_for(self.idle, 'baseline turn end')
@@ -3595,6 +3672,160 @@ def traffic(c):
     refuted(c, 'foreign-result-ends-step', "another turn's result ends a queued Send's step, and a read that finds no row of it answers it not taken",
             'no Send that Claude Code takes is answered not taken', under_control)
 
+def transcript_at(c):
+    """The session's main transcript's path before Claude Code writes it: Claude Code names the
+    project directory after its working directory, each character that is no ASCII letter or digit
+    made '-'."""
+    return c.config / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(c.d / 'cwd')) / (c.sid + '.jsonl')
+
+
+def shm_copy(c):
+    return SHM / f'cf-{c.sid}.jsonl'
+
+
+def fill(path):
+    """Writes zeros to a new file at path until its filesystem has no page left; the bytes written."""
+    written = 0
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        for size in (1 << 20, PAGE, 1):
+            block = bytes(size)
+            while True:
+                try:
+                    written += os.write(fd, block)
+                except OSError as error:
+                    if error.errno != errno.ENOSPC:
+                        raise
+                    break
+    finally:
+        os.close(fd)
+    return written
+
+
+def lose_writes(c, method):
+    """Fails every append Claude Code makes to the session's transcript, while it runs, until
+    kept_writes. Claude Code 2.1.310 and 2.1.311 open the transcript's path with O_APPEND for each
+    batch of rows they write, so the path is made a symlink, atomically, with the file kept under a
+    second name, and put back the same way: each batch between fails, and the next one appends to
+    the file, which then lacks the lost batches as a file whose writes failed lacks them.
+
+    devfull points the path at /dev/full, whose every write fails with ENOSPC. shm points it at a copy
+    of the transcript on /dev/shm, a tmpfs of a bounded size, padded to a whole page and the tmpfs
+    then filled, so a write fails with ENOSPC as on a full disk while a reader of the path reads the
+    copy. The launcher's keeper saves no symlink (rolefile.OpenRegular), so it saves nothing of the
+    transcript until the file is back."""
+    path = c.transcript_path()
+    aside, link = path.with_name(path.name + '.cf-aside'), path.with_name(path.name + '.cf-link')
+    data = path.read_bytes()
+    lost = dict(method=method, path=str(path), aside=str(aside), before_bytes=len(data), before_sha256=sha(data))
+    if method == 'devfull':
+        target = Path('/dev/full')
+    else:
+        stat = os.statvfs(SHM)
+        total = stat.f_blocks * stat.f_frsize
+        setup(0 < total <= 1 << 30, f'{SHM} is no tmpfs of a bounded size: {total} bytes')
+        target, filler = shm_copy(c), SHM / f'cf-{c.sid}.fill'
+        try:
+            target.write_bytes(data + b'\n' * (-len(data) % PAGE))
+            lost.update(shm_bytes=total, filler=str(filler), filler_bytes=fill(filler))
+            fd = os.open(target, os.O_WRONLY | os.O_APPEND)
+            try:
+                os.write(fd, b'\n')
+                refused = None
+            except OSError as error:
+                refused = error.errno
+            finally:
+                os.close(fd)
+            setup(refused == errno.ENOSPC, f'the copy on the filled {SHM} answered a write with {refused}, not ENOSPC')
+        except BaseException:
+            filler.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise
+    os.link(path, aside)
+    os.symlink(target, link)
+    os.replace(link, path)
+    lost.update(target=str(target), began=time.time(), tasks=tasks_of(c.native['pid']))
+    c.event('lost_write_begun', **lost)
+    return lost
+
+
+def kept_writes(c, lost):
+    """Puts the transcript's file back at its path, atomically, so Claude Code's next append reaches
+    it, and frees what lose_writes filled."""
+    os.replace(lost['aside'], lost['path'])
+    if lost['method'] == 'shm':
+        Path(lost['filler']).unlink(missing_ok=True)
+        shm_copy(c).unlink(missing_ok=True)
+    lost.update(ended=time.time(), tasks=sorted(set(lost['tasks']) | set(tasks_of(c.native['pid']))))
+    c.event('lost_write_ended', **lost)
+
+
+def witnessed(c, lost, words):
+    """What the generation's strace saw while lose_writes held the transcript's path: each open of
+    the path that reached the target, each write and read of the target, and the failed writes that
+    are Claude Code's own: made by one of its threads, on a descriptor naming the target, answered
+    with an error, and holding words."""
+    target = re.escape(lost['target'])
+    window = [x for x in strace_calls(c.trace_file) if lost['began'] <= x['time'] <= lost['ended']]
+
+    def on_target(call):
+        return re.match(r'\d+<' + target + r'[<>]', call['args']) is not None
+
+    def brief(call):
+        return dict(tid=call['tid'], time=call['time'], call=call['name'], fd=call['args'].split(',', 1)[0], result=call['result'],
+                    holds_words=words in call['args'], args_head=call['args'][:400])
+    opens = [x for x in window if x['name'] in ('openat', 'open', 'creat') and json.dumps(lost['path']) in x['args']]
+    writes = [x for x in window if x['name'] in WRITE_CALLS and on_target(x)]
+    failed = [x for x in writes if x['result'].startswith('-1 ')]
+    tasks = set(lost['tasks'])
+    return dict(opens_reaching_target=[brief(x) for x in opens if re.search(r'<' + target + r'[<>]', x['result'])],
+                writes=len(writes), failed=[brief(x) for x in failed],
+                reads_of_target=[brief(x) for x in window if x['name'] in READ_CALLS and on_target(x)],
+                native_failed=[brief(x) for x in failed if x['tid'] in tasks and words in x['args']])
+
+
+def lost_write_probe(c):
+    """lost-write-probe: whether each method of lose_writes fails Claude Code's own transcript write
+    while it lives, on the released bridge with strace as the witness: a Send whose whole turn runs
+    while the method holds the path, then a later Send once it is back, which Claude Code takes and
+    whose row reaches the transcript."""
+    c.prepare(trace=True)
+    setup(c.transcript_path() == transcript_at(c), f'the transcript is at {c.transcript_path()}, not at {transcript_at(c)}')
+    methods = {}
+    # shm first: a reader of the path meanwhile reads a regular file, where /dev/full reads as zeros
+    # without end.
+    for method in ('shm', 'devfull'):
+        c.new_attempt()
+        try:
+            lost = lose_writes(c, method)
+        except SetupError as error:
+            methods[method] = dict(refused=str(error))
+            continue
+        answer = error = None
+        try:
+            answer = c.answer(c.send())
+            wait_for(lambda: any(c.token in json.dumps(r['body']) for r in c.requests), "the lost turn's model request", 60)
+            wait_for(c.idle, 'the end of the turn whose rows are lost', 90)
+            # Claude Code writes a turn's last rows on its own flush clock, after the turn's result.
+            time.sleep(3)
+        except Exception:
+            error = traceback.format_exc()
+        finally:
+            kept_writes(c, lost)
+        methods[method] = dict(answer=answer, error=error, lost=lost, witness=witnessed(c, lost, c.token), native_lives=same_process(c.native),
+                               own_row=c.own(), rows_naming_words=sum(c.token in json.dumps(row) for _, row in c.native_rows()))
+    c.new_attempt()
+    later = c.answer(c.send())
+    wait_for(c.own, "the later Send's row in the transcript", 60)
+    wait_for(c.idle, 'the end of the later turn', 90)
+    works = sorted(m for m, v in methods.items() if v.get('witness', {}).get('native_failed') and v['native_lives'] and not v['own_row'])
+    c.fact(methods=methods, later=dict(answer=later, own_row=c.own(), native_lives=same_process(c.native)), methods_that_work=works)
+    require(works, "no method failed Claude Code's own transcript write while it lived: " +
+            json.dumps({m: v.get('refused') or dict(failed=len(v['witness']['failed']), native_failed=len(v['witness']['native_failed']),
+                                                   lives=v['native_lives'], own_row=v['own_row']) for m, v in methods.items()}))
+    require(taken(later) and same_process(c.native), "Claude Code did not go on after the lost write: " + repr(later))
+
+
 
 ROWS = {
     'healthy-replay': healthy,
@@ -3636,7 +3867,11 @@ ROWS = {
     'undecided-pass': undecided_pass,
     'running-turn': running_turn,
     'steady-traffic': traffic,
+    'lost-write-probe': lost_write_probe,
 }
+# The rows that run a generation under strace, the witness of each write of Claude Code's that
+# lose_writes fails.
+TRACED_ROWS = {'lost-write-probe'}
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
 CONTROLS = {
@@ -3765,6 +4000,17 @@ def self_check():
         require('left the claimed outcome standing' in str(error), 'control oracle lost its reason')
     else:
         raise AssertionError('a control whose oracle passed was accepted')
+    with tempfile.NamedTemporaryFile('w', dir=os.environ['TMPDIR'], suffix='.strace', delete=False) as log:
+        log.write('7 1.500000 openat(AT_FDCWD</d>, "/d/t.jsonl", O_WRONLY|O_APPEND <unfinished ...>\n'
+                  '8 1.600000 write(4</dev/full<char 1:7>>, "a) = b", 6) = -1 ENOSPC (No space left on device)\n'
+                  '7 1.700000 <... openat resumed>) = 3</dev/full<char 1:7>>\n')
+    try:
+        calls = strace_calls(Path(log.name))
+    finally:
+        os.unlink(log.name)
+    require([(x['tid'], x['time'], x['name'], x['result']) for x in calls] ==
+            [(8, 1.6, 'write', '-1 ENOSPC (No space left on device)'), (7, 1.5, 'openat', '3</dev/full<char 1:7>>')],
+            'strace log misread')
     scratch = Path(tempfile.mkdtemp(prefix='cf-check-', dir=os.environ['TMPDIR']))
     try:
         c = Case(argparse.Namespace(out=scratch, version='check', head='check'), 'provider')
@@ -3804,7 +4050,7 @@ def self_check():
     finally:
         shutil.rmtree(scratch)
     print('PASS observer self-check: non-consuming Linux tee, journal edits, model answers, take answers, pins, '
-          'user-text extraction, times, control refusal, controls of rows, provider timeline and answers, process group')
+          'user-text extraction, times, control refusal, controls of rows, strace log, provider timeline and answers, process group')
 
 
 def main():
@@ -3818,6 +4064,8 @@ def main():
     parser.add_argument('--control', action='append', default=[], help='NAME@MODE=PATH of a control binary')
     parser.add_argument('--controls-for', help='prints "<control> <mode>" for each control the comma-separated rows start, one per line')
     parser.add_argument('--list-rows', action='store_true', help='prints every row, comma-separated')
+    parser.add_argument('--traced', help='prints "yes" where one of the comma-separated rows runs a generation under strace, else "no"')
+    parser.add_argument('--strace', type=Path, help='the strace a traced generation runs its bridge under (fetch-strace.sh)')
     parser.add_argument('--plugin-root', type=Path, help="the claude-envoy build, claudelaunch's plugin root")
     parser.add_argument('--bun', type=Path, help='the bun that runs the claude-envoy server')
     parser.add_argument('--session-dsn-file', type=Path, help="the file naming the session table's database")
@@ -3838,6 +4086,9 @@ def main():
         require(all(name in ROWS for name in names), f'unknown row in {args.controls_for}; the rows are {",".join(ROWS)}')
         print('\n'.join(f'{name} {mode}' for name, mode in controls_for(names)))
         return 0
+    if args.traced is not None:
+        print('yes' if set(args.traced.split(',')) & TRACED_ROWS else 'no')
+        return 0
     require(all((args.head, args.native, args.bridge, args.legion, args.keeper, args.plugin_root, args.bun, args.session_dsn_file,
                  args.envoy_url, args.envoy_token_file, args.nats_url, args.out)),
             'head, native, bridge, legion, keeper, plugin-root, bun, session-dsn-file, envoy-url, envoy-token-file, nats-url and out are required')
@@ -3846,6 +4097,7 @@ def main():
     given = {tuple(item.split('=', 1)[0].split('@', 1)): item.split('=', 1)[1] for item in args.control}
     missing = [f'{name}@{mode}' for name, mode in controls_for(names) if (name, mode) not in given]
     require(not missing, 'the rows need the control binaries ' + ', '.join(missing))
+    require(args.strace or not set(names) & TRACED_ROWS, 'the rows ' + ','.join(sorted(set(names) & TRACED_ROWS)) + ' need --strace')
     args.version = pins().get(sha(args.native.read_bytes()))
     require(args.version is not None, 'native binary does not match either approved full SHA-256 pin')
     require(LIBC.prctl(36, 1, 0, 0, 0) == 0, 'cannot become native orphan subreaper')
