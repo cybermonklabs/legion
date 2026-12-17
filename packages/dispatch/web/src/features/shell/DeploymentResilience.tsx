@@ -297,8 +297,14 @@ const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
 };
 
 // The editable regions a reader types into besides a field: `contenteditable` set to anything but
-// "false", as the document editor sets it.
+// "false", as the document editor sets it on every document the reader may edit.
 const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
+
+/** The attribute, set to "true", of an element whose editable regions' edits this browser keeps,
+ *  so a reload draws them again: the document editor's, once its store of edits opens
+ *  (`ProofDocument`, `PendingState.stored`). Its regions hold no unkept input however much text
+ *  they show, since that text is the stored document and the reader's edits of it. */
+export const KEEPS_ITS_EDITS = "data-keeps-its-edits";
 
 // An open dialog, which holds what the reader was doing even where no field in it holds text yet.
 const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
@@ -306,9 +312,10 @@ const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-
 /**
  * Whether the page holds something a reload would throw away that no store keeps: an open dialog
  * (the create-issue dialog keeps its title and spec in its own fields), a text field that is not
- * empty, or an editable region with text in it. The draft stores keep only the composers' text
- * (`draft-store.ts`) and the write store only what the reader pressed (`write-storage.ts`), so a
- * page that reloads by itself (a retired build, below) or turns a navigation into a full load
+ * empty, or an editable region with text in it whose edits no store keeps (`KEEPS_ITS_EDITS`). The
+ * draft stores keep only the composers' text (`draft-store.ts`), the write store only what the
+ * reader pressed (`write-storage.ts`), and the document editor its documents' edits, so a page that
+ * reloads by itself (a retired build, below) or turns a navigation into a full load
  * (`DeploymentRouter`) does so only where this is false.
  */
 function holdsUnkeptInput(): boolean {
@@ -324,6 +331,9 @@ function holdsUnkeptInput(): boolean {
     }
   }
   for (const region of document.querySelectorAll(EDITABLE_REGION)) {
+    if (region.closest(`[${KEEPS_ITS_EDITS}="true"]`) !== null) {
+      continue;
+    }
     if ((region.textContent ?? "").trim() !== "") {
       return true;
     }

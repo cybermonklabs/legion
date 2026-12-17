@@ -1407,8 +1407,8 @@ export class DispatchApiClient {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
     // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
+    // Dispatch writes on the request's log line and refuses a retired build's request by
+    // (`410 BUILD_RETIRED`), and grants nothing by; a page with no build names none.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",

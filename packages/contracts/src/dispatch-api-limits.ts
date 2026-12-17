@@ -573,7 +573,8 @@ export const DISPATCH_BUILD_RETIRED = "BUILD_RETIRED";
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 /** The request header a dashboard page puts on every request it makes: its build, the entry chunk
  *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
- *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
+ *  Dispatch writes it on the request's log line as `web_build`, and answers a request of a retired
+ *  build `410 BUILD_RETIRED` by it (`DISPATCH_BUILD_RETIRED`); it grants nothing by it. Generated
  *  into Go as `contracts.DispatchWebBuildHeader`. */
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 /** The query parameter a page's `GET /ws/live` names its build in, the value

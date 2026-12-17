@@ -70,6 +70,7 @@ import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
+import { KEEPS_ITS_EDITS } from "../shell/DeploymentResilience";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -1630,6 +1631,9 @@ export function ProofDocument({
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        // The reader's edits of this document survive a reload once its store opens, so the
+        // shell's reload and full-load rules count none of its text as unkept input.
+        {...{ [KEEPS_ITS_EDITS]: pending?.stored === true ? "true" : undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}

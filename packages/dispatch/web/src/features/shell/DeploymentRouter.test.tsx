@@ -9,6 +9,7 @@ import {
   requireNewerBuild,
 } from "../../api/event-compatibility";
 import { writeStorage } from "../writes/write-storage";
+import { KEEPS_ITS_EDITS } from "./DeploymentResilience";
 import { DeploymentRouter } from "./DeploymentRouter";
 
 /** Where the app is, two links within it, a button that moves by code, and one that writes the
@@ -144,6 +145,43 @@ test("a navigation stays in the app while the page holds typed text or a write s
   }
   expect(pages.page()).toBe("/issues/ACME-2");
   expect(pages.reload).not.toHaveBeenCalled();
+});
+
+// A document's editor region holds the stored document, so it is text a reload would draw again:
+// where the page keeps the reader's edits of it in this browser (`KEEPS_ITS_EDITS`), as the
+// document editor does once its store opens, a full load loses nothing and the move loads in full.
+// An editor region whose edits no store keeps holds what a reload would lose, and the move stays.
+test("a document editor whose edits the browser keeps lets the navigation load in full, and one without stays", async () => {
+  const user = userEvent.setup();
+  using pages = renderPages();
+  act(() => requireNewerBuild());
+
+  const unkept = document.createElement("div");
+  unkept.setAttribute("contenteditable", "true");
+  unkept.textContent = "A paragraph of the document";
+  document.body.append(unkept);
+  try {
+    await user.click(screen.getByRole("link", { name: "First issue" }));
+  } finally {
+    unkept.remove();
+  }
+  expect(pages.page()).toBe("/issues/ACME-1");
+  expect(pages.reload).not.toHaveBeenCalled();
+
+  const kept = document.createElement("article");
+  kept.setAttribute(KEEPS_ITS_EDITS, "true");
+  const region = document.createElement("div");
+  region.setAttribute("contenteditable", "true");
+  region.textContent = "A paragraph of the document";
+  kept.append(region);
+  document.body.append(kept);
+  try {
+    await user.click(screen.getByRole("link", { name: "Second issue" }));
+  } finally {
+    kept.remove();
+  }
+  expect(pages.reload).toHaveBeenCalledTimes(1);
+  expect(window.location.pathname).toBe("/issues/ACME-2");
 });
 
 // Back and Forward after a newer build is known load the entry they reach in full too: the browser
