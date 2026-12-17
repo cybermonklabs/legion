@@ -8,7 +8,8 @@ import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
 import { gfmItems, type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
-import { applyEdit, expectMarked, itemDepth, markedBox } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { expectMarked, itemDepth, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 /** A key and what the list is after it: its items as `markdownItems` reads them, or `unchanged`
@@ -491,7 +492,7 @@ for (const { text, first, last, presses } of [
       const edit = listSelectionTabEdit(before, from, to, outdent);
       expect(edit).toBeDefined();
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       if (after === "unchanged") {
         expect([edit.start, edit.end, edit.replacement]).toEqual([from, from, ""]);
         expect(moved).toBe(before);
@@ -533,7 +534,7 @@ for (const [before, after, items] of [
   test(`Tab over numbered items opens their list where the first can interrupt the paragraph: ${JSON.stringify(before)}`, () => {
     const edit = listSelectionTabEdit(before, before.indexOf("2."), before.length, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(gfmItems(moved)).toEqual(items);
   });
@@ -552,7 +553,7 @@ test("a selection moves a bare nested marker as the caret does", () => {
   ] as const) {
     const edit = listSelectionTabEdit(before, before.indexOf("Parent"), before.length, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect([edit.map(before.indexOf("Parent")), edit.map(before.length)]).toEqual([
       after.indexOf("Parent"),
       after.length,
@@ -684,7 +685,7 @@ for (const [key, before, after, items] of [
     const [from, to] = [field.selectionStart, field.selectionEnd];
     const edit = listSelectionTabEdit(field.value, from, to, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
+    field.value = editMade(field.value, edit);
     field.setSelectionRange(edit.map(from), edit.map(to));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
@@ -778,7 +779,7 @@ for (const [key, before, after, items] of [
     const [from, to] = [field.selectionStart, field.selectionEnd];
     const edit = listSelectionTabEdit(field.value, from, to, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
+    field.value = editMade(field.value, edit);
     field.setSelectionRange(edit.map(from), edit.map(to));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
@@ -813,7 +814,7 @@ for (const [levels, child, quotes, moves] of [
           ? listTabEdit(before, from + 3, false)
           : listSelectionTabEdit(before, from, to, false);
       if (edit === undefined) throw new Error("The key was not taken");
-      const after = applyEdit(before, edit);
+      const after = editMade(before, edit);
       expect(itemDepth(after, "Target")).toBe(levels + Number(moves));
       if (child) expect(itemDepth(after, "Child")).toBe(levels + 1);
       if (moves)
@@ -829,7 +830,7 @@ for (const [levels, child, quotes, moves] of [
           ? listTabEdit(before, from + 3, true)
           : listSelectionTabEdit(before, from, to, true);
       if (lift === undefined) throw new Error("The lift key was not taken");
-      const lifted = applyEdit(before, lift);
+      const lifted = editMade(before, lift);
       const liftedLines = lines.slice(0, levels);
       liftedLines.push(`${prefix}${"  ".repeat(Math.max(0, levels - 2))}- Target`);
       if (child) liftedLines.push(`${prefix}${"  ".repeat(levels - 1)}- Child`);

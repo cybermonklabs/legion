@@ -149,8 +149,10 @@ function formFailure(
 
 /** Why the key changes nothing where no form passes, from `failed`, the check each form failed:
  *  none where a form errs in its caret, the marker the key writes or the line a removal leaves
- *  (`misplaced`), the plan's own error; `typedWord` where a form that passed the first three
- *  checks failed the typed word, a later block it changes; `heldCode`
+ *  (`misplaced`), the plan's own error, but for a removal whose empty holder micromark reads as
+ *  words under indented code it still holds open, whatever line the removal writes (`heldCode`);
+ *  `typedWord` where a form that passed the first three checks failed the typed word, a later
+ *  block it changes; `heldCode`
  *  where micromark's reading of `plain`, the plain form (`raw`), still holds indented code open at
  *  one of `empties`, the places of the empty items the plain form writes or leaves, where no blank
  *  line or other form can end it; `keptTabBox` where every form fails only by a task whose `[\t]`
@@ -171,9 +173,12 @@ function refusal(
   raw: readonly ReadBlock[],
   empties: readonly (number | undefined)[]
 ): "laterBlock" | "typedWord" | "heldCode" | "keptTabBox" | undefined {
-  if (failed.some(({ failure }) => failure.misplaced)) return undefined;
+  const heldCode = empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at));
+  if (failed.some(({ failure }) => failure.misplaced) && !(intent.kind === "remove" && heldCode)) {
+    return undefined;
+  }
   if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";
-  if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";
+  if (heldCode) return "heldCode";
   if (failed.every(({ failure }) => failure.keptTabBox)) return "keptTabBox";
   const emptyOrBare =
     intent.kind === "lift" || intent.kind === "remove" || (intent.kind === "split" && intent.bare);
@@ -244,16 +249,26 @@ function emptyMarkerAt(
   return intent.kind === "split" ? lineStart(written, at) + intent.lead : undefined;
 }
 
-/** The place in the plain form, which `edits` write, of the item that a lift leaves empty: the
- *  lifted item's holder where, in `before`, the box's reading of the text before the key, it holds
- *  the lifted item alone, as the outer item of `- * [ ]` does. */
+/** The place in the plain form, which `edits` write, of the item that a lift or a removal leaves
+ *  empty: the lifted item's holder where, in `before`, the box's reading of the text before the
+ *  key, it holds the lifted item alone, as the outer item of `- * [ ]` does; the removed item's
+ *  holder where its marker stands on the removed item's line of `text`, which the removal leaves
+ *  with that marker alone. */
 function leftEmptyAt(
+  text: string,
   names: Named,
   before: readonly ReadBlock[],
   edits: readonly SourceEdit[]
 ): number | undefined {
-  const holder = names.item.holder;
-  if (names.intent.kind !== "lift" || holder?.kind !== "listItem") return undefined;
+  const { intent, item } = names;
+  const holder = item.holder;
+  if (holder?.kind !== "listItem") return undefined;
+  if (intent.kind === "remove") {
+    return lineStart(text, holder.at) === lineStart(text, item.at)
+      ? placeAfter(edits)(holder.at)
+      : undefined;
+  }
+  if (intent.kind !== "lift") return undefined;
   const held = before.filter((block) => block.holder === holder);
   return held.length === 1 ? placeAfter(edits)(holder.at) : undefined;
 }
@@ -277,10 +292,10 @@ function leftEmptyAt(
  *  plan is judged as for the text with that block closed (`judgedAsClosed`), and throws there where
  *  it errs. Where no form passes, the key changes nothing for one of four reasons (`refusal`):
  *  every form that passed the first three checks failed the typed word; micromark still holds
- *  indented code open at the empty marker's place, or at the item a lift leaves empty
- *  (`leftEmptyAt`); every form moves a task's `[\t]` box to a column where GFM reads it as words;
- *  or a change on an empty item, or a new item whose marker line holds no words, would change a
- *  later block that no form keeps. The
+ *  indented code open at the empty marker's place, or at the item a lift or a removal leaves
+ *  empty (`leftEmptyAt`); every form moves a task's `[\t]` box to a column where GFM reads it as
+ *  words; or a change on an empty item, or a new item whose marker line holds no words, would
+ *  change a later block that no form keeps. The
  *  plan changes nothing on its own where Shift+Tab would (`emptyItemPlan`). An intent whose item is
  *  not the one the caret before the key stands in, or a split whose new marker's lead or cut stands
  *  elsewhere than that caret puts them (`intentFault`), and any other case where no form passes,
@@ -394,7 +409,7 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     if (ownRead === undefined) failed.push({ failure: unplaced, form: "the own-line form" });
   }
   const empty = emptyMarkerAt(intent, names.item, plan.edits, plain, plan.caret);
-  const left = leftEmptyAt(names, before.box, plan.edits);
+  const left = leftEmptyAt(text, names, before.box, plan.edits);
   const sublistSplit =
     intent.kind === "split" &&
     intent.start &&

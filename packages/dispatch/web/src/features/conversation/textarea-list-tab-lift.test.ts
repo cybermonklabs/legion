@@ -17,7 +17,7 @@ import {
   markdownItems,
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
-import { applyEdit } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
 import { readsBack } from "./textarea-list-readback";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
@@ -55,7 +55,7 @@ for (const [id, before, caret, after, placed] of [
   test(`${id}: Shift+Tab applies the plain lift or refuses it without inserting a blank line`, () => {
     const edit = listTabEdit(before, caret, true);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(placed);
   });
 }
@@ -67,7 +67,7 @@ for (const [before, caret, after, placed] of [
   test(`Shift+Tab keeps an adopted line at its unchanged column byte-for-byte: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, true);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(placed);
   });
 }
@@ -210,7 +210,7 @@ for (const [before, after, items] of [
           ? listTabEdit(before, from + 3, true)
           : listSelectionTabEdit(before, from, to, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(markdownItems(moved)).toEqual(items);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe("First");
@@ -304,7 +304,7 @@ for (const [before, after, items] of [
           ? listTabEdit(before, from, true)
           : listSelectionTabEdit(before, from, to, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(gfmItems(moved)).toEqual(items);
       expect(edit.map(from)).toBe(moved.indexOf("Bravo"));
@@ -453,7 +453,7 @@ for (const [before, after, items, typed] of [
           ? listTabEdit(before, from, true)
           : listSelectionTabEdit(before, from, to, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(gfmItems(moved)).toEqual(items);
       const caret = edit.map(from);
@@ -526,7 +526,7 @@ for (const [before, after, placed] of [
     const caret = before.indexOf("2.");
     const edit = listTabEdit(before, caret, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(placed);
   });
 }
@@ -540,7 +540,7 @@ for (const before of ["- A\n  1.\n  2. C\n\n  3. |", "- A\n  1.\n  2. C\n  3. |"
     const edit = listTabEdit(before, caret, false);
     if (edit === undefined) throw new Error("The key was not taken");
     const after = before.replace("  3. |", "     1. |");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(after.indexOf("|"));
   });
 }
@@ -553,7 +553,7 @@ for (const before of ["- a\n  - > - \n    > - b", "- a\n  -\n\n      code\n  - >
     const caret = before.indexOf("b");
     const edit = listTabEdit(before, caret, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(before);
+    expect(editMade(before, edit)).toBe(before);
     expect(edit.map(caret)).toBe(caret);
   });
 }
@@ -575,7 +575,7 @@ for (const [before, caret, outdent, after] of [
   test(`a key keeps Dispatch's reading of a block outside the move: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(before === after ? caret : after.indexOf("C"));
   });
 }
@@ -604,7 +604,7 @@ for (const [before, caret, after] of [
   test(`Shift+Tab lets only a paragraph go on lazily after a line of markers: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, true);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
   });
 }
 
@@ -616,7 +616,7 @@ test("Tab over a selection from an empty item it does not move keeps that item's
   const edit = listSelectionTabEdit(before, from, before.length, false);
   if (edit === undefined) throw new Error("The key was not taken");
   const after = "- a\n  - - \n    1. 1.\n  b\n  - Last x";
-  expect(applyEdit(before, edit)).toBe(after);
+  expect(editMade(before, edit)).toBe(after);
   expect([edit.map(from), edit.map(before.length)]).toEqual([from, after.length]);
 });
 
@@ -730,7 +730,7 @@ for (const [before, after, items, paragraphs] of [
           ? listTabEdit(before, caret, true)
           : listSelectionTabEdit(before, 0, caret, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(markdownItems(moved)).toEqual(items);
       expect(itemParagraphs(moved, "Bravo")).toEqual(paragraphs);
@@ -817,7 +817,7 @@ for (const [before, after, items, blocks] of [
           ? listTabEdit(before, caret, true)
           : listSelectionTabEdit(before, 0, caret, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(gfmItems(moved)).toEqual(items);
       const bravo = firstItem(gfmTree(moved), (item) => itemWords(item) === "Bravo");
@@ -876,7 +876,7 @@ for (const [path, before, from, to, outdent, after] of [
   test(`a key writes one space after a moved bare box: ${path}`, () => {
     const edit = listSelectionTabEdit(before, from, to, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
   });
 }
 
@@ -898,7 +898,7 @@ for (const [before, after] of [
           ? listTabEdit(before, at + 1, true)
           : listSelectionTabEdit(before, at, at + 2, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      expect(applyEdit(before, edit)).toBe(after);
+      expect(editMade(before, edit)).toBe(after);
     });
   }
 }
@@ -914,6 +914,6 @@ for (const [before, after] of [
   test(`Shift+Tab keeps the blocks after the list out of the last item it takes in: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, before.indexOf("L0") + 1, true);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
   });
 }

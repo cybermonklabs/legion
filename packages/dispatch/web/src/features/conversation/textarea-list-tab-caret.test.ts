@@ -7,7 +7,8 @@
 import { expect, test } from "bun:test";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import { applyEdit, expectMarked, itemRuns, markedBox } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { expectMarked, itemRuns, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 // Where Tab or Shift+Tab moves an item and leaves the caret, or an end of a selection, at the one
@@ -153,7 +154,7 @@ for (const [key, before, after, typed] of [
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
     const end = field.selectionEnd;
@@ -177,7 +178,7 @@ for (const [key, before, after] of [
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
   });
@@ -191,7 +192,7 @@ test("Tab puts an item's marked words on its marker line and the caret inside th
   const caret = field.selectionStart;
   const edit = listTabEdit(field.value, caret, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  field.value = applyEdit(field.value, edit);
+  field.value = editMade(field.value, edit);
   field.setSelectionRange(edit.map(caret), edit.map(caret));
   expectMarked(field, "- Zero\n  - **|more**\n- Bravo");
   expect(itemRuns(field.value)).toEqual([
@@ -232,7 +233,7 @@ for (const { before, caret, outdent, after, place } of [
   test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends at the item's words: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(place);
   });
 }
@@ -270,7 +271,7 @@ for (const [before, caret, outdent, after, place] of [
   test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends past the opening delimiters of the item's words only from before them: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(place);
   });
 }
@@ -282,7 +283,7 @@ test("Tab keeps a caret inside a full reference link's words", () => {
   const before = "- Alpha\n- [ref text][r]\n\n[r]: https://example.com";
   const edit = listTabEdit(before, 12, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(before, edit);
+  const moved = editMade(before, edit);
   expect(moved).toBe("- Alpha\n  - [ref text][r]\n\n[r]: https://example.com");
   expect(edit.map(12)).toBe(14);
   expect(itemRuns(`${moved.slice(0, 14)}Zed${moved.slice(14)}`)).toEqual([
@@ -307,7 +308,7 @@ for (const [before, after] of [
   test(`Tab with the caret at the line start ends before a collapsed or shortcut reference link: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, 8, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(8)).toBe(12);
   });
 }
@@ -349,7 +350,7 @@ for (const [before, caret, after, kept] of [
   test(`Tab with the caret at ${caret} inside a unit keeps the caret there: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(kept);
   });
 }
@@ -359,6 +360,6 @@ for (const [before, caret, after, kept] of [
 test("Tab keeps a caret inside an unknown name after `&`", () => {
   const edit = listTabEdit("- Alpha\n- x &foo; z", 14, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit("- Alpha\n- x &foo; z", edit)).toBe("- Alpha\n  - x &foo; z");
+  expect(editMade("- Alpha\n- x &foo; z", edit)).toBe("- Alpha\n  - x &foo; z");
   expect(edit.map(14)).toBe(16);
 });

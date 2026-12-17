@@ -13,7 +13,7 @@
 import { expect, test } from "bun:test";
 
 import type { SourceEdit } from "./textarea-list-edits";
-import { pressNewline, splitPlan } from "./textarea-list-fixture";
+import { itemRuns, pressNewline, splitPlan, typeZed } from "./textarea-list-fixture";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { checkedNewline } from "./textarea-list-newline-intent";
 
@@ -421,16 +421,19 @@ for (const [name, text, plan, carets] of [
 // A caret right after the link's bracket stands before that space, and one between the blanks and
 // the line break stands inside it, as near its start as its end or nearer its start: the editor's
 // caret stands right after the box, where its Enter makes the task the box asks for, and the key
-// writes that box intent. A caret after the line break, at its line's start, in its indent or
-// before the next words, stands after that space, where the editor's Enter splits the item: the
-// key keeps the link over the blanks and the line break in the split item, closing it on the next
-// line, and opens it again in the new item, as after a hard break, and the contract throws on the
-// box intent there. A hard break of spaces is one unit of the editor too: a caret among its spaces
-// stands at its nearer edge, before the break nearer its start, after it nearer its end.
+// writes that box intent, with the caret past the link's bracket, where a word typed takes the
+// link as in the editor; a hard break the link's words open with holds no link in the editor, so
+// there the caret stays before the bracket. A caret after the line break, at its line's start, in
+// its indent or before the next words, stands after that space, where the editor's Enter splits
+// the item: the key keeps the link over the blanks and the line break in the split item, closing
+// it on the next line, and opens it again in the new item, as after a hard break, and the contract
+// throws on the box intent there. A hard break of spaces is one unit of the editor too: a caret
+// among its spaces stands at its nearer edge, before the break nearer its start, after it nearer
+// its end.
 for (const [text, box, boxCarets, splitCarets, written, caret] of [
   [
     "- [x][ \n  a](u) b",
-    { caret: 6, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
+    { caret: 7, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
     [5, 6, 7],
     [8, 9, 10],
     "- [x][ \n  ](u)\n- [a](u) b",
@@ -438,7 +441,7 @@ for (const [text, box, boxCarets, splitCarets, written, caret] of [
   ],
   [
     "- [x][ \n  *a*](u) b",
-    { caret: 6, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
+    { caret: 7, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
     [6, 7],
     [8, 9, 10, 11],
     "- [x][ \n  ](u)\n- [*a*](u) b",
@@ -446,7 +449,7 @@ for (const [text, box, boxCarets, splitCarets, written, caret] of [
   ],
   [
     "> - [x][ \n>   a](u) b",
-    { caret: 8, edits: [{ end: 7, start: 7, text: " " }], intent: { kind: "box", words: 4 } },
+    { caret: 9, edits: [{ end: 7, start: 7, text: " " }], intent: { kind: "box", words: 4 } },
     [8, 9],
     [10, 11, 12, 13, 14],
     "> - [x][ \n>   ](u)\n> - [a](u) b",
@@ -472,6 +475,49 @@ for (const [text, box, boxCarets, splitCarets, written, caret] of [
       expect(pressNewline(text, at)).toEqual({ caret, text: written });
       expect(() => checkedNewline(text, box, at)).toThrow("the caret stands");
     }
+  });
+}
+
+// After the box intent the caret stands where a word typed at the start of the task's words lands
+// in the editor: past the opening delimiters of the marks those words open with, so the word takes
+// them, but before a code span, which the editor does not extend to words typed before it, and
+// before marks whose words open with a hard break, a picture or an HTML tag, which the editor holds
+// with no mark. `|` marks the caret before the key and after it; `editor` is the task's words as
+// the editor writes them once `Zed` is typed at the start of its words, and GFM reads `Zed` typed
+// at the key's caret under the marks it reads `Zed` under there. The box intent with the caret
+// right after the box's space throws where the key's caret stands past it.
+for (const [before, after, editor] of [
+  ["- [x]|*a* b", "- [x] *|a* b", "*Zeda* b"],
+  ["- [x]*|a* b", "- [x] *|a* b", "*Zeda* b"],
+  ["- [x]**|a b**", "- [x] **|a b**", "**Zeda b**"],
+  ["- [x]|[a](u) b", "- [x] [|a](u) b", "[Zeda](u) b"],
+  ["- [x]|[ \n  *a*](u) b", "- [x] [| \n  *a*](u) b", "[Zed *a*](u) b"],
+  ["- [x][|  \n  a](u) b", "- [x] |[  \n  a](u) b", "Zed\\\n  [a](u) b"],
+  ["- [x][|\\\n  a](u) b", "- [x] |[\\\n  a](u) b", "Zed\\\n  [a](u) b"],
+  ["- [ ]|`a` b", "- [ ] |`a` b", "Zed`a` b"],
+  ["- [x]|**`a` b**", "- [x] **|`a` b**", "**Zed`a` b**"],
+  ["- [x]|![i](p) a", "- [x] |![i](p) a", "Zed![i](p) a"],
+  ["- [x]|**![i](p) a**", "- [x] |**![i](p) a**", "Zed![i](p) **a**"],
+  ["- [x]|*![i](p)* b", "- [x] |*![i](p)* b", "Zed![i](p) b"],
+  ["- [x]|<b> a", "- [x] |<b> a", "Zed<b> a"],
+  ["- [x]|**<b> a**", "- [x] |**<b> a**", "Zed<b> **a**"],
+] as const) {
+  test(`the newline key's box intent leaves the caret where the editor's typed word lands: ${JSON.stringify(before)}, the editor writing ${JSON.stringify(editor)}`, () => {
+    const at = before.indexOf("|");
+    const text = before.replace("|", "");
+    const caret = after.indexOf("|");
+    const written = after.replace("|", "");
+    expect(pressNewline(text, at)).toEqual({ caret, text: written });
+    const typedMarks = (markdown: string) =>
+      itemRuns(markdown)[0]?.[1].find(([words]) => words.startsWith("Zed"))?.[1];
+    const box = written.slice(0, written.indexOf("]") + 2);
+    expect(typedMarks(typeZed(written, caret))).toBe(typedMarks(`${box}${editor}`));
+    const plan: NewlinePlan = {
+      caret: 6,
+      edits: [{ end: 5, start: 5, text: " " }],
+      intent: { kind: "box", words: 2 },
+    };
+    if (caret !== 6) expect(() => checkedNewline(text, plan, at)).toThrow("the caret stands");
   });
 }
 

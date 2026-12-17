@@ -195,15 +195,54 @@ export function rawReadsNamed(
       absorbed(own, kept)
     );
   };
+  // An item the key leaves as it was, which Dispatch read otherwise than the box before the key
+  // just as it does now, is no difference the key makes: the box read it alike before and after,
+  // and so did Dispatch, its kind, words, holder and the blocks right in it included.
+  const rawBefore = identities(text, before.raw);
+  const heldIn = (blocks: readonly ReadBlock[], holder: ReadBlock) =>
+    blocks
+      .filter((each) => each.holder === holder)
+      .map((each) => `${each.kind}\t${each.reading}\t${each.words ?? ""}`)
+      .join("\n");
+  const alikeBefore = (
+    then: ReadBlock | undefined,
+    now: ReadBlock | undefined,
+    thenAll: readonly ReadBlock[],
+    nowAll: readonly ReadBlock[]
+  ) =>
+    then === undefined || now === undefined
+      ? then === now
+      : then.kind === now.kind &&
+        then.reading === now.reading &&
+        then.words === now.words &&
+        (then.holder === undefined
+          ? now.holder === undefined
+          : place(then.holder.at) === now.holder?.at) &&
+        heldIn(thenAll, then) === heldIn(nowAll, now);
+  const otherwiseBefore = (block: ReadBlock, read: ReadBlock | undefined) => {
+    if (block.kind !== "listItem") return false;
+    const was = placeBefore(edits, block.at);
+    const wasEnd = placeBefore(edits, block.end);
+    if (was === undefined || wasEnd === undefined || wasEnd - was !== block.end - block.at) {
+      return false;
+    }
+    if (edits.some((edit) => edit.start < wasEnd && edit.end > was)) return false;
+    const boxThen = before.box.find((each) => each.at === was && each.kind === block.kind);
+    return (
+      boxThen !== undefined &&
+      alikeBefore(boxThen, block, before.box, after.box) &&
+      alikeBefore(rawBefore.holders.get(was), read, before.raw, after.raw)
+    );
+  };
   const unread = compared.find((block) => {
     if (heldOpen(block)) return false;
     const read = block.holds
       ? raw.holders.get(block.at)
       : raw.leaves.get(lineStart(written, block.at));
-    if (read === undefined) return !absorbedItem(block);
+    if (read === undefined) return !absorbedItem(block) && !otherwiseBefore(block, read);
     const own = block.kind === "listItem" ? firstIn(after.box, block) : undefined;
     const kept = block.kind === "listItem" ? firstIn(after.raw, read) : undefined;
-    return (
+    const otherwise =
       (read.reading !== block.reading && !absorbed(block, read)) ||
       read.holder?.at !== block.holder?.at ||
       read.holder?.kind !== block.holder?.kind ||
@@ -211,8 +250,8 @@ export function rawReadsNamed(
       (block.kind === "listItem" && words(kept) !== words(own) && !absorbed(own, kept)) ||
       (block.kind === "listItem" &&
         !boxAlone(written, own) &&
-        taskState(written, own) !== taskState(written, kept))
-    );
+        taskState(written, own) !== taskState(written, kept));
+    return otherwise && !otherwiseBefore(block, read);
   });
   return unread === undefined
     ? undefined

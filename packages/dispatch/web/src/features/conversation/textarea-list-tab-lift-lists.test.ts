@@ -11,8 +11,8 @@ import {
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
 import { boxBlocks } from "./textarea-list-box-reading";
-import { editedText } from "./textarea-list-edits";
-import { applyEdit, editorTab } from "./textarea-list-fixture";
+import { editedText, editMade } from "./textarea-list-edits";
+import { editorTab } from "./textarea-list-fixture";
 import { itemLiftPlan } from "./textarea-list-move";
 import { readsBack } from "./textarea-list-readback";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
@@ -81,7 +81,7 @@ for (const [before, after] of [
           ? listTabEdit(before, at + 1, true)
           : listSelectionTabEdit(before, at, at + 1, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       const editor = await editorTab(before, true, ["b", 1]);
       if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");

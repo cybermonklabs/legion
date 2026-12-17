@@ -19,9 +19,6 @@ import { listTypingEdit } from "./textarea-list-typing";
 
 /** The helpers that the tests of the list keys and of list typing share. */
 
-/** `text` with a list key's `edit` made to it (`editMade`). */
-export const applyEdit = editMade;
-
 /** The engines whose events for `document.execCommand` the stand-in fires
  *  (`standInExecCommand`): Chromium's, which Firefox's match, and WebKit's. */
 export const COMMAND_ENGINES = ["Chromium", "WebKit"] as const;
@@ -128,7 +125,7 @@ export function itemDepth(markdown: string, text: string): number {
 export function applyListKey(text: string, caret: number, outdent: boolean): string | undefined {
   const edit = listTabEdit(text, caret, outdent);
   if (edit === undefined) return undefined;
-  return applyEdit(text, edit);
+  return editMade(text, edit);
 }
 
 /** A run of an item's words as GFM reads them: its text, and its marks sorted and joined by `+`

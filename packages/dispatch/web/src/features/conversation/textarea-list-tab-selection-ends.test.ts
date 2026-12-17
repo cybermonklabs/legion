@@ -9,7 +9,8 @@
 import { expect, test } from "bun:test";
 
 import { gfmItems, type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
-import { applyEdit, editorTab, expectMarked, markedBox } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { editorTab, expectMarked, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 
 // The editor has no place inside a picture, so an end of a selection inside one stands at its
@@ -71,7 +72,7 @@ for (const [before, from, to, outdent, after, items, ends] of [
   test(`a selection ending inside a picture moves the items up to its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
     const edit = listSelectionTabEdit(before, from, to, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(markdownItems(moved)).toEqual(items);
     expect([edit.map(from), edit.map(to)]).toEqual(ends);
@@ -119,7 +120,7 @@ for (const [before, from, to, after, items, ends] of [
   test(`a selection end inside a character reference moves the items up to its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
     const edit = listSelectionTabEdit(before, from, to, true);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(markdownItems(moved)).toEqual(items);
     expect([edit.map(from), edit.map(to)]).toEqual(ends);
@@ -311,7 +312,7 @@ for (const [before, from, to, after, items, ends] of [
   test(`Shift+Tab reads a selection end in a mark's delimiters at the mark's edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
     const edit = listSelectionTabEdit(before, from, to, true);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(markdownItems(moved)).toEqual(items);
     expect([edit.map(from), edit.map(to)]).toEqual(ends);
@@ -413,7 +414,7 @@ for (const { after, box, outdent, stops, text } of [
       const to = text.indexOf(stop, from);
       const edit = listSelectionTabEdit(text, from, to, outdent);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(text, edit);
+      const moved = editMade(text, edit);
       expect(moved).toBe(after);
       expect(markdownItems(moved)).toEqual(twoAlone(outdent, box));
       expect(edit.map(from)).toBe(moved.indexOf("Two"));
@@ -451,7 +452,7 @@ for (const { box, flat, nested } of [
       const to = before.indexOf("Two");
       const edit = listSelectionTabEdit(before, from, to, outdent);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(markdownItems(moved)).toEqual([
         [`${box}One`, null],
@@ -496,7 +497,7 @@ for (const [before, outdent, after, items] of [
     const to = before.indexOf("- Two") + 1;
     const edit = listSelectionTabEdit(before, from, to, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(markdownItems(moved)).toEqual(items);
     expect(edit.map(from)).toBe(moved.indexOf("One") + 1);
@@ -541,7 +542,7 @@ for (const [before, from, to, outdent, after, items] of [
   test(`a selection from the start of a line of markers moves its outer item: ${JSON.stringify(before)}`, () => {
     const edit = listSelectionTabEdit(before, from, to, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(markdownItems(moved)).toEqual(items);
     expect(edit.map(to)).toBe(moved.indexOf("Alpha") + "Alpha".length);
@@ -556,7 +557,7 @@ test("a selection ending at the start of a line of markers lifts that line's ite
   const text = "- A\n  - - \n  - Tail";
   const edit = listSelectionTabEdit(text, 0, 4, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(text, edit);
+  const moved = editMade(text, edit);
   expect(moved).toBe("- A\n- - \n  - Tail");
   expect(markdownItems(moved)).toEqual([
     ["A", null],
@@ -578,7 +579,7 @@ for (const stop of ["- [ ]  Three", "]  Three", "  Three"]) {
     const to = text.indexOf(stop, from);
     const edit = listSelectionTabEdit(text, from, to, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(text, edit);
+    const moved = editMade(text, edit);
     expect(moved).toBe("- [ ] One\n  - [ ] Two\n- [ ]  Three\n- [ ] Four");
     expect(edit.map(from)).toBe(moved.indexOf("Two"));
     expect(edit.map(to)).toBe(moved.indexOf(" Three"));
@@ -595,7 +596,7 @@ test("a selection starting on a marker-only line under an item's words moves the
   const from = text.indexOf("2.") - 2;
   const edit = listSelectionTabEdit(text, from, text.length, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(text, edit);
+  const moved = editMade(text, edit);
   expect(moved).toBe("- Z\n- A\n  2.\n  - B");
   expect(markdownItems(moved)).toEqual([
     ["Z", null],
@@ -672,7 +673,7 @@ for (const [key, before, after, items] of [
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
@@ -695,7 +696,7 @@ for (const [prefix, boxLine, words] of [
     const to = text.indexOf("Three");
     const edit = listSelectionTabEdit(text, from, to, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(text, edit);
+    const moved = editMade(text, edit);
     expect(moved).toBe(
       quotedLines(prefix, "- [ ] One", "  - [ ] Two", boxLine, "  Three", "- [ ] Four")
     );
@@ -718,7 +719,7 @@ test("a selection that starts at the end of an item's words leaves that item", (
   const to = text.indexOf("Three") + "Three".length;
   const edit = listSelectionTabEdit(text, from, to, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(text, edit);
+  const moved = editMade(text, edit);
   expect(moved).toBe("- One\n- Two\n  - Three\n- Four");
   expect(markdownItems(moved)).toEqual([
     ["One", null],
@@ -749,7 +750,7 @@ for (const prefix of ["", "> "]) {
     const tab = (to: number) => {
       const edit = listSelectionTabEdit(before, from, to, false);
       if (edit === undefined) throw new Error("The key was not taken");
-      const after = applyEdit(before, edit);
+      const after = editMade(before, edit);
       expect(edit.map(from)).toBe(after.indexOf("First"));
       return { after, to: edit.map(to) };
     };
@@ -807,7 +808,7 @@ for (const [before, from, to, outdent, after] of [
   test(`${outdent ? "Shift+Tab" : "Tab"} over a selection from an item's marker to its words acts as a caret there: ${JSON.stringify(before)} from ${from} to ${to}`, async () => {
     const edit = listSelectionTabEdit(before, from, to, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     const editor = await editorTab(before, outdent, ["a", 0]);
     if (moved === before) expect(editor).toBe("kept");
@@ -851,7 +852,7 @@ for (const [before, from, to, outdent, after, typed] of [
   test(`${outdent ? "Shift+Tab" : "Tab"} over the first line of words below a marker line moves their item: ${JSON.stringify(before)} from ${from} to ${to}`, () => {
     const edit = listSelectionTabEdit(before, from, to, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     const over = `${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`;
     expect(gfmItems(over)).toEqual(gfmItems(typed));

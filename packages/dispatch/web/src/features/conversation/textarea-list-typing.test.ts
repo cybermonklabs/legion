@@ -3,8 +3,8 @@ import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { EditorState, type ProseMirrorNode } from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
+import { editMade } from "./textarea-list-edits";
 import {
-  applyEdit,
   applyNewlineEdit,
   COMMAND_ENGINES,
   type CommandEngine,
@@ -220,7 +220,7 @@ for (const [before, tabbed, typed, items] of [
       const tab = listTabEdit(seed, caret, false);
       expect(tab).toBeDefined();
       if (tab === undefined) throw new Error("No Tab edit");
-      expect(applyEdit(seed, tab)).toBe(text);
+      expect(editMade(seed, tab)).toBe(text);
       expect(tab.map(caret)).toBe(place);
       const edit = listTypingEdit(text, tab.map(caret), "Zed");
       expect(edit).toBeDefined();

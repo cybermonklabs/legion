@@ -11,8 +11,9 @@ import {
 } from "./textarea-list-marker";
 import type { SplitIntent } from "./textarea-list-newline-contract";
 import { type EmptiedLine, emptiedLine, NO_LINE_EDITS } from "./textarea-list-newline-empty";
-import { type ParagraphRuns, paragraphRuns } from "./textarea-list-newline-mark-runs";
-import type { MarkSplit } from "./textarea-list-newline-mark-split";
+import type { MarkCut } from "./textarea-list-newline-mark-runs";
+import { type MarkSplit, markSplit } from "./textarea-list-newline-mark-split";
+import { type ParagraphRuns, paragraphRuns } from "./textarea-list-pairing";
 import { type NewlineItem, wordsSplitPlace } from "./textarea-list-place";
 import { type Block, type Item, lineEndAt } from "./textarea-list-reading";
 
@@ -130,19 +131,16 @@ export interface SplitForm {
 
 /** What a branch of the split returns to the dispatcher: a form, with the form that puts the new
  *  marker on a line of its own where the first is a join (`ownLine`); a plan to make at `at`
- *  instead, where the editor's caret stands there (`replan`); or the plan of the text that `join`
- *  makes, at `at`, composed with `join` (`join`), but, where `unescaped`, with `join`'s bytes as
- *  the person wrote them: `join` then only escapes words so the plan reads them as words, which
- *  the plan's text reads as words without it. Undefined where the newline is the browser's own. */
+ *  instead, where the editor's caret stands there (`replan`); the plan of the text that `join`
+ *  makes, at `at`, composed with `join` (`join`); or the plan of the text that `scaffold` makes,
+ *  at `at`, with the person's bytes in place of `scaffold`'s (`scaffold`): `scaffold` only escapes
+ *  words so that plan reads them as words, which the plan's text reads as words without it.
+ *  Undefined where the newline is the browser's own. */
 export type SplitOutcome =
   | { readonly kind: "form"; readonly form: SplitForm; readonly ownLine?: SplitForm }
   | { readonly kind: "replan"; readonly at: number }
-  | {
-      readonly kind: "join";
-      readonly join: SourceEdit;
-      readonly at: number;
-      readonly unescaped?: boolean;
-    }
+  | { readonly kind: "join"; readonly join: SourceEdit; readonly at: number }
+  | { readonly kind: "scaffold"; readonly scaffold: SourceEdit; readonly at: number }
   | undefined;
 
 /** The line openings of the written item whose escape a split's branch knows the rule of, for the
@@ -273,6 +271,38 @@ export function splitDelimiters(
     linkClosers: closers.slice(innerClosers.length),
     linkOpeners: opening.slice(0, linkAt + 1).join(""),
     openers: opening.join(""),
+  };
+}
+
+/** Where a writer of the split cuts the marks it writes (`MarkCut`): what stands right inside a
+ *  link's delimiters there, and whether the escape pass escapes the new item's words, may go
+ *  unnamed, a link's `]` and `[` and no escape. */
+type CutPlace = Omit<MarkCut, "innerAfter" | "innerBefore" | "openingEscaped"> &
+  Partial<Pick<MarkCut, "innerAfter" | "innerBefore" | "openingEscaped">>;
+
+/** How a writer of the split writes the marks of `cut` there, as the mark split decides them from
+ *  the run table of the words (`markSplit`): how each side spells each mark (`spelling`), their
+ *  delimiters (`splitDelimiters`), the changes to the person's bytes before the cut, which go in
+ *  among the writer's edits, and how far they lengthen the text there (`before`, `lengthened`),
+ *  and those from where the new item's words start on, which go in among its escapes
+ *  (`escapes`). */
+export function cutDelimiters(
+  text: string,
+  { nodes, runs }: Pick<SplitContext, "nodes" | "runs">,
+  cut: CutPlace
+) {
+  const spelling = markSplit(text, nodes, runs, {
+    innerAfter: "]",
+    innerBefore: "[",
+    openingEscaped: false,
+    ...cut,
+  });
+  return {
+    ...splitDelimiters(text, cut.marks, spelling),
+    before: spelling.leftEdits,
+    escapes: spelling.rightEdits,
+    lengthened: lengthened(spelling.leftEdits),
+    spelling,
   };
 }
 

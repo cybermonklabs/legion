@@ -15,7 +15,8 @@ import {
   itemWords,
   outline,
 } from "../../__tests__/markdown-list-items";
-import { applyEdit, itemDepth } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { itemDepth } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 for (const [id, before, expected, values] of [
@@ -35,7 +36,7 @@ for (const [id, before, expected, values] of [
   test(`${id}: Tab keeps a quoted code or HTML line of whitespace as written`, () => {
     const edit = listTabEdit(before, 15, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const after = applyEdit(before, edit);
+    const after = editMade(before, edit);
     expect(after).toBe(expected);
     expect(edit.map(15)).toBe(17);
     expect(blockValues(after)).toEqual(values);
@@ -300,7 +301,7 @@ for (const [key, before, after, words, code] of [
           ? listTabEdit(before, to, key === "Shift+Tab")
           : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(itemDepth(moved, words)).toBe(itemDepth(before, words) + (key === "Tab" ? 1 : -1));
       expect(codeValues(before)).toEqual([code]);
@@ -320,7 +321,7 @@ test("selection Shift+Tab reads a fence's column past the markers before its lin
   const before = "- > - - ```js\n  >     \tx\n  >     ```\n- Delta";
   const edit = listSelectionTabEdit(before, before.indexOf("- ```"), before.indexOf("\n"), true);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(before, edit);
+  const moved = editMade(before, edit);
   expect(moved).toBe("- > -\n  > - ```js\n  >   \tx\n  >   ```\n- Delta");
   expect(codeValues(before)).toEqual(["\tx"]);
   expect(codeValues(moved)).toEqual(["\tx"]);
@@ -465,7 +466,7 @@ for (const [key, before, after, words, html] of [
           ? listTabEdit(before, to, key === "Shift+Tab")
           : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(itemDepth(moved, words)).toBe(itemDepth(before, words) + (key === "Tab" ? 1 : -1));
       expect(blockValues(before)).toEqual([html]);
@@ -534,7 +535,7 @@ for (const [key, before, after, words, html, [id, caret, placed]] of [
           ? listTabEdit(before, caret, key === "Shift+Tab")
           : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(itemDepth(moved, words)).toBe(itemDepth(before, words) + (key === "Tab" ? 1 : -1));
       expect(blockValues(before)).toEqual([html]);
@@ -577,7 +578,7 @@ for (const mode of ["caret", "selection"] as const) {
         ? listTabEdit(before, to, false)
         : listSelectionTabEdit(before, from, to, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(outline(moved)).toBe('list[item(p:"a", list[item(p:"b", html)])]');
     expect(blockValues(before)).toEqual(["\t<pre>\nx\n</pre>"]);

@@ -107,6 +107,34 @@ test("the newline key leaves out an emphasis right inside one where no spelling 
   });
 });
 
+// Emphases nested in turn ten to twelve deep, their closers glued: the new item's side keeps three
+// of them, which no fewer drops allow, and the press takes milliseconds, as the byte rule counts
+// the fewest drops once per side.
+for (const [text, caret, after, caretAfter] of [
+  [
+    "- a _w0 *w1 _w2 *w3 _w4 *w5 _w6 *w7 _w8 *w9 k*_*_*_*_*_ b",
+    44,
+    "- a _w0 *w1 _w2 *w3 _w4 *w5 _w6 *w7 _w8 *w9*_*_*_*_*_ \n- _*_k_*_ b",
+    60,
+  ],
+  [
+    "- a _w0 *w1 _w2 *w3 _w4 *w5 _w6 *w7 _w8 *w9 _w10 k_*_*_*_*_*_ b",
+    49,
+    "- a _w0 *w1 _w2 *w3 _w4 *w5 _w6 *w7 _w8 *w9 _w10_*_*_*_*_*_ \n- _*_k_*_ b",
+    66,
+  ],
+  [
+    "- a _w0 *w1 _w2 *w3 _w4 *w5 _w6 *w7 _w8 *w9 _w10 *w11 k*_*_*_*_*_*_ b",
+    54,
+    "- a _w0 *w1 _w2 *w3 _w4 *w5 _w6 *w7 _w8 *w9 _w10 *w11*_*_*_*_*_*_ \n- _*_k_*_ b",
+    72,
+  ],
+] as const) {
+  test(`the newline key splits emphases nested in turn glued deep: ${JSON.stringify(text)}`, () => {
+    expect(pressNewline(text, caret)).toEqual({ caret: caretAfter, text: after });
+  });
+}
+
 // Seven emphases and strongs nested in turn, their closers glued after the words, at every caret
 // among the inner words and in every kind of list `itemRuns` reads, which reads no footnote
 // definition: the new item's side respells the marks where they would pair otherwise, and each

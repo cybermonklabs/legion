@@ -8,6 +8,7 @@ import {
 } from "./textarea-list-inline";
 import {
   boxAsksTask,
+  boxWordsStart,
   labelBeforeMarker,
   markerAt,
   markerToken,
@@ -136,7 +137,8 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
   return kept !== undefined && blank(kept) ? kept : words;
 }
 
-/** Where the intent puts the caret in the form: past the space a box intent puts after the box; at
+/** Where the intent puts the caret in the form: past the space a box intent puts after the box,
+ *  and past the opening delimiters of the marks the words after it open with (`boxWordsStart`); at
  *  the end of the line a removal empties or a lifted item's marker line; where a word typed at the
  *  start of the split item begins, for a split at the start (`itemOpening`), but for a task whose
  *  words open on the line after its kept box (`lead` negative), in those words (`keptBoxCaret`);
@@ -144,9 +146,13 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
  *  new item's words for any other split (`newWordsCaret`). Undefined where the intent names no
  *  place. */
 function namedCaret(check: CaretForm): number | undefined {
-  const { names, place, written } = check;
+  const { leafOf, names, place, text, written } = check;
   const { intent } = names;
-  if (intent.kind === "box") return place(intent.words + TASK_BOX_WIDTH);
+  if (intent.kind === "box") {
+    const boxEnd = intent.words + TASK_BOX_WIDTH;
+    const node = names.paragraph === undefined ? undefined : leafOf(names.paragraph);
+    return place(node?.type === "paragraph" ? boxWordsStart(text, node.children, boxEnd) : boxEnd);
+  }
   if (intent.kind !== "split") return lineEndAt(written, place(intent.item));
   const item = intent.start ? check.kept : check.added;
   if (item === undefined) return undefined;

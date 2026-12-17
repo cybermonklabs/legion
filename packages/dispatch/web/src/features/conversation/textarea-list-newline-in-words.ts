@@ -14,9 +14,9 @@ import {
 } from "./textarea-list-inline";
 import { contentIndent, newMarkerColumns } from "./textarea-list-marker";
 import { blockSyntaxEscape, rowsOutsideTables } from "./textarea-list-newline-escapes";
-import { type MarkSplit, markSplit } from "./textarea-list-newline-mark-split";
-import { inlineRuns, paragraphAt, sameRuns } from "./textarea-list-newline-runs";
+import type { MarkSplit } from "./textarea-list-newline-mark-split";
 import {
+  cutDelimiters,
   type LineOpenings,
   lengthened,
   type SplitContext,
@@ -25,11 +25,11 @@ import {
   wordsAfterLine,
 } from "./textarea-list-newline-split-context";
 import {
+  type Block,
   type Inline,
   lineEndAt,
   lineStart,
   lineView,
-  markdownBlocks,
   sourceLead,
 } from "./textarea-list-reading";
 
@@ -221,17 +221,17 @@ function wordsCut(
 
 /** The escapes of the literal words at the split inside the words that are no delimiter runs,
  *  whose bytes `markSplit` decides: a backslash before a literal `]` right before the caret, where
- *  `[` follows it, no backslash escapes it already and GFM would read the split item's words
- *  otherwise without it, as a shortcut reference the `[` kept from being one (`bracket`); and, in
- *  `escapes`, a backslash before the colon of an `http:` or `https:` address, or the dot of
- *  `www.`, that the new item's words open with at `resume` (`literalTextAt`). The split can expose
- *  `][` or an address that GFM would read otherwise. */
+ *  `[` follows it and no backslash escapes it already, where it ends a label a definition of the
+ *  text names, which the split item's words would read as a shortcut reference without it
+ *  (`bracket`, `shortcutBefore`); and, in `escapes`, a backslash before the colon of an `http:` or
+ *  `https:` address, or the dot of `www.`, that the new item's words open with at `resume`
+ *  (`literalTextAt`). The split can expose `][` or an address that GFM would read otherwise. */
 function textEscapes(
   text: string,
   context: SplitContext,
   resume: number
 ): { readonly bracket: SourceEdit | undefined; readonly escapes: readonly SourceEdit[] } {
-  const { lineEnd, nodes, paragraphEnd, place } = context;
+  const { lineEnd, nodes, place, tree } = context;
   const escapes: SourceEdit[] = [];
   const bracketWords =
     text[place - 1] === "]" && text[place] === "[" ? literalTextAt(nodes, place - 1) : undefined;
@@ -240,7 +240,7 @@ function textEscapes(
   const bracket =
     bracketWords !== undefined &&
     bracketEscapes % 2 === 0 &&
-    bracketNeeded(text, nodes, place, paragraphEnd)
+    shortcutBefore(text, nodes, tree, place)
       ? { end: place - 1, start: place - 1, text: "\\" }
       : undefined;
   const literalWords = literalTextAt(nodes, resume);
@@ -257,26 +257,71 @@ function textEscapes(
   return { bracket, escapes };
 }
 
-/** Whether GFM reads the split item's words, the paragraph of `nodes` cut at `place` and read with
- *  the text after the paragraph's end (`paragraphEnd`) for its definitions, otherwise with a
- *  backslash before the `]` right before `place` than without one. */
-function bracketNeeded(
+/** The most characters GFM reads inside a link label's brackets. */
+const LABEL_MAX = 999;
+
+/** The labels the link reference definitions among `blocks`, or inside the blocks that hold
+ *  blocks, name, as GFM matches a label to them (`labelIdentifier`). */
+function definedLabels(blocks: readonly Block[]): Set<string> {
+  const labels = new Set<string>();
+  const visit = (level: readonly Block[]) => {
+    for (const block of level) {
+      if (block.type === "definition") labels.add(block.identifier);
+      else if (block.type !== "paragraph" && "children" in block) {
+        visit(block.children as readonly Block[]);
+      }
+    }
+  };
+  visit(blocks);
+  return labels;
+}
+
+/** `label`, a link label's characters, as GFM matches it to a definition's (`definition`'s
+ *  `identifier`): each run of blanks one space, none at its ends, case-folded. */
+function labelIdentifier(label: string): string {
+  return label
+    .replace(/[\t\n\r ]+/g, " ")
+    .replace(/^ | $/g, "")
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase();
+}
+
+/** Whether the literal `]` right before `place`, among the words `nodes` of `text` that `[`
+ *  follows, ends a label that a link reference definition of the text names, as the box's reading
+ *  of the whole text (`tree`) holds them: the `[` after it kept that label from being a shortcut
+ *  reference, or a picture's after `!`, which it is once the split leaves the `]` at the end of
+ *  the split item's words. The label runs from the nearest bracket before it that no backslash
+ *  escapes, a `[` that opens no code, tag or link of the words (`literalTextAt`), and holds
+ *  more than blanks, its later lines read past their quotes and indent (`sourceLine`). */
+function shortcutBefore(
   text: string,
   nodes: readonly Inline[],
-  place: number,
-  paragraphEnd: number
+  tree: readonly Block[],
+  place: number
 ): boolean {
-  const start = nodes[0]?.position?.start.offset;
-  if (start === undefined) return true;
-  const after = text.slice(paragraphEnd);
-  const read = (left: string) => paragraphAt(markdownBlocks(`${left}${after}`), start, undefined);
-  const plain = read(text.slice(0, place));
-  const escaped = read(`${text.slice(0, place - 1)}\\]`);
-  return (
-    plain === undefined ||
-    escaped === undefined ||
-    !sameRuns(inlineRuns(plain.words), inlineRuns(escaped.words))
-  );
+  const close = place - 1;
+  const start = Math.max(nodes[0]?.position?.start.offset ?? 0, close - LABEL_MAX - 1);
+  let open = close - 1;
+  for (; open >= start; open--) {
+    if (text[open] !== "[" && text[open] !== "]") continue;
+    let slashes = 0;
+    while (text[open - 1 - slashes] === "\\") slashes++;
+    if (slashes % 2 === 0) break;
+  }
+  if (open < start || text[open] !== "[" || literalTextAt(nodes, open) === undefined) {
+    return false;
+  }
+  let label = "";
+  for (let from = open + 1; from < close; ) {
+    const end = Math.min(lineEndAt(text, from), close);
+    label += text.slice(from, end);
+    if (end === close) break;
+    label += "\n";
+    const next = text.indexOf("\n", end) + 1;
+    from = Math.max(next, sourceLine(text, next).contentStart);
+  }
+  return /\S/.test(label) && definedLabels(tree).has(labelIdentifier(label));
 }
 
 /** The blanks after the caret that the new item keeps (`kept`), out of `blanks` (`inWordsPlace`),
@@ -456,7 +501,7 @@ function reopenedCode(
  *  edits, those after it among the escapes. */
 export function splitInWords(text: string, context: SplitContext): SplitOutcome {
   const { box, emptyBox, inner, intent, leftLine, lineEnd, linkAt, marks, newMarker } = context;
-  const { nodes, padding, place, runEnd, runs, table, token } = context;
+  const { nodes, padding, place, runEnd, table, token } = context;
   const { blanks, breakAt, resume } = inWordsPlace(text, context);
   const leftWords = wordsCut(text, context, breakAt);
   if (leftWords === undefined) return undefined;
@@ -475,7 +520,7 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
     (breakAt === undefined
       ? text.slice(cut, place)
       : text.slice(cut, breakAt).replace(/[ \t]+$/, ""));
-  const split = markSplit(text, nodes, runs, {
+  const split = cutDelimiters(text, context, {
     after: linked ? "" : (between[0] ?? ""),
     before: linkAt !== -1 || reopen !== undefined ? "" : (kept.at(-1) ?? ""),
     cut,
@@ -488,7 +533,7 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
       blockSyntaxEscape(text.slice(resume, lineEnd), `${token}${padding}${kept}`) !== undefined,
     resume: reopen ?? resume,
   });
-  const { linkOpeners, openers } = splitDelimiters(text, marks, split);
+  const { linkOpeners, openers } = split;
   const outerOpeners = openers.slice(
     0,
     openers.length - (inner?.kind === "code" ? inner.open.length : 0)
@@ -497,11 +542,11 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
   const reopened = `${outerOpeners}${code.open}`;
   const resumed = `${linkOpeners}${kept}${reopenLater ? "" : reopened.slice(linkOpeners.length)}`;
   const { bracket, escapes } = textEscapes(text, context, resume);
-  const leftEnd = leftLineEnd(text, context, leftWords, breakAt, split);
+  const leftEnd = leftLineEnd(text, context, leftWords, breakAt, split.spelling);
   const line = `${leftEnd}${newMarker}${emptyBox}`;
   const inside = openers.slice(linkOpeners.length);
   // The bracket's backslash and the changes to the person's delimiters before the cut go in there.
-  const beforeCut = [...split.leftEdits, ...(bracket === undefined ? [] : [bracket])];
+  const beforeCut = [...split.before, ...(bracket === undefined ? [] : [bracket])];
   // With no blank first, the words typed there take the marks the new item's words open with,
   // but the editor's code mark does not reach words typed right before the code; the changes the
   // split makes to the delimiters there move the caret with them. Where the marks open on a later
@@ -510,13 +555,13 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
   // the padding stands before every opener.
   const past = afterOpeners(text, nodes, resume);
   const moved = lengthened(
-    split.rightEdits.filter((edit) => edit.start >= resume && edit.end <= past)
+    split.escapes.filter((edit) => edit.start >= resume && edit.end <= past)
   );
   const opens =
     kept === "" && inPadding === 0
       ? outerOpeners.length + past - resume + moved
       : linkOpeners.length - inPadding;
-  const restEscaped = split.rightEdits.some(
+  const restEscaped = split.escapes.some(
     (edit) => edit.start === resume && edit.text.startsWith("\\")
   );
   const newWords: LineOpenings["newWords"] =
@@ -536,7 +581,7 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
     form: {
       edits,
       escapes: [
-        ...split.rightEdits,
+        ...split.escapes,
         ...escapes,
         ...oneLine.map((span) => codeOnOneLine(text, span, span.start)),
         ...code.edits,

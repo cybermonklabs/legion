@@ -45,7 +45,7 @@ Each concern goes through one module (paths under `web/src/`):
   A newline plan names what the key means before the one check judges its forms, so a form's reading cannot choose what the key meant, and every handled newline plan passes that check.
   Tab and Shift+Tab pass a read-back that finds each block by the same identity and holder as that check.
   The newline key lifts an empty item with Shift+Tab's own lift.
-  Where the newline key splits words inside marks, one module (`textarea-list-newline-mark-split.ts`) chooses each delimiter, backslash and drop at the cut from CommonMark's delimiter-run rules over the box's reading, with no parse of a trial spelling, so a press stays linear in the paragraph's length; the check reads the result back and stays the guard.
+  Where the newline key splits words inside marks, one module (`textarea-list-newline-mark-split.ts`) chooses the delimiters of the marks at the cut, the backslashes of the delimiter runs and backtick strings beside them, and the drops, from CommonMark's delimiter-run rules over the box's reading, with no parse of a trial spelling; the check reads the result back and stays the guard, and takes from that module only how many marks a side must leave out at least.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

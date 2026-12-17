@@ -592,7 +592,10 @@ for (const [before, after, items, quoted] of [
 // the list written that far in, with a paragraph after the list. The move of an empty last item
 // out of a sublist would put it right before a later item of its parent's list written at or past
 // its new content column, which it would take in. So it is in bullet and numbered lists, in a
-// quote, in a sublist deeper down and where the parent's marker follows another on its line.
+// quote, in a sublist deeper down and where the parent's marker follows another on its line, with
+// nothing or a blank line above it, and right under words, where a blank line keeps the outer
+// marker left alone from going on with them as a lazy line or underlining them as a heading: in
+// each, the blank line after the emptied line puts the inner item's later siblings outside it.
 for (const [before, carets] of [
   ["- Alpha\n- \n\n      code", [8, 10]],
   ["- Zero\n- \n\n      code\n- Bravo", [9]],
@@ -616,6 +619,10 @@ for (const [before, carets] of [
   ["> - - P\n>     - Alpha\n>     -\n>\n>       - Bravo\n>\n>       Para", [22, 29]],
   ["-   P\n    - a\n    -\n  - Q", [14, 19]],
   ["> -   P\n>     - a\n>     -\n>   - Q", [18, 25]],
+  ["b\n* + [ ] \n  + [x] b", [6, 10]],
+  ["| a |\n- + [ ] \n  + [x] b", [10, 14]],
+  ["* + [ ] \n  + [x] b", [4, 8]],
+  ["b\n\n* + [ ] \n  + [x] b", [7]],
   ["- ```\n- \n\n  - \n  ```\n- Charlie", [6, 7, 8]],
 ] as const) {
   for (const at of carets) {

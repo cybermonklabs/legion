@@ -1,61 +1,55 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { otherDelimiter } from "./textarea-list-inline";
-import { boxSpelledAt, opensWithBlockOpener, TASK_BOX_WIDTH } from "./textarea-list-marker";
+import { TASK_BOX_WIDTH } from "./textarea-list-marker";
 import {
-  changesNeeded,
-  keptLeavingOut,
-  nestsInKind,
-  paragraphAt,
-} from "./textarea-list-newline-runs";
-import { type Inline, lineEndAt, markdownBlocks } from "./textarea-list-reading";
+  type ByteChanges,
+  type BytesHeld,
+  bytesAtStart,
+  type EscapedByte,
+  lineEscape,
+  pastBytes,
+  type RespelledByte,
+  type WordByte,
+} from "./textarea-list-newline-bytes-walk";
+import { marksKept, type SideMark } from "./textarea-list-newline-drops";
+import { changesNeeded, type EscapeGroup } from "./textarea-list-newline-runs";
+import { ASCII_PUNCTUATION } from "./textarea-list-pairing";
+import { type Inline, lineEndAt } from "./textarea-list-reading";
 
 /** The bytes of the paragraph a split cuts, as check 1 of the newline key's contract
  *  (`boxReadsIntent`) judges them (`bytesKeptAcross`): the readings compare the words run by run
  *  (`textarea-list-newline-runs.ts`), and two spellings that read the same pass them, so this
  *  rule decides which bytes a split may write otherwise than the person did. It is read from the
- *  reading of the text before the key and of the form alone, never from the planner: each byte
- *  stands as the person wrote it, but for what the split writes at its cut and these changes. A
- *  mark takes the other emphasis character, and a character a backslash, the characters of one run
- *  of `*`, `_`, `~` or backticks theirs together, only where that one change, undone with the
- *  form's other changes kept, makes GFM read the words otherwise, or makes the box read otherwise
- *  what GFM reads as words: a task's box that opens an item's marker line, alone or before words,
- *  a task to the box, a directive that opens a line's words, which Dispatch reads as a block or
- *  refuses, or a line of list markers alone under an item's words, a chain of empty items to it.
- *  So where one of two marks must take the other character, either may. Such a backslash stands
- *  only in the run of words with no blank at the cut or at a delimiter the split writes, in a run
- *  of `*`, `_` or `~` beside a mark the split closes or opens or one that ends right where the
- *  split item's words end or starts right where the new item's start, in an earlier backtick
- *  string as long as the left part of one the cut divides, and at a line's start where it could
- *  open block syntax, but a `>` four or more columns past the line's containers, with the rest of
- *  the run of `*`, `_`, `~` or backticks it opens; the escape pass
- *  puts the empty link `[]()` before an HTML tag that opens a line instead. The split may leave
- *  out blanks at the end of the split item's words, the delimiters of a mark that holds nothing
- *  but a hard break before the cut, a strikethrough's right inside a strikethrough beside the cut,
- *  and the fewest emphases' or strongs' beside the cut that a mark of their kind further out still
- *  gives their words, this last only where no spelling of the marks beside the cut on that side,
- *  each with the person's character or the other, keeps every mark. A code span that opens the new
- *  item's words, or that the cut stands in, is one unit, whose code the readings judge, and one
- *  that goes on past its line may go on the new item's first line, each line ending one space,
- *  which GFM reads as the same code:
- *  the key writes every such span so, as a fence of three backticks that opened the new marker
- *  line's words would open fenced code there. A plan that respells, escapes, joins or drops
- *  anything else is the plan's own error. */
-
-/** A byte of a block's words in its text, by its offset, the line of the block it stands on, from
- *  0, its place in that line's words, and the columns of blanks before those words past the
- *  line's containers, none on the block's first line (`wordBytes`). */
-interface WordByte {
-  readonly at: number;
-  readonly char: string;
-  readonly line: number;
-  readonly column: number;
-  readonly indent: number;
-}
-
-/** The offset past the last of `bytes`, 0 where there are none. */
-function pastBytes(bytes: readonly WordByte[]): number {
-  return (bytes.at(-1)?.at ?? -1) + 1;
-}
+ *  reading of the text before the key and of the form alone, never from the planner, but for how
+ *  many marks a side must leave out at least, which the mark split's pass counts (`fewestDrops`,
+ *  `textarea-list-newline-drops.ts`): each byte stands as the person wrote it, but for what the
+ *  split writes at its cut and these changes. A mark takes the other emphasis character, and a
+ *  character a backslash, only where that one change, undone with the form's other changes kept,
+ *  makes GFM read the words otherwise, or the box read otherwise what GFM reads as words: a task's
+ *  box that opens an item's marker line, alone or before words, a task to the box, a directive
+ *  that opens a line's words, which Dispatch reads as a block or refuses, or a line of list
+ *  markers alone under an item's words, a chain of empty items to it. The backslashes before the
+ *  characters of one run of `*`, `_`, `~` or backticks the person wrote are one change on each
+ *  side of the cut (`escapeGroups`): before all of them, or the escape pass's one before the first
+ *  where the line would open block syntax there, all only where that one reads otherwise. So where
+ *  one of two marks must take the other character, either may. Such a backslash stands only in the
+ *  run of words with no blank at the cut or at a delimiter the split writes, in a run of `*`, `_`
+ *  or `~` beside a mark the split closes or opens or one that ends right where the split item's
+ *  words end or starts right where the new item's start, in an earlier backtick string as long as
+ *  the left part of one the cut divides, and at a line's start where it could open block syntax,
+ *  but a `>` four or more columns past the line's containers, with the rest of the run it opens;
+ *  the escape pass puts the empty link `[]()` before an HTML tag that opens a line instead. The
+ *  split may leave out blanks at the end of the split item's words, the delimiters of a mark that
+ *  holds nothing but a hard break before the cut, a strikethrough's right inside a strikethrough
+ *  beside the cut, and emphases or strongs beside the cut that a mark of their kind further out
+ *  still gives their words, as GFM reads the form, only where no spelling of the marks beside the
+ *  cut on that side, each with the person's character or the other, keeps every mark, and by count
+ *  no more than the fewest any choice of those marks leaves out. A code span that opens the new
+ *  item's words, or that the cut stands in, is one unit, whose code the readings judge; one that
+ *  goes on past its line may go on the new item's first line, each line ending one space, as GFM
+ *  reads the same code, and the key writes every such span so, as three backticks that opened the
+ *  new marker line's words would open fenced code. A plan that changes anything else is the
+ *  plan's error. */
 
 /** The byte that stands for a whole code span whose bytes the readings judge (`spanAsOne`): no
  *  text holds it. */
@@ -126,34 +120,14 @@ function hardBreaks(nodes: readonly Inline[]): Set<number> {
   return breaks;
 }
 
-/** Whether the backslash `bytes[index]` escapes what the key's escape pass escapes at the start of
- *  a line of words that a split moves or writes on a new marker line: what can open block syntax
- *  right at the line's first byte (`opensWithBlockOpener`), but a `>` four or more columns past
- *  the line's containers, where neither reading opens a quote, a task's box at the block's first
- *  byte, the one place GFM reads a task, or the `.` or `)` after the digits that open the line. */
-function lineEscape(bytes: readonly WordByte[], index: number): boolean {
-  const { column, indent, line } = bytes[index];
-  if (indent > 3 && bytes[index + 1]?.char === ">") return false;
-  let end = index + 1;
-  while (end < bytes.length && bytes[end].char !== "\n") end++;
-  const after = bytes
-    .slice(index + 1, end)
-    .map((byte) => byte.char)
-    .join("");
-  if (column === 0) {
-    return (line === 0 && boxSpelledAt(after, 0)) || opensWithBlockOpener(after, { digits: false });
-  }
-  const digits = index >= column ? bytes.slice(index - column, index) : [];
-  return /^\d{1,9}$/.test(digits.map((byte) => byte.char).join("")) && /^[.)]/.test(after);
-}
-
 /** A mark of a paragraph's words that a split closes and opens again (`paragraphMarks`): its node,
- *  where its opening and closing delimiters stand, and the mark right outside it, by its place
- *  among the paragraph's marks (`parent`). */
+ *  where its opening and closing delimiters stand, its place among the paragraph's marks
+ *  (`index`), and the mark right outside it, by its place among them (`parent`). */
 interface WordMark {
   readonly node: Inline;
   readonly open: readonly [number, number];
   readonly close: readonly [number, number];
+  readonly index: number;
   readonly parent: number | undefined;
 }
 
@@ -195,7 +169,7 @@ function paragraphMarks(text: string, nodes: readonly Inline[]): WordMark[] {
   const visit = (level: readonly Inline[], parent: number | undefined) => {
     for (const node of level) {
       const spans = markSpans(text, node);
-      if (spans !== undefined) marks.push({ ...spans, node, parent });
+      if (spans !== undefined) marks.push({ ...spans, index: marks.length, node, parent });
       if ("children" in node) visit(node.children, spans === undefined ? parent : marks.length - 1);
     }
   };
@@ -217,23 +191,38 @@ function cutInsideUnit(text: string, nodes: readonly Inline[], cut: number): boo
   });
 }
 
-/** Whether `mark`, a mark that `cut` stands in, holds nothing but blanks and a hard break before
- *  it, also inside the marks it holds: Markdown cannot write it there with no words, so the split
- *  item keeps the break alone. */
-function breakAloneBefore(mark: WordMark, cut: number): boolean {
-  const leaves: Inline[] = [];
-  const visit = (node: Inline) => {
-    if ((node.position?.start.offset ?? cut) >= cut) return;
-    if ("children" in node) node.children.forEach(visit);
-    else leaves.push(node);
+/** The marks of `marks`, marks that `cut` stands in, that hold nothing but blanks and a hard break
+ *  before it, also inside the marks they hold: Markdown cannot write one there with no words, so
+ *  the split item keeps the break alone. The leaves of a node, which those of the marks around it
+ *  hold too, are read once: whether a hard break stands among them before `cut`, and anything but
+ *  blanks and hard breaks. */
+function breaksAloneBefore(marks: readonly WordMark[], cut: number): WordMark[] {
+  type Held = { readonly breaks: boolean; readonly other: boolean };
+  const none: Held = { breaks: false, other: false };
+  const held = new Map<Inline, Held>();
+  const within = (nodes: readonly Inline[]): Held =>
+    nodes.map(visit).reduce(
+      (all, each) => ({
+        breaks: all.breaks || each.breaks,
+        other: all.other || each.other,
+      }),
+      none
+    );
+  const visit = (node: Inline): Held => {
+    if ((node.position?.start.offset ?? cut) >= cut) return none;
+    let found = held.get(node);
+    if (found === undefined) {
+      if ("children" in node) found = within(node.children);
+      else if (node.type === "break") found = { breaks: true, other: false };
+      else found = { breaks: false, other: node.type !== "text" || !/^\s*$/u.test(node.value) };
+      held.set(node, found);
+    }
+    return found;
   };
-  if ("children" in mark.node) mark.node.children.forEach(visit);
-  return (
-    leaves.some((leaf) => leaf.type === "break") &&
-    leaves.every(
-      (leaf) => leaf.type === "break" || (leaf.type === "text" && /^\s*$/u.test(leaf.value))
-    )
-  );
+  return marks.filter((mark) => {
+    const found = "children" in mark.node ? within(mark.node.children) : none;
+    return found.breaks && !found.other;
+  });
 }
 
 /** Where the words `nodes` of `text` hold an ASCII punctuation character as words, unescaped and
@@ -244,7 +233,6 @@ function literalRuns(
   nodes: readonly Inline[]
 ): Map<number, readonly [number, number]> {
   const runs = new Map<number, readonly [number, number]>();
-  const punctuation = /^[!-/:-@[-`{-~]$/;
   const visit = (level: readonly Inline[]) => {
     for (const node of level) {
       if ("children" in node) visit(node.children);
@@ -258,8 +246,8 @@ function literalRuns(
       while (at < end) {
         const char = text[at];
         const escapes =
-          char === "\\" && (punctuation.test(text[at + 1] ?? "") || text[at + 1] === "\n");
-        if (!punctuation.test(char) || slashes % 2 === 1 || escapes) {
+          char === "\\" && (ASCII_PUNCTUATION.test(text[at + 1] ?? "") || text[at + 1] === "\n");
+        if (!ASCII_PUNCTUATION.test(char) || slashes % 2 === 1 || escapes) {
           slashes = char === "\\" ? slashes + 1 : 0;
           at++;
           continue;
@@ -288,138 +276,6 @@ function closingBytes(text: string, nodes: readonly Inline[]): Set<number> {
   };
   visit(nodes);
   return bytes;
-}
-
-/** What a split may change of the bytes of the words it cuts (`bytesAtStart`): the offsets of the
- *  characters that may take a backslash before them (`escapes`), the delimiters that may take the
- *  other emphasis character, by the mark each is a delimiter of (`respells`), the offsets of the
- *  bytes it may leave out (`drops`) and of the line breaks inside a code span it may write as one
- *  space (`joins`), and, by their place among the paragraph's marks, the emphases and strongs among
- *  those it may leave out, which it may leave out only where it needs to (`nested`, `marksKept`),
- *  with the offsets of their delimiters (`choices`). */
-interface ByteChanges {
-  readonly escapes: ReadonlySet<number>;
-  readonly respells: ReadonlyMap<number, number>;
-  readonly drops: ReadonlySet<number>;
-  readonly joins: ReadonlySet<number>;
-  readonly nested: readonly number[];
-  readonly choices: ReadonlySet<number>;
-}
-
-/** A delimiter a form writes with the other emphasis character: where it stands in the form, and
- *  the mark it is a delimiter of, by its place among the paragraph's marks. */
-interface RespelledByte {
-  readonly at: number;
-  readonly mark: number;
-}
-
-/** How bytes of a paragraph's words stand in a form (`bytesAtStart`): how many written bytes they
- *  take (`taken`), the delimiters written with the other emphasis character (`respelled`), where
- *  each backslash put before one of them stands (`escaped`), and the bytes left out (`dropped`),
- *  each by where it stands, or would stand, in the form, as a delimiter of a strong or emphasis
- *  does too (`places`). */
-interface BytesHeld {
-  readonly taken: number;
-  readonly respelled: readonly RespelledByte[];
-  readonly escaped: readonly number[];
-  readonly dropped: ReadonlySet<number>;
-  readonly places: ReadonlyMap<number, number>;
-}
-
-/** Each way `source`, bytes of a paragraph's words, stand in `written` from its byte `from` on
- *  (`BytesHeld`): each byte as it was, or with a backslash before it where `changes` allows one or
- *  the key's escape pass escapes a line's start (`lineEscape`), or after the empty link `[]()` that
- *  pass puts before an HTML tag that opens a line, as a backslash would turn the tag into text, or
- *  as the other emphasis character where `changes` allows it, or a line break as one space where
- *  it allows that, or left out where it allows that, before any other reading where `dropFirst`,
- *  as a delimiter left out can stand where the split writes one of the same character. A
- *  delimiter of `changes`' `choices` is read both ways, kept first and then left out, since only
- *  some of them may need to go. None where a byte stands otherwise. */
-function* bytesAtStart(
-  source: readonly WordByte[],
-  written: readonly WordByte[],
-  from: number,
-  { choices, drops, escapes, joins, respells }: ByteChanges,
-  dropFirst: boolean
-): Generator<BytesHeld> {
-  type Held = Omit<BytesHeld, "taken"> & {
-    respelled: RespelledByte[];
-    escaped: number[];
-    dropped: Set<number>;
-    places: Map<number, number>;
-  };
-  // Where `at` goes on past `byte` read as it stands in the form, recording what it changes in
-  // `held`; undefined where it stands there in none of those readings.
-  const read = (byte: WordByte, at: number, held: Held): number | undefined => {
-    const { char } = byte;
-    const here = written[at]?.char;
-    const next = written[at + 1]?.char;
-    const mark = respells.get(byte.at);
-    if (char === "\\" && here === "\\" && next === "\\" && escapes.has(byte.at)) {
-      held.escaped.push(written[at].at);
-      return at + 2;
-    }
-    if (here === char) return at + 1;
-    // A run of `*`, `_`, `~` or backticks escaped at its first character, as at a line's start, may
-    // be escaped whole: a run left half-escaped can pair or fence where the whole one would not.
-    const runGoesOn =
-      /^[*_~`]$/.test(char) && written[at - 1]?.char === char && written[at - 2]?.char === "\\";
-    if (
-      here === "\\" &&
-      next === char &&
-      (escapes.has(byte.at) || lineEscape(written, at) || runGoesOn)
-    ) {
-      held.escaped.push(written[at].at);
-      return at + 2;
-    }
-    const tag =
-      char === "<" &&
-      written[at]?.column === 0 &&
-      written
-        .slice(at, at + 5)
-        .map((each) => each.char)
-        .join("") === "[]()<";
-    if (tag) return at + 5;
-    if (mark !== undefined && here === otherDelimiter(char)) {
-      held.respelled.push({ at: written[at].at, mark });
-      return at + 1;
-    }
-    if (char !== "\n" || here !== " " || !joins.has(byte.at)) return undefined;
-    let past = at + 1;
-    while (written[past]?.char === " " || written[past]?.char === "\t") past++;
-    return past;
-  };
-  function* walk(index: number, start: number, held: Held): Generator<BytesHeld> {
-    let at = start;
-    for (let place = index; place < source.length; place++) {
-      const byte = source[place];
-      const stands = written[at]?.at ?? pastBytes(written);
-      if (respells.has(byte.at)) held.places.set(byte.at, stands);
-      const drop = () => {
-        held.dropped.add(byte.at);
-        held.places.set(byte.at, stands);
-      };
-      if (choices.has(byte.at)) {
-        const kept = {
-          dropped: new Set(held.dropped),
-          escaped: [...held.escaped],
-          places: new Map(held.places),
-          respelled: [...held.respelled],
-        };
-        const past = read(byte, at, kept);
-        if (past !== undefined) yield* walk(place + 1, past, kept);
-        drop();
-        yield* walk(place + 1, at, held);
-        return;
-      }
-      const past = dropFirst && drops.has(byte.at) ? undefined : read(byte, at, held);
-      if (past !== undefined) at = past;
-      else if (drops.has(byte.at)) drop();
-      else return;
-    }
-    yield { ...held, taken: at - from };
-  }
-  yield* walk(0, from, { dropped: new Set(), escaped: [], places: new Map(), respelled: [] });
 }
 
 /** A byte of the delimiters a split closes or opens at its cut (`windowHolds`): its character, and
@@ -499,7 +355,7 @@ function edgeWords(whole: readonly WordByte[], edges: ReadonlySet<number>): Set<
  *  where the split item's block on the paragraph's first line stands in it (`left`) and where the
  *  new item's words do (`rest`), with the words of each, and whether the new item takes an
  *  unchecked box before them (`box`). */
-interface SplitBytes {
+export interface SplitBytes {
   readonly text: string;
   readonly nodes: readonly Inline[];
   readonly words: readonly [number, number];
@@ -523,7 +379,7 @@ interface WrittenWords {
  *  (`tailStart`, and in the text `rightEdge`), how many line breaks those blanks hold before the
  *  cut and after it (`leftLines`, `rightLines`), and where each hard break among them starts
  *  (`breaks`). */
-interface CutWords {
+export interface CutWords {
   readonly marks: readonly WordMark[];
   readonly spanning: readonly WordMark[];
   readonly whole: readonly WordByte[];
@@ -590,8 +446,9 @@ function cutWords({ cut, nodes, text, words: [from, to] }: SplitBytes): CutWords
 function byteChanges({ cut, nodes, text }: SplitBytes, words: CutWords): ByteChanges {
   const { breaks, head, headEnd, leftEdge, marks: all, rightEdge, spanning, tail } = words;
   const flanking = (mark: WordMark) => /^(strong|emphasis|delete)$/.test(mark.node.type);
+  const cutMarks = new Set(spanning);
   const beside = (mark: WordMark) =>
-    spanning.includes(mark) || mark.close[1] === leftEdge || mark.open[0] === rightEdge;
+    cutMarks.has(mark) || mark.close[1] === leftEdge || mark.open[0] === rightEdge;
   const edges = new Set([cut]);
   if (spanning.length > 0 && leftEdge !== undefined) edges.add(leftEdge);
   if (spanning.length > 0 && rightEdge !== undefined) edges.add(rightEdge);
@@ -632,7 +489,7 @@ function byteChanges({ cut, nodes, text }: SplitBytes, words: CutWords): ByteCha
     return (
       mark.node.type === "delete" &&
       outer?.node.type === "delete" &&
-      spanning.includes(outer) &&
+      cutMarks.has(outer) &&
       "children" in outer.node &&
       outer.node.children.includes(mark.node) &&
       beside(mark)
@@ -657,7 +514,7 @@ function byteChanges({ cut, nodes, text }: SplitBytes, words: CutWords): ByteCha
       for (let at = start; at < end; at++) drops.add(at);
     }
   }
-  for (const mark of spanning.filter((each) => breakAloneBefore(each, cut))) {
+  for (const mark of breaksAloneBefore(spanning, cut)) {
     for (let at = mark.open[0]; at < mark.open[1]; at++) drops.add(at);
   }
   const closing = closingBytes(text, nodes);
@@ -686,36 +543,43 @@ function byteChanges({ cut, nodes, text }: SplitBytes, words: CutWords): ByteCha
       for (let at = start; at < end; at++) choices.add(at);
     }
   }
-  return { choices, drops, escapes, joins, nested, respells };
+  return { choices, drops, escapes, joins, literals, nested, respells };
 }
 
 /** The bytes of the delimiters on `side` of `marks`, marks of `words` (`CutWords`), each with its
- *  mark and whether `respells` lets it take the other emphasis character (`DelimiterByte`). */
+ *  mark and whether `respells` lets it take the other emphasis character (`DelimiterByte`): for
+ *  each, the words' bytes, which stand in order of their offsets, from its delimiter's start. */
 function delimiterBytes(
-  { marks: all, whole }: CutWords,
+  { whole }: CutWords,
   respells: ReadonlyMap<number, number>,
   marks: readonly WordMark[],
   side: "open" | "close"
 ): DelimiterByte[] {
-  return marks.flatMap((mark) =>
-    whole
-      .filter((byte) => byte.at >= mark[side][0] && byte.at < mark[side][1])
-      .map((byte) => ({
-        char: byte.char,
-        mark: all.indexOf(mark),
-        respells: respells.has(byte.at),
-      }))
-  );
+  const bytes: DelimiterByte[] = [];
+  for (const mark of marks) {
+    const [start, end] = mark[side];
+    let low = 0;
+    for (let high = whole.length; low < high; ) {
+      const middle = (low + high) >> 1;
+      if (whole[middle].at < start) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low; index < whole.length && whole[index].at < end; index++) {
+      const { at, char } = whole[index];
+      bytes.push({ char, mark: mark.index, respells: respells.has(at) });
+    }
+  }
+  return bytes;
 }
 
 /** Whether the changes a side of a split makes, `respelled` and `escaped` (`bytesAtStart`,
- *  `windowHolds`), in `side`, its block in the form `written`, are each one the reading needs
- *  (`changesNeeded`): none to judge where it makes none or holds no block. */
+ *  `windowHolds`, `escapeGroups`), in `side`, its block in the form `written`, are each one the
+ *  reading needs (`changesNeeded`): none to judge where it makes none or holds no block. */
 function changesHold(
   written: string,
   side: WrittenWords | undefined,
   respelled: readonly RespelledByte[],
-  escaped: readonly number[]
+  escaped: readonly EscapeGroup[]
 ): boolean {
   return (
     side === undefined ||
@@ -724,16 +588,38 @@ function changesHold(
   );
 }
 
-/** An emphasis or a strong beside the cut on a side of a split, which the cut stands in or which
- *  closes or opens where the split writes: its place among the paragraph's marks, where its
- *  opening and its closing delimiters stand in the form, or would stand where the side leaves it
- *  out (`places`, `dropped`, `ByteChanges`' `nested`), and whether it is the split item's (`left`)
- *  or the new item's. */
-interface SideMark {
-  readonly mark: number;
-  readonly places: readonly [number, number];
-  readonly dropped: boolean;
-  readonly left: boolean;
+/** The backslashes `escaped` that a side of a split puts before bytes of the words it cuts from
+ *  `from` to `to`, in `written`, that side's bytes of the form, as the reading judges them
+ *  (`EscapeGroup`): those before the characters of one run of `*`, `_`, `~` or backticks the person
+ *  wrote (`literals`), as far as it stands on that side, together, each other alone. Undefined
+ *  where such a run takes some backslashes there but not all, but for one before its first at a
+ *  line's start (`lineEscape`), which the reading judges: a run left half-escaped can pair or open
+ *  a code span where the whole run could not. */
+function escapeGroups(
+  escaped: readonly EscapedByte[],
+  written: readonly WordByte[],
+  literals: ReadonlyMap<number, readonly [number, number]>,
+  [from, to]: readonly [number, number]
+): EscapeGroup[] | undefined {
+  const groups: EscapeGroup[] = [];
+  const sorted = [...escaped].sort((a, b) => a.byte - b.byte);
+  for (let first = 0; first < sorted.length; ) {
+    const run = /^[*_~`]$/.test(written[sorted[first].index + 1]?.char ?? "")
+      ? literals.get(sorted[first].byte)
+      : undefined;
+    const inRun = (each: EscapedByte) => literals.get(each.byte)?.[0] === run?.[0];
+    let past = first + 1;
+    while (run !== undefined && past < sorted.length && inRun(sorted[past])) past++;
+    const group = sorted.slice(first, past);
+    first = past;
+    const start = run === undefined ? group[0].byte : Math.max(run[0], from);
+    const whole = run === undefined || group.length === Math.min(run[1], to) - start;
+    const atLineStart =
+      run !== undefined && group[0].byte === start && lineEscape(written, group[0].index);
+    if (!whole && !(group.length === 1 && atLineStart)) return undefined;
+    groups.push({ atLineStart, slashes: group.map((each) => each.slash), whole });
+  }
+  return groups;
 }
 
 /** The emphases and strongs beside the cut on a side of a split (`SideMark`), as it holds the
@@ -753,24 +639,44 @@ function sideMarks(
   const own = left ? "open" : "close";
   if (!changes.nested.some((index) => found.dropped.has(all[index][own][0]))) return [];
   const inWords = (at: number) => found.places.get(at) ?? start;
-  const shown = (before: readonly WordMark[]) =>
-    delimiterBytes(words, changes.respells, before, side).filter(({ char }) => !/^\s$/u.test(char));
-  const written = shown(marks);
+  const written = delimiterBytes(words, changes.respells, marks, side).filter(
+    ({ char }) => !/^\s$/u.test(char)
+  );
+  const spans = new Set(spanning);
+  // Where each mark's first delimiter stands among those written, and how many each writes, so the
+  // delimiters of the marks opening after or before one are summed once.
+  const first = new Map<number, number>();
+  const writes = new Map<number, number>();
+  for (const [place, each] of written.entries()) {
+    if (!first.has(each.mark)) first.set(each.mark, place);
+    writes.set(each.mark, (writes.get(each.mark) ?? 0) + 1);
+  }
+  const opening = [...marks].sort((a, b) => a.open[0] - b.open[0]);
+  const sums = [0];
+  for (const each of opening) sums.push(sums[sums.length - 1] + (writes.get(each.index) ?? 0));
+  // How many delimiters the marks that open after `at` (left) or before it (right) write.
+  const around = (at: number) => {
+    let low = 0;
+    for (let high = opening.length; low < high; ) {
+      const middle = (low + high) >> 1;
+      if (left ? opening[middle].open[0] <= at : opening[middle].open[0] < at) low = middle + 1;
+      else high = middle;
+    }
+    return left ? sums[opening.length] - sums[low] : sums[low];
+  };
   return [...all.keys()].flatMap((index): SideMark[] => {
     const mark = all[index];
     const edge = left ? mark.close[1] === leftEdge : mark.open[0] === rightEdge;
     const kind = mark.node.type === "emphasis" || mark.node.type === "strong";
-    if (!kind || (!edge && !spanning.includes(mark))) return [];
+    if (!kind || (!edge && !spans.has(mark))) return [];
     const dropped = found.dropped.has(mark[own][0]);
-    if (!spanning.includes(mark)) {
+    if (!spans.has(mark)) {
       const places = [inWords(mark.open[0]), inWords(mark.close[0])] as const;
       return [{ dropped, left, mark: index, places }];
     }
-    let block = window.places[written.findIndex((each) => each.mark === index)];
+    let block = window.places[first.get(index) ?? -1];
     if (dropped) {
-      const count = shown(
-        marks.filter((each) => (left ? each.open[0] > mark.open[0] : each.open[0] < mark.open[0]))
-      ).length;
+      const count = around(mark.open[0]);
       block = count === 0 ? start : window.places[count - 1] + 1;
     }
     const word = inWords(mark[own][0]);
@@ -781,10 +687,11 @@ function sideMarks(
 /** How the split item's block of `split` holds the bytes of `words` before the cut, where it holds
  *  them at its start, as `changes` allows (`bytesAtStart`), and after them the split's window, with
  *  the closing delimiters of the marks the cut stands in, innermost first (`windowHolds`), each
- *  change one GFM's reading needs (`changesHold`): the emphases and strongs it leaves out
- *  (`SideMark`). Undefined where it does not hold them so. */
+ *  run's backslashes together (`escapeGroups`) and each change one GFM's reading needs
+ *  (`changesHold`): the emphases and strongs it leaves out (`SideMark`). Undefined where it does
+ *  not hold them so. */
 function leftKept(
-  { left, written }: SplitBytes,
+  { cut, left, written }: SplitBytes,
   words: CutWords,
   changes: ByteChanges
 ): readonly SideMark[] | undefined {
@@ -801,7 +708,9 @@ function leftKept(
         true
       );
       if (window === undefined) continue;
-      if (!changesHold(written, left, [...found.respelled, ...window.respelled], found.escaped)) {
+      const escaped = escapeGroups(found.escaped, writtenLeft, changes.literals, [0, cut]);
+      const respelled = [...found.respelled, ...window.respelled];
+      if (escaped === undefined || !changesHold(written, left, respelled, escaped)) {
         return undefined;
       }
       const start = writtenLeft[found.taken]?.at ?? pastBytes(writtenLeft);
@@ -814,9 +723,9 @@ function leftKept(
 /** How the new item's words of `split` hold the bytes of `words` from the cut on, where they hold
  *  them at their end, past its unchecked box where it takes one, as `changes` allows
  *  (`bytesAtStart`), and before them the split's window, with the opening delimiters of the marks
- *  the cut stands in, outermost first (`windowHolds`), each change one GFM's reading needs
- *  (`changesHold`): the emphases and strongs they leave out (`SideMark`). Undefined where they
- *  do not hold them so. */
+ *  the cut stands in, outermost first (`windowHolds`), each run's backslashes together
+ *  (`escapeGroups`) and each change one GFM's reading needs (`changesHold`): the emphases and
+ *  strongs they leave out (`SideMark`). Undefined where they do not hold them so. */
 function restKept(
   { box, cut, nodes, rest, written }: SplitBytes,
   words: CutWords,
@@ -863,7 +772,9 @@ function restKept(
           false
         );
         if (window === undefined) continue;
-        if (!changesHold(written, rest, [...found.respelled, ...window.respelled], found.escaped)) {
+        const escaped = escapeGroups(found.escaped, fresh, changes.literals, [cut, Infinity]);
+        const respelled = [...found.respelled, ...window.respelled];
+        if (escaped === undefined || !changesHold(written, rest, respelled, escaped)) {
           return undefined;
         }
         const first = fresh[0]?.at ?? pastBytes(writtenRest);
@@ -878,79 +789,6 @@ function restKept(
   return undefined;
 }
 
-/** Whether the words of `split` keep every mark of the words it cut, over each character as many
- *  times, but for the emphases and strongs a side leaves out (`keptLeavingOut`), and whether the
- *  side leaves out the fewest: with any of them put back, the others still out, no spelling of the
- *  marks beside the cut there (`marks`, `SideMark`), each with the person's character or the
- *  other, keeps every other mark. They are few, and only a side that leaves a mark out is spelled
- *  so. Only words that nest an emphasis or a strong in one of its kind read otherwise here than
- *  check 1's runs read them (`keptAcross`). */
-function marksKept(
-  { box, cut, left, nodes, rest, text, written }: SplitBytes,
-  { marks: all }: CutWords,
-  marks: readonly SideMark[]
-): boolean {
-  if (!nestsInKind(nodes)) return true;
-  const reads = (
-    leftWords: readonly Inline[],
-    restWords: readonly Inline[],
-    drops: readonly SideMark[]
-  ) =>
-    keptLeavingOut(
-      { box, cut, left: leftWords, nodes, rest: restWords, text },
-      drops.map((drop) => ({ left: drop.left, ...all[drop.mark] }))
-    );
-  const leftWords = left?.words ?? [];
-  const restWords = rest?.words ?? [];
-  const dropped = marks.filter((each) => each.dropped);
-  if (!reads(leftWords, restWords, dropped)) return false;
-  const depth = (mark: number): number => {
-    const { parent } = all[mark];
-    return parent === undefined ? 0 : depth(parent) + 1;
-  };
-  for (const onLeft of [true, false]) {
-    const side = onLeft ? left : rest;
-    const here = dropped.filter((each) => each.left === onLeft);
-    if (side === undefined) continue;
-    for (let putBack = 1; putBack < 2 ** here.length; putBack++) {
-      const back = here.filter((_, index) => (putBack >> index) & 1);
-      const out = dropped.filter((each) => !back.includes(each));
-      const beside = marks.filter((each) => each.left === onLeft && !out.includes(each));
-      for (let spelling = 0; spelling < 2 ** beside.length; spelling++) {
-        const writes = beside.flatMap(({ dropped: wasOut, mark, places }, index) => {
-          const { open } = all[mark];
-          const own = text[open[0]];
-          const char = (spelling >> index) & 1 ? otherDelimiter(own) : own;
-          const width = open[1] - open[0];
-          const cut = wasOut ? 0 : width;
-          // Openers that share a place stand outermost first, closers innermost first.
-          return places.map((at, place) => ({
-            at,
-            cut,
-            delimiters: char.repeat(width),
-            order: place === 0 ? depth(mark) : -depth(mark),
-          }));
-        });
-        // Each write puts its delimiters before those of a later one at the same place.
-        const spelled = writes
-          .sort((a, b) => b.at - a.at || b.order - a.order)
-          .reduce(
-            (each, put) =>
-              `${each.slice(0, put.at)}${put.delimiters}${each.slice(put.at + put.cut)}`,
-            written
-          );
-        const found = paragraphAt(markdownBlocks(spelled), side.span[0], undefined);
-        if (found === undefined) continue;
-        const kept = onLeft
-          ? reads(found.words, restWords, out)
-          : reads(leftWords, found.words, out);
-        if (kept) return false;
-      }
-    }
-  }
-  return true;
-}
-
 /** Whether `split` keeps the bytes of the words it cuts, as the module's header says, those before
  *  the cut in the split item's block and the others in the new item's words, its window between
  *  them (`windowHolds`); a form may leave out any change the header names. The rule reads the
@@ -962,7 +800,8 @@ export function bytesKeptAcross(split: SplitBytes): boolean {
   const changes = byteChanges(split, words);
   const left = leftKept(split, words, changes);
   const rest = left === undefined ? undefined : restKept(split, words, changes);
-  return left !== undefined && rest !== undefined && marksKept(split, words, [...left, ...rest]);
+  const marks = left !== undefined && rest !== undefined ? [...left, ...rest] : undefined;
+  return marks !== undefined && marksKept(split, words, changes.nested, marks);
 }
 
 /** Where each code span among the words `nodes`, or inside their marks, stands, in the order of

@@ -136,11 +136,26 @@ function leafReading(text: string, node: Block, start: number): string {
       value: node.value.slice(indent?.valueLength ?? 0),
     });
   }
-  return JSON.stringify(node, function (this: { readonly type?: unknown }, key: string, value) {
-    if (key === "position") return undefined;
-    if (key !== "value" || this.type !== "text" || typeof value !== "string") return value;
-    return value.replace(/[ \t]*\r?\n[ \t]*/g, " ");
-  });
+  return JSON.stringify(placeless(node));
+}
+
+/** `value`, a node of a reading or a part of one, without its places, with a text's line breaks
+ *  read as the space the Proof editor holds there (`leafReading`): what `JSON.stringify` writes of
+ *  it is what it would write of `value` with those keys left out and those values changed, with no
+ *  call back for each key, which a deep nest of marks makes many. */
+function placeless(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(placeless);
+  if (value === null || typeof value !== "object") return value;
+  const text = "type" in value && value.type === "text";
+  const copy: Record<string, unknown> = {};
+  for (const [key, each] of Object.entries(value)) {
+    if (key === "position") continue;
+    copy[key] =
+      key === "value" && text && typeof each === "string"
+        ? each.replace(/[ \t]*\r?\n[ \t]*/g, " ")
+        : placeless(each);
+  }
+  return copy;
 }
 
 /** The words of `nodes`, a paragraph's or a heading's, with none of their marks, links or line

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
-import { changesNothing } from "./textarea-list-edits";
-import { applyEdit, editorTab } from "./textarea-list-fixture";
+import { changesNothing, editMade } from "./textarea-list-edits";
+import { editorTab } from "./textarea-list-fixture";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 
 // A footnote's definition holds the list indented under it, as Dispatch's reading of a stored body
@@ -10,7 +10,7 @@ import { listSelectionTabEdit } from "./textarea-list-tab";
 test("Tab moves an item of a list inside a footnote's definition, as the editor does", async () => {
   const text = "[^1]: Note\n\n    - a\n    - b";
   const edit = listSelectionTabEdit(text, text.length, text.length, false);
-  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe(
+  expect(edit === undefined ? undefined : editMade(text, edit)).toBe(
     "[^1]: Note\n\n    - a\n      - b"
   );
   expect(await editorTab(text, false, ["b", 0])).toBe("[^1]: Note\n\n    * a\n      * b\n");
@@ -21,7 +21,7 @@ test("Tab moves an item of a list inside a footnote's definition, as the editor 
 test("Tab moves an item of a list that opens on a footnote's first line, as the editor does", async () => {
   const text = "[^1]: - a\n    - b";
   const edit = listSelectionTabEdit(text, text.length, text.length, false);
-  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe("[^1]: - a\n      - b");
+  expect(edit === undefined ? undefined : editMade(text, edit)).toBe("[^1]: - a\n      - b");
   expect(await editorTab(text, false, ["b", 0])).toBe("[^1]: * a\n      * b\n");
 });
 
@@ -37,7 +37,7 @@ test("Shift+Tab on the first item of a footnote's list changes nothing, as the e
 function boxTab(text: string, outdent: boolean, at: number): string | undefined {
   const edit = listSelectionTabEdit(text, at, at, outdent);
   if (edit === undefined) return undefined;
-  return changesNothing(edit) ? "kept" : applyEdit(text, edit);
+  return changesNothing(edit) ? "kept" : editMade(text, edit);
 }
 
 // A list on a footnote's first line, where an item holds the definition, a quote holds it, or the
@@ -130,7 +130,7 @@ test("Shift+Tab over a selection in a footnote's list that a quote in an item ho
   const text =
     "- Host\n\n  > [^1]: - De0x\n  >       - In1x\n  >       - De2x\n  >         + Li3x\n  >         + [x] In4x";
   const edit = listSelectionTabEdit(text, text.indexOf("In1x"), text.length, true);
-  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe(
+  expect(edit === undefined ? undefined : editMade(text, edit)).toBe(
     "- Host\n\n  > [^1]: - De0x\n  >     - In1x\n  >     - De2x\n  >       + Li3x\n  >       + [x] In4x"
   );
   expect(await editorTab(text, true, ["In1x", 0], ["In4x", 4])).toBe(

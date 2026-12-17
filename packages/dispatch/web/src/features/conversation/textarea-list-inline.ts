@@ -411,9 +411,11 @@ export function unitEdge(
  *  strikethrough, link `[words](address)` and full reference link `[words][label]` that opens
  *  there, outermost first, and before a code span, whose mark the editor does not extend to words
  *  typed before it, and before a link with no words, which the editor holds no place in. Words
- *  typed over a selection from `offset` to `until` take only the marks whose closing delimiters
- *  `until` does not reach: typing over them takes no mark, so the place stays before the opening
- *  delimiters of a mark whose close starts before `until`. */
+ *  typed over a selection from `offset` to `until` take a mark that opens at `offset` only where
+ *  closing delimiters that typing leaves pair with its opening ones: its own, where `until` does
+ *  not reach them, or those of the mark at its depth whose words hold `until`, where that one
+ *  opens alike, as a second strong after the first does. Anywhere else the place stays before the
+ *  opening delimiters, which would read as words. */
 export function afterOpeners(
   text: string,
   nodes: readonly Inline[],
@@ -422,18 +424,40 @@ export function afterOpeners(
 ): number {
   let at = offset;
   let level = nodes;
+  // The words, at the walk's depth, of the mark whose words hold `until`.
+  let ends: readonly Inline[] = nodes;
   for (;;) {
     const node = nodeAt(level, (start, end) => start <= at && at < end);
     const mark = node === undefined || node.type === "inlineCode" ? undefined : markOf(text, node);
     if (node === undefined || mark === undefined || !("children" in node)) return at;
     if (mark.wordsStart === mark.wordsEnd) return at;
+    const held = markHolding(text, ends, until);
     if (mark.start === at) {
       // The blanks GFM drops at a line's end can stand between a link's words and its `]`.
-      if (until > mark.wordsEnd + mark.close.search(/[^\s>]/)) return at;
+      const closed = until <= mark.wordsEnd + mark.close.search(/[^\s>]/);
+      if (!closed && held?.mark.open !== mark.open) return at;
       at = mark.wordsStart;
     } else if (at < mark.wordsStart || at >= mark.wordsEnd) return at;
     level = node.children;
+    ends = held?.words ?? [];
   }
+}
+
+/** The mark among the words `nodes` whose words hold `at`, their edges included, with those
+ *  words; undefined where none does. */
+function markHolding(
+  text: string,
+  nodes: readonly Inline[],
+  at: number
+): { readonly mark: Mark; readonly words: readonly Inline[] } | undefined {
+  for (const node of nodes) {
+    if (node.type === "inlineCode" || !("children" in node)) continue;
+    const mark = markOf(text, node);
+    if (mark !== undefined && mark.wordsStart <= at && at <= mark.wordsEnd) {
+      return { mark, words: node.children };
+    }
+  }
+  return undefined;
 }
 
 /** The words of the paragraph or heading of `nodes` whose source holds `offset`, or none. A block
@@ -532,7 +556,7 @@ export function joinedRun(
 
 /** The part of a literal run among the words `nodes` that ends at `at` (`before`) or starts there
  *  (`literalRun`), with its whole run; undefined where none stands there. */
-export function runAtEdge(
+function runAtEdge(
   text: string,
   nodes: readonly Inline[],
   at: number,
@@ -544,10 +568,11 @@ export function runAtEdge(
   return run === undefined ? undefined : { part: before ? [run[0], at] : [at, run[1]], run };
 }
 
-/** The edit that writes each delimiter of the literal run of `text` from `start` to `end` with a
- *  backslash before it, so the run reads as the same words wherever the split leaves it. */
+/** The edit that writes each delimiter and backtick of the literal run of `text` from `start` to
+ *  `end` with a backslash before it, so the run reads as the same words wherever the split leaves
+ *  it. */
 export function escapedRun(text: string, [start, end]: readonly [number, number]): SourceEdit {
-  return { end, start, text: text.slice(start, end).replace(/[*_~]/g, "\\$&") };
+  return { end, start, text: text.slice(start, end).replace(/[*_~`]/g, "\\$&") };
 }
 
 /** A parsed inline child can end at the next line's start, before that line's containers.

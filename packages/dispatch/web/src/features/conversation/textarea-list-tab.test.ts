@@ -8,13 +8,8 @@ import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import {
-  applyEdit,
-  applyListKey,
-  expectMarked,
-  itemDepth,
-  markedBox,
-} from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { applyListKey, expectMarked, itemDepth, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
@@ -51,7 +46,7 @@ for (const [before, after, outdent] of [
     const edit = listTabEdit(before, caret, outdent);
     expect(edit).toBeDefined();
     if (edit === undefined) throw new Error("No list edit");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(after.indexOf("Target") + 3);
   });
 }
@@ -61,7 +56,7 @@ test("indent preserves the selected text through a following sibling", () => {
   const edit = listTabEdit(before, 14, false);
   expect(edit).toBeDefined();
   if (edit === undefined) throw new Error("No list edit");
-  const after = applyEdit(before, edit);
+  const after = editMade(before, edit);
   const selection = [edit.map(14), edit.map(22)] as const;
   expect(after).toBe("- Before\n  - Target\n- Tail");
   expect(selection).toEqual([16, 24]);
@@ -75,7 +70,7 @@ for (const continuation of ["continuation", " continuation"]) {
     const edit = listTabEdit(before, caret, true);
     expect(edit).toBeDefined();
     if (edit === undefined) throw new Error("No list edit");
-    const after = applyEdit(before, edit);
+    const after = editMade(before, edit);
     const continuationStart = before.indexOf("continuation");
     const selection = [
       edit.map(continuationStart + 3),
@@ -221,7 +216,7 @@ for (const [key, before] of [
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, before);
   });
@@ -423,7 +418,7 @@ for (const [before, caret, outdent, after, place, items] of [
   test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} on a line of two markers moves the inner item: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     expect(edit.map(caret)).toBe(place);
     expect(gfmItems(moved)).toEqual(items);
@@ -455,7 +450,7 @@ test("Tab moves an item whose words a bare marker under them underlines in GFM",
   const caret = text.indexOf("Al") + 2;
   const edit = listSelectionTabEdit(text, caret, caret, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(text, edit)).toBe("- Zero\n  - Alpha\n    - ");
+  expect(editMade(text, edit)).toBe("- Zero\n  - Alpha\n    - ");
 });
 
 // `[X]` alone on its marker line asks for no task in the editor (`taskFromBox`), which holds it as
@@ -515,7 +510,7 @@ for (const [before, outdent, after, items] of [
     const text = before.replace("|", "");
     const edit = listTabEdit(text, caret, outdent);
     if (edit === undefined) throw new Error("No list edit");
-    const moved = applyEdit(text, edit);
+    const moved = editMade(text, edit);
     expect(moved).toBe(after.replace("|", ""));
     expect(edit.map(caret)).toBe(after.indexOf("|"));
     expect(gfmItems(moved)).toEqual(items);

@@ -84,6 +84,46 @@ test("the newline key changes nothing where a lift leaves an item empty in open 
   expect(pressedNewline(text, 13)).toEqual({ caret: 13, text });
 });
 
+// So it does where taking the marker of the inner empty item off a line of list markers alone
+// leaves the outer item empty right after indented code: the readers hold the code open there and
+// read that line as words, whatever line the removal writes.
+for (const [text, carets] of [
+  ["    code\n- - [ ] \n  - b", [13]],
+  ["    b\n\n-\t-\t[ ] \n    -   [x] b", [11, 15]],
+] as const) {
+  for (const caret of carets) {
+    test(`the newline key changes nothing where a removal leaves an item empty in open indented code: ${JSON.stringify(text)} at ${caret}`, () => {
+      expect(pressedNewline(text, caret)).toEqual({ caret, text });
+    });
+  }
+}
+
+// Where the indented code ends before the outer marker, at a fenced block's closing fence, or under
+// a quote or a list that opened on an earlier line, the readers start the emptied outer item there.
+// The removal still changes nothing, since the blank line after that line puts the inner item's
+// later siblings outside the outer item; the lift of an inner item with no later sibling, which
+// changes nothing in open indented code, acts there.
+for (const [text, carets] of [
+  ["```\ncode\n```\n- - [ ] \n  - b", [17]],
+  ["    code\n> q\n\n- - [ ] \n  - b", [18]],
+  ["    code\n- x\n- - [ ] \n  - b", [17]],
+] as const) {
+  for (const caret of carets) {
+    test(`the newline key changes nothing where a removal after ended code moves a later sibling: ${JSON.stringify(text)} at ${caret}`, () => {
+      expect(pressedNewline(text, caret)).toEqual({ caret, text });
+    });
+  }
+}
+for (const [text, caret, written] of [
+  ["    code\n- - [ ] ", 13, { caret: 13, text: "    code\n- - [ ] " }],
+  ["```\ncode\n```\n- - [ ] ", 17, { caret: 21, text: "```\ncode\n```\n-\n- [ ] " }],
+  ["    code\n> q\n\n- - [ ] ", 18, { caret: 22, text: "    code\n> q\n\n-\n- [ ] " }],
+] as const) {
+  test(`the newline key lifts an inner empty task only where indented code ends before it: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
 // Taking the marker of the inner empty item off a line of list markers alone leaves that line the
 // marker line of the outer item, which also holds the inner item's later siblings. The blank line
 // that a removal puts after the emptied line ends that outer item before them, so they would leave

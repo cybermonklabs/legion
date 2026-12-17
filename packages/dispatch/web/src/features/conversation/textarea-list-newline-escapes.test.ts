@@ -58,11 +58,12 @@ function itemBlocks(markdown: string): readonly (readonly string[])[] {
 // after the caret on its line, after any mark the caret's place follows, in a quote, a numbered
 // list and a nested item, on the marker line or a later line of the item's words, and the line
 // after it that goes on with the paragraph the key splits at the line's end, which becomes the
-// first line of the new item's content. The caret ends before the backslash, so the words typed
-// there go before the words it escapes. Where that later line stands four or more columns past the
-// new item's content column, GFM would read it as code, so it goes at that column, spaces or tabs
-// alike: CommonMark drops a paragraph line's leading spaces and tabs, so its indent was no word of
-// the item before the key, nor is it of the editor's, and the new item's words are the line's own.
+// first line of the new item's content, where a task's box stays as written: GFM reads a task on
+// the marker line alone. The caret ends before the backslash, so the words typed there go before
+// the words it escapes. Where that later line stands four or more columns past the new item's
+// content column, GFM would read it as code, so it goes at that column, spaces or tabs alike:
+// CommonMark drops a paragraph line's leading spaces and tabs, so its indent was no word of the
+// item before the key, nor is it of the editor's, and the new item's words are the line's own.
 // The line the key leaves before the caret stays words too: where what is left of it would read as
 // block syntax, judged with the lines before it, as `-` or `==` under a paragraph's line, which
 // underlines a heading, `#` there, an empty heading, `***`, a thematic break, or `#`, `-` or `---`
@@ -151,6 +152,8 @@ for (const [before, after, runs, typed] of [
   ["- a|[ ] y", "- a\n- |\\[ ] y", plainItems("a", "[ ] y"), plainItems("a", "Zed[ ] y")],
   ["- a| [x] y", "- a\n- | \\[x] y", plainItems("a", "[x] y"), plainItems("a", "Zed [x] y")],
   ["- a|\n  2. b", "- a\n- |\n  2\\. b", plainItems("a", "2. b"), plainItems("a", "Zed\n2. b")],
+  ["- a|[ ] b", "- a\n- |\\[ ] b", plainItems("a", "[ ] b"), plainItems("a", "Zed[ ] b")],
+  ["- a|\n  [ ] b", "- a\n- |\n  [ ] b", plainItems("a", "[ ] b"), plainItems("a", "Zed\n[ ] b")],
   [
     "1. a|\n   2. b",
     "1. a\n2. |\n   2\\. b",

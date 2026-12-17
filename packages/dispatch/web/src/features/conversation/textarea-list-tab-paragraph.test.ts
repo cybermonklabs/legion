@@ -8,7 +8,8 @@
 import { expect, test } from "bun:test";
 
 import { gfmTree, type ListNode, paragraphWords } from "../../__tests__/markdown-list-items";
-import { applyEdit, editorTab, type Place, pressNewline } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { editorTab, type Place, pressNewline } from "./textarea-list-fixture";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 
 /** The blocks of `node` as GFM reads them (`gfmTree`): a list as its kind, numbered from its
@@ -41,7 +42,7 @@ async function expectEditorReading(text: string, outdent: boolean, from: Place, 
   if (edit === undefined) throw new Error("The key was not taken");
   const editor = await editorTab(text, outdent, from, to);
   if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
-  const moved = applyEdit(text, edit);
+  const moved = editMade(text, edit);
   expect(outline(gfmTree(moved))).toEqual(outline(gfmTree(editor)));
   return { edit, moved };
 }
@@ -70,7 +71,7 @@ for (const [text, words] of [
     const caret = offsetOf(text, [words, 3]);
     const edit = listSelectionTabEdit(text, caret, caret, true);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(text, edit)).toBe(text);
+    expect(editMade(text, edit)).toBe(text);
     expect(edit.map(caret)).toBe(caret);
     expect(await editorTab(text, true, [words, 3])).toBe("kept");
   });
@@ -89,7 +90,7 @@ test("Tab over the indent alone before an item's later paragraph moves the item"
   const text = "Alpha\n\n- Bravo\n- Charlie\n- Delta\n\n  Echo";
   const edit = listSelectionTabEdit(text, 34, 36, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(text, edit);
+  const moved = editMade(text, edit);
   const editor = await editorTab(text, false, ["Echo", 0]);
   if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
   expect(outline(gfmTree(moved))).toEqual(outline(gfmTree(editor)));
@@ -150,7 +151,7 @@ test("Tab over the items of a list in a footnote's definition moves them as the 
   const text = "[^1]: Note\n\n    - a\n    - b";
   const [from, to] = [offsetOf(text, ["a", 0]), offsetOf(text, ["b", 1])];
   const edit = listSelectionTabEdit(text, from, to, false);
-  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe(
+  expect(edit === undefined ? undefined : editMade(text, edit)).toBe(
     "[^1]: Note\n\n    - a\n      - b"
   );
   expect(await editorTab(text, false, ["a", 0], ["b", 1])).toBe(

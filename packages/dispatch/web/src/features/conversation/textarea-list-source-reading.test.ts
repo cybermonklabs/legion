@@ -6,7 +6,9 @@ import {
   isEmptyItemChain,
   micromarkBlocks as readerBlocks,
 } from "./textarea-list-box-reading";
+import { splitPlan } from "./textarea-list-fixture";
 import { listNewlineEdit } from "./textarea-list-newline";
+import { checkedNewline } from "./textarea-list-newline-intent";
 import type { Block } from "./textarea-list-reading";
 import { listTabEdit } from "./textarea-list-tab";
 
@@ -227,6 +229,138 @@ for (const key of ["Enter", "Tab"] as const) {
     expect(lines).toEqual([lines[0], lines[0], lines[0]]);
   });
 }
+
+const letter = (level: number) => String.fromCharCode(97 + (level % 26));
+
+/** A nest of `levels` marks whose openers `a` and `b` alternate with a word after each, and whose
+ *  closers stand glued, innermost first, with the caret inside the innermost, and `tail` at the end
+ *  of the words: the text and the caret. A fresh paragraph after it keeps the key from reusing the
+ *  box's readings of an earlier press. */
+function alternatingNest(levels: number, a: string, b: string, tail = ""): [string, number] {
+  const open = Array.from({ length: levels }, (_, i) => `${i % 2 === 0 ? a : b}w${i} `).join("");
+  const close = Array.from({ length: levels }, (_, i) => (i % 2 === 0 ? a : b))
+    .reverse()
+    .join("");
+  const head = `- a ${open}k`;
+  return [`${head} m${close} b${tail}\n\nLast ${crypto.randomUUID()}`, head.length];
+}
+
+/** `levels` worded levels alternating `*` and `_` over four emphases glued at the new item's
+ *  start, whose split leaves out marks (`alternatingNest` for the rest). */
+function droppingNest(levels: number): [string, number] {
+  const outer = Array.from({ length: levels }, (_, i) => `${i % 2 === 0 ? "*" : "_"}${letter(i)} `);
+  const closers = Array.from(
+    { length: levels },
+    (_, i) => ` ${letter(i)}${i % 2 === 0 ? "*" : "_"}`
+  );
+  const head = `- ${outer.join("")}*k _l *m _n x`;
+  return [`${head} y_*_*${closers.reverse().join("")}\n\nLast ${crypto.randomUUID()}`, head.length];
+}
+
+// A split inside a nest of marks writes many of them with the other emphasis character, and the
+// check judges each such respelling put back alone (`changesNeeded`): the pairing arithmetic reads
+// each with no read of its own, and GFM reads the text with a mark put back only where the
+// arithmetic reads it alike, which refuses the form (one read per refused form, the next row). A
+// marker line that holds words is no chain of empty items, which takes no read either
+// (`emptyItemChain`). So the key reads three whole texts at 200 levels and at 1,000: the text, the
+// form it writes, and that form with a word typed at its caret.
+for (const [name, nest] of [
+  ["`*` and `__`", (levels: number) => alternatingNest(levels, "*", "__")],
+  ["`**` and `_`", (levels: number) => alternatingNest(levels, "**", "_")],
+  ["`*` glued", (levels: number) => alternatingNest(levels, "*", "*")],
+  ["`**` glued", (levels: number) => alternatingNest(levels, "**", "**")],
+  ["`*` and `_` that leaves out marks", droppingNest],
+] as const) {
+  test(`Enter inside a nest of ${name} reads three whole texts at 200 and at 1,000 levels`, () => {
+    const reads = [200, 1000].map((levels) => {
+      const [text, caret] = nest(levels);
+      return wholeReads(text, "Enter", caret);
+    });
+    expect(reads).toEqual([3, 3]);
+  }, 60_000);
+}
+
+// The plan writes the new item's emphasis with the other character where GFM reads it alike with
+// the person's own: the arithmetic reads it alike put back, and GFM confirms that with one read of
+// the new item's paragraph with it put back (`readsAlikeTogether`), for each form the bytes rule
+// refuses, the plain form and the form with a blank line before the new marker line; the contract
+// throws on the plan.
+test("a split that respells a mark it need not reads that mark put back once for each form", () => {
+  const after = `\n\nLast ${crypto.randomUUID()}`;
+  const text = `- *x y* z${after}`;
+  const plan = splitPlan(0, 2, 5, [{ end: 7, start: 4, text: "* \n- _y_" }], 10);
+  const read = spyOn(markdown, "fromMarkdown");
+  try {
+    expect(() => checkedNewline(text, plan, 5)).toThrow("bytes are not kept");
+    const putBack = read.mock.calls.filter(([value]) => String(value).includes("*y* z"));
+    const block = "\n\n<!--x-->\n\n*y* z\n\n<!--x-->\n\n";
+    expect(putBack.map(([value]) => String(value))).toEqual([block, block]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// Where the words hold a bracket, an angle bracket, an `@` or a web address, the arithmetic leaves
+// the respelled marks to GFM, which reads them all in one document of the paragraph once for each
+// mark put back (`readsAlikeTogether`): four whole texts at 20 levels and at 200, the text, the
+// form, that one read, and the form with a word typed at its caret.
+for (const tail of [" [x]", " [x](u)", " <b>", " a@b.co", " www.x.co"]) {
+  test(`Enter inside a nest of marks whose words end in ${JSON.stringify(tail)} reads four whole texts at 20 and at 200 levels`, () => {
+    const reads = [20, 200].map((levels) => {
+      const [text, caret] = alternatingNest(levels, "*", "__", tail);
+      return wholeReads(text, "Enter", caret);
+    });
+    expect(reads).toEqual([4, 4]);
+  });
+}
+
+/** An item whose words go on over `rows` pairs of lazy lines, each a header row and a delimiter
+ *  row that GFM reads as a table once the split moves them to the new item's content column, the
+ *  caret at the end of the item's first line. */
+function tableRows(rows: number): [string, number] {
+  const pairs = Array.from({ length: rows }, () => "x | y\n-|-");
+  const head = "- a | b | c";
+  return [`${head}\n${pairs.join("\n")}\n\nLast ${crypto.randomUUID()}`, head.length];
+}
+
+// The escape pass puts a backslash before every row that would head a table at once, and one GFM
+// read of each row's lines confirms where the rule, which judges them one after another, puts one
+// (`batchedOpeningEscapes`).
+for (const rows of [3, 300]) {
+  test(`Enter over ${rows} pairs of table rows that the split moves reads at most nine whole texts`, () => {
+    const [text, caret] = tableRows(rows);
+    expect(wholeReads(text, "Enter", caret)).toBeLessThanOrEqual(9);
+  }, 60_000);
+}
+
+test("Enter inside an item's words over 1,000 lines that open with block syntax reads as many whole texts as over 20", () => {
+  const reads = [20, 1000].map((lines) => wholeReads(numberedLines(lines), "Enter", 3));
+  expect(reads[0]).toBeLessThanOrEqual(9);
+  expect(reads).toEqual([reads[0], reads[0]]);
+});
+
+// A body row under the moved rows reads as no paragraph before the escapes, so the escape pass
+// puts it among those it escapes at once, but once the row above it takes its backslash it is a
+// paragraph's words: the confirm read disagrees, and the rule judges the rows one after another,
+// which escapes only the delimiter row.
+test("the escape pass judges the rows one after another where its confirm read disagrees", () => {
+  const text = "- a | b | c\nx | y\n-|-\n-z|w";
+  const edit = listNewlineEdit(text, 11);
+  expect(
+    edit === undefined
+      ? undefined
+      : {
+          caret: edit.caret,
+          text: `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`,
+        }
+  ).toEqual({ caret: 14, text: "- a | b | c\n- \n  x | y\n  \\-|-\n  -z|w" });
+});
+
+// Probed readings of the text, the form and the typed form, each of a few marker-only lines.
+test("Enter after numbered empty items reads at most nine whole texts", () => {
+  const text = `- A\n  1.\n\n  2. \n  3. C\n\nLast ${crypto.randomUUID()}`;
+  expect(wholeReads(text, "Enter", 22)).toBeLessThanOrEqual(9);
+});
 
 for (const [family, inner] of [
   ["nested-marker", "    - -"],

@@ -9,8 +9,8 @@ import { expect, test } from "bun:test";
 
 import { editedText } from "./textarea-list-edits";
 import { type Mark, splitMarks } from "./textarea-list-inline";
-import { paragraphRuns } from "./textarea-list-newline-mark-runs";
-import { markSplit } from "./textarea-list-newline-mark-split";
+import { markSplit, STATE_BOUND } from "./textarea-list-newline-mark-split";
+import { paragraphRuns } from "./textarea-list-pairing";
 import { type Inline, markdownBlocks } from "./textarea-list-reading";
 
 /** The words of the first paragraph of the first list item of `markdown`. */
@@ -41,13 +41,11 @@ function reading(nodes: readonly Inline[]): string {
     .join("");
 }
 
-/** The two sides of the split of `text` at `caret`, as the module's choices write them, and what
- *  GFM reads of each, with the text's definitions after it. The split item's words end before the
+/** The module's choices for the split of `text` at `caret` (`markSplit`), with the marks the cut
+ *  stands in and where the two sides' words end and start. The split item's words end before the
  *  blanks before the caret inside a mark and the new item's words start past those after it,
- *  unless `cut` and `resume` say where; where the new item's words open block syntax
- *  (`openingEscaped`), the escape pass's backslash goes before them unless the module escaped
- *  them. */
-function split(
+ *  unless `cut` and `resume` say where. */
+function decide(
   text: string,
   caret: number,
   place: { cut?: number; resume?: number; openingEscaped?: boolean } = {}
@@ -72,6 +70,19 @@ function split(
     openingEscaped,
     resume,
   });
+  return { cut, marks, openingEscaped, result, resume, words };
+}
+
+/** The two sides of the split of `text` at `caret`, as the module's choices write them (`decide`),
+ *  and what GFM reads of each, with the text's definitions after it. Where the new item's words
+ *  open block syntax (`openingEscaped`), the escape pass's backslash goes before them unless the
+ *  module escaped them. */
+function split(
+  text: string,
+  caret: number,
+  place: { cut?: number; resume?: number; openingEscaped?: boolean } = {}
+) {
+  const { cut, marks, openingEscaped, result, resume, words } = decide(text, caret, place);
   const written = (mark: Mark, closing: boolean) => {
     const spell = (closing ? result.left : result.right).get(mark.start);
     const delimiters = closing ? mark.close : mark.open;
@@ -306,6 +317,112 @@ test("the split escapes a literal run only where leaving it out changes the read
   ]);
 });
 
+// micromark resolves a link's words strikethrough first, and a paragraph's words in the order they
+// first use each construct, a link's words included; a crossing of strikethrough and emphasis
+// pairs only as that order makes it, so the split writes no escape for it.
+test("the split reads micromark's resolver order, a link's words and those before them included", () => {
+  expectRows([
+    [
+      "- [a *b ~c d* e~ f](u)",
+      4,
+      "[a](u)",
+      "[*b ~c d* e~ f](u)",
+      "«link|a»",
+      "«link|*b «d|c d* e» f»",
+    ],
+    [
+      "- [a *b ~c d* e~ f](u)",
+      13,
+      "[a *b ~c d*~](u)",
+      "[~e~ f](u)",
+      "«link|a *b «d|c d*»»",
+      "«link|«d|e» f»",
+    ],
+    [
+      "- [*a ~b c* d~ e](u) g",
+      11,
+      "[*a ~b c*~](u)",
+      "[~d~ e](u) g",
+      "«link|*a «d|b c*»»",
+      "«link|«d|d» e» g",
+    ],
+    ...[19, 20].map(
+      (caret): Row => [
+        "- [~x~](u) *a ~b c* d~ e",
+        caret,
+        "[~x~](u) *a ~b c*~",
+        "~d~ e",
+        "«link|«d|x»» *a «d|b c*»",
+        "«d|d» e",
+      ]
+    ),
+    ...[19, 20].map(
+      (caret): Row => [
+        "- [_x_](u) ~a *b c~ d* e",
+        caret,
+        "[_x_](u) ~a *b c~*",
+        "*d* e",
+        "«link|«e|x»» ~a «e|b c~»",
+        "«e|d» e",
+      ]
+    ),
+    ...[23, 24].map(
+      (caret): Row => [
+        "- `k` [~x~](u) *a ~b c* d~ e",
+        caret,
+        "`k` [~x~](u) *a ~b c*~",
+        "~d~ e",
+        "«code|k» «link|«d|x»» *a «d|b c*»",
+        "«d|d» e",
+      ]
+    ),
+    [
+      "- [a ~b *c d~ e* f](u)",
+      13,
+      "[a ~b *c d~](u)",
+      "[e* f](u)",
+      "«link|a «d|b *c d»»",
+      "«link|e* f»",
+    ],
+  ]);
+});
+
+// A fixed mark whose closer the rule of three skips while the placed delimiters glued after it
+// lengthen its run pairs on micromark's second pass inside the outer mark's pair, once the
+// segment took those delimiters; the split takes those spellings as it takes any other.
+test("the split reads a fixed mark that pairs only inside the outer mark's pair", () => {
+  expectRows([
+    [
+      "- f g ~~ _*_____******_____x y_ e__ f g__ f g** a** b**_____ c d*_",
+      28,
+      "f g ~~ _*_____********___x___******_",
+      "_**_______y_ e__ f g__ f g__ a** b**_____ c d*_",
+      "f g ~~ «e|«e|_____»*«s|«s|«s|«e|«s|x»»»»»»",
+      "«e|«s|«s|«s|«s|«e|y» e» f g» f g» a» b**»____ c d*_",
+    ],
+    [
+      "- e ~~ __***_*_********_x y_********_*_***__ [r][1]\n\n[1]: /u\n[^1]: n",
+      25,
+      "e ~~ __***_*_*******x***__",
+      "__**___y___******_*_***__ [r][1]",
+      "e ~~ «s|«s|«e|_»_»**«e|«s|x»»»",
+      "«s|«s|«e|«s|y»»»«e|«s|«e|_»_»»» «r|r»",
+    ],
+  ]);
+});
+
+// A word typed before a literal run the new item's words open with can unpair the mark after it
+// (`Zed**x y*` reads no emphasis). Only backslashes keep it, which cost bytes the reading does not
+// need; no spelling of the same cost holds both ways, so the split writes the literal run as is.
+test("the split writes no backslash against a word typed before the new item's literal run", () => {
+  expectRows([
+    ["- ****x y*", 4, "**", "**x y*", "**", "*«e|x y»"],
+    ["- _x ___y z_", 5, "_x ", "___y z_", "_x", "__«e|y z»"],
+    ["- *x ***y z* b", 6, "*x *", "**y z* b", "*x *", "*«e|y z» b"],
+    ["- ____x y__ b", 3, "_", "___x y__ b", "_", "_«s|x y» b"],
+  ]);
+});
+
 // Where the escape pass puts a backslash before the new item's first character, as a code fence
 // would open there, a run of tildes whose rest would still strike takes one before each tilde.
 test("the split escapes the whole run the new item's words open with where one backslash leaves it striking", () => {
@@ -317,3 +434,97 @@ test("the split escapes the whole run the new item's words open with where one b
     { openingEscaped: true }
   );
 });
+
+const letter = (level: number) => String.fromCharCode(97 + (level % 26));
+
+/** A nest of `n` marks whose openers `a` and `b` alternate with a word after each, and whose
+ *  closers stand glued, innermost first, with the caret inside the innermost. */
+function alternating(n: number, a: string, b: string): [string, number] {
+  const open = Array.from({ length: n }, (_, i) => `${i % 2 === 0 ? a : b}w${i} `).join("");
+  const close = Array.from({ length: n }, (_, i) => (i % 2 === 0 ? a : b))
+    .reverse()
+    .join("");
+  const head = `- a ${open}k`;
+  return [`${head} m${close} b`, head.length];
+}
+
+/** `n` strongs glued at both ends. */
+function glued(n: number): [string, number] {
+  return [`- ${"**".repeat(n)}x y${"**".repeat(n)}`, 2 + 2 * n + 1];
+}
+
+/** `n` worded levels alternating `*` and `_` over four emphases glued at the right side's start,
+ *  whose split needs drops where `n` is not 1 more than a multiple of 3. */
+function drop(n: number): [string, number] {
+  const outer = Array.from({ length: n }, (_, i) => `${i % 2 === 0 ? "*" : "_"}${letter(i)} `);
+  const closers = Array.from({ length: n }, (_, i) => ` ${letter(i)}${i % 2 === 0 ? "*" : "_"}`);
+  const head = `- ${outer.join("")}*k _l *m _n x`;
+  return [`${head} y_*_*${closers.reverse().join("")}`, head.length];
+}
+
+/** How each side spells the marks, outermost first: the character, or `0` for none. */
+function spelled(spells: ReadonlyMap<number, string>): string {
+  return [...spells.values()].map((spell) => (spell === "none" ? "0" : spell)).join("");
+}
+
+// A wider key, or a step that grows with the depth again, fails these rows: the widest step is the
+// same at both depths, under a ceiling far below the bound. The drop shape's depths share their
+// remainder by 3, which decides whether its split needs drops at all.
+test("the pass's widest step grows with neither the depth nor the glue", () => {
+  for (const [shape, shallow, deep] of [
+    [(n: number) => alternating(n, "*", "__"), 40, 200],
+    [(n: number) => alternating(n, "**", "_"), 40, 200],
+    [glued, 32, 128],
+    [drop, 12, 102],
+  ] as const) {
+    const widest = shape(shallow);
+    const deeper = shape(deep);
+    const first = decide(...widest).result.widest;
+    const second = decide(...deeper).result.widest;
+    expect({ text: deeper[0].slice(0, 40), widest: second }).toEqual({
+      text: deeper[0].slice(0, 40),
+      widest: first,
+    });
+    expect(second).toBeLessThanOrEqual(1000);
+    expect(second).toBeLessThanOrEqual(STATE_BOUND);
+  }
+});
+
+// Nests of about a thousand marks of the shapes whose deepest nests the browser Job times: each
+// side's spelling, outermost first. The depth shares its remainder by 6 with the deepest drop shape
+// the box admits (5,329), which decides the innermost spellings.
+const LEVELS = 1003;
+const NESTS: readonly [
+  string,
+  (n: number) => [string, number],
+  (n: number) => [string, string],
+][] = [
+  [
+    "*/__",
+    (n) => alternating(n, "*", "__"),
+    (n) => ["*_".repeat(n).slice(0, n), `__0_*___0_**0*__${"0_".repeat(n)}`.slice(0, n)],
+  ],
+  [
+    "**/_",
+    (n) => alternating(n, "**", "_"),
+    (n) => {
+      // The innermost marks' spelling turns with the depth's remainder by 6.
+      const inner = ["__0_0", "__0_0_", "_", "__", "__0", "__0_"][n % 6];
+      return [
+        "*_".repeat(n).slice(0, n),
+        `___**0*_***0*${"0*".repeat(n)}`.slice(0, n - inner.length) + inner,
+      ];
+    },
+  ],
+  ["*/*", (n) => alternating(n, "*", "*"), (n) => ["*".repeat(n), `_*_${"0".repeat(n - 3)}`]],
+  ["**/**", (n) => alternating(n, "**", "**"), (n) => ["*".repeat(n), "*".repeat(n)]],
+  ["drop", drop, (n) => [`${"*_".repeat(n).slice(0, n)}____`, `${"*".repeat(n + 1)}_*_`]],
+];
+
+for (const [name, shape, expected] of NESTS) {
+  test(`the split spells a nest of ${LEVELS} ${name}`, () => {
+    const { result } = decide(...shape(LEVELS));
+    const [left, right] = expected(LEVELS);
+    expect({ left: spelled(result.left), right: spelled(result.right) }).toEqual({ left, right });
+  });
+}

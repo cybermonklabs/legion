@@ -1,37 +1,51 @@
 import type { SourceEdit } from "./textarea-list-edits";
+import { escapedRun } from "./textarea-list-inline";
 import {
-  aliveCode,
+  type Choice,
+  type Count,
+  charOf,
+  cheapest,
+  closedIn,
+  escapable,
+  holds,
+  kindOf,
+  type PassState,
+  type Pick,
+} from "./textarea-list-newline-mark-pass";
+import { rightPass } from "./textarea-list-newline-mark-right";
+import {
   backtickEscapes,
   type Cell,
   CLASSES,
+  canonicalHeld,
   cellsKey,
-  type Delimiter,
   delimiterAt,
   escapedCells,
-  escapeEdit,
-  firstKind,
-  type Group,
   island,
-  lengthClass,
   type MarkCut,
   type Neighbour,
   neighbour,
+  type Opener,
   OTHER,
-  type ParagraphRuns,
-  type RunMark,
+  openerClass,
+  openerOf,
+  openersKey,
+  outsideWidth,
   runEnd,
-  runFlags,
   runStart,
   type Side,
   STAND,
   splitSides,
   standIn,
   type Tag,
-  type Unknown,
-  type Window,
-  windowHolds,
   withAlive,
 } from "./textarea-list-newline-mark-runs";
+import {
+  type Delimiter,
+  type ParagraphRuns,
+  type RunMark,
+  runFlags,
+} from "./textarea-list-pairing";
 import type { Inline } from "./textarea-list-reading";
 
 /**
@@ -53,162 +67,53 @@ import type { Inline } from "./textarea-list-reading";
  * that may still grow, after the openers the words before it left alive, and each part of the
  * person's delimiters is checked against its segment of the block with the openers left between it
  * and the next part. On the right side they come in the reverse order: each part is checked
- * against the block up to its segment once the run before it in the words is known, the runs that
- * part kills between them aside. A state holds what the checks still to come read, every length in
- * micromark's length classes (`lengthClass`), so the states of one step are at most `STATE_BOUND`,
- * whatever the paragraph or the depth.
+ * against the block up to its segment once the run before it in the words is known; the words in
+ * between are checked against the part as they come and kept only as the closers that reach past
+ * them (`foldRight`).
+ *
+ * A step holds one state for each key (`textarea-list-newline-mark-pass.ts`), and each part of a
+ * key ranges over a set whose size grows with neither the paragraph nor the depth, so a step holds
+ * at most `STATE_BOUND` states, the larger side's product of those sizes. On the left: the kinds
+ * the kept marks give and whether the last is a strikethrough (8); the openers the settled words
+ * leave alive, in their class (`openerClass`: 6 for `*`, 6 for `_`, 4 for `~`), and those after
+ * the last settled part of the kind micromark resolves first, where one has settled (144 × 145);
+ * the unsettled cells, the same in every state of a step but for at most two stretches of placed
+ * cells in their class (`canonicalHeld`: character, count, width up to it and emphasis, 1,080
+ * each) and the lead's backslashes (2); the class of the character before them and that character
+ * where it is a delimiter (16); the current segment (character, width, verdicts, whether the
+ * outermost, or none: 2,881); and the two waiting parts (cells, flags, character, width, segment,
+ * the openers after them and whether a second pass took them, or none: 2,488,321 each). On the
+ * right: the kinds and the strikethrough (8); the block, at most 20 segments, as no segment may
+ * pair with an earlier one (`blockHolds`): of each character two that open and a first that may
+ * not between two segments of the kind resolved first, of which there are at most three; each
+ * segment's character and width class, the newest's width up to 15 (6.8 × 10^19 blocks); the
+ * verdicts for its last segment (32); the run that may still grow (1,080), its trail's
+ * backslashes (2) and the folded words, two stand-ins and the closers that walk past them
+ * (`reaching`: 16 × 144); the waiting part, its stretch, the cells of its run the words took and
+ * its trail's backslashes, or none (14,041); the class after it (5); and the closer of a part of
+ * the kind resolved first that walks past a run of the other kind, or none (49). The product,
+ * about 3 × 10^35, is far looser than any step measured: 780 at most on alternating glued nests,
+ * whose widest step stops growing past depth 40.
  */
 
-/** How a side writes a mark: with this character, or not at all. */
-export type Spell = Delimiter | "none";
+/** The most states one step of a side's pass can hold, whatever the paragraph or the depth: the
+ *  larger side's product of the sizes of a key's parts (the module's header). */
+export const STATE_BOUND = Math.max(
+  8 * (144 * 145) * (1080 ** 2 * 2) * 16 * 2881 * 2488321 ** 2,
+  8 * (1 + (45 * (9 ** 20 - 1)) / 8) * 32 * (1080 * 2 * 16 * 144) * 14041 * 5 * 49
+);
 
 /** What `markSplit` decides: how each side writes each mark the cut stands in (`left`, `right`,
- *  by the mark's start), every change of the person's bytes on each side, with offsets in the text
- *  before the key (`leftEdits` before the cut, `rightEdits` from `resume` on), and how many states
- *  the pass reached over all its steps (`states`). */
+ *  by the mark's start; `none` where a side leaves the mark out), every change of the person's
+ *  bytes on each side, with offsets in the text before the key (`leftEdits` before the cut,
+ *  `rightEdits` from `resume` on), and the most states that one step of a pass held (`widest`, at
+ *  most `STATE_BOUND`). */
 export interface MarkSplit {
-  readonly left: ReadonlyMap<number, Spell>;
-  readonly right: ReadonlyMap<number, Spell>;
+  readonly left: ReadonlyMap<number, Delimiter | "none">;
+  readonly right: ReadonlyMap<number, Delimiter | "none">;
   readonly leftEdits: readonly SourceEdit[];
   readonly rightEdits: readonly SourceEdit[];
-  readonly states: number;
-}
-
-/** Whether a group's literal cells beside the unknowns may take backslashes: the trail on the
- *  right, which no opener before it took, and the lead on the left, which no closer took; each
- *  only where all of it is literal, so an escape takes no delimiter of a mark. */
-function escapable(side: Side, group: Group): boolean {
-  const cells = side.right ? group.trail : group.lead;
-  return (
-    cells.length > 0 &&
-    cells.every((cell) => cell.tag.kind === "fixed" && cell.tag.owner === "literal")
-  );
-}
-
-/** A choice for an unknown: its person's character, the other emphasis character, or none. */
-type Pick = "keep" | "other" | "drop";
-
-/** What a choice costs: marks dropped, respelled, runs escaped. */
-type Cost = readonly [number, number, number];
-
-/** The character `pick` gives `unknown`; undefined for a drop. */
-function charOf(unknown: Unknown, pick: Pick): Delimiter | undefined {
-  if (pick === "drop") return undefined;
-  const own = unknown.mark.char;
-  return pick === "keep" || own === "~" ? own : own === "*" ? "_" : "*";
-}
-
-/** The kinds a kept mark gives, as bits: 1 for emphasis, 2 for strong. */
-function kindOf(mark: RunMark): number {
-  return mark.char === "~" ? 0 : mark.width === 1 ? 1 : 2;
-}
-
-/** The picks the unknown `index` of `side` may take after the outer unknowns' `picks`, whose kept
- *  marks give the kinds `kinds`. A strikethrough whose delimiters would stand right beside an
- *  outer one's, the last unknown kept before it being one, loses its own on this side, as GFM
- *  reads no run of three or more tildes. With `drops`, an emphasis or strong may go where a kept
- *  mark over it gives its kind. */
-function picksFor(
-  side: Side,
-  index: number,
-  picks: readonly Pick[],
-  kinds: number,
-  drops: boolean
-): Pick[] {
-  const { mark } = side.unknowns[index];
-  if (mark.char === "~") {
-    let previous = index - 1;
-    while (previous >= 0 && picks[previous] === "drop") previous--;
-    return previous >= 0 && side.unknowns[previous].mark.char === "~" ? ["drop"] : ["keep"];
-  }
-  return drops && (kinds & kindOf(mark)) !== 0 ? ["keep", "other", "drop"] : ["keep", "other"];
-}
-
-/** What every state of a pass carries besides the checks still to come: the picks so far, the
- *  escape choices in the order they were made, the cost, the kinds the kept marks give, and the
- *  state's key, what those checks read. */
-interface PassState {
-  readonly picks: readonly Pick[];
-  readonly esc: string;
-  readonly cost: Cost;
-  readonly kinds: number;
-  readonly key: string;
-}
-
-/** Whether state `a` costs less than `b`: fewer drops, then respells, then escapes, and where they
- *  cost as much, the person's character on the outer marks first, then fewer escapes early. */
-function cheaper(a: PassState, b: PassState): boolean {
-  for (let index = 0; index < 3; index++) {
-    if (a.cost[index] !== b.cost[index]) return a.cost[index] < b.cost[index];
-  }
-  const order = { drop: 2, keep: 0, other: 1 };
-  for (let index = 0; index < a.picks.length; index++) {
-    if (a.picks[index] !== b.picks[index]) return order[a.picks[index]] < order[b.picks[index]];
-  }
-  return a.esc < b.esc;
-}
-
-/** The cost `cost` with `pick` of `unknown` and `escapes` more escaped runs added. */
-function costWith(
-  cost: Cost,
-  unknown: Unknown | undefined,
-  pick: Pick | undefined,
-  escapes: number
-): Cost {
-  const dropped = pick === "drop" && unknown?.mark.char !== "~" ? 1 : 0;
-  return [cost[0] + dropped, cost[1] + (pick === "other" ? 1 : 0), cost[2] + escapes];
-}
-
-/** The cheapest state of `side`'s pass whose every check holds, or undefined where none does: the
- *  unknowns taken in order, each state making its successors by `step` for each pick and, at a
- *  group's first unknown whose literal cells may take backslashes, each escape choice, the
- *  cheapest kept for each key; then each last state finished by `finish` for each choice of the
- *  edge's escape. Counts the states it reaches in `count`. */
-function cheapest<S extends PassState>(
-  side: Side,
-  drops: boolean,
-  count: { states: number },
-  initial: S,
-  step: (state: S, index: number, pick: Pick, escaping: boolean | undefined) => S | undefined,
-  finish: (state: S, escaping: boolean) => S | undefined
-): S | undefined {
-  let layer = new Map<string, S>([[initial.key, initial]]);
-  count.states += 1;
-  for (const [index] of side.unknowns.entries()) {
-    const group = side.groups.find((each) => each.first === index);
-    const escapes = group !== undefined && escapable(side, group) ? [false, true] : [undefined];
-    const next = new Map<string, S>();
-    for (const state of layer.values()) {
-      for (const pick of picksFor(side, index, state.picks, state.kinds, drops)) {
-        for (const escaping of escapes) {
-          const made = step(state, index, pick, escaping);
-          if (made === undefined) continue;
-          const held = next.get(made.key);
-          if (held === undefined || cheaper(made, held)) next.set(made.key, made);
-        }
-      }
-    }
-    count.states += next.size;
-    layer = next;
-  }
-  let best: S | undefined;
-  for (const state of layer.values()) {
-    for (const escaping of side.edge > 0 ? [false, true] : [false]) {
-      const done = finish(state, escaping);
-      if (done !== undefined && (best === undefined || cheaper(done, best))) best = done;
-    }
-  }
-  return best;
-}
-
-/** Whether `window` pairs as meant (`windowHolds`) with the side's resolver first, or, for a side
- *  with no unknowns, whose window is the whole side, the one its own first run calls for. */
-function holds(side: Side, window: Window, parts: readonly number[]) {
-  const first =
-    side.unknowns.length === 0
-      ? (firstKind(window.cells.map((cell) => cell.char)) ?? "attention")
-      : side.first;
-  return windowHolds(window, first, side.marks, parts);
+  readonly widest: number;
 }
 
 /** The segment of the left side's block the pass is in, the innermost so far: its index among the
@@ -226,8 +131,9 @@ interface LeftSegment {
 /** A part of the person's delimiters on the left whose check against its segment waits for the
  *  openers between it and the part its segment walks back from: what the words' pairs leave of its
  *  run, its delimiters tagged as the window's part, its flags, its segment and character, the
- *  segment's width up to it (`upto`), and the openers the words leave alive after it so far
- *  (`aliveCode`). */
+ *  segment's width up to it (`upto`), the openers the words leave alive after it so far, in their
+ *  class (`openerClass`), and whether its stretch pairs as meant only on micromark's second pass
+ *  inside the outer part's pair, which took it whole by its segment there (`enclosed`). */
 interface LeftPart {
   readonly cells: readonly Cell[];
   readonly open: boolean;
@@ -235,19 +141,25 @@ interface LeftPart {
   readonly seg: number;
   readonly char: Delimiter;
   readonly upto: number;
-  readonly between: readonly string[];
+  readonly between: readonly Opener[];
+  readonly enclosed: boolean;
 }
 
-/** A state of the left pass: the openers the settled words leave alive (`aliveCode`), one of the
- *  kind micromark resolves second only past the last part of the kind it resolves first, as that
- *  part's pair, which closes in the block, resolves the runs after it alone; the cells not settled
- *  yet (`region`), the class of the character before them, and that character where it is a
+/** A state of the left pass: the openers the settled words leave alive, in their class, one of
+ *  the kind micromark resolves second only past the last part of the kind it resolves first, as
+ *  that part's pair, which closes in the block, resolves the runs after it alone; whether a part of
+ *  the kind resolved first has settled (`fenced`), whose pair at the block resolves every run after
+ *  it once more, among themselves, so the openers after the last such part are kept apart
+ *  (`after`); the cells not settled yet (`region`), their placed cells in their class
+ *  (`canonicalHeld`), the class of the character before them, and that character where it is a
  *  delimiter a run can hold (`tip`); the current segment; and the parts whose checks wait, one of
  *  each kind. A segment of the kind resolved first pairs before the segments inside it of the
  *  other kind, so it walks back over every part of theirs to the next part of its own kind; one of
  *  the other kind pairs after every segment inside it, and walks back to the next part. */
 interface LeftState extends PassState {
-  readonly alive: readonly string[];
+  readonly alive: readonly Opener[];
+  readonly after: readonly Opener[];
+  readonly fenced: boolean;
   readonly region: readonly Cell[];
   readonly before: Neighbour;
   readonly tip: string;
@@ -256,53 +168,83 @@ interface LeftState extends PassState {
   readonly secondPart: LeftPart | undefined;
 }
 
-/** The point of the unsettled cells `cells` of a left side before which every run's pairing is
- *  settled: before the last run, which the next delimiters may lengthen, and before every run
- *  that holds a delimiter of a mark whose other delimiter is not there yet. */
-function settlePoint(cells: readonly Cell[], marks: ReadonlyMap<number, RunMark>): number {
-  let point = cells.length;
-  if (point > 0 && delimiterAt(cells, point - 1)) point = runStart(cells, point - 1);
+/** Where the unsettled cells `cells` of a left side split, before `cap` at most: every run before
+ *  `point` is settled once the run from `point` to `through` has closed what it closes there, and
+ *  the runs from `point` on wait. The last run waits, as the next delimiters may lengthen it, and
+ *  so does every run that holds a delimiter of a mark whose other delimiter stands in the last run
+ *  or is not placed yet. A mark that opens before `point` and closes after it (`crossing`, the
+ *  places of its delimiters) closes in the run at `point`, as one that closed further would hold
+ *  that run's own placed opener, so that run, complete, joins the settled stretch's check for what
+ *  it closes (`through` past it, else `point`). */
+function settlePoint(
+  cells: readonly Cell[],
+  marks: ReadonlyMap<number, RunMark>,
+  cap: number
+): {
+  readonly point: number;
+  readonly through: number;
+  readonly crossing: readonly (readonly number[])[];
+} {
+  const last =
+    cells.length > 0 && delimiterAt(cells, cells.length - 1)
+      ? runStart(cells, cells.length - 1)
+      : cells.length;
+  const places = new Map<number, number[]>();
+  for (const [at, { tag }] of cells.entries()) {
+    if (tag.kind !== "fixed" || tag.owner === "literal") continue;
+    places.set(tag.owner.mark, [...(places.get(tag.owner.mark) ?? []), at]);
+  }
+  let point = Math.min(last, cap);
+  for (const [mark, at] of places) {
+    if (at.length === 2 * (marks.get(mark)?.width ?? 0) && at.every((each) => each < last))
+      continue;
+    for (const each of at) if (each < last) point = Math.min(point, runStart(cells, each));
+  }
   for (;;) {
-    const counts = new Map<number, number>();
-    for (let at = 0; at < point; at++) {
-      const { tag } = cells[at];
-      if (tag.kind === "fixed" && tag.owner !== "literal") {
-        counts.set(tag.owner.mark, (counts.get(tag.owner.mark) ?? 0) + 1);
+    const end = point < last ? runEnd(cells, point) : point;
+    const crossing: (readonly number[])[] = [];
+    let moved = false;
+    for (const at of places.values()) {
+      if (!at.some((each) => each < point) || !at.some((each) => each >= point)) continue;
+      if (at.some((each) => each >= end)) {
+        point = runStart(cells, Math.min(...at));
+        moved = true;
+        break;
       }
+      crossing.push(at);
     }
-    const broken = cells.findIndex(
-      ({ tag }, at) =>
-        at < point &&
-        tag.kind === "fixed" &&
-        tag.owner !== "literal" &&
-        counts.get(tag.owner.mark) !== 2 * (marks.get(tag.owner.mark)?.width ?? 0)
-    );
-    if (broken === -1) return point;
-    point = runStart(cells, broken);
+    if (!moved) return { crossing, point, through: crossing.length > 0 ? end : point };
   }
 }
 
 /** Whether the left block's segment of `part`, after a character of the class `before`, walks
  *  back over the openers `between` to `part` and takes exactly its delimiters: the segment as long
- *  as it is up to the part, the segment outside it or the block's outer neighbour after it. */
+ *  as it is up to the part, the segment outside it or the block's outer neighbour after it. A part
+ *  whose stretch's second pass took it whole (`enclosed`) needs only that no opener of `between`
+ *  takes the segment, as what the second pass takes is out of this window's reach. */
 function leftWalk(
   side: Side,
   part: LeftPart,
-  between: readonly string[],
+  between: readonly Opener[],
   before: Neighbour
 ): boolean {
   const after = part.seg === 0 ? side.outer : "attention";
   const flags = runFlags(part.char, STAND[before], STAND[after]);
-  const window = withAlive(
-    { cells: island(part.cells, part.open, part.close), fences: [], noClose: new Set([1]) },
-    between
-  );
   const segment: Cell[] = Array.from({ length: part.upto }, () => ({
     char: part.char,
     tag: { kind: "block", seg: 0 },
   }));
+  const window = withAlive(
+    { cells: island(part.cells, part.open, part.close), fences: [], noClose: new Set([1]) },
+    between
+  );
   window.cells.push(...island(segment, flags.open, flags.close));
-  return holds(side, window, [part.cells.filter((cell) => cell.tag.kind === "part").length]).ok;
+  if (holds(side, window, [part.cells.filter((cell) => cell.tag.kind === "part").length]).ok)
+    return true;
+  if (!part.enclosed) return false;
+  const alone = withAlive({ cells: [], fences: [], noClose: new Set() }, between);
+  alone.cells.push(...island(segment, flags.open, flags.close));
+  return holds(side, alone, []).ok;
 }
 
 /** The left segment `segment` after the check of the waiting part `part`, the openers `between`
@@ -314,7 +256,7 @@ function foldWalk(
   side: Side,
   segment: LeftSegment | undefined,
   part: LeftPart,
-  between: readonly string[],
+  between: readonly Opener[],
   last: Neighbour | undefined
 ): LeftSegment | undefined {
   if (segment === undefined) return undefined;
@@ -330,11 +272,84 @@ function foldWalk(
   return notInner || inner !== 0 ? { ...segment, inner, notInner } : undefined;
 }
 
+/** `segment` with its width in its class (`outsideWidth`), or, where `cells` hold its placed
+ *  cells, as wide as they make it up to its last one. */
+function segmentIn(
+  segment: LeftSegment | undefined,
+  cells: readonly Cell[]
+): LeftSegment | undefined {
+  if (segment === undefined) return undefined;
+  let width = outsideWidth(segment.width);
+  for (const { tag } of cells) if (tag.kind === "held" && tag.seg === segment.id) width = tag.upto;
+  return { ...segment, width };
+}
+
+/** Whether the cells `region` of the left state `state`, up to `through`, pair as meant on
+ *  micromark's second pass inside the outer part's pair. Once that pair forms, the runs between are
+ *  resolved again with what is left of them (`pairCells`), after the segments of the parts placed
+ *  in them took those parts; so a fixed mark that the rule of three skips while a part's cells
+ *  lengthen its run may pair then. The window holds the outer waiting part, the cells with their
+ *  parts, then the parts' segments, innermost first, then the outer part's segment. */
+function enclosed(
+  side: Side,
+  state: LeftState,
+  region: readonly Cell[],
+  through: number,
+  final: Neighbour | undefined
+): boolean {
+  const cells = region.slice(0, through);
+  const segs = [
+    ...new Set(cells.flatMap((cell) => (cell.tag.kind === "held" ? [cell.tag.seg] : []))),
+  ].sort((a, b) => b - a);
+  const least = Math.min(...segs);
+  let outer: LeftPart | undefined;
+  for (const part of [state.firstPart, state.secondPart]) {
+    if (part !== undefined && part.seg < least && (outer === undefined || part.seg > outer.seg))
+      outer = part;
+  }
+  if (segs.length === 0 || outer === undefined) return false;
+  const parts = [...segs, outer.seg];
+  const counts = parts.map(
+    (seg) => cells.filter((cell) => cell.tag.kind === "held" && cell.tag.seg === seg).length
+  );
+  counts[parts.length - 1] = outer.upto;
+  const window = withAlive({ cells: [], fences: [], noClose: new Set() }, state.alive);
+  withAlive(window, state.after);
+  const tagged = (part: number): Tag => ({ kind: "part", part, seg: parts[part] });
+  const own = Array.from({ length: outer.upto }, () => ({
+    char: outer.char,
+    tag: tagged(parts.length - 1),
+  }));
+  window.noClose.add(window.cells.length + 1);
+  window.cells.push(...island(own, true, outer.close));
+  window.cells.push(...standIn(state.before, region[0].char));
+  for (const cell of cells) {
+    const { tag } = cell;
+    window.cells.push(
+      tag.kind === "held" ? { char: cell.char, tag: tagged(parts.indexOf(tag.seg)) } : cell
+    );
+  }
+  const next = through < region.length ? neighbour(region[through].char) : (final ?? "space");
+  window.cells.push(...standIn(next, cells[cells.length - 1].char));
+  for (const [part, seg] of parts.entries()) {
+    const char =
+      part === parts.length - 1
+        ? outer.char
+        : (cells.find((cell) => cell.tag.kind === "held" && cell.tag.seg === seg)?.char ?? "*");
+    for (let n = 0; n < counts[part]; n++) window.cells.push({ char, tag: { kind: "block", seg } });
+  }
+  window.cells.push(...standIn(final ?? "space", window.cells[window.cells.length - 1].char));
+  return holds(side, window, counts).ok;
+}
+
 /** The left state `state` with the cells `content` placed after its unsettled ones and the
  *  settled stretch checked (`settlePoint`; all of it where `final` names the class of what follows
- *  the words): every pair micromark makes there meant, every part there able to open and holding
- *  one emphasis at most, and the waiting part checked once the next settles (`foldWalk`).
- *  Undefined where a check fails. */
+ *  the words), with the run that closes marks of it: every pair micromark makes there meant, every
+ *  part there able to open and holding one emphasis at most, and the waiting part checked once the
+ *  next settles (`foldWalk`). A mark that run closes must close in the run's own turn, else what
+ *  pairs it later depends on what later delimiters take of that run, and the stretch from its
+ *  opener on waits too. What that run closed leaves the cells still to settle, and their placed
+ *  cells are kept in their class (`canonicalHeld`). Undefined where a check fails. */
 function advanceLeft(
   side: Side,
   state: LeftState,
@@ -342,24 +357,54 @@ function advanceLeft(
   final: Neighbour | undefined
 ): LeftState | undefined {
   const region = [...state.region, ...content];
-  const point = final === undefined ? settlePoint(region, side.marks) : region.length;
-  if (point === 0) return { ...state, region };
-  const settled = region.slice(0, point);
-  const after = point < region.length ? neighbour(region[point].char) : (final ?? "space");
-  const window = withAlive({ cells: [], fences: [], noClose: new Set() }, state.alive);
-  window.cells.push(...standIn(state.before, settled[0].char));
-  const base = window.cells.length;
-  window.cells.push(...settled, ...standIn(after, settled[point - 1].char));
   const firstChars = side.first === "attention" ? "*_" : "~";
-  for (const [at, cell] of settled.entries()) {
-    if (cell.tag.kind === "held" && firstChars.includes(cell.char)) window.fences.push(base + at);
+  const windowOf = (point: number, through: number, fenced: boolean) => {
+    const window = withAlive({ cells: [], fences: [], noClose: new Set() }, state.alive);
+    if (fenced && state.fenced) {
+      window.fences.push(window.cells.length + 1);
+      window.cells.push(...island([{ char: firstChars[0], tag: OTHER }], false, false));
+    }
+    withAlive(window, state.after);
+    window.cells.push(...standIn(state.before, region[0].char));
+    const base = window.cells.length;
+    const after = through < region.length ? neighbour(region[through].char) : (final ?? "space");
+    window.cells.push(...region.slice(0, through), ...standIn(after, region[through - 1].char));
+    for (const [at, cell] of region.slice(0, point).entries()) {
+      if (fenced && cell.tag.kind === "held" && firstChars.includes(cell.char))
+        window.fences.push(base + at);
+    }
+    return { base, window };
+  };
+  let split =
+    final === undefined
+      ? settlePoint(region, side.marks, region.length)
+      : { crossing: [], point: region.length, through: region.length };
+  if (split.crossing.length > 0) {
+    const { base, window } = windowOf(split.point, split.through, false);
+    const { pairs } = holds(side, window, []);
+    const paired = (at: number) =>
+      pairs.some(
+        ({ close, open }) =>
+          (open[0] <= base + at && base + at < open[1]) ||
+          (close[0] <= base + at && base + at < close[1])
+      );
+    const loose = split.crossing.filter((at) => !at.every(paired));
+    if (loose.length > 0)
+      split = settlePoint(region, side.marks, runStart(region, Math.min(...loose.flat())));
   }
-  const { ok, sequences } = holds(side, window, []);
-  if (!ok) return undefined;
+  const { point, through } = split;
+  if (point === 0) {
+    const cells = canonicalHeld(region, false);
+    return cells && { ...state, region: cells, segment: segmentIn(state.segment, cells) };
+  }
+  const settled = region.slice(0, point);
+  const { base, window } = windowOf(point, through, true);
+  const { ok, pairs, sequences } = holds(side, window, []);
+  if (!ok && !enclosed(side, state, region, through, final)) return undefined;
   let { firstPart, secondPart, segment } = state;
   let firstBetween = [...(firstPart?.between ?? [])];
   let secondBetween = [...(secondPart?.between ?? [])];
-  const alive: { readonly code: string; readonly at: number }[] = [];
+  const alive: { readonly opener: Opener; readonly at: number }[] = [];
   let lastFirst = -1;
   for (const sequence of sequences) {
     if (sequence.first < base || sequence.first >= base + point) continue;
@@ -390,6 +435,7 @@ function advanceLeft(
           ),
         char: sequence.char,
         close: sequence.close,
+        enclosed: !ok && held.length === Math.max(...held.map((tag) => tag.upto)),
         open: sequence.open,
         seg: held[0].seg,
         upto: Math.max(...held.map((tag) => tag.upto)),
@@ -403,51 +449,66 @@ function advanceLeft(
         secondBetween = [];
       }
     } else if (opener) {
-      firstBetween.push(aliveCode(sequence));
-      secondBetween.push(aliveCode(sequence));
+      firstBetween.push(openerOf(sequence));
+      secondBetween.push(openerOf(sequence));
     }
-    if (opener) alive.push({ at: sequence.first, code: aliveCode(sequence) });
+    if (opener) alive.push({ at: sequence.first, opener: openerOf(sequence) });
   }
-  const second = (code: string) => !firstChars.includes(code[0]);
-  const kept = [
-    ...(lastFirst === -1 ? state.alive : state.alive.filter((code) => !second(code))),
-    ...alive
-      .filter((entry) => !second(entry.code) || entry.at > lastFirst)
-      .map((entry) => entry.code),
-  ];
-  const waiting = (part: LeftPart | undefined, between: readonly string[]) =>
-    part === undefined ? undefined : { ...part, between: [...new Set(between)].sort() };
+  const second = (opener: Opener) => !firstChars.includes(opener.char);
+  const fenced = state.fenced || lastFirst !== -1;
+  const opened = alive.filter((entry) => entry.at > lastFirst).map((entry) => entry.opener);
+  const [outside, inside] =
+    lastFirst !== -1
+      ? [
+          [
+            ...state.alive,
+            ...state.after,
+            ...alive.filter((entry) => entry.at <= lastFirst).map((entry) => entry.opener),
+          ].filter((opener) => !second(opener)),
+          opened,
+        ]
+      : fenced
+        ? [state.alive, [...state.after, ...opened]]
+        : [[...state.alive, ...opened], []];
+  const waiting = (part: LeftPart | undefined, between: readonly Opener[]) =>
+    part === undefined ? undefined : { ...part, between: openerClass(between) };
+  const closed = closedIn(pairs, base + point, base + through);
+  const cells = canonicalHeld(region.slice(point + closed), false);
+  if (cells === undefined) return undefined;
   return {
     ...state,
-    alive: [...new Set(kept)].sort(),
+    after: openerClass(inside),
+    alive: openerClass(outside),
     before: neighbour(settled[point - 1].char),
+    fenced,
     firstPart: waiting(firstPart, firstBetween),
-    region: region.slice(point),
+    region: cells,
     secondPart: waiting(secondPart, secondBetween),
-    segment,
+    segment: segmentIn(segment, cells),
     tip: delimiterAt(region, point - 1) ? region[point - 1].char : "",
   };
 }
 
-/** The key of a left state: what its checks still to come read. */
+/** The key of a left state: what its checks still to come read. A segment is read only as the
+ *  current one or one left behind, and as the outermost or not. */
 function leftKey(state: LeftState): string {
   const current = state.segment?.id ?? -1;
-  const seg = (id: number) => `${current - id}${id === 0 ? "z" : ""}`;
+  const seg = (id: number) => `${id === current ? "c" : "b"}${id === 0 ? "z" : ""}`;
   const held = (tag: Extract<Tag, { kind: "held" }>) =>
-    `h${seg(tag.seg)}.${lengthClass(tag.upto)}${tag.emphasis ? "e" : ""}`;
+    `${seg(tag.seg)}.${tag.upto}${tag.emphasis ? "e" : ""}`;
   const partKey = (part: LeftPart | undefined) =>
     part === undefined
       ? ""
-      : `${cellsKey(part.cells, held)}/${part.open ? 1 : 0}${part.close ? 1 : 0}${part.char}${lengthClass(part.upto)}/${seg(part.seg)}/${part.between.join(",")}`;
+      : `${cellsKey(part.cells, held)}/${part.open ? 1 : 0}${part.close ? 1 : 0}${part.enclosed ? 1 : 0}${part.char}${part.upto}/${seg(part.seg)}/${openersKey(part.between)}`;
   const { segment } = state;
   return [
-    state.kinds,
-    state.alive.join(","),
+    `${state.kinds}${state.tilde ? "~" : ""}`,
+    `${openersKey(state.alive)}${state.fenced ? "|" : ""}${openersKey(state.after)}`,
     cellsKey(state.region, held),
     `${state.before}${state.tip}`,
     segment === undefined
       ? ""
-      : `${segment.char}${lengthClass(segment.width)}.${segment.inner}${segment.notInner ? 1 : 0}${segment.id === 0 ? "z" : ""}`,
+      : `${segment.char}${segment.width}.${segment.inner}${segment.notInner ? 1 : 0}${segment.id === 0 ? "z" : ""}`,
     partKey(state.firstPart),
     partKey(state.secondPart),
   ].join(";");
@@ -464,7 +525,7 @@ function stepLeft(
   escaping: boolean | undefined
 ): LeftState | undefined {
   const unknown = side.unknowns[index];
-  const at = side.groups.findIndex((group) => group.first <= index && index <= group.last);
+  const at = side.groupOf[index];
   const group = side.groups[at];
   const content: Cell[] = [];
   if (index === group.first) {
@@ -503,18 +564,16 @@ function stepLeft(
   if (next === undefined) return undefined;
   const made: LeftState = {
     ...next,
-    cost: costWith(state.cost, unknown, pick, escaping ? 1 : 0),
-    esc: state.esc + (escaping === undefined ? "" : escaping ? "1" : "0"),
     kinds: char === undefined ? state.kinds : state.kinds | kindOf(unknown.mark),
-    picks: [...state.picks, pick],
+    tilde: char === undefined ? state.tilde : char === "~",
   };
   return { ...made, key: leftKey(made) };
 }
 
-/** The left state with the words after the last delimiter placed, the literal run beside the
- *  block escaped or not (`escaping`), and every check left made, the current segment as the
- *  innermost; undefined where one fails. */
-function finishLeft(side: Side, state: LeftState, escaping: boolean): LeftState | undefined {
+/** Whether the left state finishes with the words after the last delimiter placed, the literal
+ *  run beside the block escaped or not (`escaping`), and every check left made, the current
+ *  segment as the innermost. */
+function finishLeft(side: Side, state: LeftState, escaping: boolean): boolean {
   const count = side.groups.length;
   const near = side.gaps[count];
   const split = near.length - side.edge;
@@ -529,36 +588,29 @@ function finishLeft(side: Side, state: LeftState, escaping: boolean): LeftState 
     content,
     state.segment === undefined ? side.outer : "attention"
   );
-  if (done === undefined) return undefined;
+  if (done === undefined) return false;
   let { segment } = done;
   // A delimiter the words end with joins the innermost segment's run, which then takes it.
-  if (segment !== undefined && done.tip === segment.char) return undefined;
+  if (segment !== undefined && done.tip === segment.char) return false;
   for (const part of [done.secondPart, done.firstPart]) {
     if (part === undefined) continue;
     segment = foldWalk(side, segment, part, part.between, done.before);
-    if (segment === undefined) return undefined;
+    if (segment === undefined) return false;
   }
-  if (segment !== undefined && ((segment.inner >> CLASSES.indexOf(done.before)) & 1) === 0)
-    return undefined;
-  return {
-    ...done,
-    cost: costWith(state.cost, undefined, undefined, escaping ? 1 : 0),
-    esc: state.esc + (side.edge > 0 ? (escaping ? "1" : "0") : ""),
-    segment,
-  };
+  return segment === undefined || ((segment.inner >> CLASSES.indexOf(done.before)) & 1) === 1;
 }
 
-/** The cheapest choice for the left side `side` (`cheapest`). */
-function leftPass(side: Side, drops: boolean, count: { states: number }): LeftState | undefined {
+/** The cheapest choice for the left side `side`, with `drops` or not (`cheapest`). */
+function leftPass(side: Side, drops: boolean, count: Count): Choice | undefined {
   const initial: LeftState = {
+    after: [],
     alive: [],
     before: "space",
-    cost: [0, 0, 0],
-    esc: "",
+    fenced: false,
     firstPart: undefined,
     key: "",
     kinds: 0,
-    picks: [],
+    tilde: false,
     region: [],
     secondPart: undefined,
     segment: undefined,
@@ -574,338 +626,55 @@ function leftPass(side: Side, drops: boolean, count: { states: number }): LeftSt
   );
 }
 
-/** A state of the right pass: the block's segments so far, outermost first, each with its width;
- *  the verdicts so far for the last of them as the block's last segment, by the class of the
- *  words' first character (`last`, a bit for each class of `CLASSES`), and as one with a segment
- *  after it (`notLast`); the words from the earliest placed character to the end of the last part
- *  checked so far, which waits (`tail`); and that part's run with its trail, as many cells as
- *  `size`, and the class of what follows them (`pending`). */
-interface RightState extends PassState {
-  readonly block: readonly { readonly char: Delimiter; readonly width: number }[];
-  readonly last: number;
-  readonly notLast: boolean;
-  readonly tail: readonly Cell[];
-  readonly pending: { readonly size: number; readonly after: Neighbour } | undefined;
+/** The edit that puts a backslash before each delimiter and backtick of `text` from the first of
+ *  `offsets` to past the last. */
+function escapeAt(text: string, offsets: readonly number[]): SourceEdit {
+  return escapedRun(text, [offsets[0], offsets[offsets.length - 1] + 1]);
 }
 
-/** `window` with the right block's segments up to `upTo`, that one as wide as `width`, after a
- *  stand-in for the block's outer neighbour; each segment of the kind micromark resolves first
- *  whose mark closes past the window, those before `upTo` and `upTo` itself where `outside`, is a
- *  fence (`pairCells`). */
-function withBlock(
-  side: Side,
-  window: Window,
-  block: RightState["block"],
-  upTo: number,
-  width: number,
-  outside: boolean
-): Window {
-  window.cells.push(...standIn(side.outer, block[0].char));
-  const firstChars = side.first === "attention" ? "*_" : "~";
-  for (let seg = 0; seg <= upTo; seg++) {
-    const { char } = block[seg];
-    if (firstChars.includes(char) && (seg < upTo || outside))
-      window.fences.push(window.cells.length);
-    const tag: Tag = { kind: "block", seg };
-    for (let n = 0; n < (seg < upTo ? block[seg].width : width); n++)
-      window.cells.push({ char, tag });
-  }
-  return window;
-}
+/** The last choices the pass made (`solve`), by the side it judged and whether it allowed drops,
+ *  with the widest step it took: the planner's split (`markSplit`) and the check's count of drops
+ *  (`fewestDrops`) judge the same side of one text with drops, so the second reads the first's
+ *  choice. A press judges few sides, so few are kept. */
+const choices = new Map<string, { readonly choice: Choice | undefined; readonly widest: number }>();
+const KEPT_CHOICES = 4;
 
-/** Whether no segment of the right block `block` pairs with an earlier one, the last followed by
- *  another. */
-function blockHolds(side: Side, block: RightState["block"]): boolean {
-  const top = block.length - 1;
-  const window = withBlock(
-    side,
-    { cells: [], fences: [], noClose: new Set() },
-    block,
-    top,
-    block[top].width,
-    true
-  );
-  window.cells.push(...standIn("attention", block[top].char));
-  return holds(side, window, []).ok;
-}
-
-/** `window` with what is left, after its part's pair, of the run of the right words `tail` from
- *  `from` to `to`, whose last part's delimiter ends at `lastHeld`: its trail, an opener whose turn
- *  to close came before, after a stand-in for what precedes it; or a stand-in for that part. */
-function withRest(
-  window: Window,
-  tail: readonly Cell[],
-  from: number,
-  to: number,
-  lastHeld: number
-): Window {
-  const rest = tail.slice(lastHeld + 1, to);
-  if (rest.length === 0) {
-    window.cells.push(...standIn("attention", tail[to]?.char ?? "a"));
-    return window;
+/** The cheapest choice for `side` (`leftPass`, `rightPass`), with drops or not, and the widest
+ *  step it takes in `count`. */
+function solve(side: Side, drops: boolean, count: Count): Choice | undefined {
+  const key = `${drops}\n${JSON.stringify({ ...side, marks: [...side.marks] })}`;
+  let kept = choices.get(key);
+  if (kept === undefined) {
+    const own: Count = { widest: 0 };
+    const choice = side.right ? rightPass(side, drops, own) : leftPass(side, drops, own);
+    kept = { choice, widest: own.widest };
+    choices.set(key, kept);
+    const oldest = choices.keys().next().value;
+    if (choices.size > KEPT_CHOICES && oldest !== undefined) choices.delete(oldest);
   }
-  const merged = rest[0].char === tail[lastHeld].char && delimiterAt(tail, lastHeld + 1);
-  const before = !merged ? "attention" : from > 0 ? neighbour(tail[from - 1].char) : "space";
-  window.cells.push(...standIn(before, rest[0].char));
-  window.noClose.add(window.cells.length);
-  window.cells.push(...rest);
-  return window;
-}
-
-/** Whether the waiting part `pending` of the right state `state` pairs with its segment and the
- *  words between it and the run before it pair as meant: the block up to the part's segment,
- *  followed by a character of the class `after` where later segments go, then what the run `inner`
- *  (from, to) of the words before it leaves; or, where `inner` is undefined, the whole block right
- *  before the words. */
-function rightWindow(
-  side: Side,
-  state: RightState,
-  pending: NonNullable<RightState["pending"]>,
-  inner: { readonly from: number; readonly to: number; readonly lastHeld: number } | undefined,
-  after: Neighbour
-): boolean {
-  const { tail } = state;
-  const start = tail.length - pending.size;
-  const run = tail.slice(start);
-  const held = run.flatMap((cell) => (cell.tag.kind === "held" ? [cell.tag] : []));
-  const least = Math.min(...held.map((tag) => tag.upto));
-  const outside = least - held.filter((tag) => tag.upto === least).length > 0;
-  const seg = held[0].seg;
-  const width = Math.max(...held.map((tag) => tag.upto));
-  const window = withBlock(
-    side,
-    { cells: [], fences: [], noClose: new Set() },
-    state.block,
-    seg,
-    width,
-    outside
-  );
-  if (inner !== undefined) {
-    window.cells.push(...standIn(after, state.block[seg].char));
-    withRest(window, tail, inner.from, inner.to, inner.lastHeld);
-  }
-  window.cells.push(...tail.slice(inner?.to ?? 0, start));
-  const part: Tag = { kind: "part", part: 0, seg };
-  window.cells.push(
-    ...run.map((cell) => (cell.tag.kind === "held" ? { char: cell.char, tag: part } : cell))
-  );
-  window.cells.push(...standIn(pending.after, run[run.length - 1].char));
-  return holds(side, window, [held.length]).ok;
-}
-
-/** The right state `state` with the cells `content` placed before its words, and the run they
- *  settle checked: where it holds a part, the waiting part's window against it (`rightWindow`)
- *  under each class that may follow the part's segment, or, for the first part, the words after
- *  it; the new part then waits. With `final` every run settles. Undefined where a check fails. */
-function settleRight(
-  side: Side,
-  state: RightState,
-  content: readonly Cell[],
-  final: boolean
-): RightState | undefined {
-  const tail = [...content, ...state.tail];
-  const placed = { ...state, tail };
-  const old = content.length;
-  if (old >= tail.length || !delimiterAt(tail, old)) return placed;
-  const from = runStart(tail, old);
-  if (!final && from === 0) return placed;
-  const end = runEnd(tail, old);
-  let lastHeld = -1;
-  let emphases = 0;
-  for (let at = from; at < end; at++) {
-    const { tag } = tail[at];
-    if (tag.kind !== "held") continue;
-    lastHeld = at;
-    if (tag.emphasis) emphases++;
-  }
-  if (lastHeld === -1) return placed;
-  if (emphases > 1) return undefined;
-  const heldTag = tail[lastHeld].tag;
-  const to = Math.max(end, lastHeld + 1 + (heldTag.kind === "held" ? heldTag.trail : 0));
-  let { last, notLast } = state;
-  if (state.pending === undefined) {
-    const window = withRest(
-      { cells: [], fences: [], noClose: new Set() },
-      tail,
-      from,
-      to,
-      lastHeld
-    );
-    window.cells.push(...tail.slice(to), ...standIn("space", tail[tail.length - 1].char));
-    if (!holds(side, window, []).ok) return undefined;
-  } else {
-    const inner = { from, lastHeld, to };
-    const { pending } = state;
-    const held = tail
-      .slice(tail.length - pending.size)
-      .find((cell) => cell.tag.kind === "held")?.tag;
-    if (held?.kind !== "held") return undefined;
-    if (held.seg < state.block.length - 1) {
-      if (!rightWindow(side, placed, pending, inner, "attention")) return undefined;
-    } else {
-      let bits = 0;
-      for (const [bit, kind] of CLASSES.entries()) {
-        if (rightWindow(side, placed, pending, inner, kind)) bits |= 1 << bit;
-      }
-      notLast &&= ((bits >> CLASSES.indexOf("attention")) & 1) === 1;
-      last &= bits;
-      if (!notLast && last === 0) return undefined;
-    }
-  }
-  return {
-    ...placed,
-    last,
-    notLast,
-    pending: { after: to < tail.length ? neighbour(tail[to].char) : "space", size: to - from },
-    tail: tail.slice(0, to),
-  };
-}
-
-/** The key of a right state: what its checks still to come read. */
-function rightKey(state: RightState): string {
-  const held = (tag: Extract<Tag, { kind: "held" }>) =>
-    `h${tag.seg}.${lengthClass(tag.upto)}${tag.emphasis ? "e" : ""}${tag.trail}`;
-  const start = state.tail.length - (state.pending?.size ?? 0);
-  return [
-    state.kinds,
-    state.block.map((seg) => `${seg.char}${lengthClass(seg.width)}`).join(""),
-    `${state.last}${state.notLast ? 1 : 0}`,
-    cellsKey(state.tail.slice(0, start), held),
-    cellsKey(state.tail.slice(start), held),
-    state.pending?.after ?? "",
-  ].join(";");
-}
-
-/** The right state after the unknown `index` takes `pick` and, at its group's first unknown, the
- *  group's literal trail takes backslashes or not (`escaping`): its delimiter written in the block
- *  and placed before the words, with the words between it and the delimiter placed before. */
-function stepRight(
-  side: Side,
-  state: RightState,
-  index: number,
-  pick: Pick,
-  escaping: boolean | undefined
-): RightState | undefined {
-  const unknown = side.unknowns[index];
-  const at = side.groups.findIndex((group) => group.first <= index && index <= group.last);
-  const group = side.groups[at];
-  const trail = index !== group.first ? [] : escaping ? escapedCells(group.trail) : group.trail;
-  const char = charOf(unknown, pick);
-  let { block, last, notLast } = state;
-  const content: Cell[] = [];
-  if (char !== undefined) {
-    const { width } = unknown.mark;
-    const top = block.at(-1);
-    if (top !== undefined && top.char === char && char !== "~") {
-      block = [...block.slice(0, -1), { char, width: top.width + width }];
-    } else {
-      if (top !== undefined && (!notLast || !blockHolds(side, block))) return undefined;
-      block = [...block, { char, width }];
-      last = 15;
-      notLast = true;
-    }
-    const tag: Tag = {
-      emphasis: kindOf(unknown.mark) === 1,
-      kind: "held",
-      seg: block.length - 1,
-      trail: trail.length,
-      upto: block[block.length - 1].width,
-    };
-    content.push(...Array.from({ length: width }, () => ({ char, tag })));
-  }
-  if (index === group.first) {
-    content.push(...trail, ...side.gaps[at], ...(at > 0 ? side.groups[at - 1].lead : []));
-  }
-  const next = settleRight(side, { ...state, block, last, notLast }, content, false);
-  if (next === undefined) return undefined;
-  const made: RightState = {
-    ...next,
-    cost: costWith(state.cost, unknown, pick, escaping ? 1 : 0),
-    esc: state.esc + (escaping === undefined ? "" : escaping ? "1" : "0"),
-    kinds: char === undefined ? state.kinds : state.kinds | kindOf(unknown.mark),
-    picks: [...state.picks, pick],
-  };
-  return { ...made, key: rightKey(made) };
-}
-
-/** The right state with the words before the innermost delimiter placed, the literal run beside
- *  the block escaped or not (`escaping`), and every check left made: the last part against the
- *  whole block, and the block's last segment before the words' first character. Undefined where
- *  one fails. */
-function finishRight(side: Side, state: RightState, escaping: boolean): RightState | undefined {
-  const count = side.groups.length;
-  const near = side.gaps[count];
-  let words = escaping
-    ? [...escapedCells(near.slice(0, side.edge)), ...near.slice(side.edge)]
-    : [...near];
-  if (side.openingEscaped && !escaping && words.length > 0)
-    words = [{ char: "\\", tag: OTHER }, ...words];
-  const content = [...words, ...(count > 0 ? side.groups[count - 1].lead : [])];
-  const finished = {
-    cost: costWith(state.cost, undefined, undefined, escaping ? 1 : 0),
-    esc: state.esc + (side.edge > 0 ? (escaping ? "1" : "0") : ""),
-  };
-  if (count === 0) {
-    const window: Window = {
-      cells: [...standIn(side.outer, content[0]?.char ?? "a"), ...content],
-      fences: [],
-      noClose: new Set(),
-    };
-    window.cells.push(...standIn("space", window.cells[window.cells.length - 1].char));
-    return holds(side, window, []).ok ? { ...state, ...finished } : undefined;
-  }
-  const done = settleRight(side, state, content, true);
-  if (done?.pending === undefined || !rightWindow(side, done, done.pending, undefined, "space")) {
-    return undefined;
-  }
-  const first = CLASSES.indexOf(neighbour(done.tail[0]?.char));
-  return ((done.last >> first) & 1) === 1 ? { ...done, ...finished } : undefined;
-}
-
-/** The cheapest choice for the right side `side` (`cheapest`). */
-function rightPass(side: Side, drops: boolean, count: { states: number }): RightState | undefined {
-  const initial: RightState = {
-    block: [],
-    cost: [0, 0, 0],
-    esc: "",
-    key: "",
-    kinds: 0,
-    last: 15,
-    notLast: true,
-    pending: undefined,
-    picks: [],
-    tail: [],
-  };
-  return cheapest(
-    side,
-    drops,
-    count,
-    { ...initial, key: rightKey(initial) },
-    (state, index, pick, escaping) => stepRight(side, state, index, pick, escaping),
-    (state, escaping) => finishRight(side, state, escaping)
-  );
+  count.widest = Math.max(count.widest, kept.widest);
+  return kept.choice;
 }
 
 /** The split's delimiters (`MarkSplit`): for each scope the marks the cut stands in hold their
- *  delimiters in, a link's words or the paragraph's, the cheapest choice on each side (`leftPass`,
- *  `rightPass`), first with no mark dropped, then with drops; where even that finds none, the side
- *  keeps the person's spelling. */
+ *  delimiters in, a link's words or the paragraph's, the cheapest choice on each side (`solve`),
+ *  first with no mark dropped, then with drops; where even that finds none, the side keeps the
+ *  person's spelling. */
 export function markSplit(
   text: string,
   nodes: readonly Inline[],
   runs: ParagraphRuns,
   cut: MarkCut
 ): MarkSplit {
-  const left = new Map<number, Spell>();
-  const right = new Map<number, Spell>();
+  const left = new Map<number, Delimiter | "none">();
+  const right = new Map<number, Delimiter | "none">();
   const leftEdits: SourceEdit[] = [];
   const rightEdits: SourceEdit[] = [];
-  const count = { states: 0 };
+  const count: Count = { widest: 0 };
   for (const level of splitSides(text, nodes, runs, cut)) {
     for (const side of [level.left, level.right]) {
       const [spells, edits] = side.right ? [right, rightEdits] : [left, leftEdits];
-      const pass = side.right ? rightPass : leftPass;
-      const best = pass(side, false, count) ?? pass(side, true, count);
+      const best = solve(side, false, count) ?? solve(side, true, count);
       for (const [index, unknown] of side.unknowns.entries()) {
         const pick = best?.picks[index] ?? "keep";
         const char = charOf(unknown, pick);
@@ -922,13 +691,13 @@ export function markSplit(
       let bit = 0;
       for (const group of side.groups) {
         if (!escapable(side, group)) continue;
-        if (best.esc[bit++] === "1")
-          edits.push(escapeEdit(text, side.right ? group.trailOffsets : group.leadOffsets));
+        if (best.esc[bit++])
+          edits.push(escapeAt(text, side.right ? group.trailOffsets : group.leadOffsets));
       }
-      if (side.edge > 0 && best.esc[bit] === "1") {
+      if (side.edge > 0 && best.esc[bit]) {
         const near = side.gapOffsets[side.gapOffsets.length - 1];
         edits.push(
-          escapeEdit(
+          escapeAt(
             text,
             side.right ? near.slice(0, side.edge) : near.slice(near.length - side.edge)
           )
@@ -949,5 +718,39 @@ export function markSplit(
   }
   leftEdits.sort((a, b) => a.start - b.start);
   rightEdits.sort((a, b) => a.start - b.start);
-  return { left, leftEdits, right, rightEdits, states: count.states };
+  return { left, leftEdits, right, rightEdits, widest: count.widest };
+}
+
+/** How many marks a side must drop at least: the starts of the unknowns it judged, outermost
+ *  first, and the fewest of them any choice that keeps every other mark leaves out (0 where a
+ *  spelling keeps all), or undefined where no choice holds, which the pass counts when first asked
+ *  (`drops`): a side that leaves out none needs no count. */
+export interface SideDrops {
+  readonly marks: readonly number[];
+  readonly drops: () => number | undefined;
+}
+
+/** For the split `cut`, each scope's sides as `markSplit` judges them (`SideDrops`), by the pass
+ *  with drops allowed, whose cost orders drops first. */
+export function fewestDrops(
+  text: string,
+  nodes: readonly Inline[],
+  runs: ParagraphRuns,
+  cut: MarkCut
+): readonly { readonly scope: number; readonly left: SideDrops; readonly right: SideDrops }[] {
+  const judged = (side: Side): SideDrops => {
+    let fewest: { readonly count: number | undefined } | undefined;
+    return {
+      drops: () => {
+        fewest ??= { count: solve(side, true, { widest: 0 })?.cost[0] };
+        return fewest.count;
+      },
+      marks: side.unknowns.map((unknown) => unknown.mark.start),
+    };
+  };
+  return splitSides(text, nodes, runs, cut).map((level) => ({
+    left: judged(level.left),
+    right: judged(level.right),
+    scope: level.scope,
+  }));
 }

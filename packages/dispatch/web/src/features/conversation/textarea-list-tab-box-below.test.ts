@@ -12,7 +12,8 @@ import {
   type ListNode,
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
-import { applyEdit, editorTab, type Place } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { editorTab, type Place } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 /** The blocks of `markdown` as GFM with task items and footnotes reads them: each list as its kind
@@ -112,7 +113,7 @@ for (const [before, outdent, caret, place, after] of [
   test(`${outdent ? "Shift+Tab" : "Tab"} keeps the task state GFM reads for words that open below the marker: ${JSON.stringify(before)}`, async () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     const editor = await editorTab(before, outdent, place);
     if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
@@ -127,7 +128,7 @@ for (const caret of ["- a\n".length, "- a\n- ".length, "- a\n- \n  ".length]) {
     const text = "- a\n- \n  [x] q";
     const edit = listTabEdit(text, caret, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(text, edit)).toBe("- a\n  - \\[x] q");
+    expect(editMade(text, edit)).toBe("- a\n  - \\[x] q");
     expect(edit.map(caret)).toBe("- a\n  - ".length);
   });
 }
@@ -137,7 +138,7 @@ test("Shift+Tab over a selection of words below a bare marker keeps their task",
   const from = text.indexOf("[x] q");
   const edit = listSelectionTabEdit(text, from, from + "[x] q".length, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(text, edit);
+  const moved = editMade(text, edit);
   expect(moved).toBe("- a\n  - b\n-\n  [x] q");
   const editor = await editorTab(text, true, ["q", 0], ["q", 1]);
   if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
@@ -152,7 +153,7 @@ for (const caret of [16, 17]) {
     const text = "- Al0x\n  - Xx2x\n-\n  [x]";
     const edit = listTabEdit(text, caret, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(text, edit);
+    const moved = editMade(text, edit);
     expect(moved).toBe("- Al0x\n  - Xx2x\n  - \n    [x]");
     expect(tasks(moved)).toEqual(tasks("- Al0x\n  - Xx2x\n  -\n    [x]"));
   });
@@ -227,7 +228,7 @@ for (const [plain, outdent, moved] of [
     test(`${outdent ? "Shift+Tab" : "Tab"} keeps the task of a held item's box below its bare marker: ${JSON.stringify(before)}`, async () => {
       const edit = listTabEdit(before, before.indexOf("Al0x") + 1, outdent);
       if (edit === undefined) throw new Error("The key was not taken");
-      const after = applyEdit(before, edit);
+      const after = editMade(before, edit);
       expect(after).toBe(holder(moved));
       const editor = await editorTab(before, outdent, ["Al0x", 1]);
       if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
@@ -253,7 +254,7 @@ for (const [before, outdent, words, after] of [
   test(`Shift+Tab keeps the task of a taken-in item's box below its bare marker: ${JSON.stringify(before)}`, async () => {
     const edit = listTabEdit(before, before.indexOf(words) + 1, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
     const editor = await editorTab(before, outdent, [words, 1]);
     if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
     expect(tasks(after)).toEqual(tasks(editor));
@@ -276,7 +277,7 @@ for (const [before, outdent, after] of [
     const from = before.indexOf("Al0x") + 1;
     const edit = listSelectionTabEdit(before, from, before.indexOf("Qu9x") + 2, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
   });
 }
 
@@ -308,7 +309,7 @@ for (const [before, outdent, paragraph, after] of [
   test(`${outdent ? "Shift+Tab" : "Tab"} keeps a bare marker under an item's words bare: ${JSON.stringify(before)}`, async () => {
     const edit = listTabEdit(before, before.indexOf(paragraph.slice(0, 3)) + 1, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     const editor = await editorTab(before, outdent, [paragraph, 1]);
     if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
@@ -346,7 +347,7 @@ for (const [before, place, after] of [
   test(`Tab keeps a tab box words where a join puts it at a column that makes it a box: ${JSON.stringify(before)}`, async () => {
     const edit = listTabEdit(before, before.indexOf("Qu9x") + 1, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     const editor = await editorTab(before, false, place);
     if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
@@ -386,7 +387,7 @@ for (const [before, outdent, words, after] of [
   test(`${outdent ? "Shift+Tab" : "Tab"} keeps tab box words where a move makes it a box: ${JSON.stringify(before)} in ${words}`, async () => {
     const edit = listTabEdit(before, before.indexOf(words) + 1, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
+    const moved = editMade(before, edit);
     expect(moved).toBe(after);
     const place: Place = words === "Qu9x" ? ["[\t] Qu9x", 5] : [words, 1];
     const editor = await editorTab(before, outdent, place);
@@ -403,7 +404,7 @@ for (const [before, outdent, after] of [
     const from = before.indexOf("Br1x") + 1;
     const edit = listSelectionTabEdit(before, from, before.indexOf("Qu9x") + 2, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(editMade(before, edit)).toBe(after);
   });
 }
 
@@ -419,7 +420,7 @@ for (const [before, outdent] of [
 ] as const) {
   test(`${outdent ? "Shift+Tab" : "Tab"} changes nothing where a task's tab box would stand at a column that makes it words: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, before.indexOf("Qu9x") + 1, outdent);
-    expect(edit === undefined ? undefined : applyEdit(before, edit)).toBe(before);
+    expect(edit === undefined ? undefined : editMade(before, edit)).toBe(before);
   });
 }
 
@@ -436,7 +437,7 @@ for (const [before, outdent, carets, after] of [
     test(`${outdent ? "Shift+Tab" : "Tab"} leaves a caret before a task's box below its marker after the box: ${JSON.stringify(before)} at ${caret}`, () => {
       const edit = listTabEdit(before, caret, outdent);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       const placed = edit.map(caret);
       expect(placed).toBe(moved.indexOf("q"));
@@ -498,7 +499,7 @@ for (const [before, outdent, froms, tos, after, typed] of [
       test(`${outdent ? "Shift+Tab" : "Tab"} leaves an end of a selection before a task's box below its marker after the box: ${JSON.stringify(before)} from ${from} to ${to}`, () => {
         const edit = listSelectionTabEdit(before, from, to, outdent);
         if (edit === undefined) throw new Error("The key was not taken");
-        const moved = applyEdit(before, edit);
+        const moved = editMade(before, edit);
         expect(moved).toBe(after);
         const over = `${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`;
         expect(tasks(over)).toEqual(tasks(typed));

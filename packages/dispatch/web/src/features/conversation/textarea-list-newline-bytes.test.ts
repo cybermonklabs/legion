@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { splitPlan } from "./textarea-list-fixture";
+import { pressNewline, splitPlan } from "./textarea-list-fixture";
 import { checkedNewline } from "./textarea-list-newline-intent";
 
 // A split keeps the bytes of the words it cuts but for what it writes at the cut and what GFM's
@@ -397,6 +397,171 @@ for (const [name, text, at, caret, edits, passes] of [
   });
 }
 
+/** The plan of a split of `text` by the item whose marker starts at `item` and whose words start at
+ *  `words`, at `cut`, with its new marker `lead` characters into its line, whose form writes
+ *  `written` with the caret at `caret`, with `other` written in its place: one edit from the first
+ *  byte where `text` and `other` differ to the last, and the caret moved by what `other` writes
+ *  more than `written` before it. */
+function otherPlan(
+  text: string,
+  written: string,
+  caret: number,
+  other: string,
+  [item, words, cut, lead]: readonly [number, number, number, number]
+) {
+  let start = 0;
+  while (text[start] === other[start]) start++;
+  let tail = 0;
+  while (
+    tail < text.length - start &&
+    tail < other.length - start &&
+    text[text.length - 1 - tail] === other[other.length - 1 - tail]
+  ) {
+    tail++;
+  }
+  let differs = 0;
+  while (written[differs] === other[differs]) differs++;
+  const edit = { end: text.length - tail, start, text: other.slice(start, other.length - tail) };
+  const moved = differs < caret ? other.length - written.length : 0;
+  return splitPlan(item, words, cut, [edit], caret + moved, { lead });
+}
+
+// The backslashes of one run of `*`, `_`, `~` or backticks the person wrote are one change on each
+// side of the cut: the key writes `written`, and a plan that writes `other`, which escapes some of
+// the run's characters on a side but not all, but for the escape pass's one backslash before its
+// first at a line's start, or escapes it whole where that one backslash alone reads the same,
+// writes bytes the key never writes, though GFM reads it as the key's plan: the contract throws.
+// `split` is the key's item, words, cut and lead.
+for (const [text, at, written, caret, split, others] of [
+  ["- a ~~~x y~~ z", 3, "- a\n-  \\~\\~\\~x y~~ z", 6, [0, 2, 3, 0], ["- a\n-  \\~\\~~x y~~ z"]],
+  [
+    "- a ~~~x y~~ z",
+    4,
+    "- a \n- \\~\\~\\~x y~~ z",
+    7,
+    [0, 2, 4, 0],
+    [
+      "- a \n- ~\\~~x y~~ z",
+      "- a \n- \\~\\~~x y~~ z",
+      "- a \n- \\~~\\~x y~~ z",
+      "- a \n- ~\\~\\~x y~~ z",
+    ],
+  ],
+  [
+    "[^9]: - a ~~~x~~ b",
+    10,
+    "[^9]: - a \n    - \\~\\~\\~x~~ b",
+    17,
+    [6, 8, 10, 4],
+    [
+      "[^9]: - a \n    - ~\\~\\~x~~ b",
+      "[^9]: - a \n    - \\~~\\~x~~ b",
+      "[^9]: - a \n    - \\~\\~~x~~ b",
+    ],
+  ],
+  [
+    "> - a ~~~x~~ b",
+    5,
+    "> - a\n> -  \\~\\~\\~x~~ b",
+    10,
+    [2, 4, 5, 2],
+    ["> - a\n> -  \\~\\~~x~~ b"],
+  ],
+  [
+    "- a ~~x~~~ y",
+    9,
+    "- a ~~x\\~\\~\n- ~ y",
+    14,
+    [0, 2, 9, 0],
+    ["- a ~~x\\~~\n- ~ y", "- a ~~x~\\~\n- ~ y"],
+  ],
+  // A line that opens with three of one character, the escape pass's backslash before the first,
+  // and the run escaped whole or in part otherwise; with backticks, only the forms GFM reads as
+  // the key's.
+  ...(
+    [
+      ["*", "", ["\\*\\*\\*", "\\*\\**", "**\\*", "\\**\\*", "*\\*\\*"]],
+      ["_", "", ["\\_\\_\\_", "\\_\\__", "__\\_", "\\__\\_", "_\\_\\_"]],
+      ["~", "", ["\\~\\~\\~", "\\~\\~~", "~~\\~", "\\~~\\~", "~\\~\\~"]],
+      ["~", " b", ["\\~\\~\\~", "\\~\\~~", "~~\\~", "\\~~\\~", "~\\~\\~"]],
+      ["`", "", ["\\`\\`\\`", "\\`\\``", "``\\`"]],
+      ["`", " b", ["\\`\\`\\`", "\\`\\``", "``\\`"]],
+    ] as const
+  ).map(
+    ([char, after, runs]) =>
+      [
+        `- a ${char.repeat(3)}${after}`,
+        4,
+        `- a \n- \\${char.repeat(3)}${after}`,
+        7,
+        [0, 2, 4, 0],
+        runs.map((run) => `- a \n- ${run}${after}`),
+      ] as const
+  ),
+  [
+    "- a ~~w ~x y~~~ b",
+    12,
+    "- a ~~w ~x y\n- \\~~~ b",
+    15,
+    [0, 2, 12, 0],
+    ["- a ~~w ~x y\n- \\~\\~~ b", "- a ~~w ~x y\n- \\~~\\~ b"],
+  ],
+  [
+    "- a ~~~_x y_ b",
+    4,
+    "- a \n- \\~~~_x y_ b",
+    7,
+    [0, 2, 4, 0],
+    ["- a \n- \\~\\~~_x y_ b", "- a \n- \\~~\\~_x y_ b"],
+  ],
+  ["- a ~~~ ~~x~~ b", 3, "- a\n-  \\~~~ ~~x~~ b", 6, [0, 2, 3, 0], ["- a\n-  \\~\\~~ ~~x~~ b"]],
+  ["- a ~~~x y~~ b", 3, "- a\n-  \\~\\~\\~x y~~ b", 6, [0, 2, 3, 0], ["- a\n-  \\~\\~~x y~~ b"]],
+  [
+    "- a ~~~x y~~ b",
+    4,
+    "- a \n- \\~\\~\\~x y~~ b",
+    7,
+    [0, 2, 4, 0],
+    ["- a \n- ~\\~\\~x y~~ b", "- a \n- \\~~\\~x y~~ b", "- a \n- \\~\\~~x y~~ b"],
+  ],
+  [
+    "- a ~~x y~~~ b",
+    11,
+    "- a ~~x y\\~\\~\n- ~ b",
+    16,
+    [0, 2, 11, 0],
+    ["- a ~~x y~\\~\n- ~ b", "- a ~~x y\\~~\n- ~ b"],
+  ],
+  [
+    "- a ~~x~~~ y~~ b",
+    7,
+    "- a ~~x~~\n- ~~\\~\\~\\~ y~~ b",
+    14,
+    [0, 2, 7, 0],
+    ["- a ~~x~~\n- ~~\\~~\\~ y~~ b", "- a ~~x~~\n- ~~\\~\\~~ y~~ b"],
+  ],
+  // A run at a line's start where no block syntax opens: its first backslash alone is no escape
+  // pass's, and a whole escape GFM needs stays.
+  [
+    "- Zed**[Bold text](https://x.y)**",
+    5,
+    "- Zed\n- \\*\\*[Bold text](https://x.y)**",
+    8,
+    [0, 2, 5, 0],
+    ["- Zed\n- \\**[Bold text](https://x.y)**"],
+  ],
+] as const) {
+  test(`the newline contract judges a literal run's backslashes as one change: ${JSON.stringify(text)} at ${at}`, () => {
+    expect(pressNewline(text, at)).toEqual({ caret, text: written });
+  });
+  for (const other of others) {
+    test(`the newline contract throws on a run's backslashes the reading does not need as one: ${JSON.stringify(other)}`, () => {
+      const plan = otherPlan(text, written, caret, other, split);
+      expect(() => checkedNewline(text, plan, at)).toThrow("bytes are not kept");
+    });
+  }
+}
+
 // A literal backtick string the cut divides leaves on the left a part that would close an earlier
 // string of its length as a code span: the earlier string takes the backslash, since one inside a
 // code span escapes nothing. A plan that leaves it out changes the words, and one that escapes an
@@ -566,3 +731,62 @@ test("the newline contract takes a side that leaves out an emphasis an outer one
   ];
   expect(checkedNewline(text, splitPlan(0, 2, 18, edits, 28), 18)).toMatchObject({ caret: 28 });
 });
+
+// Strongs and emphases nested in turn, twelve or fourteen deep, every closer glued: the new item
+// leaves out two emphases a strong holds, which GFM reads missing over its words, while the first
+// way the byte rule holds the form's bytes takes the bytes of a strong's closing delimiter as left
+// out, one mark. The contract counts the marks GFM's reading leaves out against the fewest, and
+// writes the key's plan.
+const DEEP_STRONGS =
+  "- a __w0 *x0 __w1 *x1 __w2 *x2 __w3 *x3 __w4 *x4 __w5 *x5 k*__*__*__*__*__*__ b";
+const DEEP_EMPHASES =
+  "- a _w0 **x0 _w1 **x1 _w2 **x2 _w3 **x3 _w4 **x4 _w5 **x5 _w6 **x6 k**_**_**_**_**_**_**_ b";
+const DEEP_LEFT = "- a __w0 *x0 __w1 *x1 __w2 *x2 __w3 *x3 __w4 *x4 __w5";
+for (const [text, at, written, caret] of [
+  [
+    DEEP_STRONGS,
+    53,
+    `${DEEP_LEFT}__*__*__*__*__*__\n-  __*_______*****_x5 k_*****_______*__ b`,
+    73,
+  ],
+  [
+    DEEP_STRONGS,
+    54,
+    `${DEEP_LEFT}__*__*__*__*__*__ \n- __*_______*****_x5 k_*****_______*__ b`,
+    90,
+  ],
+  [
+    DEEP_STRONGS,
+    55,
+    `${DEEP_LEFT}__*__*__*__*__*__ \n- __*_______*****_x5 k_*****_______*__ b`,
+    90,
+  ],
+  [
+    DEEP_STRONGS,
+    56,
+    `${DEEP_LEFT} *x*__*__*__*__*__*__\n- __*_______*****_5 k_*****_______*__ b`,
+    93,
+  ],
+  [
+    DEEP_STRONGS,
+    57,
+    `${DEEP_LEFT} *x5*__*__*__*__*__*__\n-  __*_______*****_k_*****_______*__ b`,
+    78,
+  ],
+  [
+    DEEP_STRONGS,
+    58,
+    `${DEEP_LEFT} *x5*__*__*__*__*__*__ \n- __*_______*****_k_*****_______*__ b`,
+    95,
+  ],
+  [
+    DEEP_EMPHASES,
+    62,
+    "- a _w0 **x0 _w1 **x1 _w2 **x2 _w3 **x3 _w4 **x4 _w5 **x5 _w6_**_**_**_**_**_**_ \n- _*****_____*_______x6 k_______*_____*****_ b",
+    103,
+  ],
+] as const) {
+  test(`the newline contract counts the marks GFM reads left out in deep alternation at ${at}: ${text.slice(4, 12)}`, () => {
+    expect(pressNewline(text, at)).toEqual({ caret, text: written });
+  });
+}

@@ -1,389 +1,37 @@
-import { sourceLine } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
 import { type Mark, markAtEdge } from "./textarea-list-inline";
-import type { Inline } from "./textarea-list-reading";
+import {
+  ASCII_PUNCTUATION,
+  type CellPair,
+  classOf,
+  type Delimiter,
+  type FirstKind,
+  firstKind,
+  lengthClass,
+  type Owner,
+  type ParagraphRuns,
+  pairCells,
+  type RunMark,
+  type ScopeCells,
+  type Sequence,
+} from "./textarea-list-pairing";
+import { countBefore, type Inline } from "./textarea-list-reading";
 
 /**
- * The run table of a paragraph's words for the newline key's split inside marks
- * (`textarea-list-newline-mark-split.ts`), read from the box's reading of the whole text, so a
- * reference and a footnote call are what the text's definitions make them, and micromark 4.0.2's
- * pairing of delimiter runs as arithmetic over characters, with no parse.
+ * The stretches of cells the newline key's split inside marks checks with micromark's pairing
+ * (`textarea-list-newline-mark-split.ts`, `textarea-list-pairing.ts`): the windows and what each
+ * cell of them stands for, the keys of the pass's states, the backslashes literal backtick strings
+ * take, and the sides of a split as the pass reads them from the run table.
  */
-
-/** A delimiter character of strong and emphasis, `*` or `_`, or of strikethrough, `~`. */
-export type Delimiter = "*" | "_" | "~";
-
-/** Which resolver micromark runs first over a paragraph's words: the construct first used in them
- *  (`create-tokenizer.js`, `addResult`). Inside a link's words, strikethrough first (`insideSpan`,
- *  where an extension's constructs go before the core's). */
-export type FirstKind = "attention" | "strike";
-
-/** What a cell of a scope's words is to the split: a delimiter of a mark of the box's reading, by
- *  the mark's start and whether it opens it, or a literal delimiter character, a backtick of a
- *  string no code span holds among them. */
-export type Owner = { readonly mark: number; readonly open: boolean } | "literal";
-
-/** A strong, emphasis or strikethrough mark of the box's reading: where it starts and ends, how
- *  many delimiter characters each side holds (`width`), its character, the scope its delimiters
- *  stand in, and the mark of the same kind it stands right inside, where it does (`sameKindParent`). */
-export interface RunMark {
-  readonly start: number;
-  readonly end: number;
-  readonly width: number;
-  readonly char: Delimiter;
-  readonly scope: number;
-  readonly sameKindParent: number | undefined;
-}
-
-/** The words of one scope, the paragraph's or a link's, as cells in source order: each one character
- *  as micromark reads it beside a delimiter run (`chars`), its offset in the text (`offsets`), and
- *  its owner where it is a delimiter character (`owners`). A line ending with the next line's
- *  containers and blanks is one space, as micromark's previous code there is the line ending; an
- *  escape keeps its backslash and character; a code span, an HTML tag, a picture, an autolink, a
- *  footnote call, a collapsed or shortcut reference, and a link, whose words are a scope of their
- *  own, is its first character, a word character and its last character. */
-export interface ScopeCells {
-  readonly chars: readonly string[];
-  readonly offsets: readonly number[];
-  readonly owners: readonly (Owner | undefined)[];
-}
-
-/** A paragraph's run table (`paragraphRuns`): its scopes, the first the paragraph's own words, a
- *  link's scope by the link's start (`linkScopes`), and its marks by their start. */
-export interface ParagraphRuns {
-  readonly scopes: readonly ScopeCells[];
-  readonly linkScopes: ReadonlyMap<number, number>;
-  readonly marks: ReadonlyMap<number, RunMark>;
-}
-
-const ASCII_PUNCTUATION = /^[!-/:-@[-`{-~]$/;
-
-/** The placeholder of a delimiter character inside a construct the split keeps whole. */
-function inert(char: string): string {
-  return char === "*" || char === "_" || char === "~" ? "." : char;
-}
-
-/** The run table of the words `nodes` of `text` (`ParagraphRuns`), in one walk. */
-export function paragraphRuns(text: string, nodes: readonly Inline[]): ParagraphRuns {
-  const scopes: { chars: string[]; offsets: number[]; owners: (Owner | undefined)[] }[] = [];
-  const linkScopes = new Map<number, number>();
-  const marks = new Map<number, RunMark>();
-  const scopeOf = () => {
-    scopes.push({ chars: [], offsets: [], owners: [] });
-    return scopes.length - 1;
-  };
-  const visit = (
-    level: readonly Inline[],
-    scope: number,
-    parent: { readonly type: string; readonly start: number } | undefined
-  ) => {
-    const cells = scopes[scope];
-    const push = (char: string, offset: number, owner?: Owner) => {
-      cells.chars.push(char);
-      cells.offsets.push(offset);
-      cells.owners.push(owner);
-    };
-    const atom = (start: number, end: number) => {
-      push(inert(text[start] ?? "a"), start);
-      push("a", start + 1);
-      push(inert(text[end - 1] ?? "a"), end - 1);
-    };
-    for (const node of level) {
-      const start = node.position?.start.offset;
-      const end = node.position?.end.offset;
-      if (start === undefined || end === undefined) continue;
-      if (node.type === "text") {
-        let at = start;
-        while (at < end) {
-          const char = text[at];
-          if (char === "\\" && ASCII_PUNCTUATION.test(text[at + 1] ?? "") && at + 1 < end) {
-            push("\\", at);
-            push(text[at + 1], at + 1);
-            at += 2;
-          } else if (char === "\r" || char === "\n") {
-            push(" ", at);
-            const next = text.indexOf("\n", at) + 1;
-            at = next === 0 ? end : sourceLine(text, next).contentStart;
-            while (text[at] === " " || text[at] === "\t") at++;
-          } else if (char === "*" || char === "_" || char === "~" || char === "`") {
-            push(char, at, "literal");
-            at++;
-          } else {
-            const code = text.codePointAt(at) ?? 0;
-            const width = code > 0xffff ? 2 : 1;
-            push(text.slice(at, at + width), at);
-            at += width;
-          }
-        }
-      } else if (node.type === "emphasis" || node.type === "strong" || node.type === "delete") {
-        const char = text[start] as Delimiter;
-        const width =
-          node.type === "emphasis"
-            ? 1
-            : node.type === "strong"
-              ? 2
-              : (/^~*/.exec(text.slice(start))?.[0].length ?? 1);
-        marks.set(start, {
-          char,
-          end,
-          sameKindParent: parent?.type === node.type ? parent.start : undefined,
-          scope,
-          start,
-          width,
-        });
-        for (let at = start; at < start + width; at++)
-          push(text[at], at, { mark: start, open: true });
-        visit(node.children, scope, { start, type: node.type });
-        for (let at = end - width; at < end; at++) push(text[at], at, { mark: start, open: false });
-      } else if (
-        (node.type === "link" && text[start] === "[") ||
-        (node.type === "linkReference" && node.referenceType === "full")
-      ) {
-        atom(start, end);
-        const inner = scopeOf();
-        linkScopes.set(start, inner);
-        visit(node.children, inner, undefined);
-      } else if (node.type === "break") {
-        if (text[start] === "\\") push("\\", start);
-        push(" ", text[start] === "\\" ? start + 1 : start);
-      } else {
-        atom(start, end);
-      }
-    }
-  };
-  visit(nodes, scopeOf(), undefined);
-  return { linkScopes, marks, scopes };
-}
-
-/** The index of the first cell of `cells` at or past `offset`. */
-export function cellAt(cells: ScopeCells, offset: number): number {
-  let low = 0;
-  let high = cells.offsets.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (cells.offsets[middle] < offset) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-/** How micromark classes a character beside a delimiter run: a word character, Unicode
- *  whitespace, a line's start or end included, or Unicode punctuation or a symbol
- *  (`classifyCharacter`). */
-function classOf(char: string | undefined): "word" | "space" | "mark" {
-  if (char === undefined || char === "" || /^\s/u.test(char)) return "space";
-  return /^[\p{P}\p{S}]/u.test(char) ? "mark" : "word";
-}
-
-/** Whether a run of `char` between the characters `before` and `after` can open (`open`) or close
- *  (`close`) a mark, as micromark reads delimiters (`attention.js:216-219`, `syntax.js:137-138`):
- *  a line's start or end is whitespace, and for `*` and `_`, another delimiter character beside
- *  the run lets it open or close on that side, where the flanking rules alone would not; `_`
- *  opens inside a word only after punctuation and closes inside one only before it. */
-export function runFlags(char: Delimiter, before: string | undefined, after: string | undefined) {
-  const b = classOf(before);
-  const a = classOf(after);
-  const open = a === "word" || (a === "mark" && b !== "word");
-  const close = b === "word" || (b === "mark" && a !== "word");
-  if (char === "~") return { close, open };
-  const opens = open || /^[*_~]/.test(after ?? "");
-  const closes = close || /^[*_~]/.test(before ?? "");
-  if (char === "*") return { close: closes, open: opens };
-  return { close: closes && (a !== "word" || !opens), open: opens && (b !== "word" || !closes) };
-}
-
-/** A run of delimiters as micromark tokenizes it among cells (`pairCells`): its character, its
- *  first cell (`first`) and how many it has (`length`), the first of the characters it has left
- *  (`start`) and how many (`len`), whether it can open and close, whether it is still a sequence
- *  (`alive`), whether it is tried as a closer when reached (`closes`), and whether a pair that
- *  closes past the cells took it out (`fenced`). */
-export interface Sequence {
-  readonly char: Delimiter;
-  readonly first: number;
-  readonly length: number;
-  start: number;
-  len: number;
-  readonly open: boolean;
-  readonly close: boolean;
-  alive: boolean;
-  readonly closes: boolean;
-  fenced: boolean;
-}
-
-/** Two runs micromark pairs (`pairCells`): the cells of the opening delimiters and of the closing
- *  ones, each from its first cell to past its last. */
-export interface CellPair {
-  readonly open: readonly [number, number];
-  readonly close: readonly [number, number];
-}
-
-const NO_CELLS: ReadonlySet<number> = new Set();
-
-/** What micromark pairs among `cells`, characters of one scope's words, with the resolver
- *  `first` runs first, as its attention construct and GFM's strikethrough pair them
- *  (`attention.js`, `syntax.js`): runs of `*` or `_` of any length and of one or two `~` (three or
- *  more never strike, and a `~` right after an unescaped `~` starts none), a closer pairing with
- *  the nearest opener of its character that the rule of three on the runs' remaining lengths does
- *  not skip (strikethrough: of its length), two characters where both have two or more left, and
- *  every run between becoming words once a pair forms, after strikethrough then attention pair
- *  among them. A run whose first cell `noClose` holds is not tried as a closer, as one whose turn
- *  came before. A run whose first cell `fences` holds opens a mark that closes past the cells:
- *  once the resolver `first` names has run over them, the runs after it pair among themselves and
- *  become words, the last fence first, as they do when that mark's pair forms. Returns the pairs
- *  and every run (`Sequence`). */
-export function pairCells(
-  cells: readonly string[],
-  first: FirstKind,
-  noClose: ReadonlySet<number> = NO_CELLS,
-  fences: readonly number[] = []
-): { readonly pairs: CellPair[]; readonly sequences: readonly Sequence[] } {
-  const list: Sequence[] = [];
-  let previous: string | undefined;
-  let escaped = false;
-  for (let at = 0; at < cells.length; ) {
-    const char = cells[at];
-    if (char === "\\" && ASCII_PUNCTUATION.test(cells[at + 1] ?? "")) {
-      previous = cells[at + 1];
-      escaped = true;
-      at += 2;
-      continue;
-    }
-    if (char === "*" || char === "_" || char === "~") {
-      let past = at;
-      while (cells[past] === char) past++;
-      const length = past - at;
-      const startsNone = char === "~" && previous === "~" && !escaped;
-      if (char === "~" && (startsNone || length > 2)) {
-        previous = "~";
-        escaped = false;
-        at = startsNone ? at + 1 : past;
-        continue;
-      }
-      const { close, open } = runFlags(char, previous, cells[past]);
-      list.push({
-        alive: true,
-        char,
-        close,
-        closes: close && !noClose.has(at),
-        fenced: false,
-        first: at,
-        len: length,
-        length,
-        open,
-        start: at,
-      });
-      previous = char;
-      escaped = false;
-      at = past;
-      continue;
-    }
-    previous = char;
-    escaped = false;
-    at++;
-  }
-  const pairs: CellPair[] = [];
-  const resolve = (from: number, to: number, kind: FirstKind) => {
-    for (let index = from; index < to; index++) {
-      const closer = list[index];
-      const strike = closer.char === "~";
-      if (!closer.alive || !closer.closes || closer.len === 0 || strike !== (kind === "strike")) {
-        continue;
-      }
-      for (let open = index - 1; open >= from; open--) {
-        const opener = list[open];
-        if (!opener.alive || opener.len === 0 || !opener.open || opener.char !== closer.char)
-          continue;
-        if (strike) {
-          if (opener.len !== closer.len) continue;
-        } else if (
-          (opener.close || closer.open) &&
-          closer.len % 3 !== 0 &&
-          (opener.len + closer.len) % 3 === 0
-        ) {
-          continue;
-        }
-        const use = strike ? closer.len : opener.len > 1 && closer.len > 1 ? 2 : 1;
-        const openEnd = opener.start + opener.len;
-        pairs.push({
-          close: [closer.start, closer.start + use],
-          open: [openEnd - use, openEnd],
-        });
-        inside(open + 1, index);
-        opener.len -= use;
-        closer.len -= use;
-        closer.start += use;
-        if (opener.len === 0) opener.alive = false;
-        if (closer.len === 0) closer.alive = false;
-        else index--;
-        break;
-      }
-    }
-  };
-  const inside = (from: number, to: number) => {
-    resolve(from, to, "strike");
-    resolve(from, to, "attention");
-    for (let index = from; index < to; index++) list[index].alive = false;
-  };
-  resolve(0, list.length, first);
-  const fenced = [
-    ...new Set(
-      fences.map((cell) =>
-        list.findIndex(
-          (sequence) => sequence.first <= cell && cell < sequence.first + sequence.length
-        )
-      )
-    ),
-  ]
-    .filter((index) => index !== -1)
-    .sort((a, b) => b - a);
-  for (const fence of fenced) {
-    resolve(fence + 1, list.length, "strike");
-    resolve(fence + 1, list.length, "attention");
-    for (let index = fence + 1; index < list.length; index++) {
-      if (list[index].alive) list[index].fenced = true;
-      list[index].alive = false;
-    }
-  }
-  resolve(0, list.length, first === "strike" ? "attention" : "strike");
-  return { pairs, sequences: list };
-}
-
-/** The resolver micromark runs first over the characters `cells` (`FirstKind`): the kind of their
- *  first run, as `pairCells` tokenizes them; undefined where they hold none. */
-export function firstKind(cells: readonly string[]): FirstKind | undefined {
-  let previous: string | undefined;
-  let escaped = false;
-  for (let at = 0; at < cells.length; ) {
-    const char = cells[at];
-    if (char === "\\" && ASCII_PUNCTUATION.test(cells[at + 1] ?? "")) {
-      previous = cells[at + 1];
-      escaped = true;
-      at += 2;
-      continue;
-    }
-    if (char === "*" || char === "_") return "attention";
-    if (char === "~") {
-      let past = at;
-      while (cells[past] === "~") past++;
-      const startsNone = previous === "~" && !escaped;
-      if (!startsNone && past - at <= 2) return "strike";
-      at = startsNone ? at + 1 : past;
-    } else {
-      at++;
-    }
-    previous = char;
-    escaped = false;
-  }
-  return undefined;
-}
 
 /** What a cell of a window the split checks stands for: a delimiter of a fixed mark or a literal
  *  character (`fixed`), the block of delimiters the key writes, by segment (`block`), a part of the
  *  person's delimiters the window checks against its segment (`part`, by its index among the
  *  window's parts), or a delimiter of the person's that the pass places but has not checked yet
  *  (`held`): by its segment, the segment's width up to its mark (`upto`), whether its mark is an
- *  emphasis, and how many cells of its person's run follow its mark's delimiter (`trail`); or
- *  anything else (`other`). */
+ *  emphasis, and how many cells of its person's run follow its mark's delimiter (`trail`); a
+ *  stand-in for closers that walked past words the pass folded, which no window pairs (`reach`);
+ *  or anything else (`other`). */
 export type Tag =
   | { readonly kind: "fixed"; readonly owner: Owner }
   | { readonly kind: "block"; readonly seg: number }
@@ -395,6 +43,7 @@ export type Tag =
       readonly emphasis: boolean;
       readonly trail: number;
     }
+  | { readonly kind: "reach" }
   | { readonly kind: "other" };
 
 /** A cell of a window: its character and what it stands for (`Tag`). */
@@ -411,24 +60,7 @@ export type Neighbour = "space" | "word" | "mark" | "attention";
 
 /** The class of the character `char` beside a run (`Neighbour`). */
 export function neighbour(char: string | undefined): Neighbour {
-  if (char === undefined || char === "" || /^\s/u.test(char)) return "space";
-  if (char === "*" || char === "_" || char === "~") return "attention";
-  return /^[\p{P}\p{S}]/u.test(char) ? "mark" : "word";
-}
-
-/** Cells that stand where a run of `beside` has a neighbour of class `kind` and pair with nothing:
- *  three tildes are an attention marker no strikethrough reads (`syntax.js:129`), and a run of `~`
- *  takes no attention marker's help, so a period stands for one there. */
-export function standIn(kind: Neighbour, beside: string): Cell[] {
-  const chars =
-    kind === "space"
-      ? [" "]
-      : kind === "word"
-        ? ["a"]
-        : kind === "mark" || beside === "~"
-          ? ["."]
-          : ["~", "~", "~"];
-  return chars.map((char) => ({ char, tag: OTHER }));
+  return char === "*" || char === "_" || char === "~" ? "attention" : classOf(char);
 }
 
 /** The run `cells` alone, between neighbours that give it micromark's flags `open` and `close`
@@ -444,21 +76,14 @@ export function island(cells: readonly Cell[], open: boolean, close: boolean): C
   ];
 }
 
-/** `cells` with a backslash before each delimiter character and backtick. */
-export function escapedCells(cells: readonly Cell[]): Cell[] {
-  return cells.flatMap((cell) =>
-    /^[*_~`]$/.test(cell.char) ? [{ char: "\\", tag: OTHER }, cell] : [cell]
-  );
-}
-
 /** Whether micromark's pairs `pairs` of the window `cells` are the ones meant: each a fixed mark's
  *  own two delimiters at its width, or a part of the window's checked parts (`parts`, their
  *  lengths) taken by its own segment of the block; every checked part taken whole; every fixed
  *  mark both of whose delimiters stand in the window paired once; and nothing else paired. */
-export function meant(
+function meant(
   cells: readonly Cell[],
   pairs: readonly CellPair[],
-  marks: ReadonlyMap<number, RunMark>,
+  marks: ReadonlyMap<number, { readonly width: number }>,
   parts: readonly number[]
 ): boolean {
   const taken = parts.map(() => 0);
@@ -524,11 +149,11 @@ export interface Window {
 }
 
 /** Whether `window` pairs as meant (`meant`), read with the resolver `first` first, its checked
- *  parts of the lengths `parts`, and the runs micromark reads in it. */
+ *  parts of the lengths `parts`; with micromark's pairs and the runs it reads in it. */
 export function windowHolds(
   window: Window,
   first: FirstKind,
-  marks: ReadonlyMap<number, RunMark>,
+  marks: ReadonlyMap<number, { readonly width: number }>,
   parts: readonly number[]
 ) {
   const { pairs, sequences } = pairCells(
@@ -537,7 +162,29 @@ export function windowHolds(
     window.noClose,
     window.fences
   );
-  return { ok: meant(window.cells, pairs, marks, parts), sequences };
+  return { ok: meant(window.cells, pairs, marks, parts), pairs, sequences };
+}
+
+/** Cells that stand where a run of `beside` has a neighbour of class `kind` and pair with nothing:
+ *  three tildes are an attention marker no strikethrough reads (`syntax.js:129`), and a run of `~`
+ *  takes no attention marker's help, so a period stands for one there. */
+export function standIn(kind: Neighbour, beside: string): Cell[] {
+  const chars =
+    kind === "space"
+      ? [" "]
+      : kind === "word"
+        ? ["a"]
+        : kind === "mark" || beside === "~"
+          ? ["."]
+          : ["~", "~", "~"];
+  return chars.map((char) => ({ char, tag: OTHER }));
+}
+
+/** `cells` with a backslash before each delimiter character and backtick. */
+export function escapedCells(cells: readonly Cell[]): Cell[] {
+  return cells.flatMap((cell) =>
+    /^[*_~`]$/.test(cell.char) ? [{ char: "\\", tag: OTHER }, cell] : [cell]
+  );
 }
 
 /** The classes of the character beside a run, in the order of the split's verdict bits. */
@@ -551,15 +198,8 @@ export const STAND: Readonly<Record<Neighbour, string>> = {
   word: "a",
 };
 
-/** Lengths beyond four in the classes micromark's pairing tells apart: 4, 5 and 6 by their rest
- *  modulo 3. A run that long walks through every rest a pairing can block at, and a remainder of
- *  1 or 2 is all that tells a strong's step from an emphasis' (`attention.js:69`, `:74`). */
-export function lengthClass(length: number): number {
-  return length <= 4 ? length : 4 + ((length - 4) % 3);
-}
-
 /** Whether the cell at `at` of `cells` is escaped: an odd run of backslashes stands before it. */
-function escapedAt(cells: readonly Cell[], at: number): boolean {
+export function escapedAt(cells: readonly Cell[], at: number): boolean {
   let backslashes = 0;
   while (at - backslashes > 0 && cells[at - backslashes - 1].char === "\\") backslashes++;
   return backslashes % 2 === 1;
@@ -585,44 +225,157 @@ export function runEnd(cells: readonly Cell[], at: number): number {
   return end;
 }
 
-/** The code of an opener the words leave alive, as the checks after it read it: its character,
- *  its length's rest modulo 3 (a strikethrough's whole length), and whether it can close. Any pair
- *  with it is wrong, and the rule of three reads no more of its length (`attention.js:69`). */
-export function aliveCode(sequence: Sequence): string {
-  const rest = sequence.char === "~" ? sequence.len : ((sequence.len - 1) % 3) + 1;
-  return `${sequence.char}${rest}${sequence.close ? "c" : ""}`;
+/** An opener the words leave alive, as the checks after it read it: its character, its length's
+ *  rest modulo 3 (a strikethrough's whole length), and whether it can close. Any pair with it is
+ *  wrong, and the rule of three reads no more of its length (`attention.js:69`). */
+export interface Opener {
+  readonly char: Delimiter;
+  readonly rest: number;
+  readonly closes: boolean;
 }
 
-/** `window` with a run alone for each opener of `codes` (`aliveCode`), none tried as a closer. */
-export function withAlive(window: Window, codes: readonly string[]): Window {
-  for (const code of codes) {
+/** The opener `sequence` leaves alive (`Opener`). */
+export function openerOf(sequence: Sequence): Opener {
+  const rest = sequence.char === "~" ? sequence.len : ((sequence.len - 1) % 3) + 1;
+  return { char: sequence.char, closes: sequence.close, rest };
+}
+
+/** The openers `openers` as the closers after them meet them, one or two for each character. A
+ *  closer passes them only where each blocks it, so their order does not count. For `*` and `_`,
+ *  an opener blocks only the closers whose rest sums with its own to 3, and one that cannot close
+ *  only those that can open; so two rests, or a rest of 3, block no closer, which an opener of
+ *  rest 3 stands for, and one rest blocks as its openers that cannot close do. A strikethrough's
+ *  opener blocks the closers of the other length. */
+export function openerClass(openers: readonly Opener[]): Opener[] {
+  const kept: Opener[] = [];
+  for (const char of ["*", "_", "~"] as const) {
+    const own = openers.filter((opener) => opener.char === char);
+    const rests = new Set(own.map((opener) => opener.rest));
+    if (char === "~") {
+      for (const rest of [1, 2]) if (rests.has(rest)) kept.push({ char, closes: false, rest });
+    } else if (rests.size > 1 || rests.has(3)) {
+      kept.push({ char, closes: false, rest: 3 });
+    } else if (own.length > 0) {
+      kept.push({ char, closes: own.every((opener) => opener.closes), rest: own[0].rest });
+    }
+  }
+  return kept;
+}
+
+/** The key of the openers `openers`, in their class (`openerClass`). */
+export function openersKey(openers: readonly Opener[]): string {
+  return openers.map((opener) => `${opener.char}${opener.rest}${opener.closes ? "c" : ""}`).join();
+}
+
+/** `window` with a run alone for each of `openers`, none tried as a closer. */
+export function withAlive(window: Window, openers: readonly Opener[]): Window {
+  for (const { char, closes, rest } of openers) {
     window.noClose.add(window.cells.length + 1);
-    const run = Array.from({ length: Number(code[1]) }, () => ({ char: code[0], tag: OTHER }));
-    window.cells.push(...island(run, true, code.endsWith("c")));
+    const run = Array.from({ length: rest }, () => ({ char, tag: OTHER }));
+    window.cells.push(...island(run, true, closes));
   }
   return window;
 }
 
+/** A count of a run's placed cells in the classes the checks still to come tell apart, where
+ *  delimiters of the person's stand in the run on the side a segment walks it from last (`lead`
+ *  on the left, the trail on the right). A segment walks a part two cells at a time while both
+ *  have more than one left, then one; so it stops right at those delimiters or not by the count's
+ *  parity and rest modulo 3, and from six cells on it meets every rest at which the rule of three
+ *  can stop it (`attention.js:69`, `:74`). Where none stand there, the walk ends with the part, and
+ *  its length's class tells all (`lengthClass`). */
+export function heldCount(count: number): number {
+  return count < 12 ? count : 6 + (count % 6);
+}
+
+/** A segment's width outside a run of its placed cells, in the classes the checks tell apart:
+ *  none, or its rest modulo 3, the rule of three's only reading of the segment's cells left once
+ *  the run has taken its own. */
+export function outsideWidth(width: number): number {
+  return width === 0 ? 0 : ((width - 1) % 3) + 1;
+}
+
+/** `cells`, a side's cells in text order (`right` for the right side), with each stretch of
+ *  placed cells of one character and segment written in its class, as the checks still to come
+ *  read it: as many cells as its count's class (`heldCount`, or `lengthClass` where no delimiter
+ *  of its character follows it on the right or precedes it on the left), each with the segment's
+ *  width up to the stretch made of that count and the width outside it (`outsideWidth`), its
+ *  emphasis, and the cells after it in its person's run (`trail`) on its last cell. A segment's
+ *  cells outside the stretch are the width its least `upto` leaves without the cells of that mark.
+ *  Undefined where a stretch holds two emphases, which one run reads as a strong. */
+export function canonicalHeld(cells: readonly Cell[], right: boolean): Cell[] | undefined {
+  const out: Cell[] = [];
+  for (let at = 0; at < cells.length; ) {
+    const first = cells[at];
+    if (first.tag.kind !== "held") {
+      out.push(first);
+      at++;
+      continue;
+    }
+    const { seg } = first.tag;
+    const tags: Extract<Tag, { kind: "held" }>[] = [];
+    for (; at < cells.length; at++) {
+      const { char, tag } = cells[at];
+      if (char !== first.char || tag.kind !== "held" || tag.seg !== seg) break;
+      tags.push(tag);
+    }
+    const emphases = tags.filter((tag) => tag.emphasis).length;
+    if (emphases > 1) return undefined;
+    const beside = right ? at : at - tags.length - 1;
+    const walled = cells[beside]?.char === first.char && delimiterAt(cells, beside);
+    const least = Math.min(...tags.map((tag) => tag.upto));
+    const outside = least - tags.filter((tag) => tag.upto === least).length;
+    const count = walled ? heldCount(tags.length) : lengthClass(tags.length);
+    const upto = outsideWidth(outside) + count;
+    const trail = Math.max(...tags.map((tag) => tag.trail));
+    for (let n = 0; n < count; n++) {
+      const tag: Tag = {
+        emphasis: n < emphases,
+        kind: "held",
+        seg,
+        trail: n === count - 1 ? trail : 0,
+        upto,
+      };
+      out.push({ char: first.char, tag });
+    }
+  }
+  return out;
+}
+
 /** The codes of a pass state's key for `cells`: each cell's character and what it stands for, a
- *  run of cells alike as one code with its length's class (`lengthClass`); `held` gives the code of
- *  a cell the pass placed. */
+ *  run of cells alike as one code with its count, exact for the cells the pass placed and checks,
+ *  which it keeps in their classes (`heldCount`), and in its length's class for the person's
+ *  (`lengthClass`); `held` gives the code of a cell the pass placed. A fixed mark is named by the
+ *  order in which the calls sharing `names` meet it, so the keys of like words agree whichever
+ *  marks of the paragraph they hold. */
 export function cellsKey(
   cells: readonly Cell[],
-  held: (tag: Extract<Tag, { kind: "held" }>) => string
+  held: (tag: Extract<Tag, { kind: "held" }>) => string,
+  names: Map<number, number> = new Map()
 ): string {
+  const name = (mark: number) => {
+    const known = names.get(mark);
+    if (known !== undefined) return known;
+    names.set(mark, names.size);
+    return names.size - 1;
+  };
   const codes: string[] = [];
   let previous = "";
+  let exact = false;
   let count = 0;
+  const flush = () => {
+    if (count > 0) codes.push(`${previous}*${exact ? count : lengthClass(count)}`);
+  };
   for (const cell of cells) {
     const { tag } = cell;
     const code =
       cell.char +
       (tag.kind === "held"
-        ? held(tag)
+        ? `h${held(tag)}`
         : tag.kind === "fixed"
           ? tag.owner === "literal"
             ? "l"
-            : `m${tag.owner.mark}${tag.owner.open ? "o" : "c"}`
+            : `m${name(tag.owner.mark)}${tag.owner.open ? "o" : "c"}`
           : tag.kind === "other"
             ? ""
             : tag.kind);
@@ -630,20 +383,13 @@ export function cellsKey(
       count++;
       continue;
     }
-    if (count > 0) codes.push(`${previous}*${lengthClass(count)}`);
+    flush();
     previous = code;
+    exact = tag.kind === "held" || tag.kind === "part";
     count = 1;
   }
-  if (count > 0) codes.push(`${previous}*${lengthClass(count)}`);
+  flush();
   return codes.join("|");
-}
-
-/** The edit that puts a backslash before each delimiter and backtick of `text` from the first of
- *  `offsets` to past the last. */
-export function escapeEdit(text: string, offsets: readonly number[]): SourceEdit {
-  const start = offsets[0];
-  const end = offsets[offsets.length - 1] + 1;
-  return { end, start, text: text.slice(start, end).replace(/[*_~`]/g, "\\$&") };
 }
 
 /** The backslashes literal backtick strings take at a split, so that no code span opens that the
@@ -740,17 +486,19 @@ export interface Group {
 }
 
 /** A side of one scope of a split, as the pass reads it: its unknowns, outermost first; its
- *  groups, in the same order; the cells of the words between them (`gaps`), `gaps[g]` on group
- *  `g`'s outer side and `gaps[g + 1]` on its inner side, the side of the block, so `gaps[0]` holds
- *  the words farthest from the block and the last gap those that touch it; how many literal
- *  delimiters of one character stand in that last gap right beside the block (`edge`); the class
- *  of the character beside the block's outer end (`outer`); the resolver micromark runs first;
- *  whether the escape pass puts a backslash before the side's first character (`openingEscaped`);
- *  and the run table's marks. */
+ *  groups, in the same order, and the group of each unknown (`groupOf`); the cells of the words
+ *  between them (`gaps`), `gaps[g]` on group `g`'s outer side and `gaps[g + 1]` on its inner side,
+ *  the side of the block, so `gaps[0]` holds the words farthest from the block and the last gap
+ *  those that touch it; how many literal delimiters of one character stand in that last gap right
+ *  beside the block (`edge`); the class of the character beside the block's outer end (`outer`);
+ *  the resolver micromark runs first; whether the escape pass puts a backslash before the side's
+ *  first character (`openingEscaped`); and the run table's marks. Each cell's character is the
+ *  one `standFor` reads in its place. */
 export interface Side {
   readonly right: boolean;
   readonly unknowns: readonly Unknown[];
   readonly groups: readonly Group[];
+  readonly groupOf: readonly number[];
   readonly gaps: readonly (readonly Cell[])[];
   readonly gapOffsets: readonly (readonly number[])[];
   readonly edge: number;
@@ -760,10 +508,20 @@ export interface Side {
   readonly marks: ReadonlyMap<number, RunMark>;
 }
 
+/** The character micromark's pairing reads alike with `char`: a delimiter, a backslash or a
+ *  backtick itself, else one of its class (`classOf`), ASCII punctuation kept apart as the only
+ *  one a backslash escapes; so words that pair alike give a pass the same cells. */
+function standFor(char: string): string {
+  if (/^[*_~\\`]$/.test(char)) return char;
+  const kind = classOf(char);
+  if (kind !== "mark") return kind === "space" ? " " : "a";
+  return ASCII_PUNCTUATION.test(char) ? "." : "§";
+}
+
 /** The cells of a scope that a side's words take: from `from` to `to`, with the characters
  *  `prefix` before them and `suffix` after them, which stand for a link or a code span beside the
  *  block or for a link's brackets. */
-export interface Region {
+interface Region {
   readonly from: number;
   readonly to: number;
   readonly prefix: readonly string[];
@@ -772,7 +530,7 @@ export interface Region {
 
 /** The side of scope `scope` of `runs` (`Side`) for the unknowns `unknownMarks`, its words the
  *  region `region`, with `outer` the character beside the block's outer end. */
-export function sideOf(
+function sideOf(
   runs: ParagraphRuns,
   right: boolean,
   scope: number,
@@ -799,19 +557,21 @@ export function sideOf(
     for (let at = unknown.own[0]; at < unknown.own[1]; at++) owner.set(at, index);
   }
   const words: { readonly cell: Cell; readonly offset: number }[] = [
-    ...region.prefix.map((char) => ({ cell: { char, tag: OTHER }, offset: -1 })),
+    ...region.prefix.map((char) => ({ cell: { char: standFor(char), tag: OTHER }, offset: -1 })),
   ];
   for (let at = region.from; at < region.to; at++) {
     const held = cells.owners[at];
     words.push({
       cell: {
-        char: cells.chars[at],
+        char: standFor(cells.chars[at]),
         tag: held === undefined ? OTHER : { kind: "fixed", owner: held },
       },
       offset: cells.offsets[at],
     });
   }
-  words.push(...region.suffix.map((char) => ({ cell: { char, tag: OTHER }, offset: -1 })));
+  words.push(
+    ...region.suffix.map((char) => ({ cell: { char: standFor(char), tag: OTHER }, offset: -1 }))
+  );
   const groups: Group[] = [];
   const gaps: (typeof words)[] = [];
   let gap: typeof words = [];
@@ -861,14 +621,37 @@ export function sideOf(
   let edge = 0;
   while (literal(right ? near[edge] : near[near.length - 1 - edge])) edge++;
   const block = unknowns.flatMap(({ mark }) => [...mark.char.repeat(mark.width)]);
-  const wordChars = words.map((entry) => entry.cell.char);
+  const groupOf: number[] = [];
+  for (const [at, group] of groups.entries()) {
+    for (let index = group.first; index <= group.last; index++) groupOf[index] = at;
+  }
+  // A paragraph's resolvers run in the order its words first use them, a link's words included,
+  // which its cells hold only as stand-ins; a link's words resolve strikethrough first.
+  const placed = words.filter((entry) => entry.offset >= 0);
+  const [low, high] = [placed[0]?.offset ?? 0, placed.at(-1)?.offset ?? -1];
+  const linked = runs.scopes.flatMap((other, at) =>
+    at === scope
+      ? []
+      : other.offsets.flatMap((offset, index) =>
+          low < offset && offset < high ? [{ char: other.chars[index], offset }] : []
+        )
+  );
+  const read = [
+    ...region.prefix,
+    ...[...placed.map(({ cell, offset }) => ({ char: cell.char, offset })), ...linked]
+      .sort((a, b) => a.offset - b.offset)
+      .map((entry) => entry.char),
+    ...region.suffix,
+  ];
   return {
     edge,
     first:
-      firstKind(right ? [...block, ...wordChars] : [...wordChars, ...block.reverse()]) ??
-      "attention",
+      scope !== 0
+        ? "strike"
+        : (firstKind(right ? [...block, ...read] : [...read, ...block.reverse()]) ?? "attention"),
     gapOffsets: gaps.map((each) => each.map((entry) => entry.offset)),
     gaps: gaps.map((each) => each.map((entry) => entry.cell)),
+    groupOf,
     groups,
     marks: runs.marks,
     openingEscaped: openingEscaped && unknowns.length === 0,
@@ -962,22 +745,23 @@ export function splitSides(
   return levels.map(({ innermost, scope, stack }) => {
     const cells = runs.scopes[scope];
     const end = cells.chars.length;
+    const cellAt = (offset: number) => countBefore(cells.offsets, offset, false);
     const outside = (mark: Mark) => !stack.some((each) => each.start === mark.start);
     const edgeLeft = innermost ? closed.filter(outside) : [];
     const edgeRight = innermost ? opened.filter(outside) : [];
     const [prefix, suffix] = scope === 0 ? [[], []] : [["["], ["]"]];
     const leftRegion =
       scope === 0 && link !== undefined
-        ? span(0, cellAt(cells, link.start), [], linkCells(link))
+        ? span(0, cellAt(link.start), [], linkCells(link))
         : code !== undefined && innermost
-          ? span(0, cellAt(cells, code.start), prefix, codeCells)
-          : span(0, cellAt(cells, cut.cut - width(edgeLeft)), prefix, []);
+          ? span(0, cellAt(code.start), prefix, codeCells)
+          : span(0, cellAt(cut.cut - width(edgeLeft)), prefix, []);
     const rightRegion =
       scope === 0 && link !== undefined
-        ? span(cellAt(cells, link.end), end, linkCells(link), [])
+        ? span(cellAt(link.end), end, linkCells(link), [])
         : code !== undefined && innermost
-          ? span(cellAt(cells, code.end), end, codeCells, suffix)
-          : span(cellAt(cells, cut.resume + width(edgeRight)), end, [], suffix);
+          ? span(cellAt(code.end), end, codeCells, suffix)
+          : span(cellAt(cut.resume + width(edgeRight)), end, [], suffix);
     const unknownsOf = (edges: readonly Mark[]) => [
       ...stack.map((mark) => ({ edge: false, mark })),
       ...edges.map((mark) => ({ edge: true, mark })),

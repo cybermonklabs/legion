@@ -428,10 +428,10 @@ export function listSelectionTabEdit(
  *  replacement and position map, so the key makes one native edit, one undo step of the box. Where
  *  the key moves an item, `map` puts an end that stood before its item's words on their line where
  *  the Proof editor's selection stands, which has no place there: the selection's start past the
- *  opening delimiters of the marks the words open with whose closing delimiters the selection's
- *  end does not reach (`afterOpeners`), where a typed word takes their marks, and its end at their
- *  start, before those delimiters, so typing over the selection keeps the marker and the marks,
- *  and leaves no opening delimiters as words where it takes a mark's closing ones; any other end
+ *  opening delimiters of the marks the words open with that closing delimiters typing over the
+ *  selection leaves pair with (`afterOpeners`), where a typed word takes their marks, and its end
+ *  at their start, before those delimiters, so typing over the selection keeps the marker and the
+ *  marks, and leaves no delimiters as words where it takes a mark's closing ones; any other end
  *  it keeps. An end at the one place of an empty item whose marker or task's box ends its line
  *  with nothing after it gets a space there and goes past it, as a caret there does, where the key
  *  moves that item (`needsSpaceAt`, `spaceAfterMarker`). A line that is no list item line, of a
@@ -573,8 +573,8 @@ type SelectionEnd = readonly [own: number, given: number, words: number];
  *  `selectionTabEdit` says it goes, and any other offset where `spaced` maps it. Two ends at one
  *  item's words are one caret there, past the opening delimiters of the marks the words open with;
  *  else the selection's start, where the moves read it before an item's words, goes past the
- *  opening delimiters of the marks whose closing delimiters the selection's end does not reach,
- *  and its end to the words' start, and each then lands where `landEnd` puts it. An end the person
+ *  opening delimiters that closing delimiters typing over the selection leaves pair with, and its
+ *  end to the words' start, and each then lands where `landEnd` puts it. An end the person
  *  put elsewhere than the moves read it stays where the person put it, moved only with the text
  *  the key changes, unless the ends are one caret or the end the moves read goes to an item's
  *  words. */
@@ -591,9 +591,9 @@ function mapSelectionEnds(
   const kept = (own: number, given: number, place: number) =>
     own !== given && caret === undefined && place === given;
   const toPlace = caret ?? to;
-  // Where the selection's end stands in `text`. A moved start goes into only the marks whose
-  // closing delimiters it does not reach: a word typed over those takes no mark, and a start past
-  // the mark's opening ones would leave them as words.
+  // Where the selection's end stands in `text`. A moved start goes past only the opening
+  // delimiters that the closing ones typing over the selection leaves pair with: anywhere else a
+  // word typed there takes no mark, and the opening delimiters would read as words.
   const end = kept(ownTo, givenTo, toPlace) ? ownTo : toPlace;
   const fromPlace =
     caret ?? (from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from, end));
@@ -615,9 +615,9 @@ function mapSelectionEnds(
  *  to the inner item's words where the key puts that marker at the start of a line of its own, as
  *  the Proof editor's selection has no place before a marker, and a word typed over the selection
  *  would make the marker words: where `until` is given, as for the selection's start, past the
- *  opening delimiters of the marks the words open with whose closing delimiters `until` does not
- *  reach, where a typed word takes their marks (`afterOpeners`), and else before them, as for its
- *  end. */
+ *  opening delimiters of the marks the words open with that closing delimiters typing up to
+ *  `until` leaves pair with, where a typed word takes their marks (`afterOpeners`), and else before
+ *  them, as for its end. */
 function landEnd(
   text: string,
   tree: readonly Block[],

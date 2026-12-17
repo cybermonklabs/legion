@@ -94,6 +94,33 @@ function holdsOffset(node: Block, offset: number): boolean {
   return start !== undefined && end !== undefined && start <= offset && offset < end;
 }
 
+/** Where the first of `nodes`, blocks side by side in document order, that ends on `line` or
+ *  later stands: only it and those after it that start on `line` or earlier can hold that line, so
+ *  a lookup of one line among many blocks visits those alone. */
+export function firstEndingOn(nodes: readonly Pick<Block, "position">[], line: number): number {
+  let low = 0;
+  let high = nodes.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if ((nodes[mid].position?.end.line ?? Number.NEGATIVE_INFINITY) < line) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/** Whether `node`, met in a lookup of `line` from `firstEndingOn` on, holds that line (`on`),
+ *  starts past it, as every later block then does (`past`), or neither (`off`); every block is
+ *  `on` for a walk of no one line. */
+function besideLine(
+  node: Pick<Block, "position">,
+  line: number | undefined
+): "past" | "on" | "off" {
+  if (line === undefined) return "on";
+  const span = node.position;
+  if (span !== undefined && span.start.line > line) return "past";
+  return span !== undefined && span.end.line >= line ? "on" : "off";
+}
+
 /** Whether `at` stands in a paragraph among `nodes`, through each block that holds blocks. */
 export function inParagraph(nodes: readonly Block[], at: number): boolean {
   return nodes.some((node) =>
@@ -106,18 +133,32 @@ export function inParagraph(nodes: readonly Block[], at: number): boolean {
 /** Quotes need contexts even where they hold no list item: a marker the raw reader treats as
  *  words can still stand inside them. A footnote's definition holds its blocks as a quote does,
  *  with no `>` of its own, so it counts no quote. A line lookup stops at its first item without
- *  building a tree map. */
+ *  building a tree map, and visits only the blocks whose lines include that line: an item that
+ *  starts on it stands inside those alone. */
 function* itemContexts(
   nodes: readonly Block[],
   query: { readonly line?: number; readonly offset?: number },
   walk: Walk = OUTSIDE
 ): Generator<ItemContext> {
   const { definitions, depth, lineQuotes, parent, quotes } = walk;
-  for (const node of nodes) {
+  const { line } = query;
+  for (let at = line === undefined ? 0 : firstEndingOn(nodes, line); at < nodes.length; at++) {
+    const node = nodes[at];
+    const beside = besideLine(node, line);
+    if (beside === "past") break;
+    if (beside === "off") continue;
     if (query.offset !== undefined && !holdsOffset(node, query.offset)) continue;
     if (node.type === "list") {
-      for (let index = 0; index < node.children.length; index++) {
-        const item = node.children[index];
+      const items = node.children;
+      for (
+        let index = line === undefined ? 0 : firstEndingOn(items, line);
+        index < items.length;
+        index++
+      ) {
+        const item = items[index];
+        const itemBeside = besideLine(item, line);
+        if (itemBeside === "past") break;
+        if (itemBeside === "off") continue;
         if (query.offset !== undefined && !holdsOffset(item, query.offset)) continue;
         yield {
           definitions,
@@ -300,24 +341,32 @@ export function itemLines(nodes: readonly Block[]): Map<number, boolean> {
  *  among its own blocks one that `words` takes, given its index there and the line the item's
  *  marker stands on, and that block: through the quotes, footnote definitions and lists that span
  *  the line, and into an item that holds no such block. Undefined where a block other than a
- *  quote, a footnote's definition, a list or an item spans the line first. */
+ *  quote, a footnote's definition, a list or an item spans the line first. `words` takes only a
+ *  block whose lines include `line`, so only those are asked. */
 export function itemBlockOnLine(
   nodes: readonly Block[],
   line: number,
   words: (block: Block, index: number, markerLine: number) => boolean
 ): { readonly item: Item; readonly words: Block } | undefined {
-  for (const node of nodes) {
-    const span = node.position;
+  for (let at = firstEndingOn(nodes, line); at < nodes.length; at++) {
+    const node = nodes[at];
+    const beside = besideLine(node, line);
+    if (beside === "past") return undefined;
     // Blocks side by side share no line: only the one that spans `line` can hold it.
-    if (span === undefined || span.start.line > line || span.end.line < line) continue;
+    if (beside === "off") continue;
     if (node.type !== "listItem") {
       return holdsBlocks(node) ? itemBlockOnLine(node.children, line, words) : undefined;
     }
-    const markerLine = span.start.line;
-    const found = node.children.find((child, index) => words(child, index, markerLine));
-    return found === undefined
-      ? itemBlockOnLine(node.children, line, words)
-      : { item: node, words: found };
+    const markerLine = node.position?.start.line ?? line;
+    const blocks = node.children;
+    for (let index = firstEndingOn(blocks, line); index < blocks.length; index++) {
+      const block = blocks[index];
+      const blockBeside = besideLine(block, line);
+      if (blockBeside === "past") break;
+      if (blockBeside === "on" && words(block, index, markerLine))
+        return { item: node, words: block };
+    }
+    return itemBlockOnLine(blocks, line, words);
   }
   return undefined;
 }

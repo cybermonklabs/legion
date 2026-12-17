@@ -7,8 +7,8 @@
 import { expect, test } from "bun:test";
 
 import { blockValues, codeValues, gfmItems, outline } from "../../__tests__/markdown-list-items";
-import { joinEdits } from "./textarea-list-edits";
-import { applyEdit, expectMarked, itemDepth, markedBox } from "./textarea-list-fixture";
+import { editMade, joinEdits } from "./textarea-list-edits";
+import { expectMarked, itemDepth, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 test("a replaced empty marker maps its end past the writer's inserted space", () => {
@@ -24,7 +24,7 @@ test("Tab expands the tab after an empty quote marker to its old columns", () =>
   const before = "- old\n- move\n  >\t";
   const edit = listTabEdit(before, 12, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(before, edit)).toBe("- old\n  - move\n    > ");
+  expect(editMade(before, edit)).toBe("- old\n  - move\n    > ");
   expect(edit.map(12)).toBe(14);
 });
 
@@ -61,7 +61,7 @@ for (const [key, before, after] of [
     const { selectionStart, selectionEnd, value } = field;
     const edit = listTabEdit(value, selectionStart, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
     expect(blockValues(field.value)).toEqual(blockValues(value));
@@ -77,7 +77,7 @@ for (const [before, after] of [
     const { value, selectionStart, selectionEnd } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
   });
@@ -212,7 +212,7 @@ for (const [key, before, after, items, quoteWords] of [
         ? listTabEdit(value, selectionStart, key === "Shift+Tab")
         : listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
@@ -240,7 +240,7 @@ for (const [first, token, indent, kidIndent] of [
         const at = before.indexOf("\n\n") + 2 + (key === "Tab" ? 0 : indent.length);
         const edit = listTabEdit(before, at, key === "Shift+Tab");
         if (edit === undefined) throw new Error("The key was not taken");
-        const moved = applyEdit(before, edit);
+        const moved = editMade(before, edit);
         expect(moved).toBe(after);
         expect(gfmItems(moved)).toEqual([
           ["Parent", null, 1, null],
@@ -269,7 +269,7 @@ for (const [key, before, after, depth] of [
           ? listTabEdit(before, from, key === "Shift+Tab")
           : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe("b");
       expect(itemDepth(moved, "b")).toBe(depth);
@@ -290,7 +290,7 @@ for (const [key, before, after] of [
           ? listTabEdit(before, from, key === "Shift+Tab")
           : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(gfmItems(moved)).toEqual(
         key === "Tab"
@@ -325,7 +325,7 @@ for (const [box, checked] of [
           ? listTabEdit(before, 6, false)
           : listSelectionTabEdit(before, 6, 7, false);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(gfmItems(moved)).toEqual([
         ["z", null, 1, null],
@@ -369,7 +369,7 @@ for (const [before, after, words, was, blocks] of [
           ? listTabEdit(before, to, false)
           : listSelectionTabEdit(before, from, to, false);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(outline(before)).toBe(was);
       expect(outline(moved)).toBe(blocks);
@@ -404,7 +404,7 @@ for (const [before, after, parent] of [
           ? listTabEdit(before, caret, false)
           : listSelectionTabEdit(before, before.indexOf("Alpha"), caret, false);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(gfmItems(moved)).toEqual([
         [parent, null, 1, null],

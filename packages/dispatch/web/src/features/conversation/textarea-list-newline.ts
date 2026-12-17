@@ -5,7 +5,7 @@ import {
   placeAfter,
   placeBefore,
 } from "./textarea-list-edits";
-import { boxAsksTask, marker, TASK_BOX_WIDTH } from "./textarea-list-marker";
+import { boxAsksTask, boxWordsStart, marker, TASK_BOX_WIDTH } from "./textarea-list-marker";
 import { shiftLaterLines } from "./textarea-list-move";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { emptyItemPlan } from "./textarea-list-newline-empty";
@@ -80,7 +80,8 @@ function splitBranch(text: string, context: SplitContext): SplitOutcome {
  *  `[x]Zed`, for the item `located`: the editor's Enter there makes the item that task, with the
  *  words after the box as its own, rather than split it (`taskFromBox` in the Proof editor), so
  *  the key puts in the space after which GFM reads a task's words, and the caret goes after it,
- *  where the editor's caret stands. The caret stands there too where the place rule puts it there
+ *  where the editor's caret stands, past the opening delimiters of the marks the words open with
+ *  (`boxWordsStart`). The key acts there too where the place rule puts the caret there
  *  (`wordsSplitPlace`), as in a mark's opening delimiters right after the box or at the start of
  *  its words, which the editor holds as one place with the box's end. Undefined for any other
  *  place and any other box, where the key splits the words, as anywhere else. */
@@ -91,10 +92,40 @@ function taskBoxPlan(text: string, located: NewlineItem): NewlinePlan | undefine
   if (!boxAsksTask(text, head, nodes)) return undefined;
   if (wordsSplitPlace(text, found.item, head, nodes, offset).place !== boxEnd) return undefined;
   return {
-    caret: boxEnd + 1,
+    caret: boxWordsStart(text, nodes, boxEnd) + 1,
     edits: [{ end: boxEnd, start: boxEnd, text: " " }],
     intent: { kind: "box", words },
   };
+}
+
+/** The plan of `outcome`, a join (`SplitOutcome`): the plan of the text its edit writes, made at
+ *  its `at`, as a plan of `text`, composed with `join` (`composeEdits`); for a `scaffold`, whose
+ *  escape only kept that plan reading words, each of the plan's edits, and its caret, back past
+ *  the scaffold, which the plan then leaves out, where none of them writes inside the scaffold's
+ *  text: one that does takes it in, as `composeEdits` joins them. A cut inside the edit's text
+ *  stands where the edit starts. */
+function joinedPlan(
+  text: string,
+  outcome: Extract<SplitOutcome, { kind: "join" | "scaffold" }>
+): NewlinePlan | "unchanged" | undefined {
+  const edit = outcome.kind === "join" ? outcome.join : outcome.scaffold;
+  const plan = newlinePlan(editedText(text, [edit]), outcome.at);
+  if (plan === undefined || plan === "unchanged") return plan;
+  const written = edit.start + edit.text.length;
+  const back = edit.end - written;
+  const apart =
+    outcome.kind === "scaffold" &&
+    plan.edits.every((each) => each.end <= edit.start || each.start >= written);
+  const edits = apart
+    ? plan.edits.map((each) =>
+        each.start >= written ? { ...each, end: each.end + back, start: each.start + back } : each
+      )
+    : composeEdits(text, edit, plan.edits);
+  const caret = apart ? plan.caret + back : plan.caret;
+  const { intent } = plan;
+  if (intent.kind !== "split") return { ...plan, caret, edits };
+  const cut = placeBefore([edit], intent.cut) ?? edit.start;
+  return { ...plan, caret, edits, intent: { ...intent, cut } };
 }
 
 /** What the newline key does with the caret on a list item's line, its own or a later line of one
@@ -131,24 +162,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   const outcome = splitBranch(text, context);
   if (outcome === undefined) return undefined;
   if (outcome.kind === "replan") return newlinePlan(text, outcome.at);
-  if (outcome.kind === "join") {
-    const { join, unescaped } = outcome;
-    const plan = newlinePlan(editedText(text, [join]), outcome.at);
-    if (plan === undefined || plan === "unchanged") return plan;
-    const { intent } = plan;
-    const composed = composeEdits(text, join, plan.edits);
-    // An escape that only kept the plan reading words goes, with the characters it put in before
-    // the caret, which the plan writes past it.
-    const edits = unescaped
-      ? composed.filter((edit) => edit.start !== join.start || edit.text !== join.text)
-      : composed;
-    const back = edits.length < composed.length ? join.text.length - (join.end - join.start) : 0;
-    const caret = plan.caret - back;
-    if (intent.kind !== "split") return { ...plan, caret, edits };
-    // A cut inside the backslash the join writes stands where the join starts.
-    const cut = placeBefore([join], intent.cut) ?? join.start;
-    return { ...plan, caret, edits, intent: { ...intent, cut } };
-  }
+  if (outcome.kind === "join" || outcome.kind === "scaffold") return joinedPlan(text, outcome);
   const plan = finishSplit(text, context, outcome.form);
   if (plan === undefined || outcome.ownLine === undefined) return plan;
   const own = finishSplit(text, context, outcome.ownLine);

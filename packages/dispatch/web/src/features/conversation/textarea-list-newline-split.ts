@@ -25,13 +25,11 @@ import {
 } from "./textarea-list-marker";
 import { itemDepth, markerLineEnd, moveItem, shiftLines, writeLine } from "./textarea-list-move";
 import { rowsOutsideTables } from "./textarea-list-newline-escapes";
-import { markSplit } from "./textarea-list-newline-mark-split";
 import {
-  lengthened,
+  cutDelimiters,
   type SplitContext,
   type SplitForm,
   type SplitOutcome,
-  splitDelimiters,
   wordsAfterLine,
 } from "./textarea-list-newline-split-context";
 import { needsSpaceAt } from "./textarea-list-place";
@@ -269,8 +267,9 @@ function endWordsAt(from: number, backslash: string, closer: number): NonNullabl
  *  the text that writes at the break again, as the place rule reads the text before the key:
  *  escaped, the run reads as the same words. The split leaves the run at the end of the split
  *  item's words, apart from that later run, so it keeps the escape only where the closing
- *  delimiters written after it would read it otherwise there (`markSplit`), and else the key
- *  writes it as the person did (`unescaped`). */
+ *  delimiters written after it would read it otherwise there (`cutDelimiters`), and else the
+ *  escape only lets the plan read the run as words, and the key writes it as the person did
+ *  (`scaffold`). */
 function breakJoin(
   text: string,
   { nodes, runs }: Pick<SplitContext, "nodes" | "runs">,
@@ -288,22 +287,21 @@ function breakJoin(
     return { at, join, kind: "join" };
   }
   const escaped = escapedRun(text, run);
-  const kept = markSplit(text, nodes, runs, {
-    after: "",
-    before: "",
-    cut: start,
-    innerAfter: "]",
-    innerBefore: "[",
-    marks: splitMarks(text, nodes, start).marks,
-    openingEscaped: false,
-    resume: end,
-  }).leftEdits.every((edit) => edit.end <= run[0] || edit.start >= run[1]);
-  return {
-    at: start + escaped.text.length - (run[1] - run[0]),
-    join: escaped,
-    kind: "join",
-    unescaped: kept,
-  };
+  const before = cutDelimiters(
+    text,
+    { nodes, runs },
+    {
+      after: "",
+      before: "",
+      cut: start,
+      marks: splitMarks(text, nodes, start).marks,
+      resume: end,
+    }
+  ).before;
+  const past = start + escaped.text.length - (run[1] - run[0]);
+  return before.every((edit) => edit.end <= run[0] || edit.start >= run[1])
+    ? { at: past, kind: "scaffold", scaffold: escaped }
+    : { at: past, join: escaped, kind: "join" };
 }
 
 /** The list `item` holds whose first item's marker stands at `at` in `text`, as the sublist after
@@ -391,7 +389,7 @@ type MarksAtEnd =
  *  from the cut and the next line's words, as for a split inside the words: those before the cut
  *  go in with the closing delimiters, those after it among the escapes. */
 function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
-  const { inner, lineEnd, linkAt, marks, nodes, place, runs } = context;
+  const { inner, lineEnd, linkAt, marks, nodes, place } = context;
   if (inner === undefined) {
     const spaces = trailingBreakAt(text, nodes, place);
     if (spaces !== undefined) return breakJoin(text, context, spaces.start, spaces.end);
@@ -419,21 +417,16 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
   // A backslash break that ends the line opens the new item's words, so the right side reads from
   // it: the run after it can pair with the delimiters before it.
   const resume = /^[ \t]*\\$/.test(text.slice(cut, lineEnd)) ? lineEnd - 1 : next;
-  const split = markSplit(text, nodes, runs, {
+  const split = cutDelimiters(text, context, {
     after: linkEnd < lineEnd ? text[linkEnd] : "",
     before: "",
     cut,
     innerAfter: linkEnd === cut ? "]" : text[cut],
     innerBefore: next > linkNext ? text[next - 1] : "[",
     marks,
-    openingEscaped: false,
     resume,
   });
-  const { closers, innerClosers, linkClosers, linkOpeners, openers } = splitDelimiters(
-    text,
-    marks,
-    split
-  );
+  const { closers, innerClosers, linkClosers, linkOpeners, openers } = split;
   const reopens =
     linkNext === next
       ? [{ end: next, start: next, text: openers }]
@@ -449,9 +442,9 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
           { end: linkEnd, start: linkEnd, text: linkClosers },
         ];
   return {
-    closed: lengthened(split.leftEdits) + backslash.length + closers.length,
-    edits: [...split.leftEdits, ...edits],
-    escapes: split.rightEdits,
+    closed: split.lengthened + backslash.length + closers.length,
+    edits: [...split.before, ...edits],
+    escapes: split.escapes,
     kind: "closed",
     reopens,
   };
@@ -465,7 +458,7 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
  *  the next line's quotes and indent, with the marks open again over one space, right before the
  *  link's closing delimiter: the link's words take in its line break, so its `close` takes in that
  *  line's quotes and indent, and the caret ends before that space. The marks around the link take
- *  their delimiters, and the changes to the person's beside them, from `markSplit`. The item's
+ *  their delimiters, and the changes to the person's beside them, from `cutDelimiters`. The item's
  *  later lines move after that delimiter's line. Where two or more spaces that the caret stands
  *  before or among are a hard break, the editor's new item opens with the break: where words
  *  follow the link in the paragraph, the key writes the break as a backslash, `backslash` before
@@ -481,34 +474,31 @@ function linkOverLineBreak(
   backslash: string,
   next: number
 ): NonNullable<SplitOutcome> {
-  const { emptyBox, intent, leftLine, lineEnd, marks, newMarker, newWidth, nodes, runs } = context;
+  const { emptyBox, intent, leftLine, lineEnd, marks, newMarker, newWidth } = context;
   if (/^ {2,}$/.test(text.slice(cut, lineEnd))) {
     if (/^\s*$/u.test(text.slice(inner.end, context.paragraphEnd))) {
       return endWordsAt(cut, backslash, next);
     }
     return breakJoin(text, context, cut, lineEnd, backslash);
   }
-  const split = markSplit(text, nodes, runs, {
+  const split = cutDelimiters(text, context, {
     after: "",
     before: emptyBox.at(-1) ?? "",
     cut,
-    innerAfter: "]",
-    innerBefore: "[",
     marks,
-    openingEscaped: false,
     resume: next,
   });
-  const { closers, closing, openers } = splitDelimiters(text, marks, split);
+  const { closers, closing, openers } = split;
   const close = `${text.slice(next, inner.end)}${closers.slice(closing[0].length)}`;
   const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
   return {
     form: {
-      edits: [...leftLine.edits, ...split.leftEdits, { end: next, start: cut, text: line }].sort(
+      edits: [...leftLine.edits, ...split.before, { end: next, start: cut, text: line }].sort(
         (a, b) => a.start - b.start
       ),
-      escapes: split.rightEdits,
+      escapes: split.escapes,
       intent,
-      lineCaret: cut + lengthened(split.leftEdits) + line.length - 1,
+      lineCaret: cut + split.lengthened + line.length - 1,
       openings: { rows: [] },
       reopens: [],
       shiftAfter: next,

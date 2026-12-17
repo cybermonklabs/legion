@@ -34,6 +34,34 @@ export function markdownBlocks(markdown: string): readonly Block[] {
   return fromMarkdown(markdown, TEXTAREA_BLOCK_EXTENSIONS).children;
 }
 
+/** The words of the paragraph among `blocks`, or inside the blocks that hold blocks, that starts
+ *  at `at`, and whether it opens the marker line of `item`, the item that holds `blocks`. */
+export function paragraphAt(
+  blocks: readonly Block[],
+  at: number,
+  item: Block | undefined
+): { readonly words: readonly Inline[]; readonly opensItem: boolean } | undefined {
+  for (const [index, block] of blocks.entries()) {
+    if (block.type === "paragraph" && block.position?.start.offset === at) {
+      const line = item?.position?.start.line;
+      return {
+        opensItem: index === 0 && line === block.position.start.line,
+        words: block.children,
+      };
+    }
+    const inner =
+      block.type !== "paragraph" && "children" in block
+        ? paragraphAt(
+            block.children as readonly Block[],
+            at,
+            block.type === "listItem" ? block : undefined
+          )
+        : undefined;
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
+}
+
 type DocumentEntry = ReturnType<typeof parse>["constructs"]["document"][string];
 type Construct = Exclude<DocumentEntry, unknown[] | undefined>;
 type Resolver = NonNullable<Construct["resolve"]>;
@@ -557,8 +585,14 @@ export function holdsTwoMarkers(line: string): boolean {
     ...(TEXTAREA_BLOCK_EXTENSIONS.extensions ?? []),
     { disable: { null: ["codeIndented"] } },
   ];
+  // Markers stand in the line's lead of quotes, markers, numbers and blanks, each read by the
+  // character after it, and a thematic break that would take them needs a line of nothing else:
+  // the lead and its first other character read the same markers as the whole line, but for a
+  // `[`, which can open a footnote's definition that holds the markers after it.
+  const other = line.search(/[^ \t>*+\-_0-9.)]/);
+  const lead = other === -1 || line[other] === "[" ? line : line.slice(0, other + 1);
   let markers = 0;
-  for (const [kind, token] of readEvents(line, extensions).events) {
+  for (const [kind, token] of readEvents(lead, extensions).events) {
     if (kind === "enter" && token.type === "listItemMarker") markers++;
   }
   return markers > 1;
@@ -636,7 +670,7 @@ export function withProbes(text: string, probes: readonly Probe[]) {
 
 /** How many of `rising`, numbers in rising order, stand before `offset`, or at it too where
  *  `inclusive`. */
-function countBefore(rising: readonly number[], offset: number, inclusive: boolean): number {
+export function countBefore(rising: readonly number[], offset: number, inclusive: boolean): number {
   let low = 0;
   let high = rising.length;
   while (low < high) {
@@ -700,6 +734,8 @@ export interface ProbedRead extends SourceRead {
  *  otherwise even alone, as a thematic break (`- - -`) or as code after a marker and five spaces,
  *  is none. */
 export function emptyItemChain(line: string): boolean {
+  // Any character but a marker's and a blank is words, or opens a block, in the innermost item.
+  if (/[^ \t\-+*0-9.)]/.test(line)) return false;
   let blocks: readonly Block[] = fromMarkdown(line).children;
   for (;;) {
     const list = blocks.length === 1 ? blocks[0] : undefined;

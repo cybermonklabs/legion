@@ -1,7 +1,9 @@
 import {
   boxBlocks,
-  isEmptyItemChain,
+  type ContainerPrefix,
+  containerPrefix,
   micromarkBlocks,
+  readsEmptyItems,
   sourceLine,
 } from "./textarea-list-box-reading";
 import { newItemCodeSpan } from "./textarea-list-code-span";
@@ -10,9 +12,10 @@ import { codeSpanAt } from "./textarea-list-inline";
 import {
   lineColumn,
   markerAt,
+  opensDirective,
+  opensTask,
   opensWithBlockOpener,
   opensWithBox,
-  TASK_BOX_WIDTH,
   taskBoxAt,
 } from "./textarea-list-marker";
 import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
@@ -51,31 +54,25 @@ function blockKinds(blocks: readonly Block[]): string {
   return kinds.join(" ");
 }
 
-/** Whether `line`, a line's words, opens with a directive, which Dispatch reads as a block or
- *  refuses where GFM reads words (`unsupportedDirectiveReason`): `:::` with more after it,
- *  `::name`, or `:name` on a line that holds a `{`. */
-export function opensDirective(line: string): boolean {
-  return /^:::.|^::[\w-]/.test(line) || (/^:[\w-]/.test(line) && line.includes("{"));
-}
-
 /** Where a backslash goes in `words`, the words the newline key puts first in a new item's
  *  content, from there to their line's end, so that GFM reads them as the item's words, as the
  *  Proof editor's Markdown writer escapes the start of a paragraph's line
  *  (`packages/envoy/internal/dispatch/pmdoc/escape.go`). It goes before a bullet, a run of one to
  *  six `#`, or the `.` or `)` after a number, each followed by a space, a tab or the line's end,
  *  which open a list or a heading there, and before a `>`, which opens a quote
- *  (`needsInlineEscape`). It goes before a task's box that GFM reads as the item's, where the
- *  words start at `column` of their line (`taskBoxAt`), which a box with nothing after it on its
- *  line is only where the paragraph's words go on past the line (`goesOn`), or that the box reads
- *  alone as an empty task, and before the colons of a directive (`opensDirective`). It goes before
+ *  (`needsInlineEscape`). It goes before a box that GFM or the box reads as the item's task where
+ *  the words start at `column` of their line, the paragraph's words going on past the line where
+ *  `goesOn` (`opensTask`), and before the colons of a directive (`opensDirective`). It goes before
  *  the first character of a reference definition, a thematic break, a code fence or an HTML block,
  *  which CommonMark reads in the whole line, `marker` included, the new item's marker and padding
  *  that go before the words on their line: `- --` is a break, though `--` alone is words
  *  (`lineStartOf`, `lineReadsAsText`). The writer's line ends with no spaces or tabs, which
- *  CommonMark drops there. Undefined where GFM reads the words as they stand. */
+ *  CommonMark drops there. A box stays as written on a later line of the item's words, under a
+ *  marker line with no words (`marker` empty): GFM and the box read a task on the marker line
+ *  alone. Undefined where GFM reads the words as they stand. */
 export function blockSyntaxEscape(
   words: string,
-  marker = "",
+  marker: string,
   column = lineColumn(marker, marker.length),
   goesOn = true
 ): number | undefined {
@@ -83,10 +80,7 @@ export function blockSyntaxEscape(
   if (/^(?:[-+*]|#{1,6})(?:[ \t]|$)|^>/.test(line)) return 0;
   const number = /^\d+(?=[.)](?:[ \t]|$))/.exec(line);
   if (number !== null) return number[0].length;
-  const box =
-    opensWithBox(line, column) &&
-    (goesOn || line.length > TASK_BOX_WIDTH || taskBoxAt(line, 0, "editor"));
-  if (box) return 0;
+  if (marker !== "" && opensTask(line, column, goesOn)) return 0;
   if (opensDirective(line)) return 0;
   if (!/^[-*_`~<[]/.test(line)) return undefined;
   return escapeChangesBlocks(`${marker}${words}`, marker.length) ? 0 : undefined;
@@ -166,7 +160,7 @@ function interruptingWordsEscape(
  *  The line after it there is the new marker line, which underlines no line and heads no table, so
  *  the line reads there as it does with the lines before it alone. It goes there too where what
  *  stays is list markers alone, as `2. ` once the words after it go, and the box reads them as
- *  empty items in the text as `edits` write it (`isEmptyItemChain`), though GFM reads them as
+ *  empty items in the text as `edits` write it (`readsEmptyItems`), though GFM reads them as
  *  words, as the writer escapes a bullet or a number's `.` or `)` that opens a line's words. Not
  *  where the box reads them as more of the paragraph's words too, as on a lazy line (`lazy`), short
  *  of the item's quotes or content column, which a blank line before it would leave: there no
@@ -174,7 +168,7 @@ function interruptingWordsEscape(
  *  as where its words before `cut` open with none of the characters that open a block. */
 function leftLineEscape(
   text: string,
-  { closing, cut, lazy, words }: NonNullable<LineOpenings["left"]>,
+  { cut, lazy, words }: NonNullable<LineOpenings["left"]>,
   edits: readonly SourceEdit[]
 ): number | undefined {
   const line = text.slice(words, cut);
@@ -182,13 +176,7 @@ function leftLineEscape(
   const at = words + (NUMBER_DIGITS.exec(line)?.[0].length ?? 0);
   const written = editedText(text, edits);
   const place = placeAfter(edits)(at);
-  if (
-    !lazy &&
-    emptyItemChain(`${line}${closing}`) &&
-    isEmptyItemChain(written, lineStart(written, place))
-  ) {
-    return at;
-  }
+  if (!lazy && readsEmptyItems(written, lineStart(written, place))) return at;
   return escapeChangesBlocks(written, place, markdownBlocks, micromarkBlocks(written))
     ? at
     : undefined;
@@ -510,32 +498,34 @@ function tabBoxEscapes(
   return lineCaret;
 }
 
-/** Every other opening of a paragraph line of the item (`paragraphOpeningWords`) takes its opener
- *  among `edits` (`opener`) where it reads as block syntax in the text the key writes, judged
- *  against the whole written item, since a changed lazy line can alter a later line's interruption
- *  state: an opening GFM already read as block syntax before the key keeps that reading, since the
- *  key did not change it and an opener would change what micromark read there. Each text is judged
- *  in the reading the key keeps of it (`micromarkBlocks`): the text before the key, and the text
- *  the key writes, which the contract reads next. A literal marker-only paragraph line that the
- *  split moves into the new item is judged so in the box's reading instead (`boxBlocks`), which can
- *  read empty items there once the line that kept them apart changes, and which micromark reads in
- *  the form that puts a blank line before each run of such empty items (`checkedNewline`); a new
- *  empty item above the split item's words (`aboveWords`) moves none. Their original text nodes,
- *  not code-span bytes, show which markers are literal. The opening at `tagAt`, an inline HTML tag
- *  alone on the line the split leaves, stays as written. Returns where the caret, at `caret`, ends
- *  once the openers go in. */
-function paragraphOpeningEscapes(
+/** An opening of a paragraph line of the item (`paragraphOpeningWords`) as the escape rule judges
+ *  it: where its words start in `text` (`words`), where its opener goes in the text the key writes
+ *  with the openers put before it (`at`), and whether the box's reading judges it (`box`). */
+interface Opening {
+  readonly words: number;
+  readonly at: number;
+  readonly box: boolean;
+}
+
+/** Walks the openings of the item's paragraph lines in order (`paragraphOpeningWords`), each one
+ *  `escapes` says takes its opener put among `edits` (`opener`), and the caret at `caret` moved past
+ *  each one put before it; `escapes` reads the text as those edits write it (`written`). The
+ *  opening at `tagAt`, and one an edit already writes, stay as written. Returns the openings
+ *  judged and where the caret ends. */
+function walkOpenings(
   text: string,
   context: SplitContext,
   tagAt: number | undefined,
   edits: SourceEdit[],
-  caret: number
-): number {
+  caret: number,
+  escapes: (opening: Opening, written: () => string) => boolean
+): { readonly judged: readonly Opening[]; readonly caret: number } {
   const { aboveWords, found, head, leftLine, nodes, place } = context;
   const openings = paragraphOpeningWords(text, found.item.children, lineStart(text, head.at));
   const splitLine = lineStart(text, place);
+  const judged: Opening[] = [];
   let lineCaret = caret;
-  let written = editedText(text, edits);
+  let written: string | undefined;
   // The openings come down the item and `edits` stay in order of `start`, so an edit that ends
   // before one opening ends before every later one: what such edits put in is counted once, and
   // each opening reads only the edits that reach it.
@@ -550,20 +540,190 @@ function paragraphOpeningEscapes(
     const near = edits.slice(behind, past);
     if (covered(near, words) || words === tagAt) continue;
     const at = shift + placeAfter(near)(words);
-    const box = markers && !aboveWords && lineStart(text, words) > splitLine;
-    const [read, kept] = box ? [boxBlocks, boxBlocks] : [markdownBlocks, micromarkBlocks];
-    if (
-      !escapeChangesBlocks(written, at, read, kept(written)) ||
-      escapeChangesBlocks(text, words, read, kept(text))
-    ) {
-      continue;
-    }
+    const opening = {
+      at,
+      box: markers && !aboveWords && lineStart(text, words) > splitLine,
+      words,
+    };
+    judged.push(opening);
+    if (!escapes(opening, () => (written ??= editedText(text, edits)))) continue;
     const put = opener(nodes, words);
     if (at < lineCaret + leftLine.shift) lineCaret += put.length;
     putEdit(edits, { end: words, start: words, text: put });
-    written = editedText(text, edits);
+    written = undefined;
   }
-  return lineCaret;
+  return { caret: lineCaret, judged };
+}
+
+/** A line of a text without its containers (`ContainerPrefix`): what it holds past them, the
+ *  columns of blanks before its words written as spaces (`words`), and where its words start in
+ *  the text (`first`) and in `words` (`indent`). */
+interface BareLine {
+  readonly prefix: ContainerPrefix;
+  readonly words: string;
+  readonly first: number;
+  readonly indent: number;
+}
+
+/** The comment that parts the snippets of one confirm read (`batchedOpeningEscapes`): after a
+ *  blank line at a line's start it closes every list and quote and opens nothing. */
+const SNIPPET_BREAK = "\n\n<!--x-->\n\n";
+
+/** The block of `blocks` that holds no other and stands over `at`, if any. */
+function leafAt(blocks: readonly Block[], at: number): Block | undefined {
+  for (const block of blocks) {
+    const start = block.position?.start.offset ?? Infinity;
+    const end = block.position?.end.offset ?? -1;
+    if (at < start || at > end) continue;
+    return holdsBlocks(block) ? leafAt(block.children, at) : block;
+  }
+  return undefined;
+}
+
+/** The openers of the item's paragraph lines (`sequentialOpeningEscapes`) put in all at once: each
+ *  opening that the text the key writes reads as no paragraph before them takes one, and one GFM
+ *  read of a snippet of each opening's lines confirms that each takes one exactly where the rule,
+ *  which judges them one after another, puts one: where the line reads as no paragraph and its
+ *  opener changes the blocks GFM reads. The lines above an opening stand there as the openers put
+ *  them, and those below it as the rule finds them, with no opener; a line's blocks follow from the
+ *  lines above it and the one below it alone, so a snippet holds the opening's line, without its
+ *  containers, under the line above it where that one is a line of the same paragraph, and over
+ *  the line below it in the same containers, once with no opener and once with its opener. Returns
+ *  where the caret ends, its openers among `edits`; undefined, `edits` as they were, where the read
+ *  disagrees, or where the read has no snippet to judge by: an opening the box judges, one GFM read
+ *  as block syntax before the key, one in a block the lines above it opened, or a line above it in
+ *  other containers. */
+function batchedOpeningEscapes(
+  text: string,
+  context: SplitContext,
+  tagAt: number | undefined,
+  edits: SourceEdit[],
+  caret: number
+): number | undefined {
+  const blank = walkOpenings(text, context, tagAt, [...edits], caret, () => false);
+  if (blank.judged.length === 0) return caret;
+  const before = micromarkBlocks(text);
+  if (blank.judged.some((each) => each.box || !inParagraph(before, each.words))) return undefined;
+  const first = micromarkBlocks(editedText(text, edits));
+  const chosen = new Set(
+    blank.judged.filter((each) => !inParagraph(first, each.at)).map((each) => each.words)
+  );
+  if (chosen.size === 0) return caret;
+  const put = [...edits];
+  const walked = walkOpenings(text, context, tagAt, put, caret, ({ words }) => chosen.has(words));
+  const written = editedText(text, put);
+  const after = micromarkBlocks(written);
+  const { nodes } = context;
+  const openings = new Map(walked.judged.map((each) => [lineStart(written, each.at), each]));
+  const bare = (start: number): BareLine | undefined => {
+    const prefix = containerPrefix(written, start);
+    if (prefix === undefined) return undefined;
+    let line = written.slice(start, lineEndAt(written, start));
+    const opening = openings.get(start);
+    if (opening !== undefined && chosen.has(opening.words)) {
+      const at = opening.at - start;
+      line = `${line.slice(0, at)}${line.slice(at + opener(nodes, opening.words).length)}`;
+    }
+    const past = prefix.end - start;
+    const firstAt = start + past + (line.slice(past).length - line.slice(past).trimStart().length);
+    const indent = Math.max(0, lineColumn(written, firstAt) - prefix.column);
+    const words = `${" ".repeat(indent)}${line.slice(firstAt - start)}`;
+    return { first: firstAt, indent, prefix, words };
+  };
+  const contained = (line: BareLine | undefined, own: BareLine) =>
+    line !== undefined &&
+    line.prefix.column === own.prefix.column &&
+    line.prefix.quotes === own.prefix.quotes;
+  let source = "";
+  const pairs: { readonly words: number; readonly at: number; readonly from: number }[][] = [];
+  for (const opening of walked.judged) {
+    const start = lineStart(written, opening.at);
+    const own = bare(start);
+    if (own === undefined) return undefined;
+    const upper = start === 0 ? undefined : bare(lineStart(written, start - 1));
+    const continued = upper !== undefined && inParagraph(after, upper.first);
+    if (continued && !contained(upper, own)) return undefined;
+    const leaf = continued ? undefined : leafAt(after, own.first);
+    if ((leaf?.position?.start.offset ?? start) < start) return undefined;
+    const below = written.indexOf("\n", start) + 1;
+    const lower = below === 0 || below >= written.length ? undefined : bare(below);
+    const head = continued ? `${upper.words}\n` : "";
+    const tail = lower !== undefined && contained(lower, own) ? `\n${lower.words}` : "";
+    const column = own.indent + opening.at - own.first;
+    pairs.push(
+      [
+        own.words,
+        `${own.words.slice(0, column)}${opener(nodes, opening.words)}${own.words.slice(column)}`,
+      ].map((words) => {
+        const from = source.length;
+        source += `${head}${words}${tail}${SNIPPET_BREAK}`;
+        return { at: from + head.length + column, from, words: opening.words };
+      })
+    );
+  }
+  const read = markdownBlocks(source);
+  const within = (from: number) => {
+    const to = source.indexOf(SNIPPET_BREAK, from);
+    return read.filter(
+      (block) =>
+        (block.position?.start.offset ?? -1) >= from && (block.position?.end.offset ?? -1) <= to
+    );
+  };
+  for (const [plain, escaped] of pairs) {
+    const kept = within(plain.from);
+    const takes =
+      !inParagraph(kept, plain.at) && blockKinds(kept) !== blockKinds(within(escaped.from));
+    if (takes !== chosen.has(plain.words)) return undefined;
+  }
+  edits.splice(0, edits.length, ...put);
+  return walked.caret;
+}
+
+/** The openers of the item's paragraph lines, judged one after another (`walkOpenings`): every
+ *  other opening of a paragraph line of the item (`paragraphOpeningWords`) takes its opener among
+ *  `edits` (`opener`) where it reads as block syntax in the text the key writes, judged against the
+ *  whole written item, since a changed lazy line can alter a later line's interruption state: an
+ *  opening GFM already read as block syntax before the key keeps that reading, since the key did
+ *  not change it and an opener would change what micromark read there. Each text is judged in the
+ *  reading the key keeps of it (`micromarkBlocks`): the text before the key, and the text the key
+ *  writes, which the contract reads next. A literal marker-only paragraph line that the split moves
+ *  into the new item is judged so in the box's reading instead (`boxBlocks`), which can read empty
+ *  items there once the line that kept them apart changes, and which micromark reads in the form
+ *  that puts a blank line before each run of such empty items (`checkedNewline`); a new empty item
+ *  above the split item's words (`aboveWords`) moves none. Their original text nodes, not
+ *  code-span bytes, show which markers are literal. Returns where the caret, at `caret`, ends once
+ *  the openers go in. */
+function sequentialOpeningEscapes(
+  text: string,
+  context: SplitContext,
+  tagAt: number | undefined,
+  edits: SourceEdit[],
+  caret: number
+): number {
+  return walkOpenings(text, context, tagAt, edits, caret, ({ at, box, words }, written) => {
+    const [read, kept] = box ? [boxBlocks, boxBlocks] : [markdownBlocks, micromarkBlocks];
+    return (
+      escapeChangesBlocks(written(), at, read, kept(written())) &&
+      !escapeChangesBlocks(text, words, read, kept(text))
+    );
+  }).caret;
+}
+
+/** The openers of the item's paragraph lines, as `sequentialOpeningEscapes` puts them: all at once
+ *  where one confirm read agrees (`batchedOpeningEscapes`), one after another where it does not.
+ *  The opening at `tagAt`, an inline HTML tag alone on the line the split leaves, stays as written.
+ *  Returns where the caret, at `caret`, ends once the openers go in. */
+function paragraphOpeningEscapes(
+  text: string,
+  context: SplitContext,
+  tagAt: number | undefined,
+  edits: SourceEdit[],
+  caret: number
+): number {
+  return (
+    batchedOpeningEscapes(text, context, tagAt, edits, caret) ??
+    sequentialOpeningEscapes(text, context, tagAt, edits, caret)
+  );
 }
 
 /** Judged in the text as the key writes it, where no edit takes it in, as one that puts a code

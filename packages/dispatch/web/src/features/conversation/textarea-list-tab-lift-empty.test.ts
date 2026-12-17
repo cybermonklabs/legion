@@ -14,7 +14,8 @@ import {
   gfmTree,
   itemWords,
 } from "../../__tests__/markdown-list-items";
-import { applyEdit, editorTab, typeZed } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { editorTab, typeZed } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 // An empty lifted item that ends its list and holds nothing beyond its marker line, its marker on
@@ -207,7 +208,7 @@ for (const [before, after, caret, items, lifted, typed] of [
           ? listTabEdit(before, lineEnd, true)
           : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(edit.map(lineEnd)).toBe(caret);
       expect(gfmItems(moved)).toEqual(items);
@@ -310,7 +311,7 @@ for (const [before, after, caret, items, lifted] of [
           ? listTabEdit(before, lineEnd, true)
           : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(edit.map(lineEnd)).toBe(caret);
       expect(gfmItems(moved)).toEqual(items);
@@ -346,7 +347,7 @@ for (const [before, after, typed, caret] of [
             ? listTabEdit(before, end, true)
             : listSelectionTabEdit(before, before.indexOf("Alpha"), end, true);
         if (edit === undefined) throw new Error("The key was not taken");
-        const moved = applyEdit(before, edit);
+        const moved = editMade(before, edit);
         expect(moved).toBe(after);
         const mapped = edit.map(end);
         const text = typeZed(moved, mapped);
@@ -461,7 +462,7 @@ for (const [before, after, caret, items, typed] of [
           ? listTabEdit(before, lineEnd, true)
           : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(edit.map(lineEnd)).toBe(caret);
       expect(gfmItems(moved)).toEqual(items);
@@ -594,7 +595,7 @@ for (const [blanks, before, after, caret, items, typed] of [
           ? listTabEdit(before, lineEnd, true)
           : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       expect(edit.map(lineEnd)).toBe(caret);
       expect(gfmItems(moved)).toEqual(items);
@@ -613,6 +614,6 @@ test("Shift+Tab refuses a lifted box whose later list would become its words", (
   const caret = before.indexOf("]") + 1;
   const edit = listTabEdit(before, caret, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(before, edit)).toBe(before);
+  expect(editMade(before, edit)).toBe(before);
   expect(edit.map(caret)).toBe(caret);
 });

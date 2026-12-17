@@ -13,8 +13,8 @@ import {
   type MarkdownNode,
   tablesTree,
 } from "../../__tests__/markdown-list-items";
-import { changesNothing } from "./textarea-list-edits";
-import { applyEdit, expectMarked, markedBox } from "./textarea-list-fixture";
+import { changesNothing, editMade } from "./textarea-list-edits";
+import { expectMarked, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 // Tab and Shift+Tab change only the lines of the items they move, with the items under them and,
@@ -127,7 +127,7 @@ for (const [key, before] of [
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, before);
   });
@@ -145,7 +145,7 @@ for (const [key, before, after] of [
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
+    field.value = editMade(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
   });
@@ -200,7 +200,7 @@ test("Tab over a table row and the next item's words moves that item alone", () 
   const to = text.indexOf("Bravo") + "Bra".length;
   const edit = listSelectionTabEdit(text, from, to, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(text, edit);
+  const moved = editMade(text, edit);
   expect(moved).toBe("- Alpha\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n  - Bravo");
   expect(moved.slice(edit.map(from), edit.map(to))).toBe(" | 2 |\n  - Bra");
 });
@@ -211,7 +211,7 @@ test("Shift+Tab over an item's words and a marker-line table of the item in it l
   const to = text.indexOf("| a") + "| a".length;
   const edit = listSelectionTabEdit(text, from, to, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(text, edit)).toBe("- Alpha\n- | a | b |\n  | - | - |\n- Bravo");
+  expect(editMade(text, edit)).toBe("- Alpha\n- | a | b |\n  | - | - |\n- Bravo");
   expect([edit.map(from), edit.map(to)]).toEqual([from, to - 2]);
 });
 
@@ -251,7 +251,7 @@ for (const [before, after] of [
           ? listTabEdit(before, at + 1, false)
           : listSelectionTabEdit(before, at, at + 1, false);
       if (edit === undefined) throw new Error("The key was not taken");
-      const moved = applyEdit(before, edit);
+      const moved = editMade(before, edit);
       expect(moved).toBe(after);
       for (const markdown of [before, moved]) {
         expect(outerBlocks(markdown)).toEqual(["list", "x | y"]);
@@ -358,7 +358,7 @@ for (const [key, text, fromMark, toMark, after] of [
     const to = text.indexOf(toMark) + toMark.length;
     const edit = listSelectionTabEdit(text, from, to, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(text, edit)).toBe(after);
+    expect(editMade(text, edit)).toBe(after);
   });
 }
 
@@ -437,7 +437,7 @@ for (const [key, before, after] of [
     const edit = listSelectionTabEdit(text, from, to, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
     const moved = selectionMarks(after);
-    expect(applyEdit(text, edit)).toBe(moved.text);
+    expect(editMade(text, edit)).toBe(moved.text);
     expect([edit.map(from), edit.map(to)]).toEqual([moved.from, moved.to]);
     const by = moved.text === text ? 0 : key === "Tab" ? 1 : -1;
     expect(definitionItemDepth(text)).toBeGreaterThan(0);
@@ -477,5 +477,5 @@ test("Shift+Tab lifts an item of a sublist in quotes nested on an item's marker 
   const text = "- a\n- > > - p\n  > >   - q";
   const edit = listSelectionTabEdit(text, text.length, text.length, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(text, edit)).toBe("- a\n- > > - p\n  > > - q");
+  expect(editMade(text, edit)).toBe("- a\n- > > - p\n  > > - q");
 });

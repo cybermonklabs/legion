@@ -1,4 +1,5 @@
 import { sourceLine } from "./textarea-list-box-reading";
+import { afterOpeners } from "./textarea-list-inline";
 import {
   type Inline,
   type Item,
@@ -62,6 +63,18 @@ export function opensWithBox(line: string, column: number): boolean {
   return taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(TASK_BOX_WIDTH));
 }
 
+/** Whether `line`, a line's words from their start to the line's end, whose words start at
+ *  `column` of their line, opens with a box that GFM or the box reads as a task's where it opens an
+ *  item's words: one GFM reads there (`opensWithBox`) with words after it on its line, or before
+ *  words of its paragraph that go on past the line (`goesOn`), or one the box reads alone as an
+ *  empty task (`taskBoxAt`, `editor`). A backslash before it keeps it words. */
+export function opensTask(line: string, column: number, goesOn: boolean): boolean {
+  return (
+    opensWithBox(line, column) &&
+    (goesOn || /[^ \t]/.test(line.slice(TASK_BOX_WIDTH)) || taskBoxAt(line, 0, "editor"))
+  );
+}
+
 /** Whether the box that opens the words of the item whose marker `head` reads, of which `nodes` are
  *  the inline nodes, asks for a task: a box the Proof editor's own keys make one of (`taskBoxAt`,
  *  `editor`) that opens a text node, with words right after it on its line, as in `[x]Zed`, which
@@ -80,6 +93,26 @@ export function boxAsksTask(text: string, head: ListMarker, nodes: readonly Inli
   );
 }
 
+/** Where a word typed right after the space the newline key puts after a box that asks for a task
+ *  (`boxAsksTask`) begins, as an offset of the text before the key, the words after the box among
+ *  `nodes` starting at `boxEnd`: past the opening delimiters of the marks those words open with
+ *  (`afterOpeners`), as the editor's typing at the start of a task's words takes those marks, also
+ *  before a code span; at `boxEnd` where the marks open with a hard break, a picture or an HTML
+ *  tag, which the Proof editor holds with no mark, so a word typed before it takes none. */
+export function boxWordsStart(text: string, nodes: readonly Inline[], boxEnd: number): number {
+  const past = afterOpeners(text, nodes, boxEnd);
+  let level = nodes;
+  for (;;) {
+    const node = level.find(
+      ({ position }) =>
+        (position?.start.offset ?? past + 1) <= past && past < (position?.end.offset ?? past)
+    );
+    if (node === undefined || node.type === "text" || node.type === "inlineCode") return past;
+    if (!("children" in node)) return boxEnd;
+    level = node.children;
+  }
+}
+
 /** Whether `words`, the start of a line's words, opens with a character that can open block syntax
  *  there, as CommonMark and Dispatch read it: a list's bullet or, where `digits` asks for it, a
  *  number, a heading, a heading's underline, a thematic break, a quote, a code fence, an HTML
@@ -89,6 +122,13 @@ export function opensWithBlockOpener(
   { digits }: { readonly digits: boolean }
 ): boolean {
   return /^[-+*#=_>`~<|:[]/.test(words) || (digits && /^\d/.test(words));
+}
+
+/** Whether `line`, a line's words, opens with a directive, which Dispatch reads as a block or
+ *  refuses where GFM reads words (`unsupportedDirectiveReason`): `:::` with more after it,
+ *  `::name`, or `:name` on a line that holds a `{`. */
+export function opensDirective(line: string): boolean {
+  return /^:::.|^::[\w-]/.test(line) || (/^:[\w-]/.test(line) && line.includes("{"));
 }
 
 /** The state of the task's box that starts at `at` in `text` (`taskBoxAt`): `x` for a checked box,

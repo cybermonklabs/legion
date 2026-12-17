@@ -7,7 +7,8 @@
 import { expect, test } from "bun:test";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import { applyEdit, expectMarked, markedBox } from "./textarea-list-fixture";
+import { editMade } from "./textarea-list-edits";
+import { expectMarked, markedBox } from "./textarea-list-fixture";
 import { listTabEdit } from "./textarea-list-tab";
 
 // A caret on any line of an item's words after their first stands in those words, as the editor's
@@ -200,7 +201,7 @@ for (const [key, before, after, items] of [
     const caret = field.selectionStart;
     const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
+    field.value = editMade(field.value, edit);
     field.setSelectionRange(edit.map(caret), edit.map(caret));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
@@ -413,7 +414,7 @@ for (const [key, before, after, items] of [
     const caret = field.selectionStart;
     const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
+    field.value = editMade(field.value, edit);
     field.setSelectionRange(edit.map(caret), edit.map(caret));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
@@ -501,7 +502,7 @@ for (const [key, before, after, items] of [
     const caret = field.selectionStart;
     const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
     if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
+    field.value = editMade(field.value, edit);
     field.setSelectionRange(edit.map(caret), edit.map(caret));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
