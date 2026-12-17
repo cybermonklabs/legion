@@ -822,17 +822,16 @@ func TestAMintWhoseCallerLeftInARetryWaitIsTheCallersLeaving(t *testing.T) {
 		t.Fatalf("Mint whose caller left in the retry wait = %v (attempts %d); want the 503's failure, one attempt, wrapping context.Canceled in no words of its own", err, secrets.MintAttempts(err))
 	}
 
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
-	}))
-	defer refusing.Close()
+	// A refusal is not retried: the caller leaving as it arrives leaves it the upstream's answer.
 	left, stop := context.WithCancel(t.Context())
-	_, err = secrets.GoogleLogin{TokenURL: refusing.URL, HTTP: refusing.Client(), Retry: secrets.NewRetry(metrics.New())}.
+	defer stop()
+	refusing := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		stop()
+		return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	_, err = secrets.GoogleLogin{TokenURL: "https://oauth2.example/token", HTTP: refusing, Retry: secrets.NewRetry(metrics.New())}.
 		Mint(left, secrets.MintRequest{Type: "google-login", Value: googleLoginValue()})
-	stop()
-	if errors.Is(err, context.Canceled) {
-		t.Fatalf("a refusal Google answered = %v; want no context.Canceled", err)
+	if !errors.Is(err, secrets.ErrMintRefused) || errors.Is(err, context.Canceled) {
+		t.Fatalf("a refusal answered as its caller left = %v; want the refusal, no context.Canceled", err)
 	}
 }

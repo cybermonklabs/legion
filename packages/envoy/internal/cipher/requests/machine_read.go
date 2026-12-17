@@ -35,14 +35,16 @@ import (
 // failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
 // message>, which never holds the stored value or a token. The session's answer is 502
 // MINT_FAILED; this line is the operator's. A mint whose release's caller went away and whose
-// failure that leaving made, a call it cut short (an error wrapping context.Canceled), writes no
-// line: that is the caller's leaving and no failure of the upstream or of the broker, the call is
-// counted cancelled in broker_mint_attempts_total, and the route answers 503 REQUEST_ENDED. Every
-// other failure writes this line whoever waits: a minter's refusal of the stored value
-// (secrets.ErrMintStoredValue, class stored-value) or another refusal it makes before any call, an
-// upstream's answer, and every failure of a minter whose work outlives its caller
-// (secrets.SlackLogin). A mint whose release passed its request bound (context.DeadlineExceeded)
-// waited on an upstream too slow to answer: it writes this line, of class upstream.
+// failure that leaving made, a call it cut short in an attempt or in the wait before the next one
+// (an error wrapping context.Canceled), writes no line: that is the caller's leaving and no
+// failure of the upstream or of the broker, an attempt it cut is counted cancelled in
+// broker_mint_attempts_total and a wait it cut counts no further attempt, and the route answers
+// 503 REQUEST_ENDED. Every other failure writes this line whoever waits: a minter's refusal of the
+// stored value (secrets.ErrMintStoredValue, class stored-value) or another refusal it makes before
+// any call, an upstream's answer that the call does not send again, and every failure of a minter
+// whose work outlives its caller (secrets.SlackLogin). A mint whose release passed its request
+// bound (context.DeadlineExceeded) waited on an upstream too slow to answer: it writes this line,
+// of class upstream.
 const MintFailedMessage = "broker: mint failed"
 
 // TrailingLineEndingRemovedMessage is logged, at INFO, in release, each time the line-ending rule
