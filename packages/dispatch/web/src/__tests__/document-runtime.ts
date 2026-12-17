@@ -204,6 +204,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     // text the real editor's first text block mark names (`firstTextTimingPlugin`).
     if (options.firstTextTiming !== undefined) {
       root.setAttribute("elementtiming", options.firstTextTiming);
+      options.onFirstText?.((root.textContent ?? "").trim() !== "");
     }
     const handle = {
       applyRemoteMarks(metadata: Record<string, StoredMark>) {

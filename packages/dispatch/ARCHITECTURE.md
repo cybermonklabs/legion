@@ -30,6 +30,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
+- What the page received: `lib/read-observation.ts` alone, which every transport (`api/client.ts`, `api/live-socket.ts`), the deployment check and the element-read observer write, and which a view's first-load record (`lib/first-load.ts`) reads.
+
 - The address, in the features that `components/one-definition.test.ts` names in `ADDRESS_FEATURES`: `lib/page-address.ts`, so every parameter follows one rule.
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.

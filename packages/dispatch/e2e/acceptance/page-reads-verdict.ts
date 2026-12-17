@@ -22,20 +22,22 @@ import { FIRST_LOAD_BYTES_BOUND, FIRST_SCREEN_BOUND_MS } from "../../web/src/lib
 
 /** One group: its records' count, `total_bytes` quantiles and maximum, the sums of `total_bytes`
  *  and `refetch_bytes`, how many passed the byte bound, how many drew no first screen within the
- *  cap (`first_screen_missing`, or over 15 s), and the first screen's quantiles over the records
- *  that drew one. */
+ *  cap (`first_screen_missing`, or over 15 s), how many could not be read
+ *  (`first_screen_readable: false`), and the first screen's quantiles over the records that drew
+ *  one. A quantile no record gave is null. */
 export interface FirstLoadGroup {
   readonly group: string;
   readonly kind: "issue-tab" | "board" | "issue";
   readonly views: number;
-  readonly total_p50: number;
-  readonly total_p90: number;
-  readonly total_p99: number;
-  readonly total_max: number;
+  readonly total_p50: number | null;
+  readonly total_p90: number | null;
+  readonly total_p99: number | null;
+  readonly total_max: number | null;
   readonly total_sum: number;
   readonly refetch_sum: number;
   readonly over: number;
   readonly not_drawn: number;
+  readonly unreadable: number;
   readonly first_screen_p75: number | null;
   readonly first_screen_p90: number | null;
   readonly first_screen_p99: number | null;
@@ -98,7 +100,8 @@ function kinds(
 }
 
 /** The aggregates the verdict reads: for each kind of group, its stats, its records over the byte
- *  bound and its records not drawn, each grouped by one field every record it reads carries. */
+ *  bound, its records not drawn and its records whose first screen could not be read, each
+ *  grouped by one field every record it reads carries. */
 export function firstLoadQueries(application: string, issues: readonly string[]): RumQuery[] {
   const records = `@type:action @action.target.name:dispatch.first-load @application.id:${application}`;
   return kinds(issues).flatMap(({ groupBy, kind, scope }) => [
@@ -109,6 +112,12 @@ export function firstLoadQueries(application: string, issues: readonly string[])
       groupBy,
       name: `${kind}-not-drawn`,
       query: `${records} ${scope} ${NOT_DRAWN}`,
+    },
+    {
+      compute: "count",
+      groupBy,
+      name: `${kind}-unreadable`,
+      query: `${records} ${scope} @context.first_screen_readable:false`,
     },
   ]);
 }
@@ -123,11 +132,12 @@ function emptyGroup(group: string, kind: FirstLoadGroup["kind"]): FirstLoadGroup
     not_drawn: 0,
     over: 0,
     refetch_sum: 0,
-    total_max: 0,
-    total_p50: 0,
-    total_p90: 0,
-    total_p99: 0,
+    total_max: null,
+    total_p50: null,
+    total_p90: null,
+    total_p99: null,
     total_sum: 0,
+    unreadable: 0,
     views: 0,
   };
 }
@@ -147,8 +157,8 @@ export function groupsFromAnswers(
         ? ISSUE_TABS.map((tab) => [tab, `view=issue tab=${tab}`])
         : kind === "board"
           ? [
-              ["false", "view=board lanes=off"],
-              ["true", "view=board lanes=on"],
+              ["false", "view=board lanes=false"],
+              ["true", "view=board lanes=true"],
             ]
           : issues.map((issue) => [issue, `issue=${issue}`]);
     for (const [value, label] of wanted) {
@@ -167,11 +177,12 @@ export function groupsFromAnswers(
         not_drawn: bucketOf(`${kind}-not-drawn`, value)?.computes.c0 ?? 0,
         over: bucketOf(`${kind}-over`, value)?.computes.c0 ?? 0,
         refetch_sum: at(6) ?? 0,
-        total_max: at(4) ?? 0,
-        total_p50: at(1) ?? 0,
-        total_p90: at(2) ?? 0,
-        total_p99: at(3) ?? 0,
+        total_max: at(4),
+        total_p50: at(1),
+        total_p90: at(2),
+        total_p99: at(3),
         total_sum: at(5) ?? 0,
+        unreadable: bucketOf(`${kind}-unreadable`, value)?.computes.c0 ?? 0,
         views: at(0) ?? 0,
       });
     }
@@ -179,60 +190,72 @@ export function groupsFromAnswers(
   return groups;
 }
 
-/** The bounds each kind of group holds (INFRA-5939's acceptance): a tab of the issue page its
- *  `total_bytes` p99, the Board its p90, and a named issue its maximum and its first screen's
- *  p90 and p99. */
-function broken(group: FirstLoadGroup): string[] {
-  const failures: string[] = [];
-  if (group.kind === "issue-tab" && group.total_p99 > FIRST_LOAD_BYTES_BOUND)
-    failures.push("total_p99");
-  if (group.kind === "board" && group.total_p90 > FIRST_LOAD_BYTES_BOUND)
-    failures.push("total_p90");
+/** What each kind of group is held to: a tab of the issue page its `total_bytes` p99, the Board
+ *  its p90, and a named issue its maximum and its first screen's p90 and p99. A load that drew no
+ *  first screen missed the 2.5 s bound, so it counts as slower than every drawn one: more than
+ *  10% of a named issue's readable loads not drawn breaks its p90, more than 1% its p99. A load
+ *  whose first screen could not be read counts in neither. Answers the bounds broken, and the
+ *  quantiles the group needs that no record gave. */
+function judged(group: FirstLoadGroup): { broken: string[]; unread: string[] } {
+  const broken: string[] = [];
+  const unread: string[] = [];
+  const over = (name: string, value: number | null, bound: number) => {
+    if (value === null) unread.push(name);
+    else if (value > bound) broken.push(name);
+  };
+  if (group.kind === "issue-tab") over("total_p99", group.total_p99, FIRST_LOAD_BYTES_BOUND);
+  if (group.kind === "board") over("total_p90", group.total_p90, FIRST_LOAD_BYTES_BOUND);
   if (group.kind === "issue") {
-    if (group.total_max > FIRST_LOAD_BYTES_BOUND || group.over > 0) failures.push("total_max");
-    for (const [name, value] of [
-      ["first_screen_p90", group.first_screen_p90],
-      ["first_screen_p99", group.first_screen_p99],
+    if (group.over > 0) broken.push("total_max");
+    else over("total_max", group.total_max, FIRST_LOAD_BYTES_BOUND);
+    const readable = group.views - group.unreadable;
+    const notDrawn = readable <= 0 ? 0 : group.not_drawn / readable;
+    for (const [name, value, share] of [
+      ["first_screen_p90", group.first_screen_p90, 0.1],
+      ["first_screen_p99", group.first_screen_p99, 0.01],
     ] as const) {
-      if (value !== null && value > FIRST_SCREEN_BOUND_MS) failures.push(name);
+      if (notDrawn > share) broken.push(name);
+      else if (readable > 0) over(name, value, FIRST_SCREEN_BOUND_MS);
     }
   }
-  return failures;
+  return { broken, unread };
 }
 
-/** One group's verdict line. A named issue's maximum is broken by one record at any count of
- *  views, so it fails before the count is read; any other group with fewer views than `minViews`
- *  is `UNKNOWN`. */
+/** One group's verdict and line, with the bounds it broke. A named issue's maximum is broken by
+ *  one record at any count of views, so it fails before the count is read; any other group with
+ *  fewer views than `minViews`, or with a quantile it is held to that no record gave, is
+ *  `UNKNOWN`. */
 export function judgeGroup(
   group: FirstLoadGroup,
   minViews: number
-): { verdict: GroupVerdict; line: string } {
-  const share = (part: number, whole: number) => (whole === 0 ? "0" : (part / whole).toFixed(4));
-  const maxBroken =
-    group.kind === "issue" && (group.total_max > FIRST_LOAD_BYTES_BOUND || group.over > 0);
-  if (group.views < minViews && !maxBroken) {
-    return { line: `UNKNOWN ${group.group}: ${group.views} views`, verdict: "UNKNOWN" };
+): { verdict: GroupVerdict; line: string; broken: string[] } {
+  const share = (part: number, whole: number) => (whole <= 0 ? "0" : (part / whole).toFixed(4));
+  const shown = (value: number | null) => (value === null ? "none" : String(Math.round(value)));
+  const { broken, unread } = judged(group);
+  const counted = group.views >= minViews;
+  const failures = counted ? broken : broken.filter((failure) => failure === "total_max");
+  if (failures.length === 0 && (!counted || unread.length > 0)) {
+    const why = counted ? `no record gave ${unread.join(", ")}` : `${group.views} views`;
+    return { broken: [], line: `UNKNOWN ${group.group}: ${why}`, verdict: "UNKNOWN" };
   }
-  const failures = broken(group).filter(
-    (failure) => group.views >= minViews || failure === "total_max"
-  );
   const verdict: GroupVerdict = failures.length === 0 ? "PASS" : "FAIL";
   const line = [
     `page-reads-rum ${group.group}`,
     `views=${group.views}`,
-    `total_p50=${Math.round(group.total_p50)}`,
-    `total_p90=${Math.round(group.total_p90)}`,
-    `total_p99=${Math.round(group.total_p99)}`,
-    `total_max=${Math.round(group.total_max)}`,
+    `total_p50=${shown(group.total_p50)}`,
+    `total_p90=${shown(group.total_p90)}`,
+    `total_p99=${shown(group.total_p99)}`,
+    `total_max=${shown(group.total_max)}`,
     `over_share=${share(group.over, group.views)}`,
     `refetch_share=${share(group.refetch_sum, group.total_sum)}`,
-    `first_screen_p75=${group.first_screen_p75 ?? "none"}`,
-    `first_screen_p90=${group.first_screen_p90 ?? "none"}`,
-    `first_screen_p99=${group.first_screen_p99 ?? "none"}`,
-    `not_drawn_share=${share(group.not_drawn, group.views)}`,
+    `first_screen_p75=${shown(group.first_screen_p75)}`,
+    `first_screen_p90=${shown(group.first_screen_p90)}`,
+    `first_screen_p99=${shown(group.first_screen_p99)}`,
+    `not_drawn_share=${share(group.not_drawn, group.views - group.unreadable)}`,
+    `unreadable_share=${share(group.unreadable, group.views)}`,
     `verdict=${verdict}${failures.length === 0 ? "" : ` broken=${failures.join(",")}`}`,
   ].join(" ");
-  return { line, verdict };
+  return { broken: failures, line, verdict };
 }
 
 /** The command's exit: 1 when a group failed, else 2 when no group read a record, else 3 when a

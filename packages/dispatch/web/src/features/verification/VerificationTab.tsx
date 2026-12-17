@@ -367,7 +367,7 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
  *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. */
-function Check({ check, first }: { check: CheckBlock; first: boolean }): ReactNode {
+function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
   const [label, tone] =
     check.pass_stands.reason === "not_yet_due"
@@ -386,8 +386,6 @@ function Check({ check, first }: { check: CheckBlock; first: boolean }): ReactNo
           <span
             className={`${pillShapeClassName} ${surfaceMutedBg} ${tone}`}
             data-testid="verification-check-pass-stands"
-            // The first check's standing is the tab's first screen (`lib/first-load.ts`).
-            {...{ elementtiming: first ? "issue-panel-content" : undefined }}
           >
             {label}
           </span>
@@ -486,7 +484,7 @@ function CheckResults({
   );
 }
 
-function Checks({ issueKey }: { issueKey: string }): ReactNode {
+function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
   const results = useQuery(issueResultsQuery(issueKey));
 
   if (results.isPending) {
@@ -507,7 +505,9 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
     return (
       <div data-testid="verification-no-checks">
         <EmptyState
-          elementTiming="issue-panel-empty"
+          // The tab's first screen is the Verification document's first words; a document with
+          // none paints this line in their place (`lib/first-load.ts`).
+          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
           label="Verification checks empty state"
           message="This Verification document marks no checks."
         />
@@ -517,8 +517,8 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
 
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
-      {(results.data.checks ?? []).map((check, index) => (
-        <Check check={check} first={index === 0} key={check.block_id} />
+      {(results.data.checks ?? []).map((check) => (
+        <Check check={check} key={check.block_id} />
       ))}
     </ul>
   );
@@ -533,10 +533,13 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
 export function VerificationTab({
   artifact,
   children,
+  documentHasWords,
   issueKey,
 }: {
   artifact: Artifact | undefined;
   children?: ReactNode;
+  /** Whether the Verification document holds words, once its editor says (`onFirstText`). */
+  documentHasWords?: boolean;
   issueKey: string;
 }): ReactNode {
   if (artifact === undefined) {
@@ -560,7 +563,7 @@ export function VerificationTab({
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
-      <Checks issueKey={issueKey} />
+      <Checks issueKey={issueKey} markEmpty={documentHasWords === false} />
     </section>
   );
 }

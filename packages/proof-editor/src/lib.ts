@@ -428,6 +428,9 @@ export interface CreateProofEditorOptions {
    *  a host that times the first paint of the document's words. Without one, no block carries
    *  one. */
   firstTextTiming?: string;
+  /** Told, with `firstTextTiming`, whether the document holds a text block with words: once as
+   *  the editor is built and again each time that changes. */
+  onFirstText?: (hasWords: boolean) => void;
 }
 
 /**
@@ -936,7 +939,7 @@ async function theConstruction(
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
-    .use(firstTextTimingPlugin(opts.firstTextTiming))
+    .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin

@@ -26,6 +26,7 @@ function group(overrides: Partial<FirstLoadGroup>): FirstLoadGroup {
     total_p90: 350_000,
     total_p99: 390_000,
     total_sum: 8_000_000,
+    unreadable: 0,
     views: 20,
     ...overrides,
   };
@@ -36,25 +37,37 @@ test("a record of total 2,200,000 with refetch 1,100,000 is over", () => {
     group({ over: 1, refetch_sum: 1_100_000, total_max: 2_200_000, total_sum: 9_800_000 }),
     20
   );
-  expect(judged.verdict).toBe("FAIL");
-  expect(judged.line).toContain("broken=total_max");
+  expect(judged).toMatchObject({ broken: ["total_max"], verdict: "FAIL" });
   expect(judged.line).toContain("refetch_share=0.1122");
 
   // A group short of the views asked for, with no record over the bound, is no pass.
-  expect(judgeGroup(group({ views: 5 }), 20)).toEqual({
-    line: "UNKNOWN issue=CORE-1: 5 views",
-    verdict: "UNKNOWN",
-  });
+  expect(judgeGroup(group({ views: 5 }), 20)).toMatchObject({ broken: [], verdict: "UNKNOWN" });
 });
 
 test("a named issue's one record over the bound fails at any count of views", () => {
-  const judged = judgeGroup(
-    group({ first_screen_p90: 3_000, over: 2, total_max: 3_000_000, views: 5 }),
-    20
-  );
-  expect(judged.verdict).toBe("FAIL");
   // Its first screen's quantiles over 5 views are judged only at the count asked for.
-  expect(judged.line).toMatch(/ broken=total_max$/);
+  expect(
+    judgeGroup(group({ first_screen_p90: 3_000, over: 2, total_max: 3_000_000, views: 5 }), 20)
+  ).toMatchObject({ broken: ["total_max"], verdict: "FAIL" });
+});
+
+test("a quantile a group is held to that no record gave is UNKNOWN, never a pass", () => {
+  const tab = group({ group: "view=issue tab=spec", kind: "issue-tab", total_p99: null });
+  expect(judgeGroup(tab, 20)).toMatchObject({ broken: [], verdict: "UNKNOWN" });
+  const issue = group({ first_screen_p90: null, first_screen_p99: null, unreadable: 0 });
+  expect(judgeGroup(issue, 20)).toMatchObject({ verdict: "UNKNOWN" });
+});
+
+test("loads that drew no first screen count as slower than every drawn one; unreadable loads count in neither", () => {
+  // 3 of 20 not drawn (15%) breaks p90 and p99 though every drawn load was fast.
+  expect(judgeGroup(group({ not_drawn: 3 }), 20)).toMatchObject({
+    broken: ["first_screen_p90", "first_screen_p99"],
+    verdict: "FAIL",
+  });
+  // 1 of 20 (5%) breaks p99 alone.
+  expect(judgeGroup(group({ not_drawn: 1 }), 20).broken).toEqual(["first_screen_p99"]);
+  // With 19 of 20 unreadable, the one readable load drew: it holds its bounds.
+  expect(judgeGroup(group({ unreadable: 19 }), 20)).toMatchObject({ broken: [], verdict: "PASS" });
 });
 
 type FakeRecord = Record<string, string | number | boolean>;
@@ -67,6 +80,7 @@ function aggregate(records: readonly FakeRecord[], query: RumQuery): RumAnswer {
     if (query.query.includes("@context.view:issue") && record.view !== "issue") return false;
     if (query.name.endsWith("-over") && Number(record.total_bytes) <= 2_000_000) return false;
     if (query.name.endsWith("-not-drawn") && record.first_screen_missing !== true) return false;
+    if (query.name.endsWith("-unreadable") && record.first_screen_readable !== false) return false;
     return true;
   });
   const fields = query.groupBy.split(",").map((field) => field.replace("@context.", ""));
@@ -137,8 +151,8 @@ test("each aggregate groups by one field every record of its kind carries, so ev
   const groups = groupsFromAnswers(answersOf(records(), queries), ["CORE-1"]);
   expect(groups.map(({ group: name, views }) => `${name}:${views}`)).toEqual([
     ...ISSUE_TABS.map((tab) => `view=issue tab=${tab}:${tab === "steps" ? 0 : 25}`),
-    "view=board lanes=off:25",
-    "view=board lanes=on:25",
+    "view=board lanes=false:25",
+    "view=board lanes=true:25",
     `issue=CORE-1:${13 * (ISSUE_TABS.length - 1)}`,
   ]);
   const judged = groups.map((each) => judgeGroup(each, 20));

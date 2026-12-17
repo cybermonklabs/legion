@@ -37,25 +37,17 @@ function BlockLink({ reference }: { reference: string }): ReactNode {
 
 /** One side of a task's pointers: the requirements it serves, or the tasks it needs. */
 function Pointers({
-  elementTiming,
   label,
   references,
   testId,
 }: {
-  /** The Element Timing mark of the label, where its paint is the tab's first screen. */
-  elementTiming?: string | undefined;
   label: string;
   references: readonly string[];
   testId: string;
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1" data-testid={testId}>
-      <span
-        className={`text-xs font-medium ${textMutedOnSurface}`}
-        {...{ elementtiming: elementTiming }}
-      >
-        {label}
-      </span>
+      <span className={`text-xs font-medium ${textMutedOnSurface}`}>{label}</span>
       {references.length === 0 ? (
         <span className={`text-sm ${textMutedOnSurface}`}>none</span>
       ) : (
@@ -66,16 +58,11 @@ function Pointers({
 }
 
 /** One task of the plan: its own link, what it serves, what it needs, and what points at it. */
-function Task({ first, task }: { first: boolean; task: PlanTask }): ReactNode {
+function Task({ task }: { task: PlanTask }): ReactNode {
   return (
     <li className={`space-y-2 rounded-lg p-3 ${card}`} data-testid="plan-task">
       <BlockLink reference={task.reference} />
-      <Pointers
-        elementTiming={first ? "issue-panel-content" : undefined}
-        label="Serves"
-        references={task.serves}
-        testId="plan-task-serves"
-      />
+      <Pointers label="Serves" references={task.serves} testId="plan-task-serves" />
       <Pointers label="Needs" references={task.needs} testId="plan-task-needs" />
       <BlockReferences reference={task.reference} />
     </li>
@@ -92,7 +79,7 @@ interface PlanTask {
   readonly needs: readonly string[];
 }
 
-function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
+function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean }): ReactNode {
   // The same key the document's own block read uses, so a tab opened after the document is
   // already answered.
   const blocks = useQuery(artifactBlocksQuery(artifact.id));
@@ -137,7 +124,9 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
     return (
       <div data-testid="plan-no-tasks">
         <EmptyState
-          elementTiming="issue-panel-empty"
+          // The tab's first screen is the plan document's first words; a plan with none paints
+          // this line in their place (`lib/first-load.ts`).
+          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
           label="Plan tasks empty state"
           message="This plan marks no tasks."
         />
@@ -147,8 +136,8 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
 
   return (
     <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
-      {tasks.map((task, index) => (
-        <Task first={index === 0} key={task.id} task={task} />
+      {tasks.map((task) => (
+        <Task key={task.id} task={task} />
       ))}
     </ul>
   );
@@ -162,10 +151,13 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
 export function PlanTab({
   artifact,
   children,
+  documentHasWords,
   issueKey,
 }: {
   artifact: Artifact | undefined;
   children?: ReactNode;
+  /** Whether the plan document holds words, once its editor says (`onFirstText`). */
+  documentHasWords?: boolean;
   issueKey: string;
 }): ReactNode {
   if (artifact === undefined) {
@@ -192,7 +184,7 @@ export function PlanTab({
         <ApprovalChip artifact={artifact} />
       </div>
       {children}
-      <Tasks artifact={artifact} />
+      <Tasks artifact={artifact} markEmpty={documentHasWords === false} />
     </section>
   );
 }

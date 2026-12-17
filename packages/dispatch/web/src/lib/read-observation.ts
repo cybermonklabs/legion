@@ -1,6 +1,8 @@
-/** What the page's transports received: each answer's decoded body and each live-socket frame,
- *  with when it ended (`performance.now()`). It imports nothing, so the transports that write
- *  it and the first-load record that reads it (`lib/first-load.ts`) meet only here. */
+/** What the page received from Dispatch: each answer's decoded body and each live-socket frame,
+ *  with when it ended (`performance.now()`). The transports write it, `observeResourceReads` adds
+ *  the `/api/` and `/auth/` answers the browser fetches for elements (an image artifact's `<img>`),
+ *  and the first-load record (`lib/first-load.ts`) reads it. It imports nothing, so they meet only
+ *  here. */
 
 export interface ObservedRead {
   readonly path: string;
@@ -21,11 +23,19 @@ let nextRead = 0;
 const inFlight = new Map<number, string>();
 const reads: ObservedRead[] = [];
 const frames: LiveFrame[] = [];
+let lastEnd = Number.NEGATIVE_INFINITY;
+let observingResources = false;
 
 function forgetOld<T extends { readonly at: number }>(entries: T[], now: number): void {
   let old = 0;
   while (old < entries.length && (entries[old] as T).at < now - KEPT_MS) old += 1;
   if (old > 0) entries.splice(0, old);
+}
+
+function noteRead(path: string, bytes: number, at: number): void {
+  forgetOld(reads, at);
+  reads.push({ at, bytes, path });
+  lastEnd = Math.max(lastEnd, at);
 }
 
 /** A read of `path` has gone out; `endRead` takes the id this answers. */
@@ -41,9 +51,7 @@ export function endRead(id: number, decodedBytes: number): void {
   const path = inFlight.get(id);
   if (path === undefined) return;
   inFlight.delete(id);
-  const at = performance.now();
-  forgetOld(reads, at);
-  reads.push({ at, bytes: decodedBytes, path });
+  noteRead(path, decodedBytes, performance.now());
 }
 
 /** One frame of the live socket arrived, `bytes` long. */
@@ -53,35 +61,52 @@ export function noteLiveFrame(bytes: number): void {
   frames.push({ at, bytes });
 }
 
+/** Adds each same-origin `/api/` and `/auth/` answer the browser fetched for an element, not for
+ *  a script (`fetch` or `XMLHttpRequest`, which the transports count), with its decoded body.
+ *  `main.tsx` calls it once. */
+export function observeResourceReads(): void {
+  if (
+    observingResources ||
+    typeof PerformanceObserver === "undefined" ||
+    PerformanceObserver.supportedEntryTypes?.includes("resource") !== true
+  ) {
+    return;
+  }
+  observingResources = true;
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
+      if (entry.initiatorType === "fetch" || entry.initiatorType === "xmlhttprequest") continue;
+      const url = new URL(entry.name);
+      if (url.origin !== location.origin || !/^\/(api|auth)\//.test(url.pathname)) continue;
+      noteRead(`${url.pathname}${url.search}`, entry.decodedBodySize, entry.responseEnd);
+    }
+  }).observe({ buffered: true, type: "resource" });
+}
+
 export function readsInFlight(): number {
   return inFlight.size;
 }
 
-/** Every read that ended at or after `mark`, in the order they ended, and the bytes of the live
- *  frames that arrived then. */
-export function observedSince(mark: number): {
-  reads: readonly ObservedRead[];
-  liveBytes: number;
-} {
-  let liveBytes = 0;
-  for (const frame of frames) if (frame.at >= mark) liveBytes += frame.bytes;
-  return { liveBytes, reads: reads.filter((read) => read.at >= mark) };
+/** When the latest read ended. */
+export function lastReadEnd(): number {
+  return lastEnd;
 }
 
-/** The UTF-8 length of a text frame, counted without encoding it. */
-export function utf8Length(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index += 1;
-      } else bytes += 3;
-    } else bytes += 3;
-  }
-  return bytes;
+/** Every read that ended from `from` to `to`, in the order they were noted, and the bytes of the
+ *  live frames that arrived then. */
+export function observedBetween(
+  from: number,
+  to: number
+): { reads: readonly ObservedRead[]; liveBytes: number } {
+  let liveBytes = 0;
+  for (const frame of frames) if (frame.at >= from && frame.at <= to) liveBytes += frame.bytes;
+  return { liveBytes, reads: reads.filter((read) => read.at >= from && read.at <= to) };
+}
+
+/** Forgets every read and frame, for a test's next row. */
+export function resetReadObservation(): void {
+  inFlight.clear();
+  reads.length = 0;
+  frames.length = 0;
+  lastEnd = Number.NEGATIVE_INFINITY;
 }

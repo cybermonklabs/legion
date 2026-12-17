@@ -134,7 +134,8 @@ function IssueCard({
   issue,
   unread,
 }: {
-  /** The Board's first card, whose paint is the Board's first screen (`lib/first-load.ts`). */
+  /** Its column's first card: the first paint of a column's first card, empty body or rail is
+   *  the Board's first screen (`lib/first-load.ts`), and every column draws in one commit. */
   firstScreen: boolean;
   issue: IssueSummary;
   unread: boolean;
@@ -236,12 +237,10 @@ function IssueCard({
  */
 const BoardColumnView = memo(function BoardColumnView({
   column,
-  firstCard,
   lane,
   userState,
 }: {
   column: BoardColumn;
-  firstCard: string | undefined;
   /** The swimlane this column sits inside, when it does; the flat board omits it. */
   lane?: PriorityLane;
   userState: UserState | undefined;
@@ -278,6 +277,7 @@ const BoardColumnView = memo(function BoardColumnView({
           className={`mt-3 min-h-40 rounded-xl border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
             isOver ? selectedCardBorder : borderStrong
           }`}
+          {...{ elementtiming: "board-empty" }}
         >
           Nothing here
         </div>
@@ -287,9 +287,9 @@ const BoardColumnView = memo(function BoardColumnView({
           strategy={verticalListSortingStrategy}
         >
           <div className="mt-3 space-y-3">
-            {column.issues.map((issue) => (
+            {column.issues.map((issue, index) => (
               <IssueCard
-                firstScreen={issue.key === firstCard}
+                firstScreen={index === 0}
                 issue={issue}
                 key={issue.key}
                 unread={issueIsUnread(issue, userState?.[issue.key]?.last_read_seq ?? 0)}
@@ -311,13 +311,11 @@ const BoardColumnView = memo(function BoardColumnView({
 const BoardLaneRow = memo(function BoardLaneRow({
   boardLane,
   dragging,
-  firstCard,
   isCollapsed,
   userState,
 }: {
   boardLane: BoardLane;
   dragging: boolean;
-  firstCard: string | undefined;
   isCollapsed: (status: IssueStatus) => boolean;
   userState: UserState | undefined;
 }): ReactNode {
@@ -355,7 +353,6 @@ const BoardLaneRow = memo(function BoardLaneRow({
             ) : (
               <BoardColumnView
                 column={column}
-                firstCard={firstCard}
                 key={column.status}
                 lane={boardLane.lane}
                 userState={userState}
@@ -499,7 +496,15 @@ export function IssueBoard({
   // the page must keep working meanwhile.
   const boardRef = useRef<HTMLElement>(null);
   const clickBelongsToDrop = useRef(false);
-  useEffect(() => startFirstLoad({ kind: "board", lanes, project }, firstLoadTrigger()), []);
+  // A press opens the Board without moving the address (the List and Board share it).
+  useEffect(
+    () =>
+      startFirstLoad(
+        { kind: "board", lanes, project },
+        firstLoadTrigger(window.location.pathname, true)
+      ),
+    []
+  );
   useEffect(() => {
     // `capture: true` on `window` is load-bearing, not decoration: the keymap listens for keys on
     // window's bubble phase (`shell/KeymapProvider.tsx`), and `o` and Enter open the focused card
@@ -577,10 +582,6 @@ export function IssueBoard({
     (status: IssueStatus) => !showEdges && (status === "icebox" || status === "done"),
     [showEdges]
   );
-  const firstCard = (lanes ? boardLanes.flatMap((boardLane) => boardLane.columns) : columns).find(
-    (column) => !isCollapsed(column.status) && column.issues.length > 0
-  )?.issues[0]?.key;
-
   // One `aria-live` sentence per keyboard move; `focusAfterMove` names the card focus follows
   // once the optimistic list has rendered (a status move remounts the article under its new
   // column, so the old node cannot keep focus; a card moved into a rail has no node, and focus
@@ -1032,7 +1033,6 @@ export function IssueBoard({
                 <BoardLaneRow
                   boardLane={boardLane}
                   dragging={dragging}
-                  firstCard={firstCard}
                   isCollapsed={isCollapsed}
                   key={laneKey(boardLane.lane)}
                   userState={userState.data}
@@ -1058,7 +1058,6 @@ export function IssueBoard({
                   ) : (
                     <BoardColumnView
                       column={column}
-                      firstCard={firstCard}
                       key={column.status}
                       userState={userState.data}
                     />

@@ -28,7 +28,7 @@ import {
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
-import { observedSince } from "../lib/read-observation";
+import { observedBetween } from "../lib/read-observation";
 import { onFakeClock, settle } from "./fake-clock";
 
 interface RecordedRequest {
@@ -2375,7 +2375,9 @@ test("each answer's decoded body is observed, a repeated path each time and a re
     await api.get("/api/v1/issues/{key}", { key: "OBSERVED-1" }, undefined, { trees: false });
     await api.get("/api/v1/issues/{key}", { key: "OBSERVED-404" }).catch(() => undefined);
 
-    const own = observedSince(mark).reads.filter((read) => read.path.includes("/OBSERVED-"));
+    const own = observedBetween(mark, Number.POSITIVE_INFINITY).reads.filter((read) =>
+      read.path.includes("/OBSERVED-")
+    );
     expect(own.map((read) => [read.path, read.bytes])).toEqual([
       ["/api/v1/issues/OBSERVED-1", issue.length],
       ["/api/v1/issues/OBSERVED-1", issue.length],

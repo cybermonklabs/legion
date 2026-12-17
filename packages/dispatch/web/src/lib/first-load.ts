@@ -1,24 +1,46 @@
-import type { IssueTab } from "../features/refs/page-routes";
-import { observedSince, readsInFlight } from "./read-observation";
+import type { ElementPaint } from "./browser-timing-draws";
+import { lastReadEnd, observedBetween, readsInFlight } from "./read-observation";
 import { rumMark } from "./rum";
 import { type FirstLoadRecord, TIMING_MARK } from "./timing-contract";
 
-/** A first load ends once no read has been in flight for this long, and its first screen is
- *  drawn. */
+/** A first load's reads end once none has been in flight for this long (R1). */
 export const FIRST_LOAD_QUIET_MS = 1_500;
-/** A first load ends here, from its start, whatever is still in flight. */
+/** A first load ends here, from its start, whatever is still in flight or not yet drawn. */
 export const FIRST_LOAD_CAP_MS = 15_000;
 const CHECK_MS = 100;
+/** Two starts of one view's load this close together are one load: React runs an effect twice in
+ *  development. */
+const SAME_LOAD_MS = 100;
 
 export type FirstLoadView =
-  | { kind: "issue"; tab: IssueTab; issueKey: string }
+  | { kind: "issue"; tab: string; issueKey: string }
   | { kind: "board"; lanes: boolean; project: string };
 
-export type FirstLoadTrigger = { kind: "navigation" } | { kind: "press"; timeStamp: number };
+/** Where a load starts: the document's navigation, a press that moved the view, or the moment an
+ *  address changed with no press (code that pushes one). */
+export type FirstLoadTrigger =
+  | { kind: "navigation" }
+  | { kind: "press" | "push"; timeStamp: number };
 
-/** The `timeStamp` of the page's latest trusted press or history move. */
-let latestPress: number | undefined;
+/** The marks a tab's first screen is read from: the header's, and those inside its panel. */
+export const HEADER_MARK = "issue-page-content";
+export const PANEL_MARKS: readonly string[] = [
+  "issue-panel-content",
+  "issue-panel-empty",
+  "issue-page-content",
+  "issue-page-row",
+];
+export const BOARD_MARKS: readonly string[] = ["board-card", "board-empty"];
+/** A page that draws an error in place of the issue: its paint is the first screen by itself. */
+export const PAGE_ERROR_MARK = "issue-page-error";
+
+/** The page's latest trusted press, and the address it was made on. */
+let latestPress: { at: number; path: string } | undefined;
+/** The page's latest start of a first load, and its answer; none before the page's first. */
+let lastStart: { at: number; path: string; trigger: FirstLoadTrigger } | undefined;
 let observingPresses = false;
+/** Each load still open, by what stops it without sending: `resetFirstLoads` runs them. */
+const openLoads = new Set<() => void>();
 
 /** Keeps the page's latest trusted press and history move for `firstLoadTrigger`, whether or not
  *  RUM is configured: `main.tsx` calls it before it reads RUM's config. A second call does
@@ -27,36 +49,50 @@ export function observeFirstLoadPresses(): void {
   if (observingPresses) return;
   observingPresses = true;
   const take = (event: Event) => {
-    if (event.isTrusted) latestPress = event.timeStamp;
+    if (event.isTrusted) latestPress = { at: event.timeStamp, path: location.pathname };
   };
   window.addEventListener("click", take, true);
   window.addEventListener("keydown", take, true);
+  // A history move has changed the address by the time its event runs: it moved the view.
   window.addEventListener("popstate", (event) => {
-    latestPress = event.timeStamp;
+    latestPress = { at: event.timeStamp, path: "" };
   });
 }
 
-/** Where a view's first load starts: the page's latest press or history move, else, before any,
- *  its navigation. */
-export function firstLoadTrigger(): FirstLoadTrigger {
-  return latestPress === undefined
-    ? { kind: "navigation" }
-    : { kind: "press", timeStamp: latestPress };
+/**
+ * Where the first load of the view at `path` starts, by the rule the page's visit timings follow
+ * (`visitStart` in `lib/browser-timings.ts`): the page's first load from the navigation, whatever
+ * was pressed during its boot; a load a press moved to, from that press; any other, from now. A
+ * press moved the view when it came after the page's previous load started and was made on
+ * another address, or, with `pressOnSamePath`, on any address (the Board, which a press opens
+ * without moving the address).
+ */
+export function firstLoadTrigger(path: string, pressOnSamePath = false): FirstLoadTrigger {
+  const now = performance.now();
+  const previous = lastStart;
+  if (previous !== undefined && previous.path === path && now - previous.at < SAME_LOAD_MS) {
+    return previous.trigger;
+  }
+  const press = latestPress;
+  const trigger: FirstLoadTrigger =
+    previous === undefined
+      ? { kind: "navigation" }
+      : press !== undefined && press.at > previous.at && (pressOnSamePath || press.path !== path)
+        ? { kind: "press", timeStamp: press.at }
+        : { kind: "push", timeStamp: now };
+  lastStart = { at: now, path, trigger };
+  return trigger;
 }
 
-const HEADER = "issue-page-content";
-const PANEL_MARKS: readonly string[] = [
-  "issue-panel-content",
-  "issue-panel-empty",
-  "issue-page-content",
-  "issue-page-row",
-];
-const BOARD_MARKS: readonly string[] = ["board-card", "board-empty"];
+/** Forgets the page's presses and starts and stops every open load unsent, for a test's next
+ *  row. */
+export function resetFirstLoads(): void {
+  for (const abort of [...openLoads]) abort();
+  latestPress = undefined;
+  lastStart = undefined;
+}
 
-interface Paint extends PerformanceEntry {
-  readonly element: Element | null;
-  readonly identifier: string;
-  readonly renderTime: number;
+interface Paint extends ElementPaint {
   readonly loadTime: number;
 }
 
@@ -72,21 +108,29 @@ function inActivePanel(element: Element): boolean {
 }
 
 /**
- * Starts the record of one view's first load, and answers what stops it unsent. The load starts
- * at the navigation, or at the `timeStamp` of the press that opened a tab, and ends once no read
- * has been in flight for `FIRST_LOAD_QUIET_MS` and the first screen is drawn, or at
- * `FIRST_LOAD_CAP_MS`. Its first screen is the later of the header's paint and the first paint
- * inside the active tab panel (on the Board, its first card's or its empty state's), read from
- * Element Timing; the page's largest contentful paint, which names the largest element anywhere
- * and stops at the first input, is kept apart as `lcp_ms`. The record is written as a
+ * Starts the record of one view's first load, and answers what ends it as left. The load starts
+ * at its trigger. Its reads end as R1 ends them, once none has been in flight for
+ * `FIRST_LOAD_QUIET_MS`, or at `FIRST_LOAD_CAP_MS`: `total_bytes` and `reads` are taken there.
+ * Its first screen is the later of the header's paint and the first paint inside the active tab
+ * panel (on the Board, the first paint of a card or an empty column), read from Element Timing;
+ * the record waits for it until the cap. Where the browser has no Element Timing, or the page was
+ * hidden during the load and so painted nothing, no first screen can be read: the record ends with
+ * its reads and says so (`first_screen_readable: false`). A load the reader leaves, by the answer
+ * or by leaving the page, is sent as `ended: "left"`. The record is written as a
  * `performance.mark` always, and sent to RUM where RUM tracks.
  */
 export function startFirstLoad(view: FirstLoadView, trigger: FirstLoadTrigger): () => void {
-  const start = trigger.kind === "press" ? trigger.timeStamp : 0;
+  const start = trigger.kind === "navigation" ? 0 : trigger.timeStamp;
   const begun = performance.now();
+  const elementTiming =
+    typeof PerformanceObserver !== "undefined" &&
+    PerformanceObserver.supportedEntryTypes?.includes("element") === true;
+  let hidden = document.visibilityState === "hidden";
   let header: number | undefined;
   let panel: number | undefined;
+  let pageError: number | undefined;
   let largest: number | undefined;
+  let readsEnd: number | undefined;
   const observers: PerformanceObserver[] = [];
   const observe = (type: string, take: (entries: readonly Partial<Paint>[]) => void) => {
     if (
@@ -105,11 +149,15 @@ export function startFirstLoad(view: FirstLoadView, trigger: FirstLoadTrigger): 
       const identifier = entry.identifier ?? "";
       const at = paintTime(entry);
       if (element === null) continue;
+      if (identifier === PAGE_ERROR_MARK) {
+        if (at >= start) pageError ??= at;
+        continue;
+      }
       if (view.kind === "board") {
         if (BOARD_MARKS.includes(identifier) && at >= start) panel ??= at;
       } else if (inActivePanel(element)) {
         if (PANEL_MARKS.includes(identifier) && at >= start) panel ??= at;
-      } else if (identifier === HEADER) {
+      } else if (identifier === HEADER_MARK) {
         header ??= at;
       }
     }
@@ -119,57 +167,93 @@ export function startFirstLoad(view: FirstLoadView, trigger: FirstLoadTrigger): 
   });
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const stop = () => {
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") hidden = true;
+  };
+  const close = () => {
     clearTimeout(timer);
     for (const observer of observers) observer.disconnect();
     observers.length = 0;
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("pagehide", leave);
+    openLoads.delete(close);
   };
-  const finish = (now: number) => {
-    stop();
-    const { liveBytes, reads } = observedSince(start);
+  const finish = (now: number, ended: FirstLoadRecord["ended"]) => {
+    close();
+    const { liveBytes, reads } = observedBetween(start, readsEnd ?? now);
     const answered = new Set<string>();
     let json = 0;
     let refetch = 0;
+    let projectLists = 0;
     for (const read of reads) {
       json += read.bytes;
       if (answered.has(read.path)) refetch += read.bytes;
       answered.add(read.path);
+      if (/^\/api\/v1\/issues\?(.*&)?project=/.test(read.path)) projectLists += 1;
     }
-    const drawn = panel === undefined ? undefined : Math.max(panel, header ?? panel);
+    const readable = elementTiming && !hidden;
+    // A tab's first screen needs both its header and its panel to have painted (R1); a page that
+    // draws an error in place of the issue is drawn once its error is.
+    const drawn =
+      pageError ??
+      (panel === undefined || (view.kind === "issue" && header === undefined)
+        ? undefined
+        : Math.max(panel, header ?? panel));
     const record: FirstLoadRecord = {
       view: view.kind,
       ...(view.kind === "issue"
         ? { issue_key: view.issueKey, tab: view.tab }
-        : { lanes: view.lanes }),
+        : { lanes: view.lanes, project: view.project }),
       trigger: trigger.kind,
+      ended,
       total_bytes: json + liveBytes,
       json_bytes: json,
       socket_bytes: liveBytes,
       refetch_bytes: refetch,
       reads: reads.length,
-      first_screen_ms: drawn === undefined ? null : Math.round(drawn - start),
-      first_screen_missing: drawn === undefined,
+      project_list_reads: projectLists,
+      first_screen_ms: readable && drawn !== undefined ? Math.round(drawn - start) : null,
+      first_screen_missing: readable && drawn === undefined,
+      first_screen_readable: readable,
       lcp_ms: largest === undefined || largest < start ? null : Math.round(largest - start),
-      settled_ms: Math.round(now - start),
+      settled_ms: Math.round((readsEnd ?? now) - start),
     };
     performance.mark(TIMING_MARK.firstLoad, { detail: record });
     rumMark(TIMING_MARK.firstLoad, record);
   };
+  function leave() {
+    finish(performance.now(), "left");
+  }
   const check = () => {
     const now = performance.now();
     if (now - start >= FIRST_LOAD_CAP_MS) {
-      finish(now);
+      readsEnd ??= now;
+      finish(now, "cap");
       return;
     }
-    const drawn = panel !== undefined && (view.kind === "board" || header !== undefined);
-    let lastEnded = begun;
-    for (const read of observedSince(start).reads) lastEnded = Math.max(lastEnded, read.at);
-    if (drawn && readsInFlight() === 0 && now - lastEnded >= FIRST_LOAD_QUIET_MS) {
-      finish(now);
-      return;
+    if (
+      readsEnd === undefined &&
+      readsInFlight() === 0 &&
+      now - Math.max(begun, lastReadEnd()) >= FIRST_LOAD_QUIET_MS
+    ) {
+      readsEnd = now;
+    }
+    if (readsEnd !== undefined) {
+      const drawn =
+        pageError !== undefined ||
+        (panel !== undefined && (view.kind === "board" || header !== undefined));
+      if (drawn || !elementTiming || hidden) {
+        finish(now, "settled");
+        return;
+      }
     }
     timer = setTimeout(check, CHECK_MS);
   };
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", leave);
+  openLoads.add(close);
   timer = setTimeout(check, CHECK_MS);
-  return stop;
+  return () => {
+    if (openLoads.has(close)) leave();
+  };
 }

@@ -419,9 +419,13 @@ function ArtifactRow({
           {/* `max-w-full`: below 1280 px, where a pointer of the device is coarse, the link
               is inline-flex rather than `block`. An inline-flex box is as wide as its whole
               name unless something caps it. */}
+          {/* Chromium names the box that holds a text in its paint entry: the span inside an
+              inline-flex link, the link itself where it is a block (`TruncatedText`), so both
+              carry the mark, as `AskOwnerLink` does. */}
           <Link
             className={`block max-w-full truncate font-medium underline ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}
+            {...{ elementtiming: firstScreen ? "issue-panel-content" : undefined }}
           >
             <TruncatedText
               elementTiming={firstScreen ? "issue-panel-content" : undefined}

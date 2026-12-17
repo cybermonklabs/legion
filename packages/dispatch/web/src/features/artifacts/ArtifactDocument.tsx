@@ -78,6 +78,7 @@ export function ArtifactDocument({
   askId,
   commentId,
   firstTextTiming,
+  onFirstText,
   highlightTerm,
   isClosed,
   owner,
@@ -91,6 +92,7 @@ export function ArtifactDocument({
   askId?: string;
   commentId?: string;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
+  onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
   owner: MarginOwner;
@@ -178,6 +180,7 @@ export function ArtifactDocument({
       <ProofDocument
         artifact={artifact}
         firstTextTiming={firstTextTiming}
+        onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
         insertMenus

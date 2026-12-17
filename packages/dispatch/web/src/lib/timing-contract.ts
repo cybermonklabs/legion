@@ -164,22 +164,31 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
-/** One first load of a view (`lib/first-load.ts`): the issue page's tab, or the Board. Each
- *  answer and live frame it received counts, a repeated path each time it answered;
- *  `refetch_bytes` is the part of `json_bytes` that answered a path already answered in it. */
+/** One first load of a view (`lib/first-load.ts`): a tab of today's issue page, or the Board.
+ *  Each answer and live frame it received until its reads ended (`settled_ms`, R1's end) counts,
+ *  a repeated path each time it answered; `refetch_bytes` is the part of `json_bytes` that
+ *  answered a path already answered in it. `project_list_reads` counts its reads of a whole
+ *  project's issue list (`GET /api/v1/issues?project=`). With `first_screen_readable` false (no
+ *  Element Timing, or a page hidden during the load) no first screen could be read, and the load
+ *  is neither drawn nor missing. `ended` says how it ended: its reads quiet and its first screen
+ *  drawn or unreadable, the 15 s cap, or the reader leaving it. */
 export type FirstLoadRecord = {
   view: "issue" | "board";
   tab?: string;
   lanes?: boolean;
+  project?: string;
   issue_key?: string;
-  trigger: "navigation" | "press";
+  trigger: "navigation" | "press" | "push";
+  ended: "settled" | "cap" | "left";
   total_bytes: number;
   json_bytes: number;
   socket_bytes: number;
   refetch_bytes: number;
   reads: number;
+  project_list_reads: number;
   first_screen_ms: number | null;
   first_screen_missing: boolean;
+  first_screen_readable: boolean;
   lcp_ms: number | null;
   settled_ms: number;
 };

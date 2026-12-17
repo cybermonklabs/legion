@@ -5,49 +5,65 @@
 # each time, as the page's first-load record does (web/src/lib/first-load.ts).
 #
 # READS_DIR holds one request list per view, `<view>.json`: a JSON array of
-# `{ "method": "GET", "path": ... }`, each path naming the issue as `{key}`, its project as
-# `{project}` and a document of the issue as `{artifact:<slug>}`, which this reads from the issue
-# read of ISSUE. The lab's page-load rows (INFRA-5939's task `t-measure-lab`) write these lists.
-# Only a path under `/api/` or `/auth/` is sent: any other is refused before the request, since it
-# names nothing of Dispatch's and could move the request, and its bearer, to another host.
+# `{ "method": "GET", "path": ..., "trees": false? }`, each path naming the issue as `{key}`, its
+# project as `{project}` and a document of the issue as `{artifact:<slug>}`, which this reads from
+# the issue read of ISSUE; a read with `"trees": false` is sent without `Dispatch-Trees`, as the
+# page sends it. The lab's page-load rows (INFRA-5939's task `t-measure-lab`) write these lists.
+# Only a path under `/api/` or `/auth/` with no `..` or `@` is sent: any other is refused before
+# the request, since it names nothing of Dispatch's and could move the request, and its bearer,
+# to another host.
 #
 # Inputs: ISSUE, PROJECT and READS_DIR (required). DISPATCH_PROXY_SOCKET, which `dispatch proxy
-# --socket <path> -- <this script>` sets, or DISPATCH_URL with DISPATCH_TOKEN_FILE (the bearer is
-# read from the file and never printed). `--shape` also prints each read's item count and the
-# UTF-8 bytes of its text fields. Answers stay in a temporary directory deleted on exit.
+# --socket <path> -- <this script>` sets, or DISPATCH_URL with DISPATCH_TOKEN_FILE or
+# DISPATCH_TOKEN (the bearer is never printed). `--shape` also prints each read's item count and
+# the UTF-8 bytes of its text fields. Answers stay in a temporary directory deleted on exit. Each
+# request gives up after 60 s.
 #
 # A view is FAIL once the answers it read pass 2,000,000 bytes, else UNKNOWN when its list is
 # empty or not a JSON array, a request was refused, or an answer was not 200, else PASS.
-# Exit 0: every view PASS. 1: a view FAIL. 2: nothing was read. 3: a view UNKNOWN.
+# Exit 0: every view PASS. 1: a view FAIL. 2: nothing was read, or an input is missing (lib.sh).
+# 3: a view UNKNOWN.
 set -euo pipefail
-
-: "${ISSUE:?set ISSUE to the issue key}"
-: "${PROJECT:?set PROJECT to the project key}"
-: "${READS_DIR:?set READS_DIR to the directory of the request lists}"
+# The bearer goes into a header file under the run's own directory and is never printed.
+set +x
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+usage() {
+  printf 'usage: ISSUE=KEY PROJECT=KEY READS_DIR=DIR [DISPATCH_URL=URL DISPATCH_TOKEN_FILE=FILE] %s [--shape]\n' \
+    "$(basename "$0")" >&2
+}
+require_env ISSUE PROJECT READS_DIR
+require_commands curl jq
 shape=false
 [[ "${1:-}" == "--shape" ]] && shape=true
 BOUND=2000000
-work=$(mktemp -d)
+readonly max_time_s=60
+work_dir
 trap 'rm -rf "$work"' EXIT
+if [[ -z "${DISPATCH_PROXY_SOCKET:-}" ]]; then
+  require_env DISPATCH_URL
+  read_bearer
+  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
+  unset token
+fi
 
-fetch() { # path out -> prints the HTTP status
+# replay_get PATH OUT TREES: one GET of PATH into OUT, with `Dispatch-Trees: 1` unless TREES is
+# false; sets `code` (lib.sh's `fetch`).
+replay_get() {
+  local -a headers=()
+  [[ "$3" == false ]] || headers=(-H 'Dispatch-Trees: 1')
   if [[ -n "${DISPATCH_PROXY_SOCKET:-}" ]]; then
-    curl -sS --compressed --unix-socket "$DISPATCH_PROXY_SOCKET" -H 'Dispatch-Trees: 1' \
-      -o "$2" -w '%{http_code}' "http://dispatch$1"
+    fetch "$2" "http://dispatch$1" --unix-socket "$DISPATCH_PROXY_SOCKET" "${headers[@]}"
   else
-    : "${DISPATCH_URL:?set DISPATCH_URL, or run under dispatch proxy}"
-    : "${DISPATCH_TOKEN_FILE:?set DISPATCH_TOKEN_FILE to the file of the bearer}"
-    curl -sS --compressed -H 'Dispatch-Trees: 1' \
-      -H @<(printf 'Authorization: Bearer %s' "$(<"$DISPATCH_TOKEN_FILE")") \
-      -o "$2" -w '%{http_code}' "${DISPATCH_URL%/}$1"
+    # shellcheck disable=SC2031 # DISPATCH_URL is the caller's; lib.sh's `cli` changes it in its own subshell
+    fetch "$2" "${DISPATCH_URL%/}$1" -H "@$work/auth" "${headers[@]}"
   fi
 }
 
 # The issue's documents by slug, for `{artifact:<slug>}`.
-[[ "$(fetch "/api/v1/issues/$ISSUE" "$work/issue.json")" == 200 ]] || {
-  echo "page-reads-replay UNKNOWN: the issue read of $ISSUE did not answer 200"
-  exit 2
-}
+# shellcheck disable=SC2153 # ISSUE is the caller's input, which require_env checked above
+replay_get "/api/v1/issues/$ISSUE" "$work/issue.json" true
+[[ "$code" == 200 ]] || cannot_measure "page-reads-replay UNKNOWN: the issue read of $ISSUE answered $code"
 jq -r '(.artifacts // [])[] | "\(.slug)\t\(.id)"' "$work/issue.json" >"$work/artifacts.tsv"
 
 TEXT_KEYS='["body","text","question","label","description","run","negative_control","reading","title","markdown"]'
@@ -60,12 +76,14 @@ for list in "$READS_DIR"/*.json; do
   total=0
   unknown=false
   requests=()
-  if ! jq -c 'if type == "array" then .[] else error("not a JSON array") end' "$list" \
-    >"$work/requests.jsonl" 2>"$work/list.err"; then
+  # One line per request: its method, its path, and whether it asks for display trees.
+  if ! jq -r 'if type == "array" then .[] | [.method // "GET", .path // "",
+      (if .trees == false then "false" else "true" end)] | @tsv
+    else error("not a JSON array") end' "$list" >"$work/requests.tsv" 2>"$work/list.err"; then
     echo "UNKNOWN view=$view: the list cannot be read: $(head -c 200 "$work/list.err")"
     unknown=true
   else
-    mapfile -t requests <"$work/requests.jsonl"
+    mapfile -t requests <"$work/requests.tsv"
     if ((${#requests[@]} == 0)); then
       echo "UNKNOWN view=$view: the list names no request"
       unknown=true
@@ -74,11 +92,10 @@ for list in "$READS_DIR"/*.json; do
   index=0
   for request in "${requests[@]}"; do
     index=$((index + 1))
-    method=$(jq -r '.method // "GET"' <<<"$request")
-    path=$(jq -r '.path // ""' <<<"$request")
+    IFS=$'\t' read -r method path trees <<<"$request"
     path=${path//\{key\}/$ISSUE}
     path=${path//\{project\}/$PROJECT}
-    if [[ ! "$path" =~ ^/(api|auth)/ ]]; then
+    if [[ ! "$path" =~ ^/(api|auth)/ || "$path" == *..* || "$path" == *@* ]]; then
       echo "UNKNOWN $path refused: not a path under /api/ or /auth/"
       unknown=true
       continue
@@ -99,8 +116,10 @@ for list in "$READS_DIR"/*.json; do
       continue
     fi
     out="$work/$view-$index.json"
-    status=$(fetch "$path" "$out")
-    bytes=$(wc -c <"$out" | tr -d ' ')
+    replay_get "$path" "$out" "$trees"
+    status=$code
+    bytes=$(wc -c <"$out" 2>/dev/null | tr -d ' ')
+    bytes=${bytes:-0}
     if [[ "$status" != 200 ]]; then
       echo "UNKNOWN $path status=$status"
       unknown=true

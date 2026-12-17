@@ -13,30 +13,30 @@ import { ProjectPage } from "../features/project/ProjectPage";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { startBrowserVisit } from "./browser-timings";
 import * as firstLoad from "./first-load";
-import { firstLoadTrigger, observeFirstLoadPresses, startFirstLoad } from "./first-load";
+import {
+  FIRST_LOAD_CAP_MS,
+  firstLoadTrigger,
+  observeFirstLoadPresses,
+  startFirstLoad,
+} from "./first-load";
 import { beginRead, endRead, noteLiveFrame } from "./read-observation";
 import * as rum from "./rum";
-import {
-  FIRST_LOAD_BYTES_BOUND,
-  FIRST_SCREEN_BOUND_MS,
-  type FirstLoadRecord,
-} from "./timing-contract";
+import type { FirstLoadRecord } from "./timing-contract";
 
 type Paint = {
   element?: Element | null;
   identifier?: string;
   renderTime?: number;
-  loadTime?: number;
   startTime?: number;
 };
 
-/** A stand-in for Chromium's `element` and `largest-contentful-paint` observers: `emit` delivers
- *  entries of one type to every observer of that type the code under test made. */
-function paintObservers() {
+/** A stand-in for Chromium's `element` and `largest-contentful-paint` observers, offering the
+ *  entry types `supported` names: `emit` delivers entries of one type to every observer of it. */
+function paintObservers(supported = ["element", "largest-contentful-paint"]) {
   const kept = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
   const observers = new Map<string, Set<(list: { getEntries: () => Paint[] }) => void>>();
   class StandIn {
-    static readonly supportedEntryTypes = ["element", "largest-contentful-paint"];
+    static readonly supportedEntryTypes = supported;
     readonly #types = new Set<string>();
     constructor(private readonly callback: (list: { getEntries: () => Paint[] }) => void) {}
     observe({ type }: { type: string }) {
@@ -123,16 +123,7 @@ function issuePage() {
 
 const SPEC = { issueKey: "CORE-1", kind: "issue", tab: "spec" } as const;
 
-// The page keeps its reads from its start, in one module for every case: a case read from the
-// navigation sees the reads of the cases before it and asserts no bytes, and a case that counts
-// bytes starts later than every read another case made, whatever order the cases run in.
-let latest = 1_000_000;
-function laterThanEveryCase(): number {
-  latest += 1_000_000;
-  return latest;
-}
-
-test("a panel painted at 2,700 ms behind a header painted at 400 ms reads 2,700 and is over", () => {
+test("a panel painted at 2,700 ms behind a header painted at 400 ms reads 2,700, with lcp_ms apart", () => {
   const clock = heldClock(100);
   const { header, row } = issuePage();
   try {
@@ -146,21 +137,25 @@ test("a panel painted at 2,700 ms behind a header painted at 400 ms reads 2,700 
     paints.emit("element", [
       { element: row, identifier: "issue-panel-content", renderTime: 2_700 },
     ]);
-    clock.advanceTo(15_000);
+    clock.advanceTo(FIRST_LOAD_CAP_MS);
 
     expect(marks).toHaveLength(1);
-    const [record] = marks;
-    expect(record?.first_screen_ms).toBe(2_700);
-    expect(record?.first_screen_missing).toBe(false);
-    expect(record?.lcp_ms).toBe(400);
-    expect(record?.first_screen_ms).toBeGreaterThan(FIRST_SCREEN_BOUND_MS);
-    expect(record).toMatchObject({ issue_key: "CORE-1", tab: "spec", trigger: "navigation" });
+    expect(marks[0]).toMatchObject({
+      ended: "settled",
+      first_screen_missing: false,
+      first_screen_ms: 2_700,
+      first_screen_readable: true,
+      issue_key: "CORE-1",
+      lcp_ms: 400,
+      tab: "spec",
+      trigger: "navigation",
+    });
   } finally {
     clock.restore();
   }
 });
 
-test("a panel that never paints reports first_screen_missing", () => {
+test("a panel that never paints by the cap reports first_screen_missing", () => {
   const clock = heldClock(100);
   const { header } = issuePage();
   try {
@@ -168,11 +163,28 @@ test("a panel that never paints reports first_screen_missing", () => {
     paints.emit("element", [
       { element: header, identifier: "issue-page-content", renderTime: 400 },
     ]);
-    clock.advanceTo(14_900);
+    clock.advanceTo(FIRST_LOAD_CAP_MS - 100);
     expect(marks).toHaveLength(0);
-    clock.advanceTo(15_100);
+    clock.advanceTo(FIRST_LOAD_CAP_MS + 100);
 
     expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({
+      ended: "cap",
+      first_screen_missing: true,
+      first_screen_ms: null,
+    });
+  } finally {
+    clock.restore();
+  }
+});
+
+test("a panel that painted with no header paint is not drawn", () => {
+  const clock = heldClock(100);
+  const { row } = issuePage();
+  try {
+    startFirstLoad(SPEC, { kind: "navigation" });
+    paints.emit("element", [{ element: row, identifier: "issue-panel-content", renderTime: 300 }]);
+    clock.advanceTo(FIRST_LOAD_CAP_MS + 100);
     expect(marks[0]).toMatchObject({ first_screen_missing: true, first_screen_ms: null });
   } finally {
     clock.restore();
@@ -190,7 +202,7 @@ test("the mark is written with RUM off", () => {
       { element: header, identifier: "issue-page-content", renderTime: 300 },
       { element: row, identifier: "issue-panel-content", renderTime: 320 },
     ]);
-    clock.advanceTo(15_000);
+    clock.advanceTo(FIRST_LOAD_CAP_MS);
 
     expect(marks).toHaveLength(1);
     expect(marks[0]?.first_screen_ms).toBe(320);
@@ -203,92 +215,194 @@ test("the mark is written with RUM off", () => {
   }
 });
 
-test("total bytes sum HTTP and socket bytes", () => {
-  const at = laterThanEveryCase();
-  const clock = heldClock(at);
-  const { header, row } = issuePage();
-  try {
-    startFirstLoad(SPEC, { kind: "press", timeStamp: at });
-    const read = beginRead("/api/v1/issues/CORE-1");
-    clock.advanceTo(at + 400);
-    endRead(read, 1_800_000);
-    noteLiveFrame(200_000);
-    noteLiveFrame(100_000);
-    paints.emit("element", [
-      { element: header, identifier: "issue-page-content", renderTime: at + 450 },
-      { element: row, identifier: "issue-panel-content", renderTime: at + 450 },
-    ]);
-    clock.advanceTo(at + 2_100);
-
-    expect(marks).toHaveLength(1);
-    expect(marks[0]).toMatchObject({
+test.each([
+  {
+    name: "HTTP and socket bytes sum",
+    reads: [1_800_000],
+    socket: [200_000, 100_000],
+    want: {
       json_bytes: 1_800_000,
       reads: 1,
       refetch_bytes: 0,
       socket_bytes: 300_000,
       total_bytes: 2_100_000,
-    });
-    expect(marks[0]?.total_bytes).toBeGreaterThan(FIRST_LOAD_BYTES_BOUND);
-  } finally {
-    clock.restore();
-  }
-});
-
-test("two answers of one path, 1,100,000 bytes each, total 2,200,000 with refetch 1,100,000 and are over", () => {
-  const at = laterThanEveryCase();
-  const clock = heldClock(at);
-  const { header, row } = issuePage();
-  try {
-    startFirstLoad(SPEC, { kind: "press", timeStamp: at });
-    const first = beginRead("/api/v1/issues/CORE-1");
-    clock.advanceTo(at + 300);
-    endRead(first, 1_100_000);
-    const second = beginRead("/api/v1/issues/CORE-1");
-    clock.advanceTo(at + 600);
-    endRead(second, 1_100_000);
-    paints.emit("element", [
-      { element: header, identifier: "issue-page-content", renderTime: at + 350 },
-      { element: row, identifier: "issue-panel-content", renderTime: at + 650 },
-    ]);
-    clock.advanceTo(at + 2_200);
-
-    expect(marks).toHaveLength(1);
-    expect(marks[0]).toMatchObject({
+    },
+  },
+  {
+    name: "two answers of one path each count, the second as a refetch",
+    reads: [1_100_000, 1_100_000],
+    socket: [],
+    want: {
       json_bytes: 2_200_000,
       reads: 2,
       refetch_bytes: 1_100_000,
+      socket_bytes: 0,
       total_bytes: 2_200_000,
-    });
-    expect(marks[0]?.total_bytes).toBeGreaterThan(FIRST_LOAD_BYTES_BOUND);
+    },
+  },
+])("total bytes: $name", ({ reads, socket, want }) => {
+  const clock = heldClock(10_000);
+  const { header, row } = issuePage();
+  try {
+    startFirstLoad(SPEC, { kind: "press", timeStamp: 10_000 });
+    let at = 10_000;
+    for (const bytes of reads) {
+      const read = beginRead("/api/v1/issues/CORE-1");
+      at += 300;
+      clock.advanceTo(at);
+      endRead(read, bytes);
+    }
+    for (const bytes of socket) noteLiveFrame(bytes);
+    paints.emit("element", [
+      { element: header, identifier: "issue-page-content", renderTime: at },
+      { element: row, identifier: "issue-panel-content", renderTime: at },
+    ]);
+    clock.advanceTo(at + 2_000);
+
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject(want);
   } finally {
     clock.restore();
   }
 });
 
-test("a tab opened by a press at 5,000 ms whose panel paints at 7,600 ms reads 2,600 from the press and is over", () => {
-  const press = laterThanEveryCase() + 5_000;
-  const clock = heldClock(press);
+test("the reads end where R1 ends them: an answer after 1,500 quiet ms and before the paint is not counted", () => {
+  const clock = heldClock(100);
   const { header, row } = issuePage();
   try {
-    // The header and the largest contentful paint both came before the press: the page drew them
-    // on its load, and no largest-contentful-paint entry follows an input.
+    startFirstLoad(SPEC, { kind: "navigation" });
+    const first = beginRead("/api/v1/issues/CORE-1");
+    clock.advanceTo(400);
+    endRead(first, 500_000);
+    // R1's reads end 1,500 ms later, at about 1,900 ms; this answer comes after.
+    clock.advanceTo(2_500);
+    const late = beginRead("/api/v1/issues/CORE-1/results");
+    clock.advanceTo(2_600);
+    endRead(late, 900_000);
     paints.emit("element", [
-      { element: header, identifier: "issue-page-content", renderTime: 400 },
+      { element: header, identifier: "issue-page-content", renderTime: 500 },
+      { element: row, identifier: "issue-panel-content", renderTime: 2_800 },
     ]);
-    startFirstLoad(SPEC, { kind: "press", timeStamp: press });
+    clock.advanceTo(FIRST_LOAD_CAP_MS);
+
+    expect(marks[0]).toMatchObject({ first_screen_ms: 2_800, reads: 1, total_bytes: 500_000 });
+    expect(marks[0]?.settled_ms).toBeLessThan(2_100);
+  } finally {
+    clock.restore();
+  }
+});
+
+test("a tab opened by a press at 5,000 ms whose panel paints at 7,600 ms reads 2,600 from the press", () => {
+  const clock = heldClock(5_000);
+  const { header, row } = issuePage();
+  try {
+    startFirstLoad(SPEC, { kind: "press", timeStamp: 5_000 });
+    // The header painted on the page's load, before the press, as did its largest paint.
     paints.emit("element", [
       { element: header, identifier: "issue-page-content", renderTime: 400 },
     ]);
     paints.emit("largest-contentful-paint", [{ element: header, startTime: 400 }]);
-    clock.advanceTo(press + 2_600);
+    clock.advanceTo(7_600);
     paints.emit("element", [
-      { element: row, identifier: "issue-panel-content", renderTime: press + 2_600 },
+      { element: row, identifier: "issue-panel-content", renderTime: 7_600 },
     ]);
-    clock.advanceTo(press + 5_000);
+    clock.advanceTo(10_000);
 
     expect(marks).toHaveLength(1);
     expect(marks[0]).toMatchObject({ first_screen_ms: 2_600, lcp_ms: null, trigger: "press" });
-    expect(marks[0]?.first_screen_ms).toBeGreaterThan(FIRST_SCREEN_BOUND_MS);
+  } finally {
+    clock.restore();
+  }
+});
+
+test("with no Element Timing no first screen can be read: the load ends with its reads, neither drawn nor missing", () => {
+  paints.restore();
+  paints = paintObservers(["largest-contentful-paint"]);
+  const clock = heldClock(100);
+  issuePage();
+  try {
+    startFirstLoad(SPEC, { kind: "navigation" });
+    clock.advanceTo(1_800);
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({
+      ended: "settled",
+      first_screen_missing: false,
+      first_screen_ms: null,
+      first_screen_readable: false,
+    });
+  } finally {
+    clock.restore();
+  }
+});
+
+test("a page hidden during the load paints nothing, so no first screen can be read", () => {
+  const kept = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  const clock = heldClock(100);
+  const { header } = issuePage();
+  try {
+    startFirstLoad(SPEC, { kind: "navigation" });
+    paints.emit("element", [
+      { element: header, identifier: "issue-page-content", renderTime: 200 },
+    ]);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    clock.advanceTo(1_800);
+    expect(marks[0]).toMatchObject({
+      first_screen_missing: false,
+      first_screen_ms: null,
+      first_screen_readable: false,
+    });
+  } finally {
+    clock.restore();
+    if (kept === undefined) Reflect.deleteProperty(document, "visibilityState");
+    else Object.defineProperty(document, "visibilityState", kept);
+  }
+});
+
+test("a load the reader leaves is sent as left, by its stop or by the page going", () => {
+  const clock = heldClock(100);
+  const { header } = issuePage();
+  try {
+    const stop = startFirstLoad(SPEC, { kind: "navigation" });
+    paints.emit("element", [
+      { element: header, identifier: "issue-page-content", renderTime: 200 },
+    ]);
+    clock.advanceTo(3_000);
+    stop();
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({ ended: "left", first_screen_missing: true });
+    // A stop after the load has ended sends nothing more.
+    stop();
+
+    startFirstLoad({ ...SPEC, tab: "plan" }, { kind: "press", timeStamp: 3_000 });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(marks).toHaveLength(2);
+    expect(marks[1]).toMatchObject({ ended: "left", tab: "plan" });
+  } finally {
+    clock.restore();
+  }
+});
+
+test("a Board record names its project and counts its reads of a whole project's issue list", () => {
+  const clock = heldClock(100);
+  const card = document.createElement("span");
+  card.setAttribute("elementtiming", "board-card");
+  card.textContent = "CORE-1";
+  document.body.append(card);
+  try {
+    startFirstLoad({ kind: "board", lanes: true, project: "CORE" }, { kind: "navigation" });
+    const list = beginRead("/api/v1/issues?project=CORE");
+    clock.advanceTo(300);
+    endRead(list, 40_000);
+    paints.emit("element", [{ element: card, identifier: "board-card", renderTime: 350 }]);
+    clock.advanceTo(2_200);
+    expect(marks[0]).toMatchObject({
+      first_screen_ms: 350,
+      lanes: true,
+      project: "CORE",
+      project_list_reads: 1,
+      view: "board",
+    });
   } finally {
     clock.restore();
   }
@@ -351,21 +465,51 @@ test("a List visit starts no record and no Board first screen", async () => {
   }
 });
 
+/** A trusted click at `at` on the page, as the browser sends one. */
+function press(at: number, trusted = true) {
+  const click = new MouseEvent("click", { bubbles: true });
+  Object.defineProperty(click, "isTrusted", { value: trusted });
+  Object.defineProperty(click, "timeStamp", { value: at });
+  document.body.dispatchEvent(click);
+}
+
 // A page with no RUM configured (a lab stack, `bun run dev`, a deployment without
-// `DISPATCH_RUM_*`) never runs `observeBrowserTimings`, and its tab presses are still where their
-// loads start.
-test("a trusted press starts a first load whether or not RUM is configured, and an untrusted one does not", () => {
+// `DISPATCH_RUM_*`) never runs `observeBrowserTimings`, and its tab presses still start loads.
+test("a trusted press that moved the view starts its load whether or not RUM is configured", () => {
   observeFirstLoadPresses();
-  const press = (trusted: boolean, at: number) => {
-    const click = new MouseEvent("click", { bubbles: true });
-    Object.defineProperty(click, "isTrusted", { value: trusted });
-    Object.defineProperty(click, "timeStamp", { value: at });
-    document.body.dispatchEvent(click);
-  };
-  press(true, 4_321);
-  expect(firstLoadTrigger()).toEqual({ kind: "press", timeStamp: 4_321 });
-  press(false, 9_999);
-  expect(firstLoadTrigger()).toEqual({ kind: "press", timeStamp: 4_321 });
+  const now = spyOn(performance, "now").mockReturnValue(1_000);
+  try {
+    // A click during the page's boot: the page's first load starts at its navigation all the same.
+    press(500);
+    expect(firstLoadTrigger("/issues/CORE-1/spec")).toEqual({ kind: "navigation" });
+    // A trusted click after it, on that address, moves the view to another: its load starts there.
+    now.mockReturnValue(4_000);
+    press(4_321);
+    now.mockReturnValue(4_400);
+    expect(firstLoadTrigger("/issues/CORE-1/plan")).toEqual({ kind: "press", timeStamp: 4_321 });
+    // An untrusted click starts nothing.
+    press(9_999, false);
+    now.mockReturnValue(10_200);
+    expect(firstLoadTrigger("/issues/CORE-1/steps")).toEqual({ kind: "push", timeStamp: 10_200 });
+  } finally {
+    now.mockRestore();
+  }
+});
+
+test("an address code pushes 20 s after the last press starts its load when it changed", () => {
+  observeFirstLoadPresses();
+  const now = spyOn(performance, "now").mockReturnValue(1_000);
+  try {
+    expect(firstLoadTrigger("/issues/CORE-1/spec")).toEqual({ kind: "navigation" });
+    now.mockReturnValue(2_000);
+    press(2_000);
+    now.mockReturnValue(2_100);
+    expect(firstLoadTrigger("/issues/CORE-1/plan")).toEqual({ kind: "press", timeStamp: 2_000 });
+    now.mockReturnValue(22_100);
+    expect(firstLoadTrigger("/issues/CORE-2/spec")).toEqual({ kind: "push", timeStamp: 22_100 });
+  } finally {
+    now.mockRestore();
+  }
 });
 
 // The new outline page has no tab panel, so a record started there could never draw its first
