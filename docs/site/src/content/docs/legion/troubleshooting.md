@@ -23,6 +23,7 @@ If a joined test fails, only the inputs named by that failure return.
 The dependent task rejoins their fixes before its tester continues.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
 Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
+A passed task whose step has no run in the issue's current generation cannot be read, and goes back to its last implementation step the same way.
 A task whose own pull request merged into the issue's base is not sent back: it stands as merged and holds no task that needs it.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
 A test or review failure that names only such tasks is refused as a failure of main; the worker passes its step instead.

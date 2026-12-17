@@ -10,7 +10,9 @@ body: |-
 
   When that read finds an input missing, a passed implementing task, and the task that merges when
   it waits at the merge's gate, go back to their last implementation step through the ordinary
-  start, which names the input to merge. A task whose own pull request merged into the issue's
+  start, which names the input to merge. A passed implementing task whose step has no run in the
+  issue's current generation cannot be read, and goes back the same way, where before it failed
+  the settle of every fact of its issue. A task whose own pull request merged into the issue's
   base is not sent back: it stands as merged and holds neither a task that needs it, the merge's
   gate, nor a stopped merge's move into verifying. The task that merges, merged so, goes on from
   its gate to its merge. A test or review failure of such a task returns nothing of it, and a

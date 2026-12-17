@@ -744,8 +744,9 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 // last implementation step through the ordinary start, naming that head and what it lacks: a task
 // that passed, and the task that merges where it waits for attestation at the merge's gate. The
 // head cannot change, so only its implementer can bring the input in, and a task that merges
-// reaches the gate again only through a read of its new head. A task whose own pull request merged
-// is not returned: it stands as merged (inputDone).
+// reaches the gate again only through a read of its new head. A passed task no read can serve
+// (unreadable) goes back the same way: the implementer's next run gives it a head and a read. A
+// task whose own pull request merged is not returned: it stands as merged (inputDone).
 func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) {
@@ -768,8 +769,22 @@ func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error
 		if err != nil {
 			return err
 		}
-		if !lacks {
-			continue
+		var why string
+		if lacks {
+			why = fmt.Sprintf("task %s head %s does not contain every input it needs: inputs not contained: %s. "+
+				"Merge those heads into the task's branch, keep your own commits, and hand off again.",
+				task.Task, task.JoinedHead, strings.Join(lackingInputs(stored, task, evidence), ", "))
+		} else {
+			unreadable, err := e.unreadable(ctx, tx, *issue, stored, task, evidence)
+			if err != nil {
+				return err
+			}
+			if !unreadable {
+				continue
+			}
+			why = fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
+				"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
+				task.Task, task.PassedHead)
 		}
 		merged, err := e.ownPullRequestMerged(ctx, tx, *issue, stored, task)
 		if err != nil {
@@ -778,9 +793,6 @@ func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error
 		if merged {
 			continue
 		}
-		why := fmt.Sprintf("task %s head %s does not contain every input it needs: inputs not contained: %s. "+
-			"Merge those heads into the task's branch, keep your own commits, and hand off again.",
-			task.Task, task.JoinedHead, strings.Join(lackingInputs(stored, task, evidence), ", "))
 		current, err := e.store.Issue(ctx, tx, key)
 		if err != nil || current == nil {
 			return err
@@ -922,8 +934,8 @@ func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, e
 // queueAttestationRead asks the ancestry read of task's head where its needs are done and no read
 // of its own current head stands for the inputs it needs now (readStands). A head is read once for
 // those inputs: the read that stands answers for them, whether it found every one or lacks one
-// (readLacksInput). A task the record holds no run of at its place, as a plan carried into a
-// generation that ran none of it leaves, has no entry to fence the read on: it waits unread.
+// (readLacksInput). A task with no run of its own at its place has no entry to fence the read on
+// (unreadable), and is asked none.
 func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
 	if readStands(stored, task, evidence) {
 		return nil
@@ -931,8 +943,8 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
 		return err
 	}
-	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
-	if err != nil || !found || run.Ref.Task() != task.ID {
+	run, own, err := e.ownRun(ctx, tx, issue, task)
+	if err != nil || !own {
 		return err
 	}
 	read := record.TaskBranch{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
@@ -942,6 +954,32 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, read)
+}
+
+// ownRun is the latest run of task's place and whether it is task's own. The record keeps runs of
+// a place across generations, and a plan carried into a generation that ran none of it has none of
+// its own: a read fenced on another generation's run is never applied (record.PlanTask.ReadsRun).
+func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) (record.Run, bool, error) {
+	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+	return run, err == nil && found && run.Ref.Task() == task.ID, err
+}
+
+// unreadable is whether task is a passed implementing task whose needs are done and whose join is
+// ready, with no read of its head standing for the inputs it needs now, and no run of its own at
+// its place (ownRun): no read can be fenced on such a task, so none can ever finish it.
+func (e *Engine) unreadable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
+	if task.State != record.TaskPassed || !stored.Implements(task.Task) || readStands(stored, task, evidence) {
+		return false, nil
+	}
+	if _, ready := stored.ReadInputs(task.Task, evidence); !ready {
+		return false, nil
+	}
+	done, err := e.inputsDone(ctx, tx, issue, stored, task)
+	if err != nil || !done {
+		return false, err
+	}
+	_, own, err := e.ownRun(ctx, tx, issue, task)
+	return err == nil && !own, err
 }
 
 func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, fact intake.TaskJoined) (intake.Result, error) {
