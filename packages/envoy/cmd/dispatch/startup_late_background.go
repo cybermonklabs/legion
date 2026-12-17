@@ -15,9 +15,9 @@ func (state *startupState) startLateBackgroundLoops() {
 	if wakes.gitHubAuthority != nil {
 		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
 	}
-	// INFRA-9223: tells this process's open pages of another build which one build the fleet
-	// serves, at once, and closes their live sockets once that build retires, woken by the
-	// registry's notification that a process of a dashboard build left.
+	// Tells this process's open pages of another build which one build the fleet serves, at once,
+	// and closes their live sockets once that build retires, woken by the registry's notification
+	// that a process of a dashboard build joined or left.
 	go background.RunDashboardBuildWatch(ctx, wakes.dashboardBuilds)
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log

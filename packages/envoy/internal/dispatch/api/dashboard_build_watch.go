@@ -16,9 +16,10 @@ const dashboardBuildWatchRetry = time.Second
 // fleet serves, and closes their sockets once that build retires, until ctx ends. It passes over
 // the fleet (tellPagesOfTheLiveBuild) as it starts, on each signal of wake, and when the one live
 // build retires. In a process, wake is the shared listener's wake on DashboardBuildsChannel
-// (pglisten.Hub.Wake): the registry notifies it when a process of a dashboard build leaves, which is
-// what makes the fleet serve one build, and the hub signals it after each LISTEN that succeeds too,
-// so a leaving announced while the listener had no connection is caught up after the reconnect.
+// (pglisten.Hub.Wake): the registry notifies it when a process of a dashboard build joins or
+// leaves, which is what makes the fleet serve one build, and the hub signals it after each LISTEN
+// that succeeds too, so a change announced while the listener had no connection is caught up
+// after the reconnect.
 // The retirement is a moment no notification marks, so the watch arms a timer on the server's
 // clock for it whenever the fleet serves one build not yet retired, whether or not a page of
 // another build is open here: a tab whose socket a stopping process closed reconnects to this one
