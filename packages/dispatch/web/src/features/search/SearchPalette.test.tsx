@@ -47,7 +47,7 @@ import type {
 } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../doc/readers-offset";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";

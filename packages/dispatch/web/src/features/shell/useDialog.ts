@@ -11,7 +11,8 @@ import { NavigationType, useLocation, useNavigationType } from "react-router-dom
 import { firstFocusableIn, focusableIn } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
-import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keymap";
+import { takesText } from "./text-entry";
 
 /** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. The exact inverse of the
  *  `xl:` classes, which is how Tailwind writes `max-xl:`, and in `rem` for `MD_VIEWPORT_QUERY`'s

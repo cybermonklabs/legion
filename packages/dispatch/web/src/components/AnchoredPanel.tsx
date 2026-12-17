@@ -11,7 +11,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
+import { whereTheReaderIs } from "../features/doc/readers-offset";
+import { moveTheBox } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";

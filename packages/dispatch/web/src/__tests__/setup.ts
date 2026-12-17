@@ -14,7 +14,7 @@ import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
-import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
+import { resetWhereThePageLeftIt } from "../features/doc/readers-offset";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";

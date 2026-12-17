@@ -32,7 +32,7 @@
  * itself, and a scroll the browser made in the same frame as somebody else's could not be told
  * from theirs.
  */
-import { thePageLeftItThere, whereThePageLeftIt } from "../doc/readers-place";
+import { thePageLeftItThere, whereThePageLeftIt } from "../doc/readers-offset";
 import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import { AnchoringHold } from "../shell/native-anchoring";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";

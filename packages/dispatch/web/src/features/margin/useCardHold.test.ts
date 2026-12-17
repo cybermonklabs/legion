@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../doc/readers-offset";
 import { isInMarginView, scrollMarginTo } from "./useCardHold";
 
 /** The margin's scrollport: a box `MARGIN_HEIGHT` tall standing `MARGIN_TOP` down the page.

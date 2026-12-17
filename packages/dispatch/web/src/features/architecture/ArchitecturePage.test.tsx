@@ -23,7 +23,7 @@ import type {
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../doc/readers-offset";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";

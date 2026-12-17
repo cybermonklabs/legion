@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../doc/readers-offset";
 import type { LivePlace } from "./live-views";
 import {
   atLiveEnd,

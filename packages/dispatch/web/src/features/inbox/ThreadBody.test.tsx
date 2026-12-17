@@ -62,7 +62,8 @@ import {
   PRESS_LIMIT_MS,
 } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { moveTheBox, thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../doc/readers-offset";
+import { moveTheBox } from "../doc/readers-place";
 import { agentStatesQuery } from "../refs/agent-registry";
 import {
   BYLINE_LINK_GROUP,

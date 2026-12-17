@@ -1,6 +1,6 @@
-import { thePageLeftItThere } from "../features/doc/readers-place";
+import { thePageLeftItThere } from "../features/doc/readers-offset";
 import { type ColumnMove, columnMoves } from "../features/inbox/pane-placement";
-import { takesText } from "../features/shell/keymap";
+import { takesText } from "../features/shell/text-entry";
 import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_MISSING,

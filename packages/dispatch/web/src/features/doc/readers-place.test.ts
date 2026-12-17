@@ -13,6 +13,7 @@ import {
   thePagePort,
 } from "../../__tests__/readers-place-harness";
 import { appKeymap } from "../shell/keymap";
+import { thePageLeftItThere, whereTheReaderIs } from "./readers-offset";
 import {
   keepTheReadersPlace,
   moveTheBox,
@@ -20,9 +21,7 @@ import {
   putTheBoxAt,
   scrollportHeight,
   scrollportTop,
-  thePageLeftItThere,
   whatScrolls,
-  whereTheReaderIs,
 } from "./readers-place";
 
 // The reader's own scroll, the table of their inputs and the window the keepers stand down in

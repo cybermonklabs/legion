@@ -44,7 +44,8 @@ import {
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import { whereTheReaderIs } from "../doc/readers-offset";
+import { whatScrolls } from "../doc/readers-place";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";

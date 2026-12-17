@@ -3,12 +3,13 @@
  *
  * This module holds the readings of where the reader is: down the box that scrolls what they are
  * reading, which is the Inbox's reading column where a column carries the document and the page
- * itself where nothing else does (`whatScrolls`, `whereTheReaderIs`, `scrollportTop`,
- * `scrollportHeight`), which a keeper reads rather than measuring the box itself, the Inbox's
- * answer keeper (`keepAnswerPlace`, `features/inbox/answer-place.ts`) among them. It is also the
- * one place the page's own scrolls go through (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`,
- * `placeInView`), each of which records where it left the box (`thePageLeftItThere`), so a watch
- * over the reader can tell the page's own move from the reader's.
+ * itself where nothing else does (`whatScrolls`, `scrollportTop`, `scrollportHeight`, and
+ * `readers-offset.ts`'s `whereTheReaderIs`), which a keeper reads rather than measuring the box
+ * itself, the Inbox's answer keeper (`keepAnswerPlace`, `features/inbox/answer-place.ts`) among
+ * them. It is also the one place the page's own scrolls go through (`moveTheScroll`,
+ * `moveTheBox`, `putTheBoxAt`, `placeInView`), each of which records where it left the box
+ * (`readers-offset.ts`'s `thePageLeftIt`), so a watch over the reader can tell the page's own
+ * move from the reader's.
  *
  * What the page draws after the reader is in place still grows above them: a panel whose height
  * is whatever its read answers, a decision card drawn into its block's shell, a Mermaid diagram
@@ -24,6 +25,7 @@
 
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
+import { thePageLeftIt, thePageLeftItThere, whereTheReaderIs } from "./readers-offset";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,
@@ -113,61 +115,9 @@ export function whatScrolls(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/**
- * How far down the document the reader is: the one reading of a reader's place, taken against
- * `scroller` - the box that scrolls what they are reading - with the page itself as its `null`
- * case rather than its default.
- *
- * Every surface asks it of the box `whatScrolls` found for what it draws. A surface that reads
- * `window.scrollY` instead is right only while the page is the box: in the Inbox's reading
- * column the window's offset is a number the reader never moves, so a place recorded from it
- * is the wrong place, a distance measured with it is the wrong distance, and a test of whether
- * the reader is at the top answers the page's top rather than the column's.
- */
-export function whereTheReaderIs(scroller: HTMLElement | null): number {
-  return scroller === null ? window.scrollY : scroller.scrollTop;
-}
-
 /** How far down whatever carries `within` the reader is. */
 function scrollOffset(within: HTMLElement): number {
   return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
-}
-
-/** Where the page's own place-keeping last left each box it scrolled, and where it last left
- *  the page itself. A keeper's correction is the page moving what it draws to hold the reader
- *  still, never the reader moving themselves, and the watch that reads a scroll as the reader
- *  taking the page over (`refocus-when-settled.ts`) has to tell the two apart. It is recorded
- *  in the calls the page scrolls through rather than by a flag each caller raises around its
- *  own write: a caller that moves a box through this module cannot forget to say that it did,
- *  and a caller that moves one any other way is not the page's place-keeping. The one scroll
- *  the page asks of another package is the exception: a landing's focus, which the Proof
- *  editor scrolls itself (`focusBlock` and `focusMark`), and which the landing correction that
- *  asked for it records after it (`refocusWhenSettled`). */
-let thePageLeftBoxesAt = new WeakMap<HTMLElement, number>();
-let thePageLeftTheWindowAt: number | undefined;
-
-/** Forgets where the page's own place-keeping left every box and the page itself: the unit-test
- *  preload, between tests. The record outlives the render that wrote it, and a test whose own
- *  scroll puts the window where an earlier test's correction left it would read that scroll as
- *  the page's (`ViewportAnchor.test.tsx`'s "the compensation in the page itself is the page's
- *  own move"). */
-export function resetWhereThePageLeftIt(): void {
-  thePageLeftBoxesAt = new WeakMap();
-  thePageLeftTheWindowAt = undefined;
-}
-
-/** Whether the page's own place-keeping is what left `scroller` - the page itself where null -
- *  standing where it stands now. A box the page moved and somebody else then moved stands
- *  somewhere else, and reads false. */
-export function thePageLeftItThere(scroller: HTMLElement | null): boolean {
-  const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
-  return left !== undefined && left === whereTheReaderIs(scroller);
-}
-
-/** Where the page's own place-keeping last left `scroller`, whether or not it still stands there;
- *  undefined where the page has never moved it. */
-export function whereThePageLeftIt(scroller: HTMLElement): number | undefined {
-  return thePageLeftBoxesAt.get(scroller);
 }
 
 // The table of the reader's inputs reads a scroll while a press is held as the press's first
@@ -177,31 +127,18 @@ knowThePagesOwnScroll((scroll) =>
   thePageLeftItThere(scroll.target instanceof HTMLElement ? scroll.target : null)
 );
 
-/** Records that the page's own place-keeping has just left `scroller` - the page itself where
- *  null - standing where it stands now. The one place either record is written: every call
- *  below writes its scroll and then says so here, after the write, so what a box clamped the
- *  write to is what is recorded; and so does the landing correction, after the editor's own
- *  focus scroll has moved the box (`refocusWhenSettled`). */
-export function thePageLeftIt(scroller: HTMLElement | null): void {
-  if (scroller === null) {
-    thePageLeftTheWindowAt = whereTheReaderIs(null);
-    return;
-  }
-  thePageLeftBoxesAt.set(scroller, whereTheReaderIs(scroller));
-}
-
 /** Scrolls `scroller` itself - the page where null - by `moved` pixels, recording where that
- *  left it as the page's own doing (above). It is `moveTheScroll` for a caller that names the
- *  box rather than what it is holding still in it: the Inbox's reading column is one box drawn
- *  in one place, and its placement writes it while the document in it is still drawing - the
- *  section it was opened at put back at the top on every pass, and the start of the column
- *  written for an approval request - so that writing is the page holding the reader's place,
- *  and every landing correction watching the same column reads it as such rather than as the
- *  reader taking the column over (`refocus-when-settled.ts`). It can also move the box `across`
- *  pixels, where a landing brings a control the box's side cuts into view (`focus-place.ts`'s
- *  `scrollAcross`). A move across moves no place a watch reads - a reader's place is how far
- *  down the box they are, which is what is recorded - so it is recorded as the block axis
- *  stands, and the scroll it makes is told as the page's own like any other here. */
+ *  left it as the page's own doing (`thePageLeftIt`). It is `moveTheScroll` for a caller that
+ *  names the box rather than what it is holding still in it: the Inbox's reading column is one
+ *  box drawn in one place, and its placement writes it while the document in it is still
+ *  drawing - the section it was opened at put back at the top on every pass, and the start of
+ *  the column written for an approval request - so that writing is the page holding the
+ *  reader's place, and every landing correction watching the same column reads it as such
+ *  rather than as the reader taking the column over (`refocus-when-settled.ts`). It can also
+ *  move the box `across` pixels, where a landing brings a control the box's side cuts into view
+ *  (`focus-place.ts`'s `scrollAcross`). A move across moves no place a watch reads - a reader's
+ *  place is how far down the box they are, which is what is recorded - so it is recorded as the
+ *  block axis stands, and the scroll it makes is told as the page's own like any other here. */
 export function moveTheBox(scroller: HTMLElement | null, moved: number, across = 0): void {
   if (moved === 0 && across === 0) {
     return;

@@ -104,11 +104,11 @@ import {
   type KeyBinding,
   type KeymapScope,
   type ShortcutEffect,
-  takesText,
   useKeymap,
   useKeymapScope,
 } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../shell/roving";
+import { takesText } from "../shell/text-entry";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import {
@@ -3078,7 +3078,7 @@ function InboxBody({
     },
     {
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
-      // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
+      // the box itself a `search` input takes typed text (`text-entry.ts`'s `TEXT_INPUT_TYPES`), so
       // the registry passes the key through and the reader types an `f` rather than re-focusing
       // what they are already in. A reading view below 1280 px hides the box with the list. On a
       // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has

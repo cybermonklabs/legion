@@ -10,7 +10,7 @@
 
 import { spyOn } from "bun:test";
 
-import { thePageLeftItThere } from "../features/doc/readers-place";
+import { thePageLeftItThere } from "../features/doc/readers-offset";
 
 /** How tall each row `layRowsOut` lays down is drawn. */
 const ROW_PX = 100;

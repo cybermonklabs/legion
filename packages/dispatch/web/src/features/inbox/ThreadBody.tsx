@@ -81,12 +81,12 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { thePageLeftItThere } from "../doc/readers-offset";
 import {
   moveTheBox,
   placeInView,
   scrollportHeight,
   scrollportTop,
-  thePageLeftItThere,
   whatScrolls,
 } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";

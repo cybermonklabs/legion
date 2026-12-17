@@ -2,8 +2,9 @@ import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "r
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import { moveTheBox, placeInView } from "../features/doc/readers-place";
-import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
+import { commitsOnBlur, takesText } from "../features/shell/text-entry";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { afterComponents } from "./after-components";

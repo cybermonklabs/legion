@@ -20,7 +20,7 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
-import { takesText } from "../shell/keymap";
+import { takesText } from "../shell/text-entry";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,

@@ -16,7 +16,8 @@ import {
 } from "react";
 
 import { placeInView } from "../doc/readers-place";
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
+import { takesText } from "../shell/text-entry";
 import { selectionMarkdown } from "./selection-markdown";
 
 /**
