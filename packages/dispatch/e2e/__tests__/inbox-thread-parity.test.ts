@@ -40,6 +40,7 @@ import {
   type ReplyPairKey,
   type ReplyUpdatePair,
   type RetiredQuestionStage,
+  type RetiredThreadStage,
   type ReversePinStage,
   ROW_UNFINISHED,
   refetchIntervalWaitMs,
@@ -53,6 +54,7 @@ import {
   replyPairSettled,
   replyPairWitnessDifferences,
   retentionRowFailures,
+  retiredThreadDifferences,
   reversePinDifferences,
   rowRecord,
   type SelectedAgentCorrection,
@@ -341,6 +343,31 @@ describe("the single-record controls applied to one kind's records", () => {
     });
   }
 
+  test("the failed-read control given a kind changes that kind's failure record alone, and fails on it", () => {
+    const failure = (kind: string): StagedParityRecord => ({
+      key: `${kind}/failed/document-404`,
+      stage: "placed",
+      surface: {
+        turns: [turn(`${kind}/root`, "Root"), turn("pane:fallback", "Selected thread")],
+        actions: [],
+        folds: [],
+        quotes: [],
+      },
+    });
+    const recorded = structuredClone(base);
+    recorded.records.push(failure("spec-comment"), failure("decision-reply"));
+    const clean = candidate();
+    clean.records.push(failure("spec-comment"), failure("decision-reply"));
+    expect(compareParity(recorded, clean)).toEqual([]);
+    const failures = compareParity(
+      recorded,
+      negativeControl(clean, "failed-read", "decision-reply")
+    );
+    expect(failures.length).toBeGreaterThan(0);
+    for (const failure of failures)
+      expect(failure).toStartWith("decision-reply/failed/document-404.surface.");
+  });
+
   test("a kind with no record the control changes, or a kind given to a control that takes none, is refused", () => {
     expect(() => negativeControl(candidate(), "missing-action", "decision-reply")).toThrow(
       "control missing-action needs"
@@ -348,6 +375,57 @@ describe("the single-record controls applied to one kind's records", () => {
     expect(() => negativeControl(candidate(), "drop-answer", "issue-comment")).toThrow(
       "control drop-answer takes no kind"
     );
+  });
+});
+
+describe("a retired question's open thread against the base's live control", () => {
+  const at = "reply-pair/retired-decision/add.thread";
+  const stage = (name: string, folds: RetiredThreadStage["folds"]): RetiredThreadStage => ({
+    stage: name,
+    turns: [
+      turn("retired-decision/seed-0", "The first reply"),
+      { id: "retired-decision/block", text: "The newest reply", unread: true },
+    ],
+    folds,
+  });
+  const live = (): RetiredThreadStage[] => [
+    stage("before", [{ name: "Show 3 earlier replies", expanded: false }]),
+    stage("after", [{ name: "Show fewer replies", expanded: true }]),
+  ];
+
+  test("the live control's folds, replies and New marks at every stage pass", () => {
+    expect(retiredThreadDifferences(live(), live(), at)).toEqual([]);
+  });
+
+  test("a retired thread that leaves out the live control's fold, or draws it otherwise, fails naming only that fold", () => {
+    const dropped = live();
+    dropped[0].folds = [];
+    const failures = retiredThreadDifferences(dropped, live(), at);
+    expect(failures.length).toBeGreaterThan(0);
+    for (const failure of failures) expect(failure).toStartWith(`${at}.before.folds`);
+    const collapsed = live();
+    collapsed[1].folds[0].expanded = false;
+    expect(retiredThreadDifferences(collapsed, live(), at)).toEqual([
+      `${at}.after.folds.0.expanded: true -> false`,
+    ]);
+  });
+
+  test("a retired thread whose reply drops its New mark, or that misses a stage, fails naming only that", () => {
+    const read = live();
+    read[0].turns[1].unread = false;
+    expect(retiredThreadDifferences(read, live(), at)).toEqual([
+      `${at}.before.turns.1.unread: true -> false`,
+    ]);
+    const failures = retiredThreadDifferences(live().slice(0, 1), live(), at);
+    expect(failures.length).toBeGreaterThan(0);
+    for (const failure of failures) expect(failure).toStartWith(`${at}.stages`);
+  });
+
+  test("a live control that draws no fold at any stage fails, since it holds the retired folds to nothing", () => {
+    const unfolded = live().map((each) => ({ ...each, folds: [] }));
+    expect(retiredThreadDifferences(unfolded, unfolded, at)).toEqual([
+      `${at}: the base live control draws no fold at any stage, so no retired fold is held to it`,
+    ]);
   });
 });
 
@@ -2408,7 +2486,7 @@ describe("the executable frozen proof bundle", () => {
       expect(
         compareFrozenParity(selectedBase(), negativeControl(bundle(), control)),
         control
-      ).toEqual(failures);
+      ).toEqual([...failures]);
     }
   });
 

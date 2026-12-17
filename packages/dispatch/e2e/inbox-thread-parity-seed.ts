@@ -563,11 +563,13 @@ function stateBlock(page: Page) {
   return documentEditor(page).locator(`[data-dispatch-ask-block="${STATE_BLOCK}"]`);
 }
 
-/** An issue whose spec holds one decision in `state`, and the thread its row opens. */
+/** An issue whose spec holds one decision in `state`, the thread its row opens, and the spec's
+ *  artifact id, which the decision's document read names. Alice also has a decoy thread on another
+ *  issue, so a press can first take the selection off the decision's row. */
 export async function seedDecisionState(
   context: BrowserContext,
   state: DecisionState
-): Promise<{ seed: ParityAliases; thread: ParityThread }> {
+): Promise<{ seed: ParityAliases; thread: ParityThread; document: string }> {
   await createProject({ key: "DECIDE", name: "Decisions" });
   const crossed = state === "second-list";
   const issue = await createIssue({
@@ -616,7 +618,18 @@ export async function seedDecisionState(
       .poll(async () => (await getInbox()).some((listed) => listed.id === askId))
       .toBe(true);
   }
+  const decoy = await createIssue({ project: "DECIDE", title: "A small decoy" });
+  const decoyRoot = await createComment(decoy.key, { body: "A decoy thread." });
+  await createComment(decoy.key, { body: "A decoy reply.", reply_to: decoyRoot.id }, asSession());
+  await expect
+    .poll(async () =>
+      ((await listMyReplies({ state: "inbox", kind: ["reply"] })).rows ?? []).some(
+        (listed) => listed.thread_id === decoyRoot.id
+      )
+    )
+    .toBe(true);
   return {
+    document: artifactId,
     seed: { aliases },
     thread: {
       kind: answered ? "decision-reply" : "decision",
@@ -761,6 +774,18 @@ export async function orphanAnchor(thread: ParityThread): Promise<void> {
       return row?.kind === "comment" ? row.anchor?.orphaned : undefined;
     })
     .toBe(true);
+}
+
+/** The document `thread` opens in: its decision block's, or its anchor's. */
+export async function threadDocument(thread: ParityThread): Promise<string> {
+  if (thread.storage === "ask") {
+    const { ask } = await getAsk(thread.id);
+    if (ask.block_artifact === undefined) throw new Error(`${thread.kind} has no block document`);
+    return ask.block_artifact.id;
+  }
+  const { anchor } = (await getComment(thread.id)).comment;
+  if (anchor === null || anchor === undefined) throw new Error(`${thread.kind} has no anchor`);
+  return anchor.artifact_id;
 }
 
 /** Points the decision `thread` at a block its document does not hold, with its ask still open

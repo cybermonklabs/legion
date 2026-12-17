@@ -579,6 +579,7 @@ const KIND_CONTROLS: readonly Control[] = [
   "forbidden-action",
   "mount-read",
   "wrong-read-set",
+  "failed-read",
 ];
 
 export const CONVERSATION_TEXT_BLOCKS: readonly string[] = [
@@ -1198,6 +1199,46 @@ function retiredDrawnDifferences(stage: RetiredQuestionStage, at: string, out: s
     out.push(`${at}: the real retired context was not drawn`);
   differences(expected, drawn, `${at}.content-and-actions`, out);
   if (menu !== null) differences(expectedMenu, menu, `${at}.menu`, out);
+}
+
+/** One page's open thread of a retired question at one stage of a row, read as a parity capture
+ *  reads a result: its turns, each reply with its New mark, and its folds. */
+export interface RetiredThreadStage {
+  stage: string;
+  turns: Turn[];
+  folds: Surface["folds"];
+}
+
+/**
+ * Where a retired question's open thread differs from the base's live control of the same thread,
+ * stage by stage: its folds, and its replies with their New marks. The retired correction changes
+ * how the question is presented, never the thread its open card draws, so at each stage the live
+ * control's thread is the one the retired card must draw. A live control that draws no fold at
+ * any stage would let any retired folds pass, so it fails too.
+ */
+export function retiredThreadDifferences(
+  retired: readonly RetiredThreadStage[],
+  live: readonly RetiredThreadStage[],
+  at: string
+): string[] {
+  const out: string[] = [];
+  if (!live.some((stage) => stage.folds.length > 0))
+    out.push(
+      `${at}: the base live control draws no fold at any stage, so no retired fold is held to it`
+    );
+  differences(
+    live.map((stage) => stage.stage),
+    retired.map((stage) => stage.stage),
+    `${at}.stages`,
+    out
+  );
+  for (const expected of live) {
+    const drawn = retired.find((stage) => stage.stage === expected.stage);
+    if (drawn === undefined) continue;
+    differences(expected.folds, drawn.folds, `${at}.${expected.stage}.folds`, out);
+    differences(expected.turns, drawn.turns, `${at}.${expected.stage}.turns`, out);
+  }
+  return out;
 }
 
 /** Where a reply pair's pages drew different content once their reads settled: the thread before
@@ -2146,8 +2187,10 @@ export function negativeControl(
     ).actions.push({ name: "Forbidden reply", disabled: false });
   } else if (control === "failed-read") {
     need(
-      copy.records.find((record) => record.key.includes("/failed/") && record.surface !== undefined)
-        ?.surface,
+      copy.records.find(
+        (record) =>
+          record.key.includes("/failed/") && record.surface !== undefined && ofKind(record)
+      )?.surface,
       "a failed-read surface"
     ).turns.push({ id: "unresolved", text: "Opening the document", unread: false });
   } else {

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { shortSessionId } from "@legion/contracts";
 import type { Route } from "@playwright/test";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
@@ -47,27 +48,49 @@ import { nextFrames } from "./frames";
 import { goFile, linesOf } from "./github-snippet-sources";
 import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import {
+  anchorToMissingBlock,
+  DECISION_STATES,
   focusedThread,
+  insertLegacyRow,
+  MISSING_BLOCK,
+  moveDecisionBlock,
+  orphanAnchor,
   PARITY_KINDS,
   type ParityThread,
+  type SeedKind,
+  seedDecisionState,
   seedThreadParity,
+  threadDocument,
 } from "./inbox-thread-parity-seed";
 import {
   anchoredOpenGeometry,
   attachJson,
+  type CacheEntry,
+  cachedComments,
   enableOpenMarks,
   expandThread,
   expectNoCandidateFailures,
   holdConversationEvents,
+  holdDecisionStages,
+  installQueryCacheReader,
+  isReadinessRead,
+  logFetches,
   normalizedJson,
+  openFailureStage,
   openPlacedThread,
   openThreadStages,
+  ownSendReads,
   PARITY_BUILD,
+  parityResultSelector,
   placedThreadSurface,
+  raiseDecisionSchema,
   readAskMenu,
+  readDecisionMenu,
+  replyBlocks,
   showReplyBox,
   threadSelector,
   updateDelay,
+  watchBodyShown,
   watchOpenMarks,
   watchReplyView,
   watchUpdate,
@@ -133,7 +156,7 @@ async function expectBody(page: Page, body: string): Promise<void> {
 }
 
 for (const kind of PARITY_KINDS) {
-  // SLOW(>=2s): ten real thread kinds are seeded; each selected thread is read, expanded and opened under a closed owner too.
+  // SLOW(>=2s): twelve real thread kinds are seeded; each of the eleven whose base completes an open is read, expanded and opened under a closed owner too.
   test(`${kind}: the first completed stage retains the base's content and actions`, async ({
     page,
     context,
@@ -249,6 +272,169 @@ for (const kind of PARITY_KINDS) {
           inboxPane(page).getByRole("textbox", { name: /^(Reply|Comment)$/ })
         ).toHaveCount(0);
       }
+      expectNoCandidateFailures(records);
+    } finally {
+      await writeParity(info, records);
+    }
+  });
+}
+
+for (const state of DECISION_STATES) {
+  // SLOW(>=2s): an issue with one decision is seeded and set in its state, and a candidate's press holds its readiness and then its document before placing the block.
+  test(`decision ${state}: the early form at its mark and the placed block show the base's completed decision, its header, question, footer and menu`, async ({
+    page,
+    context,
+  }, info) => {
+    const { seed, thread, document } = await seedDecisionState(context, state);
+    const key = `${thread.kind}/state/${state}`;
+    const records: StagedParityRecord[] = [];
+    try {
+      if (state === "schema-read-only") await raiseDecisionSchema(page);
+      await holdReadMarks(page);
+      await enableOpenMarks(page);
+      // Only a candidate reads the readiness its early form waits on; the base completes the press
+      // in its placed block, which is the expected result of every stage.
+      const stages =
+        PARITY_BUILD === "candidate" ? await holdDecisionStages(page, thread, document) : undefined;
+      await page.goto("/?assignee=everyone");
+      await expect(inboxList(page).locator(`[data-inbox-row="${thread.row}"]`)).toHaveCount(1);
+      records.push(
+        ...pressRecords(key, await openThreadStages(page, seed, thread, undefined, stages?.hooks))
+      );
+      expectNoCandidateFailures(records);
+      const menu = await readDecisionMenu(
+        page,
+        inboxPane(page).locator(`[data-dispatch-ask-block="${thread.block}"]`)
+      );
+      records.push(
+        { key: `${key}/menu`, evidence: { items: menu } },
+        { key: `${key}/early-menu`, evidence: { items: stages?.earlyMenu() ?? menu } }
+      );
+    } finally {
+      await writeParity(info, records);
+    }
+  });
+}
+
+/** Answers each GET of `path` with `status` from the page's first load, as a server failing that
+ *  read would. */
+async function failReads(page: Page, path: string, status: 404 | 500): Promise<void> {
+  await page.route(
+    (url) => url.pathname === path,
+    (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json:
+              status === 404
+                ? { code: "NOT_FOUND", error: "no such object" }
+                : { code: "INTERNAL", error: "unavailable" },
+            status,
+          })
+        : route.fallback()
+  );
+}
+
+/** Answers the decision's readiness read, from the page's first load, with `change` made to what
+ *  the server answers for `block`, a block its document holds. */
+async function rewriteReadiness(
+  page: Page,
+  block: string,
+  change: (answer: { [key: string]: Json }) => Json
+): Promise<void> {
+  await page.route(isReadinessRead, async (route) => {
+    const url = new URL(route.request().url());
+    url.pathname = url.pathname.replace(
+      /\/blocks\/[^/]+\/readiness$/,
+      `/blocks/${encodeURIComponent(block)}/readiness`
+    );
+    const response = await route.fetch({ url: url.toString() });
+    await route.fulfill({ json: change(await response.json()), response });
+  });
+}
+
+/** The reads that fail and the rows that name what their document lacks, for which each
+ *  document-backed kind's open is held to the base's outcome. */
+const FAILURES = {
+  "document-404": "a document read answered 404",
+  "document-500": "a document read answered 500",
+  "orphaned-anchor": "an anchor whose words were edited out of its document",
+  "missing-block-anchor": "an anchor naming a block its drawn document lacks",
+  "readiness-not-the-block": "a readiness answer whose node is not the decision's block",
+  "document-lacks-block": "a served readiness whose block the drawn document lacks",
+  "owner-500": "an owner read answered 500",
+  "ask-500": "an ask read answered 500",
+} as const;
+
+const FAILURE_CASES: readonly { kind: SeedKind; failure: keyof typeof FAILURES }[] = [
+  ...(["spec-comment", "document-comment", "decision", "decision-reply"] as const).flatMap((kind) =>
+    (["document-404", "document-500"] as const).map((failure) => ({ kind, failure }))
+  ),
+  ...(["spec-comment", "document-comment"] as const).flatMap((kind) =>
+    (["orphaned-anchor", "missing-block-anchor"] as const).map((failure) => ({ kind, failure }))
+  ),
+  { kind: "decision", failure: "readiness-not-the-block" },
+  { kind: "decision", failure: "document-lacks-block" },
+  ...(["spec-comment", "decision", "decision-reply"] as const).map((kind) => ({
+    kind,
+    failure: "owner-500" as const,
+  })),
+  ...(["decision", "decision-reply"] as const).map((kind) => ({
+    kind,
+    failure: "ask-500" as const,
+  })),
+];
+
+for (const { kind, failure } of FAILURE_CASES) {
+  // SLOW(>=2s): the thread fixtures are seeded, and the open waits out the failed read's retries before its pane settles.
+  test(`${kind}: ${FAILURES[failure]} settles on the base's outcome, never on an unresolved stage`, async ({
+    page,
+    context,
+  }, info) => {
+    const seed = await seedThreadParity(context, baseUrl);
+    const seeded = seed.threads[kind];
+    const document = await threadDocument(seeded);
+    let thread = seeded;
+    const records: StagedParityRecord[] = [];
+    try {
+      if (failure === "document-404" || failure === "document-500")
+        await failReads(
+          page,
+          `/api/v1/artifacts/${document}`,
+          failure === "document-404" ? 404 : 500
+        );
+      else if (failure === "owner-500")
+        await failReads(page, `/api/v1/issues/${seeded.issue}`, 500);
+      else if (failure === "ask-500") await failReads(page, `/api/v1/asks/${seeded.id}`, 500);
+      else if (failure === "orphaned-anchor") await orphanAnchor(seeded);
+      else if (failure === "missing-block-anchor") await anchorToMissingBlock(seeded);
+      else {
+        const block = seeded.block;
+        if (block === undefined) throw new Error(`${kind} has no decision block`);
+        if (failure === "readiness-not-the-block") {
+          await rewriteReadiness(page, block, (answer) => ({
+            ...answer,
+            node: { type: "paragraph", content: [{ type: "text", text: "Not the decision." }] },
+          }));
+        } else {
+          // The row names a block the document lacks while the readiness answers as served.
+          await moveDecisionBlock(seeded);
+          await rewriteReadiness(page, block, (answer) =>
+            JSON.parse(
+              JSON.stringify(answer).replaceAll(
+                JSON.stringify(block),
+                JSON.stringify(MISSING_BLOCK)
+              )
+            )
+          );
+          thread = { ...seeded, block: MISSING_BLOCK };
+        }
+      }
+      await holdReadMarks(page);
+      await enableOpenMarks(page);
+      await page.goto("/?assignee=everyone");
+      records.push(
+        placedRecord(`${kind}/failed/${failure}`, await openFailureStage(page, seed, thread))
+      );
       expectNoCandidateFailures(records);
     } finally {
       await writeParity(info, records);
@@ -754,12 +940,136 @@ for (const kind of [
   });
 }
 
+/** The thread shapes an own send from the Inbox reads again by the thread's own scoped read. An
+ *  open decision takes no reply in its thread: its send is the question back of its answer box. */
+const OWN_SEND_SHAPES = [
+  { shape: "issue-comment legacy row", kind: "issue-comment", legacy: true },
+  { shape: "document-comment legacy row", kind: "document-comment", legacy: true },
+  { shape: "spec-comment", kind: "spec-comment", legacy: false },
+  { shape: "document-comment", kind: "document-comment", legacy: false },
+  { shape: "decision", kind: "decision", legacy: false },
+  { shape: "decision-reply", kind: "decision-reply", legacy: false },
+  { shape: "approval", kind: "approval", legacy: false },
+  { shape: "issue-message", kind: "issue-message", legacy: false },
+  { shape: "agent", kind: "agent", legacy: false },
+] as const;
+
+/** Whether `path`, with its query, reads `thread`'s own scoped key, opened from its legacy row
+ *  where `legacy`: the selected reply's or the root's comment read, the ask's, the issue
+ *  message's, or the agent conversation's, as its list or its `?root=` read. */
+function readsScopedKey(thread: ParityThread, legacy: boolean, path: string): boolean {
+  const url = new URL(path, "http://page");
+  if (thread.kind === "agent")
+    return (
+      url.pathname === `/api/v1/agents/${THREAD_SESSION.session_id}/messages` &&
+      [null, thread.id].includes(url.searchParams.get("root"))
+    );
+  if (thread.storage === "ask") return url.pathname === `/api/v1/asks/${thread.id}`;
+  if (thread.storage === "message")
+    return url.pathname === `/api/v1/issues/${thread.issue}/messages/${thread.id}`;
+  return url.pathname === `/api/v1/comments/${legacy ? thread.selected : thread.id}`;
+}
+
+for (const { shape, kind, legacy } of OWN_SEND_SHAPES) {
+  // SLOW(>=2s): the thread fixtures are seeded, and the open thread takes an own send with its incoming live frames held.
+  test(`${shape}: an own send from the Inbox reads the thread's scoped key after its POST answers and before the sent body shows, with live frames held`, async ({
+    page,
+    context,
+  }, info) => {
+    test.skip(
+      PARITY_BUILD === "base",
+      "the base keeps no scoped read of a thread; the row holds the candidate to its own refresh"
+    );
+    const seed = await seedThreadParity(context, baseUrl);
+    const thread = seed.threads[kind];
+    if (legacy && thread.legacyRow === undefined) throw new Error(`${kind} has no legacy row`);
+    const target =
+      legacy && thread.legacyRow !== undefined
+        ? { row: thread.legacyRow, id: thread.selected }
+        : { row: thread.row, id: thread.id };
+    let hold = false;
+    let heldFrames = 0;
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      const server = route.connectToServer();
+      server.onMessage((frame) => {
+        if (hold) heldFrames += 1;
+        else route.send(frame);
+      });
+    });
+    await logFetches(page);
+    await holdReadMarks(page);
+    await enableOpenMarks(page);
+    await page.goto("/?assignee=everyone");
+    expectNoCandidateFailures(
+      pressRecords(`${shape}/own-send`, await openThreadStages(page, seed, thread, target))
+    );
+    const sent = `Own send to the ${shape}`;
+    const pane = inboxPane(page);
+    const scope =
+      kind === "decision" ? pane.locator(`[data-dispatch-ask-block="${thread.block}"]`) : pane;
+    const box = kind === "decision" ? scope.locator("[data-ask-answer]") : await showReplyBox(page);
+    await box.fill(sent);
+    await watchBodyShown(page, sent);
+    hold = true;
+    const answer = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        /\/(comments|messages)$/.test(new URL(response.url()).pathname)
+    );
+    await scope
+      .getByRole("button", {
+        name: kind === "decision" ? "Ask back" : thread.storage === "ask" ? "Reply" : "Send",
+        exact: true,
+      })
+      .click();
+    expect((await answer).ok()).toBe(true);
+    await expectBody(page, sent);
+    await expect
+      .poll(() => heldFrames, { message: "the send's own live frames reached the page" })
+      .toBeGreaterThan(0);
+    const own = await ownSendReads(page);
+    await attachJson(info, "own-send-reads", { ...own, heldFrames });
+    const answeredAt = own.send?.answeredAt;
+    if (answeredAt === null || answeredAt === undefined)
+      throw new Error("the page's own send never answered");
+    const scoped = own.reads.find(
+      (read) => read.calledAt >= answeredAt && readsScopedKey(thread, legacy, read.path)
+    );
+    expect(
+      scoped,
+      `a read of the thread's scoped key after its send answered, among ${own.reads.map((read) => read.path).join(", ")}`
+    ).toBeDefined();
+    expect(own.shownAt, "when the sent body first showed").not.toBeNull();
+    expect(
+      scoped?.calledAt ?? Number.POSITIVE_INFINITY,
+      "the scoped read starts before the sent body shows"
+    ).toBeLessThanOrEqual(own.shownAt ?? Number.NEGATIVE_INFINITY);
+    if (legacy) {
+      const stored = await focusedThread(thread);
+      const posts = (stored.replies ?? []) as {
+        body: string;
+        reply_to?: string | null;
+        answers?: string | null;
+      }[];
+      const post = posts.find((reply) => reply.body === sent);
+      expect(
+        { reply_to: post?.reply_to, answers: post?.answers },
+        "a legacy row's send, stored against its thread's head and answering the selected reply"
+      ).toEqual({ reply_to: thread.id, answers: thread.selected });
+    }
+  });
+}
+
 for (const kind of [
   "issue-comment",
   "answered-ask",
   "issue-message",
   "agent",
   "open-ask",
+  "spec-comment",
+  "document-comment",
+  "decision",
+  "decision-reply",
 ] as const) {
   // SLOW(>=2s): actual short, interrupted and sustained exposure exercise the base's 1,000 ms visibility dwell.
   test(`${kind}: only visible content completing its dwell is marked read`, async ({
@@ -797,7 +1107,7 @@ for (const kind of [
       }
     });
     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
-    await expect(inboxPane(page).locator(threadSelector(thread)).first()).toBeAttached();
+    await expect(inboxPane(page).locator(parityResultSelector(thread)).first()).toBeAttached();
     // A mount alone must send no read mark: one dwell and 150 ms more would have sent it.
     await pause(DWELL_MS + 150);
     const mount = structuredClone(marks);
@@ -855,7 +1165,7 @@ for (const kind of [
 
 for (const readerKind of ["issue-comment", "unanchored-document-comment"] as const) {
   // SLOW(>=2s): two isolated readers and the sign-in switch reuse the same owner reads before the project turns private.
-  test(`${readerKind}: two readers keep focused excerpts in their own view, and a reader who loses the project is answered as the base answers`, async ({
+  test(`${readerKind}: two readers keep focused excerpts in their own view and their own cached reads, and a reader who loses the project is answered as the base answers`, async ({
     browser,
     page,
     context,
@@ -869,6 +1179,29 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     expect(reserved, "the reader-boundary fixture must reserve an existing parent node").toBe(
       thread.id
     );
+    // Bob's own legacy row of the block reply, whose excerpt differs by reader: a scoped read of
+    // it that alice's page never makes.
+    await insertLegacyRow("bob", thread, blockReply, {
+      repliedAt: "2026-01-01T00:10:00Z",
+      lastReply: blockReply,
+    });
+    const legacyRow = replyRowId(blockReply);
+    await expect
+      .poll(async () =>
+        (
+          (await listMyReplies({ state: "inbox", kind: ["reply"] }, { login: "bob" })).rows ?? []
+        ).some((listed) => listed.thread_id === blockReply)
+      )
+      .toBe(true);
+    /** The excerpt `entries`, the page's cached comment reads, hold for `reply` in the read of
+     *  `key`, aliased; undefined where they hold no such reply. */
+    const cachedExcerpt = (entries: CacheEntry[], key: string, reply: string) => {
+      const found = replyBlocks(entries.find((entry) => entry.key[1] === key)?.data ?? null).find(
+        (each) => each.id === reply
+      );
+      return found === undefined ? undefined : normalizedJson(found.block, seed.aliases);
+    };
+    const focusedExcerpts: { [reader: string]: Json } = {};
     const records: StagedParityRecord[] = [];
     try {
       for (const reader of ["alice", "bob"] as const) {
@@ -886,6 +1219,7 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
             login: reader,
           });
           const own = focused.comment.reply_block;
+          focusedExcerpts[reader] = normalizedJson(own, seed.aliases);
           if (reader === "alice") expect(own?.text).toContain(`PARITY_${readerKind}_root`);
           else expect(own).toBeNull();
           await tab.goto("/?assignee=everyone");
@@ -901,7 +1235,7 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           if (reader === "bob") expect(used.block).toBeNull();
           records.push({
             ...placedRecord(key, await placedThreadSurface(tab)),
-            evidence: { focused: normalizedJson(own, seed.aliases), used: used.block },
+            evidence: { focused: focusedExcerpts[reader], used: used.block },
           });
         } finally {
           await isolated.close();
@@ -923,6 +1257,23 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
       if (own === undefined) throw new Error("bob's Inbox lists no row of the thread");
       const target = { row: `reply:${own.thread_id}`, id: thread.id };
       const listedRow = inboxList(page).locator(`[data-inbox-row="${target.row}"]`);
+      // Only the candidate keeps a scoped read of a comment; the base has none to check.
+      const scoped = PARITY_BUILD === "candidate";
+      let legacyHold: Promise<void> | undefined;
+      let legacyReads = 0;
+      if (scoped) {
+        await installQueryCacheReader(page);
+        await page.route(
+          (url) => url.pathname === `/api/v1/comments/${blockReply}`,
+          async (route) => {
+            const gate = legacyHold;
+            if (route.request().method() !== "GET" || gate === undefined) return route.fallback();
+            legacyReads += 1;
+            await gate;
+            return route.fallback();
+          }
+        );
+      }
       for (const order of ["event-after-open", "event-before-open"] as const) {
         // Each pass starts from alice's own read of the thread, in a page loaded for her.
         await signIn(context, "alice");
@@ -937,6 +1288,11 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           )
         );
         expectNoCandidateFailures(records);
+        if (scoped)
+          expect(
+            cachedExcerpt(await cachedComments(page), own.thread_id, blockReply),
+            "alice's cached read of the thread holds her own excerpt"
+          ).toEqual(focusedExcerpts.alice);
         await signIn(context, "bob");
         const reusedView = watchReplyView(page, blockReply, seed.aliases);
         const body = `Reader-switch refresh, ${order}`;
@@ -997,6 +1353,43 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
             used: reusedView.block,
           },
         });
+        if (scoped) {
+          await expect(inboxList(page).locator(`[data-inbox-row="${legacyRow}"]`)).toHaveCount(1);
+          const legacyEntry = async () =>
+            (await cachedComments(page)).find((entry) => entry.key[1] === blockReply);
+          const gate = Promise.withResolvers<void>();
+          legacyHold = gate.promise;
+          legacyReads = 0;
+          await selectRow(page, legacyRow);
+          await expect
+            .poll(async () => legacyReads > 0 || ((await legacyEntry())?.data ?? null) !== null)
+            .toBe(true);
+          expect(
+            (await legacyEntry())?.data ?? null,
+            "bob's scoped read of his legacy row holds nothing until his own read of it answers"
+          ).toBeNull();
+          legacyHold = undefined;
+          gate.resolve();
+          await expect.poll(async () => ((await legacyEntry())?.data ?? null) !== null).toBe(true);
+          const entries = await cachedComments(page);
+          expect(
+            cachedExcerpt(entries, blockReply, blockReply),
+            "bob's scoped read of the block reply holds his own excerpt"
+          ).toEqual(focusedExcerpts.bob);
+          expect(
+            entries
+              .filter((entry) =>
+                replyBlocks(entry.data).some((reply) =>
+                  isDeepStrictEqual(
+                    normalizedJson(reply.block, seed.aliases),
+                    focusedExcerpts.alice
+                  )
+                )
+              )
+              .map((entry) => entry.key),
+            "while bob is signed in, no scoped read holds alice's excerpt"
+          ).toEqual([]);
+        }
       }
       await sql("update projects set visibility = 'private' where key = 'PRESS'");
       const paths = [
@@ -1070,16 +1463,10 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           .map(([, alias]) => alias)
           .sort();
       };
-      const excerpts = (value: unknown): Json[] => {
-        if (value === null || typeof value !== "object") return [];
-        if (Array.isArray(value)) return value.flatMap(excerpts);
-        const row = value as Record<string, unknown>;
-        const own =
-          typeof row.id === "string" && "reply_block" in row
-            ? [normalizedJson({ id: row.id, reply_block: row.reply_block }, seed.aliases)]
-            : [];
-        return [...own, ...Object.values(row).flatMap(excerpts)];
-      };
+      const excerpts = (value: unknown): Json[] =>
+        replyBlocks(value).map(({ id, block }) =>
+          normalizedJson({ id, reply_block: block }, seed.aliases)
+        );
       const response = (path: (typeof access)[number]) => ({
         route: normalizedJson(path.path, seed.aliases),
         status: path.status,

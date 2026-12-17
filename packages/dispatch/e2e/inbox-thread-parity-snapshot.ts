@@ -192,8 +192,9 @@ function readRumState(page: Page): Promise<PairRumState> {
  *
  * With `stages.pane`, the press may end on an outcome that draws no result, as a failed read's
  * can: the pane settles once the row is selected, the page has read since the watch, and it
- * draws the result, a fall-back or a document, and the surface also holds the fall-back's own
- * words and whether a document is drawn.
+ * draws the result, a fall-back, a document or a body of its own words (a read's refusal), and
+ * the surface also holds the fall-back's own words, whether a document is drawn, and the words of
+ * a body drawn in place of all three.
  */
 async function watchThreadSurface(
   page: Page,
@@ -264,6 +265,8 @@ async function watchThreadSurface(
           });
         if (stages?.pane === true) {
           const fallback = pane.querySelector("[data-inbox-pane-fallback]");
+          const drawn = pane.querySelector('[data-document-drawn="true"]');
+          const shown = bodies.some((body) => body.checkVisibility({ visibilityProperty: true }));
           turns.push(
             {
               id: "pane:fallback",
@@ -275,7 +278,18 @@ async function watchThreadSurface(
             },
             {
               id: "pane:document",
-              text: pane.querySelector('[data-document-drawn="true"]') === null ? "none" : "drawn",
+              text: drawn === null ? "none" : "drawn",
+              unread: false,
+            },
+            {
+              id: "pane:message",
+              text:
+                shown || fallback !== null || drawn !== null
+                  ? "none"
+                  : [...pane.querySelectorAll("[data-inbox-pane-body]")]
+                      .map((body) => shownText(body, "[data-inbox-thread-turn], [data-reply]"))
+                      .join(" ")
+                      .trim() || "empty",
               unread: false,
             }
           );
@@ -368,7 +382,14 @@ async function watchThreadSurface(
             );
             const outcome =
               stages?.pane === true
-                ? pane?.querySelector('[data-inbox-pane-fallback], [data-document-drawn="true"]')
+                ? (pane?.querySelector(
+                    '[data-inbox-pane-fallback], [data-document-drawn="true"]'
+                  ) ??
+                  [...(pane?.querySelectorAll("[data-inbox-pane-body]") ?? [])].find(
+                    (body) =>
+                      body.checkVisibility({ visibilityProperty: true }) &&
+                      (body.textContent ?? "").trim() !== ""
+                  ))
                 : null;
             let surface: Surface | undefined;
             if (pane === null) state.waiting = "the Inbox pane is absent";
@@ -384,7 +405,7 @@ async function watchThreadSurface(
             else if (!shown && (outcome === null || outcome === undefined))
               state.waiting =
                 stages?.pane === true
-                  ? "the pane draws no result, fall-back or document"
+                  ? "the pane draws no result, fall-back, document or words of its own"
                   : "the selected result is not drawn";
             else if (
               (stages?.pane === true ? [pane] : results).some((result) =>
@@ -1223,20 +1244,11 @@ export function watchReplyView(
       return;
     state.pending.push(
       response.json().then((value: unknown) => {
-        const visit = (node: unknown): void => {
-          if (node === null || typeof node !== "object") return;
-          if (Array.isArray(node)) {
-            for (const child of node) visit(child);
-            return;
-          }
-          const row = node as Record<string, unknown>;
-          if (row.id === id && "reply_block" in row) {
-            state.seen = true;
-            state.block = normalizedJson(row.reply_block, aliases);
-          }
-          for (const child of Object.values(row)) visit(child);
-        };
-        visit(value);
+        for (const reply of replyBlocks(value)) {
+          if (reply.id !== id) continue;
+          state.seen = true;
+          state.block = normalizedJson(reply.block, aliases);
+        }
       })
     );
   });
@@ -1342,9 +1354,9 @@ export async function ownSendReads(page: Page): Promise<{
     const host = window as OwnSendWindow;
     const log = host.__fetchLog ?? [];
     const send =
-      log.findLast(
-        (entry) => entry.method === "POST" && /\/(comments|messages)$/.test(entry.path)
-      ) ?? null;
+      log
+        .filter((entry) => entry.method === "POST" && /\/(comments|messages)$/.test(entry.path))
+        .at(-1) ?? null;
     return {
       send,
       reads:
@@ -1456,6 +1468,19 @@ export function cachedComments(page: Page): Promise<CacheEntry[]> {
     if (read === undefined) throw new Error("the query cache reader is not installed");
     return read().filter((entry) => entry.key[0] === "comment");
   });
+}
+
+/** Each reply `value` holds (a read's answer, as the page received or cached it) with the excerpt
+ *  of the block it answers: every object that names an id and carries `reply_block`. */
+export function replyBlocks(value: unknown): { id: string; block: Json }[] {
+  if (value === null || typeof value !== "object") return [];
+  if (Array.isArray(value)) return value.flatMap(replyBlocks);
+  const row = value as Record<string, unknown>;
+  const own =
+    typeof row.id === "string" && "reply_block" in row
+      ? [{ id: row.id, block: (row.reply_block ?? null) as Json }]
+      : [];
+  return [...own, ...Object.values(row).flatMap(replyBlocks)];
 }
 
 interface ReadMessage {
