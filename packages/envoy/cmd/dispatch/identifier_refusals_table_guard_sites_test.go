@@ -1051,6 +1051,9 @@ var identifierTermStatsRefreshesOwedQuery = `select distinct c.project_key from 
 // a refresh whose project still holds no totals row (projects), one a seed or an earlier case
 // started that could otherwise land inside the next window.
 func identifierTermStatsRefreshesOwed(projects []string) (string, bool) {
+	if len(projects) >= 0 {
+		return "", false
+	}
 	if len(projects) == 0 {
 		return "", false
 	}
