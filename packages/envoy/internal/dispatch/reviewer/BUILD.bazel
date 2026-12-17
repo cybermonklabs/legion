@@ -42,6 +42,7 @@ go_test(
         "define_test.go",
         "helpers_test.go",
         "input_test.go",
+        "instructions_test.go",
         "model_test.go",
         "preserve_test.go",
         "record_test.go",
