@@ -4069,7 +4069,7 @@ def lost_plugin_prompt(c):
     words = 'CF_CARD_' + uuid.uuid4().hex
     lost = lose_writes(c, 'shm')
     try:
-        body = json.dumps(dict(target_session=c.sid, message=words, source='crash-fixture-peer', idempotency_key=words)).encode()
+        body = json.dumps(dict(target_session=c.sid, message=words, source='agent', idempotency_key=words)).encode()
         request = urllib.request.Request(c.args.envoy_url + '/v1/messages/send', data=body, method='POST', headers={
             'Authorization': 'Bearer ' + c.args.envoy_token_file.read_text().strip(), 'Content-Type': 'application/json'})
         try:
@@ -4216,6 +4216,16 @@ def owned_repaired(c, frames, wanted, later, failed):
             problems.append(f"answer {key} names message id {message.get('id')!r}, Claude Code's line named {native.get('id')!r}")
         if want['type'] == 'assistant' and not native.get('id') and (message.get('id') or not label.get('display_id')):
             problems.append(f"answer {key} with no message id has id {message.get('id')!r} and display identity {label.get('display_id')!r}")
+    # Branch: a repaired conversation row whose own parent, as Claude Code's failed write gave it, is
+    # a row of the transcript rests on that row, the actual parent, not on one taken from the order
+    # Claude Code showed rows in.
+    present = {r.get('uuid') for r in rows}
+    branch = []
+    for want in wanted:
+        got = written.get(want.get('uuid')) or []
+        if row_kind(want, targets) == 'row' and len(got) == 1 and want.get('parentUuid') in present and got[0].get('parentUuid') != want['parentUuid']:
+            branch.append(f"row {want['uuid']} ({want['type']}) rests on {got[0].get('parentUuid')}, Claude Code gave it parent {want['parentUuid']}, "
+                          'which the transcript holds')
     # Continuity: from the later Send's row back by parent, as a resume links the conversation,
     # every lost conversation row comes in order. A parent no row holds ends the chain there; a
     # loader that carries on past it by file order is no proof.
@@ -4245,7 +4255,7 @@ def owned_repaired(c, frames, wanted, later, failed):
                 rows=[dict(uuid=w.get('uuid'), type=w['type'], kind=row_kind(w, targets), native_parent=w.get('parentUuid'),
                            written=[dict(uuid=r.get('uuid'), parent=r.get('parentUuid'), label=r.get('legion')) for r in written.get(w.get('uuid')) or []])
                       for w in wanted],
-                chain_head=chain[:3], chain_rests_on=broken, problems=problems, continuity=continuity)
+                chain_head=chain[:3], chain_rests_on=broken, problems=problems, continuity=continuity, branch=branch)
 
 
 def owned_resume(c, frames, wanted, later, live, label):
@@ -4437,6 +4447,7 @@ def owned(c, fixture, variant=None, control=None, claim=None, act=None):
     c.fact(repair=repair)
     claims['repair'] = repair['problems']
     claims['continuity'] = repair['continuity']
+    claims['branch'] = repair['branch']
     unshown_lost(c, failed, frames, 'unshown_rows')
     claims['settled'] = settled_once(c, frames, 'repaired_settled')
     claims['resume'] = owned_resume(c, frames, wanted, later, live, 'resume')
@@ -4537,12 +4548,17 @@ def taken_incomplete_cut(c, control=None):
     The restart, from a transcript restored without the Send, takes it with its turn incomplete."""
     c.new_attempt()
     c.stall = (c.token, threading.Event())
-    answer = c.answer(c.send())
-    setup(taken(answer), 'the Send was not taken: ' + repr(answer))
+    wire = c.send()
     wait_for(lambda: any(e.get('event') == 'provider_stalled' for e in records(c.d / 'timeline.jsonl')[-80:]), "the answer's stall", 60)
     handover = max(r['seq'] for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == c.uuid)
     wait_for(lambda: any(r.get('kind') == 'response' and not r.get('auxiliary') and r['seq'] > handover for r in records(c.journal)),
              "the capture's record of the answer", 30)
+    wait_for(lambda: any(r.get('kind') == 'take' and r.get('uuid') == c.uuid for r in records(c.journal)), "the Send's take record", 30)
+    try:
+        answer = c.answer(wire, 5)
+    except (socket.timeout, OSError):
+        answer = None
+    c.fact(stalled_answer=answer)
     c.restore_projects(c.baseline)
     c.crash()
     c.stall[1].set()
