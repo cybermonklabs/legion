@@ -543,17 +543,26 @@ var migrationLockBackoff = retry.Backoff{Base: KeyPollFirstPause, Cap: KeyPollMa
 // pause, at most KeyPollMaxPause, or KeyPollFirstPause when pause is not positive.
 func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockBackoff.Next(pause) }
 
-// lockMigrations takes migrationLockKey on conn, session-level, by polling: one
-// pg_try_advisory_lock statement, and, while another runner holds the key, a sleep on the store's
-// clock (clk) with nothing open on the connection before the next try, the pause doubling from
-// the first to the longest (migrationLockBackoff). The wait is unbounded, as a boot's wait for a
-// migration it must not run twice has to be; it ends when the key is granted or when ctx does,
-// and a boot that waits at all says so in the log, because a silent unbounded wait tells an
+// lockMigrations takes migrationLockKey on conn, session-level, by polling (pollSessionKey).
+func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
+	return s.pollSessionKey(ctx, conn, migrationLockKey, migrationLockName)
+}
+
+// migrationLockName is how the boot's log lines name migrationLockKey.
+const migrationLockName = "the migration advisory lock"
+
+// pollSessionKey takes key on conn, session-level, by polling: one pg_try_advisory_lock
+// statement, and, while another runner holds the key, a sleep on the store's clock (clk) with
+// nothing open on the connection before the next try, the pause doubling from the first to the
+// longest (migrationLockBackoff). The wait is unbounded, as a boot's wait for a migration it must
+// not run twice has to be; it ends when the key is granted or when ctx does, and a boot that waits
+// at all says so in the log, naming the key by name, because a silent unbounded wait tells an
 // operator nothing. The span the log gives is read on the wall clock: it is the boot's own, for an
-// operator, and no test reads it.
+// operator, and no test reads it. lockMigrations takes migrationLockKey through it, and
+// WithClickHouseMigrationKey ClickHouseMigrationLockKey.
 //
 // The try goes with pgx.QueryExecModeExec, one round trip with no named statement: the reset
-// that ends each locked transaction (unlockMigrations, pgmigrate.ResetSession) empties the pooled
+// that ends each locked transaction (unlockSessionKey, pgmigrate.ResetSession) empties the pooled
 // connection's statement cache, so a cached try would be prepared again for every migration. pgx
 // sends the key as text with no type, and Postgres reads it as the bigint of the one form of
 // pg_try_advisory_lock that takes one argument.
@@ -566,26 +575,26 @@ func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockB
 // reports as a deadlock (SQLSTATE 40P01) and both boots fail on. Polling from the client is what
 // breaks the cycle: between two tries the waiter has no statement and no snapshot open, so the
 // holder's build sees it out at once.
-func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
+func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, name string) error {
 	started := time.Now()
 	pause := migrationLockBackoff.Next(0)
 	waited := false
 	for {
 		var granted bool
-		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, migrationLockKey).Scan(&granted); err != nil {
-			return fmt.Errorf("lock migrations: %w", err)
+		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
+			return fmt.Errorf("take %s: %w", name, err)
 		}
 		if granted {
 			if waited {
-				slog.Info("dispatch: the migration advisory lock was granted after a wait",
-					"key", migrationLockKey, "waited", time.Since(started).String())
+				slog.Info("dispatch: "+name+" was granted after a wait",
+					"key", key, "waited", time.Since(started).String())
 			}
 			return nil
 		}
 		if !waited {
 			waited = true
-			slog.Info("dispatch: another runner holds the migration advisory lock; waiting for it",
-				"key", migrationLockKey)
+			slog.Info("dispatch: another runner holds "+name+"; waiting for it",
+				"key", key)
 		}
 		if err := s.clk().Sleep(ctx, pause); err != nil {
 			return err
@@ -635,8 +644,9 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 }
 
 // keyUnlock is the statement every session-level advisory key of the store is freed with:
-// migrationLockKey by unlockMigrations and freeKeyThenClose, and SearchIndexLockKey by
-// freeKeyThenClose. duty sends it in pgx's cache mode, so it is cached on every pooled connection
+// migrationLockKey by unlockMigrations and freeKeyThenClose, ClickHouseMigrationLockKey by
+// unlockSessionKey, and SearchIndexLockKey by freeKeyThenClose. duty sends it in pgx's cache
+// mode, so it is cached on every pooled connection
 // the runner held the key on until that connection's reset clears it
 // (TestMigrateClearsThePgxStatementCacheItReset). freeKeyThenClose sends it in exec mode, one
 // round trip, on a connection it closes next.
@@ -658,15 +668,22 @@ const keyUnlock = "select pg_advisory_unlock($1)"
 // because the key may still be held by a session the unlock could not reach, or the reset left the
 // session's state unknown.
 func unlockMigrations(conn *pgxpool.Conn) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, migrationLockKey)
+	unlockSessionKey(conn, migrationLockKey, migrationLockName)
+}
+
+// unlockSessionKey is unlockMigrations for any session-level key a connection of the pool holds
+// with nothing open on it: migrationLockKey, and ClickHouseMigrationLockKey
+// (WithClickHouseMigrationKey). name says which in its log lines.
+func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
-		slog.Info("dispatch: the migration advisory lock's connection was closed before the unlock; its session ended the key",
-			"key", migrationLockKey, "error", err)
+		slog.Info("dispatch: "+name+"'s connection was closed before the unlock; its session ended the key",
+			"key", key, "error", err)
 	default:
-		slog.Error("dispatch: the migration advisory lock was not released; its connection leaves the pool",
-			"key", migrationLockKey, "error", err)
+		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
+			"key", key, "error", err)
 	}
 }
 
