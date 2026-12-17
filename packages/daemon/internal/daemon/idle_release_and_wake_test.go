@@ -127,6 +127,18 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// What each role was given before its pod was released — the phase task the daemon's boot
 	// handed it — is what every count below is taken from.
 	rig.markPrompts()
+	// Each parent's phase is read before any subtest starts: the past-linger subtest below ends the
+	// awaiting_children the phase subtest holds a parent to.
+	parentPhases := map[string]string{}
+	for _, issue := range rig.issues {
+		if idleRigIsParent(issue.name) {
+			var at string
+			if err := rig.pool.QueryRow(context.Background(), "select phase from issues where key = $1", issue.key).Scan(&at); err != nil {
+				t.Fatalf("read the phase of %s: %v", issue.name, err)
+			}
+			parentPhases[issue.key] = at
+		}
+	}
 	run, wait := subtestsAtOnce(t)
 
 	// First, while the release is moments old: the role claim each of these processes left
@@ -220,20 +232,14 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// One issue is the exception: a parent starts no phase while a Dispatch child of it is open
 	// (awaiting_children, cybermonklabs/legion#4592), so the root of s27, whose child is open in
 	// implementing, is moved there by the first admission pass and given no start task. It is held
-	// to that instead: it stands in awaiting_children.
-	phaseRead := make(chan struct{})
+	// to that instead: it stood in awaiting_children when the subtests started (parentPhases).
 	run("APhaseTaskReachesItsRoleBehindOneAdoption", func(t *testing.T) {
-		defer close(phaseRead)
 		// The start tasks' adoptions were all logged at the rig's start, so one read of the log
 		// holds every line counted below: each read decodes the whole log.
 		adoptions := rig.loggedEntries(idleRigAdoptedLine)
 		for _, issue := range rig.issues {
 			if idleRigIsParent(issue.name) {
-				var at string
-				if err := rig.pool.QueryRow(context.Background(), "select phase from issues where key = $1", issue.key).Scan(&at); err != nil {
-					t.Fatalf("read the phase of %s: %v", issue.name, err)
-				}
-				if at != string(phase.AwaitingChildren) {
+				if at := parentPhases[issue.key]; at != string(phase.AwaitingChildren) {
 					t.Errorf("%s, the parent of an open child, stands in %s, want %s", issue.name, at, phase.AwaitingChildren)
 				}
 				continue
@@ -389,9 +395,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// retro its agent. Once the agent's turn has ended, the idle period releases it, and a message
 	// to its role topic brings it back in its kept session, as in s14 and s15.
 	run("ARetroOpenPastTheLingersDeadlineIsReleasedAndWoken", func(t *testing.T) {
-		// The phase read above holds this tree's root in awaiting_children, which this subtest
-		// ends, so it starts once that read has.
-		<-phaseRead
 		idleRigRetroOpenPastTheLingersDeadline(t, rig)
 	})
 
