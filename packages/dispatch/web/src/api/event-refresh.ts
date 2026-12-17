@@ -2598,13 +2598,42 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 }
 
 /**
+ * The readiness reads of one document's decision blocks (`decisionReadinessQuery`, which the
+ * Inbox's early form of a decision draws from) that an event can change: a retirement moves the
+ * admission they answer, a version moves a block's node, and an event of an ask on a block moves
+ * that node's attributes and the ask it serves.
+ */
+function blockReadinessTargets(event: DispatchEvent): RefreshTarget[] {
+  let document: string | undefined;
+  switch (event.type) {
+    case "document.retired":
+    case "artifact.version":
+      document = event.payload.artifact_id;
+      break;
+    case "ask.opened":
+    case "ask.edited":
+    case "ask.handed_back":
+    case "ask.answered":
+    case "ask.resolved":
+    case "ask.anchor_refreshed":
+      document = event.payload.block_artifact?.id;
+      break;
+  }
+  return document === undefined ? [] : [{ queryKey: ["block-readiness", document] }];
+}
+
+/**
  * The reads one event of the feed can change, each a query key (a prefix unless `exact`) and, where
  * only some of a family's reads can have moved, a test of the read's data. `signedInLogin` is the
  * viewer's: the per-viewer events and the Replies rule read it.
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
-  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  targets.push(
+    ...referenceNameTargets(event),
+    ...questionMapTargets(event),
+    ...blockReadinessTargets(event)
+  );
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

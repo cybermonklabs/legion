@@ -24,7 +24,9 @@ import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__te
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
-import { inboxThreadsQuery, myAsksKey } from "../../api/queries";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Agent,
   Anchor,
@@ -34,6 +36,7 @@ import type {
   AskAnchorArtifact,
   AskSnooze,
   Comment,
+  DispatchEvent,
   DisplayTree,
   InboxRow,
   IssueDetails,
@@ -3815,6 +3818,64 @@ test("a decision waits for its owner's closed state as well as its readiness, in
   }
 });
 
+// A decision's Reply row learns which block it is of from its ask's own read, so nothing of the
+// decision draws while that read is out, however the readiness and the owner answered.
+test("a decision's Reply row draws nothing of its own until its ask read answers, its readiness and owner already in", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const held = Promise.withResolvers<void>();
+  const asks = mockAskReads([ask]);
+  const answered = asks.getMockImplementation();
+  if (answered === undefined) throw new Error("the ask read has no fixture");
+  asks.mockImplementation(async (...read) => {
+    await held.promise;
+    return answered(...read);
+  });
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => {
+      void client.prefetchQuery(decisionReadinessQuery("artifact-1", "ship_it"));
+      void client.prefetchQuery(issueQuery("CORE-1"));
+    },
+  });
+  try {
+    await waitFor(() => expect(asks).toHaveBeenCalled());
+    await act(async () => {});
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(view.container.querySelector("[data-ask-card]")).toBeNull();
+    expect(within(screen.getByTestId("inbox-pane")).queryAllByRole("radio")).toEqual([]);
+    await act(async () => held.resolve());
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a flag?");
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A question row comes with its ask's facts in the row (`startInboxRowRead` sends no ask read for
+// it), so its early form waits on the readiness and the owner alone.
+test("a decision's question row draws its early form from its row while an ask read is held", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {}));
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    expect(await within(early).findByRole("textbox", ANSWER_BOX)).toBeVisible();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 test("a decision the document admits read-only draws its record and nothing to answer", async () => {
   const ask = decisionAsk();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
@@ -4543,6 +4604,36 @@ test("a retired document's current text that cannot be read, or holds no such bl
   }
 });
 
+// A display tree this build cannot draw - a node its schema does not hold - is the current text
+// failing as surely as a refused read, and the question the reader has stays theirs.
+test("a retired document's current text that cannot be drawn says so and keeps the completed question", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    ...retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`),
+    markdown_tree: { content: [{ type: "a_block_this_build_lacks" }], type: "doc" },
+  } as unknown as Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecision(view.container);
+    await waitFor(() => expect(text).toHaveBeenCalled());
+    expect(await screen.findByText("The document's current text could not be read.")).toBeVisible();
+    expect(early.isConnected).toBe(true);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    expect(within(early).getByRole("textbox", ANSWER_BOX)).toBeVisible();
+    expect(runtime.connections).toHaveLength(0);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 test("a decision on the column's path to its document scopes its own placed card for the open, and no other block's", async () => {
   const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const other = decisionAsk({
@@ -5090,6 +5181,92 @@ test("a decision whose document is retired after its live editor drew the block 
   }
 });
 
+/** Marks stale in `client` what the page's feed marks for its event `type` on CORE-1. */
+async function feedEvent(
+  client: QueryClient,
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown>
+): Promise<void> {
+  const incoming = {
+    actor: { id: "planner", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: true,
+    payload,
+    project: "CORE",
+    seq: 4,
+    type,
+  } as DispatchEvent;
+  await act(async () => refreshQueries(client, eventRefreshTargets(incoming, "alice")));
+}
+
+// A readiness answer says what the document admitted when it was read. The document's retirement
+// after it, which the feed reports, takes the column off that answer: a decision drawn live is
+// drawn as the retired question it now is.
+test("a decision drawn live from its readiness is drawn retired once the feed reports its document retired", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(await within(early).findByRole("radio", { name: "Ship" })).toBeVisible();
+    expect(early).not.toHaveTextContent("This document is retired.");
+    readiness.mockResolvedValue(readinessOf(retired("read_only")));
+    await feedEvent(client, "document.retired", {
+      artifact_id: "artifact-1",
+      name: "spec.md",
+      reason: "Converted to decision blocks.",
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-pane")).toHaveTextContent("This document is retired.")
+    );
+    expect(within(screen.getByTestId("inbox-pane")).queryAllByRole("radio")).toEqual([]);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The same holds for the block's own facts: a version of the document that edits the block,
+// which the feed reports, takes the early form off the readiness answer read before it.
+test("a decision drawn from its readiness draws its block's edited question once the feed reports the version", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    readiness.mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await waitFor(() => expect(early).toHaveTextContent("Ship behind a canary?"));
+    expect(early).not.toHaveTextContent("Ship behind a flag?");
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // The base opens a decision in its document whatever its readiness does, and so does the column
 // once the early form's reads have stayed out past the open's target, which they have missed.
 test("a decision whose readiness stays out past the open's target is shown in its built document", async () => {
@@ -5235,6 +5412,78 @@ test("a decision whose readiness says retired only past the open's target leaves
     asks.mockRestore();
   }
 });
+
+// A decision's document is built once its readiness has stayed out past the open's target, and
+// its room can be refused before that read answers. Until the readiness says which path the
+// question takes, the column draws neither the base's card nor a result: a retired answer then
+// completes the retired question and opens no room again, and a live one takes the base's
+// fall-back.
+for (const answer of ["retired", "live"] as const) {
+  test(`a room refused while a decision's readiness is out draws no fall-back and completes nothing until its ${answer} readiness answers`, async () => {
+    jest.useFakeTimers();
+    const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+    const held = Promise.withResolvers<BlockReadiness>();
+    const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+    const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+      retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)
+    );
+    // The room's admission reads the live text afresh, and the server refuses it.
+    getArtifactText.mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_RETIRED", error: "The document was retired." })
+    );
+    const asks = mockAskReads([ask]);
+    const timed = timedOpen();
+    const { view } = renderPane({
+      ask,
+      openTiming: timed.open,
+      seed: (client) => {
+        seedDocument(client, document());
+        client.setQueryData(["asks", "CORE-1"], [ask]);
+      },
+    });
+    const pane = () => screen.getByTestId("inbox-pane");
+    try {
+      await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+      await onRealTurns(
+        () => getArtifactText.mock.calls.length > 0,
+        "the room's admission read the live text"
+      );
+      await tick(100);
+      expect(within(pane()).queryAllByRole("radio")).toEqual([]);
+      expect(within(pane()).queryAllByRole("textbox")).toEqual([]);
+      expect(pane().querySelector("[data-ask-card]")).toBeNull();
+      expect(timed.open.ready).toBe(0);
+      const admissions = getArtifactText.mock.calls.length;
+
+      await act(async () =>
+        held.resolve(
+          readinessOf(answer === "retired" ? retired("writable") : { state: "writable" })
+        )
+      );
+      await tick(100);
+      await onRealTurns(
+        () => within(pane()).queryByRole("radio", { name: "Ship" }) !== null,
+        "the question's options drawn"
+      );
+      if (answer === "retired") {
+        expect(pane()).toHaveTextContent("This document is retired.");
+      } else {
+        expect(pane()).not.toHaveTextContent("This document is retired.");
+        expect(pane().querySelector("[data-inbox-pane-early]")).toBeNull();
+      }
+      expect(timed.open.ready).toBe(1);
+      await tick(DOCUMENT_SETTLE_MS * 3);
+      expect(getArtifactText.mock.calls.length).toBe(admissions);
+    } finally {
+      view.unmount();
+      realClock();
+      timed.restore();
+      readiness.mockRestore();
+      text.mockRestore();
+      asks.mockRestore();
+    }
+  });
+}
 
 // Early-form reads answered within the open's target are the open's normal case: the early form
 // draws before the editor's build, even where the document is ready first.
@@ -5506,6 +5755,55 @@ test("a decision whose readiness answers after its document drew the block keeps
     asks.mockRestore();
   }
 });
+
+// The base draws a document whose decision block is gone with no card: once the drawn document
+// shows the block is not there, the column shows that document alone, whether the readiness
+// answered before the editor drew or after it.
+for (const first of ["readiness", "document"] as const) {
+  test(`a decision whose drawn document lacks its block shows the document with no card, its ${first} answering first`, async () => {
+    const ask = decisionAsk();
+    const held = Promise.withResolvers<BlockReadiness>();
+    const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+    const asks = mockAskReads([ask]);
+    const drawn = () => globalThis.document.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
+    const early = () => globalThis.document.querySelector("[data-inbox-pane-early]") !== null;
+    let earlyOverDrawn = false;
+    const { runtime, view } = renderPane({
+      ask,
+      atCommitEnd: () => {
+        if (first === "document" && drawn() && early()) earlyOverDrawn = true;
+      },
+      createEditor: drawBlocks(
+        '<h2 data-block-id="rollout">Rollout</h2><p data-block-id="context">How it goes out.</p>'
+      ),
+      seed: (client) => seedDocument(client, document()),
+    });
+    try {
+      if (first === "readiness") {
+        await act(async () => held.resolve(readinessOf({ state: "writable" })));
+        await earlyDecision(view.container);
+      }
+      await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      act(() => runtime.sync());
+      await waitFor(() => expect(drawn()).toBe(true));
+      if (first === "document") {
+        await act(async () => held.resolve(readinessOf({ state: "writable" })));
+        await waitFor(() => expect(readiness).toHaveBeenCalled());
+        await act(async () => {});
+      }
+      await waitFor(() => expect(early()).toBe(false));
+      expect(earlyOverDrawn).toBe(false);
+      expect(view.container.querySelector("[data-ask-card]")).toBeNull();
+      expect(view.container.querySelector("[data-inbox-pane-fallback]")).toBeNull();
+      expect(within(screen.getByTestId("inbox-pane")).queryByRole("radio")).toBeNull();
+      expect(view.container.querySelector('[data-block-id="context"]')).not.toBeNull();
+    } finally {
+      view.unmount();
+      readiness.mockRestore();
+      asks.mockRestore();
+    }
+  });
+}
 
 test("a Reply row on a decision draws the same readiness-gated early footer and places it", async () => {
   const ask = decisionAsk();

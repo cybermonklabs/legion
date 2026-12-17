@@ -1249,25 +1249,31 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     setLateItem(item);
   }
   // A block the live editor has drawn draws its own card, however early the readiness answered.
-  // Once that editor has drawn the whole document, the early form waits for this item's search of
-  // it and draws only where the block is not there; until then it draws at once, as at the press.
-  // A retired document opens no live editor, so there the early form draws even where the block
+  // Once that editor has drawn the whole document, the early form draws no more: where the block
+  // is not there, the base draws the document with no card, and so does the column, even over an
+  // early form already drawn (`blockGone`). Until then it draws at once, as at the press. A
+  // retired document opens no live editor, so there the early form draws even where the block
   // drew first.
   if (
     earlyForm?.kind === "ready" &&
     keptFooter === undefined &&
     earlyItem !== item &&
-    (retired || (lateItem !== item && (!document.editorDrawn || blockFound === false)))
+    (retired || (lateItem !== item && !document.editorDrawn))
   ) {
     setEarlyItem(item);
   }
+  const blockGone = decision !== undefined && !retired && blockFound === false;
   if ((earlyForm?.kind === "ended" || lateItem === item) && drawnItem !== item) {
     setDrawnItem(item);
   }
   const movesFooter =
     decision !== undefined &&
     (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
-  const fallsBack = !retired && !unreadable && (failed || (hasThread && blockFound === false));
+  // A decision whose document fails while its early form's reads are still out waits for them:
+  // only its readiness says whether the question takes the base's fall-back or completes as a
+  // retired one with no room, so neither that fall-back nor a result comes before it.
+  const fallsBack =
+    !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
   // Where the column stood as the fall-back's first render began: its commit takes the document
   // away, and the browser has clamped the column to what is left before any effect can read it.
   const fallFrom = useRef<{ readonly item: string; readonly top: number } | undefined>(undefined);
@@ -1288,10 +1294,12 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     item,
     "ask"
   );
+  // A failed document builds nothing, though a decision's fall-back waits for its readiness.
   const builds =
     !retired &&
     !unreadable &&
     !fallsBack &&
+    !failed &&
     document.ready &&
     artifact !== undefined &&
     user !== undefined &&
@@ -1587,7 +1595,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         </div>
       );
     }
-    if (failed && !retired) return fallback;
+    if (fallsBack) return fallback;
     if (
       decision === undefined ||
       decisionAsk === undefined ||
@@ -1596,7 +1604,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     ) {
       return null;
     }
-    if (footerInBlock) return null;
+    if (footerInBlock || blockGone) return null;
     return (
       <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
         <InboxOpenPaintScope threadId={item}>
@@ -1613,10 +1621,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     );
   };
   // The editor stands at one place in this tree for a thread and for a question alike, so a move
-  // between them in one document keeps it. The skeleton stands only where no early form does.
+  // between them in one document keeps it. The skeleton stands only where no early form does, and
+  // where a failed document waits for its decision's readiness.
   const drawsDocument =
     thread === undefined
-      ? !failed && !unreadable && (builds || decisionFooter === undefined)
+      ? (!failed || earlyReadsOut) && !unreadable && (builds || decisionFooter === undefined)
       : builds;
   const selectedFooter =
     decision === undefined ||
@@ -1783,7 +1792,10 @@ function RetiredContext({
   });
   const root = useRef<HTMLDivElement>(null);
   const [slots, setSlots] = useState<
-    { readonly footer: HTMLElement; readonly header: HTMLElement } | "missing" | undefined
+    | { readonly footer: HTMLElement; readonly header: HTMLElement }
+    | "missing"
+    | "undrawable"
+    | undefined
   >(undefined);
   useLayoutEffect(() => {
     const element = root.current;
@@ -1791,17 +1803,23 @@ function RetiredContext({
     const answer = text.data;
     if (element === null || engine === undefined || answer === undefined) return;
     const tree = answer.markdown_tree as DocumentJSON | undefined;
-    element.replaceChildren(
-      ...(tree === undefined
-        ? []
-        : [
-            drawDisplayTree(tree, {
+    let drawn: DocumentFragment | undefined;
+    try {
+      drawn =
+        tree === undefined
+          ? undefined
+          : drawDisplayTree(tree, {
               blockIds: answer.blocks?.map((block) => block.id),
               schema: engine.schema,
               serializer: engine.serializer,
-            }),
-          ])
-    );
+            });
+    } catch {
+      // A tree holding what this build's schema lacks draws nothing, and the question stays.
+      element.replaceChildren();
+      setSlots("undrawable");
+      return;
+    }
+    element.replaceChildren(...(drawn === undefined ? [] : [drawn]));
     const block = findBlockHost(element, blockId);
     const headerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-header]") ?? null;
     const footerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-footer]") ?? null;
@@ -1816,7 +1834,7 @@ function RetiredContext({
   }, [blockId, item, text.data]);
   return (
     <div data-inbox-retired-context="">
-      {text.isError ? (
+      {text.isError || slots === "undrawable" ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
           The document's current text could not be read.
         </p>
