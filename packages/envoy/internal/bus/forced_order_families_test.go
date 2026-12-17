@@ -391,7 +391,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 }
 
 // aRegistrationWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
-// consumer no member has applied "not found" (nats-server v2.15.3): the held candidate's create
+// consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
 // ends at its bound, its info answers not found, and the registration retires it and reserves a
 // fresh candidate. The holds are released once that reservation is written, so the held candidate
 // is applied after all, beside the fresh one. The registration answers the fresh candidate; the

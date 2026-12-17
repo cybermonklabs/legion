@@ -44,8 +44,11 @@
 -- one table per migration, and drops the viewer wrappers its tables no longer call. A wrapper goes
 -- only with the last policy that calls it: dispatch_rule_pull_request_texts in rm1,
 -- dispatch_rule_s and dispatch_rule_rr in rm2, dispatch_rule_r_repo in rm3, and every
--- dispatch_limited_rule_* in slice 11. dispatch_rule_w and dispatch_rule_x stay, dropped by no
--- slice, since the W and X policies do not change; only their limited wrappers go, in slice 11.
+-- dispatch_limited_rule_* in slice 11, except a limited wrapper whose every caller is a table a
+-- removal slice drops (store.RowSecurityTableDrops), which goes with that table:
+-- dispatch_limited_rule_pull_request_texts in rm1. dispatch_rule_w and dispatch_rule_x stay,
+-- dropped by no slice, since the W and X policies do not change; only their limited wrappers go, in
+-- slice 11.
 -- store.TestEachTableHoldsItsSlicesPolicy holds each table to its slice's policy.
 --
 -- This makes functions. Making one writes its row of pg_proc and takes no table lock, since no body
