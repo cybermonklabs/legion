@@ -29,10 +29,8 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    If your deciding session authored implementation, disqualify yourself at that head.
    Decide no check, review or acceptance there, and tell the architect responsible for independent acceptance.
    Judge implementation proof separately from independent evidence.
-   A `ci_check` remains CI's: read its derived result, and never record it by hand.
+   A `ci_check` remains CI's: read its derived result, and never manually run or record it.
    A CI-derived pass counts for both implementer and tester.
-   Where the repository's CI tests a head only once an approving review stands, a `ci_check` that names a test job or `ci-ok` has no result before that approval, which starts those tests: it holds no review, and the merge waits for its pass.
-   A `ci_check` whose derived fail comes from a `ci-ok` that tested nothing counts as no result: one whose annotation is titled "Not tested: the merge window holds this pull request", whether or not the hold still stands, or one from a draft's run, read as part 2 step 4 of `skill://legion-pr-state` says. It is no fail, holds no review or pass, and costs no round.
 
 3. **Record what the run observed.**
    Run checks from one fixed-path clone for your role under `$TMPDIR`.
