@@ -3698,7 +3698,9 @@ def judged(c, label, answer, content, held_of=None, redeliver=True, probe_second
         c.event('d_case', **case)
         return case
     held = held_of(request['body'])
-    handovers = [r for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == c.uuid]
+    # The journal's own rewrite drops a decided attempt's handover from its file; the commits read
+    # now keep it for delivered_once.
+    handovers = [r for _, r in c.committed('handover', uuid=c.uuid)]
     ids = {c.uuid} | {r.get('row_uuid') for r in handovers if r.get('row_uuid')}
     rows = [r for _, r in c.native_rows() if r.get('type') == 'user' and r.get('uuid') in ids]
     folds = [r for _, r in c.native_rows() if (r.get('attachment') or {}).get('source_uuid') in ids
@@ -3749,9 +3751,9 @@ def delivered_once(c, cases):
     took = [x for x in cases if x['decision'] == 'taken' and x['handovers'] is not None]
     if took:
         time.sleep(max(0, took[-1]['decided_at'] + 30 - time.time()))
-    handovers = [r.get('uuid') for r in records(c.journal) if r.get('kind') == 'handover']
-    return [f"{x['label']}: handed over {handovers.count(x['attempt'])} times by 30 s after its take" for x in took
-            if handovers.count(x['attempt']) != x['handovers']]
+    counts = {x['attempt']: len(c.committed('handover', uuid=x['attempt'])) for x in took}
+    return [f"{x['label']}: handed over {counts[x['attempt']]} times by 30 s after its take" for x in took
+            if counts[x['attempt']] != x['handovers']]
 
 
 CHECK_HOOK = '''import json, os, sys, time
