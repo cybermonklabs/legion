@@ -42,9 +42,6 @@ jobs:
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
@@ -61,13 +58,6 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
-      # why: .github/ci-notes/dispatch-browser.md#shard-postgres
-      - name: Read the lanes' PostgreSQL and time its provider
-        run: .github/scripts/dispatch-browser-postgres.sh 4
       # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
       # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
@@ -137,7 +127,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -235,7 +225,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
       - name: Find this tree's web dist, which the build above downloaded
         id: web-dist
@@ -304,7 +294,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#chromium-install
       - name: Install Playwright Chromium
         timeout-minutes: 4
@@ -357,7 +347,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
       - name: Browser-test the two-process witness rows against two server processes
         timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
@@ -401,7 +391,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
         timeout-minutes: 3
@@ -448,7 +438,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
         timeout-minutes: 4

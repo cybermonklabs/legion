@@ -170,8 +170,9 @@ func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, n
 	if err != nil {
 		return nil, fmt.Errorf("artifact %s: invalid zip", a.Name)
 	}
-	if name == "main-record.json" && len(z.File) != 1 {
-		return nil, fmt.Errorf("main-record archive must contain only main-record.json")
+	// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
+	if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
+		return nil, fmt.Errorf("%s archive must contain only %s", a.Name, name)
 	}
 	var found *zip.File
 	for _, f := range z.File {

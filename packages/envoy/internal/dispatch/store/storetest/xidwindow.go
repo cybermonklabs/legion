@@ -135,27 +135,24 @@ const XidFaultGap = 20 * time.Millisecond
 // call would: measured on this plan's two-core box, a scheduler stall of 92.683 ms behind
 // 20.130 ms of statements (the issue patch window, now a step of the api package's
 // TestXidWindowsOnTheLargeSpec, once in twenty race iterations), and on a GitHub runner 9.331 ms
-// behind 27.368 ms (TestXidWindowReconcileTaskProgress, envoy-go-race-docs job 127074699024 of
-// run 41975931479). A bound set above those stops catching the faults it exists for; one set
-// below them reddens a required lane for every pull request on main. Neither a constant nor a
-// share of the window's own statement time escapes that, because the stall and the fault are the
-// same measurement.
+// behind 27.368 ms (TestXidWindowReconcileTaskProgress, in the document service's race job
+// 127074699024 of run 41975931479). A bound set above those stops catching the faults it exists
+// for; one set below them reddens a required lane for every pull request on main. Neither a
+// constant nor a share of the window's own statement time escapes that, because the stall and the
+// fault are the same measurement.
 //
 // What holds under the race detector instead is the rule no scheduling can move, which every
 // window test asserts for itself: the window holds the write batch and its COMMIT and nothing
 // else. A document call put back inside a window that runs a statement of its own is caught
 // there by that rule, in either build. One that spends its time in Go alone - the rig's own
 // control, and its deliberate-fault self-tests, which inject a sleep - is caught only by a plain
-// run. So in CI the gap bound is judged in plain runs, and no race lane runs a window test: the
-// api, delivery and docs window tests are `//go:build !race`, and envoy-go-alone's step "Test
-// the xid window rows, the API's issue-list bound and the auth service's storm, alone" runs them
-// plain (shape and gaps), on a runner nothing else loads; refs' runs plain in a unit leg of
-// envoy-go. envoy-go is among the slow suites the changes job holds back on
-// a pull request: it runs on a merge group (its first attempt only), on a manual dispatch, and on
-// a pull request only while it carries the `lane:envoy_go` label, and only when its
-// filter (envoy_go) selects the change. So the gap bound is judged in the merge queue before
-// every merge, not on every pull-request push. XidTracer.Record judges no gap, so it runs in either
-// build.
+// run. So in CI the gap bound is judged in plain runs, and no race target runs a window test: the
+// api, delivery and docs window tests are `//go:build !race`, and each package's plain alone
+// target (api_alone_test, delivery_alone_test, docs_alone_test) runs them (shape and gaps),
+// tagged exclusive, so Bazel runs no other test beside it; refs' run plain in refs_test. Each is
+// a test target the build graph selects wherever a change reaches it, a pull request's included,
+// so the gap bound is judged before every merge that reaches a window. XidTracer.Record judges no
+// gap, so it runs in either build.
 func XidJudgesGaps() bool { return XidNoGapJudgment() == "" }
 
 // xidPollInterval is how often the poller reads pg_stat_activity: the plan's 0.5 ms. A poll's own

@@ -207,26 +207,29 @@ func (s rollBackStore) recordID(place string) string {
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
 // that records each step first undoes the later run-row conversion, which folds runs to each
 // place's latest row, and the phase step key, which restores the earlier (issue, role) key. This
-// fixture selects only the legacy reviewer runs, step runs, phase step key and step-record
-// roll-forward ways back. Its consumers read issues, phases, step_starts, step_starts_rollback
-// and queued step records; it does not model a full deployment rollback. The roll forward
-// re-applies those four migrations. The tree-run way back is not selected, so the witness kept
-// here and the witness the roll forward reads both use the tree-run definition.
+// fixture selects only the generation bounds, legacy reviewer runs, step runs, phase step key and
+// step-record roll-forward ways back, newest first: the generation bounds' puts back the check the
+// step runs wrote on step_starts, so the roll forward that writes that check again applies the
+// bounds again too. Its consumers read issues, phases, step_starts, step_starts_rollback and
+// queued step records; it does not model a full deployment rollback. The roll forward re-applies
+// those five migrations. The tree-run way back is not selected, so the witness kept here and the
+// witness the roll forward reads both use the tree-run definition.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(wayBackOf(s.t, generationBoundsVersion, generationBoundsRelease))
 	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	s.exec(wayBackOf(s.t, stepRunsVersion, stepRunsRelease))
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the four migrations the way back
+// rollForward is the newer image's Migrate, which applies the five migrations the way back
 // re-armed: the roll forward, the key of a phases row by its step, one row for each run of a step,
-// and the ended run of an earlier reviewer's decision.
+// the ended run of an earlier reviewer's decision and the generation bounds.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 4 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 5 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way back re-armed", applied, err)
 	}
 }
 

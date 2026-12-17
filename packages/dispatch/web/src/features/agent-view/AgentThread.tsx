@@ -1,5 +1,6 @@
 import {
   ComposerPrimitive,
+  type DataMessagePartComponent,
   MessagePrimitive,
   type MessageState,
   type ReasoningMessagePartComponent,
@@ -32,7 +33,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon } from "../../components/DisclosureToggle";
+import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
@@ -68,6 +69,7 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
   appendToDraft,
@@ -83,9 +85,11 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
-import { WHOLE_TEXT } from "../refs/task-comments";
+import { ReferenceHostIs } from "../refs/reference-host";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
@@ -189,16 +193,21 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
  *  animation frame (`useFrameCoalesced`) rather than once per delta: the publisher sends at most
  *  ten snapshots a second, and a frame is the most anyone can see anyway. A module constant, as
  *  `Reasoning` is: a component minted per render would remount every part. */
+// Resolve references from the settled text prop in the same commit. The coalesced draft can
+// still end in a partial address even when the turn's status is already complete.
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
-  const markdown = useFrameCoalesced(text);
+  const running = useAuiState((state) => state.message.status?.type === "running");
+  const draft = useFrameCoalesced(text);
+  const markdown = running ? draft : text;
   return (
     <MarkdownBody
       taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
       markdown={markdown}
       preservePaintedNodes
+      resolveReferences={!running}
       softBreaks="line"
       surface="agent-turn-text"
       wholeText
@@ -206,19 +215,59 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   );
 };
 
-const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
-  const markdown = useFrameCoalesced(text);
+/** How long this view watched a reasoning part stream, in whole seconds and at least one: from
+ *  the render that first drew it streaming to the first that drew it done. No frame carries how
+ *  long a session thought, so it is undefined while the part streams and for a part already done
+ *  when the view first drew it, as on a replayed or fetched turn. */
+function useThoughtSeconds(thinking: boolean): number | undefined {
+  const [since] = useState(() => (thinking ? Date.now() : undefined));
+  const [seconds, setSeconds] = useState<number>();
+  if (!thinking && since !== undefined && seconds === undefined) {
+    setSeconds(Math.max(1, Math.round((Date.now() - since) / 1000)));
+  }
+  return seconds;
+}
+
+/** A turn's reasoning, open while it streams and folded to one line once it is done, while the
+ *  answer below it may still stream, so a long chain of thought does not push the answer off the
+ *  screen. Once the reader presses the toggle, their choice holds whatever the turn does. The
+ *  words draw only while it is open. */
+const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
+  const running = useAuiState((state) => state.message.status?.type === "running");
+  const thinking = status.type === "running";
+  const seconds = useThoughtSeconds(thinking);
+  const [pressed, setPressed] = useState<boolean>();
+  const expanded = pressed ?? thinking;
+  const wordsId = useId();
+  const draft = useFrameCoalesced(text);
+  const markdown = running ? draft : text;
   return (
-    <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-      <MarkdownBody
-        taskComments={WHOLE_TEXT}
-        elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
-        markdown={markdown}
-        preservePaintedNodes
-        softBreaks="line"
-        surface="agent-turn-reasoning"
-        wholeText
+    <div className="my-1" data-testid="agent-reasoning">
+      <DisclosureToggle
+        controls={wordsId}
+        expanded={expanded}
+        label={
+          thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
+        }
+        onToggle={() => setPressed(!expanded)}
+        testId="agent-reasoning-toggle"
       />
+      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
+        {expanded ? (
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            elementTiming={
+              rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined
+            }
+            markdown={markdown}
+            preservePaintedNodes
+            resolveReferences={!running}
+            softBreaks="line"
+            surface="agent-turn-reasoning"
+            wholeText
+          />
+        ) : null}
+      </div>
     </div>
   );
 };
@@ -253,6 +302,88 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
     <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
+  );
+}
+
+const EVENT_PREVIEW_CHARS = 480;
+const EVENT_PREVIEW_LINES = 6;
+
+function eventPreviewEnd(body: string): number {
+  const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
+  let lines = 1;
+  for (let offset = 0; offset < end; offset += 1) {
+    if (body[offset] !== "\n") continue;
+    lines += 1;
+    if (lines > EVENT_PREVIEW_LINES) return offset;
+  }
+  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
+}
+
+/** A runtime event's or an Envoy card's words (`AgentEventData`): its sender, and its body, which
+ *  folds to a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters. */
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const previewEnd = eventPreviewEnd(body);
+  const foldable = previewEnd < body.length;
+  const EventBodyTag = code ? "pre" : "div";
+  return (
+    <>
+      {/* The stream supplies exact characters, not Markdown to interpret. */}
+      <ReferenceHostIs host="diff">
+        <p
+          className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+          data-testid="agent-event-source"
+        >
+          <MarkdownBody
+            markdown={source}
+            surface="agent-event-words"
+            taskComments={WHOLE_TEXT}
+            variant="inline"
+          />
+        </p>
+        {body === "" ? null : (
+          <EventBodyTag
+            className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
+            data-testid="agent-event-body"
+            id={bodyId}
+          >
+            <MarkdownBody
+              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
+              surface="agent-event-words"
+              taskComments={foldable && !expanded ? EMPTY_CUT : WHOLE_TEXT}
+              variant="inline"
+            />
+          </EventBodyTag>
+        )}
+      </ReferenceHostIs>
+      {foldable ? (
+        <DisclosureToggle
+          controls={bodyId}
+          expanded={expanded}
+          label={expanded ? "Hide full event" : "Show full event"}
+          onToggle={() => setExpanded((open) => !open)}
+          testId="agent-event-toggle"
+          textClassName={textSecondaryOnSurface}
+        />
+      ) : null}
+    </>
+  );
+};
+
+/** A module constant: `MessagePrimitive.Parts` draws a part again whenever the `data` it is
+ *  given is a new object. */
+const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
+
+function EventMessage({ turn }: { turn: string }): ReactNode {
+  return (
+    <div
+      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
+      data-message-id={turn}
+      data-testid="agent-message-event"
+    >
+      <MessagePrimitive.Parts components={EVENT_PARTS} />
+    </div>
   );
 }
 
@@ -293,7 +424,17 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
   );
 }
 
+/** Runtime events and Pi cards keep the wire's v1 user role for compatibility; what marks one is
+ *  its `agent-event` data part (`toThreadMessages`). */
 function UserMessage(): ReactNode {
+  const turn = useTurnKey();
+  const event = useAuiState((state) =>
+    state.message.content.some((part) => part.type === "data" && part.name === AGENT_EVENT_PART)
+  );
+  return event ? <EventMessage turn={turn} /> : <PersonMessage turn={turn} />;
+}
+
+function PersonMessage({ turn }: { turn: string }): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
   // (AgentRuntimeThread names them): it sits on the session's side of the thread with its author,
   // never styled as the viewer's own. Both are text a person or an agent wrote (a broadcast, a
@@ -308,7 +449,6 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
   );
   const { deleted, edited } = useCorrection();
-  const turn = useTurnKey();
   const dispatchTurn = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
   );
