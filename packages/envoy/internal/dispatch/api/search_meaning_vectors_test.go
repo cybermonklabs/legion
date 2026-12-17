@@ -751,7 +751,11 @@ func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 // "text changed" their windows' text changes after they were embedded, which hides no owner, so the
 // graph stays walked and the walk leaves the windows out (embedded_hash is not content_hash). In
 // "moved in" the issue and the notes move from another warm project into the searched one, whose
-// partition holds no copy of them until their repair, which no loop runs here, copies them. In
+// partition holds no copy of them until their repair, which no loop runs here, copies them. The
+// issue's move queues its comments', messages' and asks' rows of search_items in its own
+// transaction, so the worker relabels them with the new project, as every move must since a
+// scoped search tests that label (searchBM25Label, TestNothingMovesASearchItemToAnotherProject);
+// the notes' own row is queued by the artifact's move. In
 // each the search still walks the graph (+vectors), and each of the two has one meaning row, its
 // own windows' (own_window_comment, own_window_document): the legs before this rule, which left
 // every candidate of a walked project to the arm, gave them none.
@@ -781,7 +785,12 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 					  where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1
 					     or kind = 'document_block' and split_part(id, '#', 1) = $2`, w.comment, w.document)
 			} else {
-				seedExec(t, w.database, "move the comment's issue to "+row.to, `update issues set project_key = $2, number = 1000 where key = $1`, w.issue, row.to)
+				seedExec(t, w.database, "move the comment's issue to "+row.to+", queueing its posts' search rows for relabelling",
+					`with moved as (update issues set project_key = $2, number = 1000 where key = $1 returning key)
+					 insert into search_items_queue (kind, item_id)
+					 select 'comment', c.id::text from comments c join moved on c.issue_key = moved.key
+					 union all select 'message', m.id::text from messages m join moved on m.issue_key = moved.key
+					 union all select 'ask', k.id::text from asks k join moved on k.issue_key = moved.key`, w.issue, row.to)
 				seedExec(t, w.database, "move the notes to "+row.to, `update artifacts set project_key = $2 where id = $1::uuid`, w.document, row.to)
 				drainSearchItems(t, ctx, w.database)
 				var copied int
