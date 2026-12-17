@@ -26,8 +26,14 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 		return intake.Result{}, nil
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil || parent == nil {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if parent == nil {
+		if fact.Status != "todo" {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.tellChildWaitsForParent(ctx, tx, fact.Key, fact.Parent)
 	}
 	root, err := e.store.Issue(ctx, tx, parent.Tree)
 	if err != nil || root == nil {
@@ -51,6 +57,44 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 		}
 	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+}
+
+// unrecordedAncestorBound bounds the walk up the copy of Dispatch for a recorded ancestor: a chain
+// deeper than this is no tree the daemon runs.
+const unrecordedAncestorBound = 64
+
+// tellChildWaitsForParent tells the architect of a live tree why a todo child under parent, which
+// the daemon holds no record of, cannot start: it walks the daemon's copy of Dispatch up from
+// parent to the first issue the daemon records, and, when that issue stands in a live tree, sends
+// that tree's architect a child-not-recorded notice naming parent to set todo first. A chain that
+// reaches no recorded issue of a live tree is no tree the daemon runs, so nobody is told.
+func (e *Engine) tellChildWaitsForParent(ctx context.Context, tx pgx.Tx, child, parent string) error {
+	key := parent
+	for range unrecordedAncestorBound {
+		rows, err := e.store.DispatchIssuesOf(ctx, tx, []string{key})
+		if err != nil || len(rows) == 0 || rows[0].Parent == "" {
+			return err
+		}
+		key = rows[0].Parent
+		ancestor, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if ancestor == nil {
+			continue
+		}
+		root, err := e.store.Issue(ctx, tx, ancestor.Tree)
+		if err != nil || root == nil {
+			return err
+		}
+		live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+		if err != nil || !live {
+			return err
+		}
+		return e.notice(ctx, tx, ancestor.Key, record.Notice{Kind: "child-not-recorded", Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("%s was set todo, but its parent %s is not in your tree, so %s cannot start. Set %s todo in Dispatch first; %s then starts from a todo of its own.", child, parent, child, parent, child)})
+	}
+	return nil
 }
 
 // sessionWritesChildTodo says whether session is one Dispatch lets write a child's todo where it
