@@ -53,10 +53,12 @@ afterAll(async () => {
   await dropDatabase(server, database);
 }, 60_000);
 
-/** The whole seconds since `email`'s confirmation, or `null` for none. */
-const ageSeconds = (email: string) =>
-  sql(
-    `SELECT coalesce(round(extract(epoch FROM now() - confirmed_at))::text, 'null') FROM people WHERE email = '${email}'`
+/** The seconds since `email`'s confirmation; 0 for none, since psql prints a null as nothing. */
+const ageSeconds = async (email: string) =>
+  Number(
+    await sql(
+      `SELECT extract(epoch FROM now() - confirmed_at) FROM people WHERE email = '${email}'`
+    )
   );
 
 // The sign-out on main forgets the confirmation (People.End sets confirmed_at to null), and a
@@ -69,8 +71,15 @@ test.skipIf(!live)("dates back a confirmation a sign-out forgot, and one that is
   await ageConfirmation(" Forgotten@Example.com ", 7_200_000);
   await ageConfirmation("confirmed@example.com", 7_200_000);
 
-  expect(await ageSeconds("forgotten@example.com")).toBe("7200");
-  expect(await ageSeconds("confirmed@example.com")).toBe("7200");
+  for (const email of ["forgotten@example.com", "confirmed@example.com"]) {
+    const age = await ageSeconds(email);
+    expect(
+      age >= 7200 && age <= 7202,
+      `${email}'s confirmation is ${age} s old, want 7200 to 7202: the helper writes now() less ` +
+        "two hours, and this read takes its own now() a moment later, which a busy machine can " +
+        "stretch to a second or two"
+    ).toBe(true);
+  }
 });
 
 test.skipIf(!live)(
