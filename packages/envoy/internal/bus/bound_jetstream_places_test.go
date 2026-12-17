@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -175,6 +176,96 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 				requireJetStreamPlaceLoss(t, client, proxy, answered)
 			})
 		}
+	}
+}
+
+// A connection's first watched request, a publish through a legacy JetStream context, is lost at a
+// drop after its send even when the goroutine beside it reads the connection connected before the
+// drop and takes the connection's own watch only after it: that watch's life began after the drop
+// and never ends, so the request is waited for beside the life it took before its send (watchedBy).
+// Each row reaches one of the two ways the publish takes that life, as the first watched call's
+// rows in life_drop_test.go do: the client's install follows the connection (followStatus), so the
+// publish takes that follow's life on the caller's goroutine (followedLife); or nothing follows the
+// connection yet (forgetLife), so the publish's own goroutine follows it right before the send. The
+// row holds the goroutine beside the publish once it has read the connection connected, as it is
+// about to take the connection's watch (jetStreamWatchTaken), cuts the link once the publish has
+// reached the server, and lets the goroutine go once the client has heard of the drop
+// (ConnectionChanged). The publish must answer ErrRequestLostWithConnection, with the connection
+// still down, not its own ctx's end.
+//
+// The control for both rows is a publish that takes no life before its send: it waits out its ctx
+// and answers `bus: NATS is reconnecting`. A publish whose own goroutine takes no life when nothing
+// follows its connection fails only the second row.
+func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// forgotten forgets the life the client's install followed the connection with (forgetLife).
+		forgotten bool
+		// follows is how many calls the row requires to have followed the connection before the
+		// publish (followsOf).
+		follows uint64
+	}{
+		{"the client's install follows the connection", false, 1},
+		{"nothing follows the connection yet", true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reached, release := make(chan struct{}), make(chan struct{})
+			var hold, let sync.Once
+			held := func() {
+				hold.Do(func() {
+					close(reached)
+					<-release
+				})
+			}
+			letGo := func() { let.Do(func() { close(release) }) }
+			subject := contracts.LegacyAgentSubject("ses_first_watched")
+			proxy := testnats.StartProxy(t, testnats.URL(t))
+			client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
+				WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
+				clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = held }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(proxy.Restore)
+			// Runs first, so a row that fails while the goroutine is held lets it go before the close.
+			t.Cleanup(letGo)
+			arrived := jetStreamPlaceArrivals(t, subject)
+			conn := client.Connection()
+			if row.forgotten {
+				forgetLife(conn)
+			}
+			if follows := followsOf(conn); follows != row.follows {
+				t.Fatalf("control: the client's connection was followed %d times before its first watched request, want %d", follows, row.follows)
+			}
+			js, err := JetStreamOn(conn, nats.MaxWait(jetStreamPlaceWait))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
+			defer cancel()
+			proxy.FreezeServerReplies()
+			answered := make(chan jetStreamPlaceAnswer, 1)
+			go func() {
+				_, err := js.Publish(subject, []byte("stored"), nats.Context(ctx))
+				answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
+			}()
+			awaitJetStreamPlaceSend(t, answered, arrived, "the publish to reach the server while its reply is frozen")
+			testwait.Receive(t, "the goroutine beside the publish to read the connection connected and reach its hold", reached)
+			changed := client.ConnectionChanged()
+			proxy.Cut()
+			testwait.Receive(t, "the client's connection event for the drop", changed)
+			letGo()
+			got := testwait.Receive(t, "the publish's answer", answered)
+			if !errors.Is(got.err, ErrRequestLostWithConnection) {
+				t.Fatalf("the connection's first watched request answered %v, want ErrRequestLostWithConnection", got.err)
+			}
+			if conn.IsConnected() {
+				t.Error("the loss answered only after the connection was back, want it still down")
+			}
+		})
 	}
 }
 
