@@ -445,10 +445,10 @@ func messageDeliveriesShadow(cut string) string {
 		r.payload->>'held_reason' as held_reason,
 		(r.payload->>'held_at')::timestamptz as held_at,
 		r.payload->>'reply_reason' as reply_reason,
-		case when d.written_at <= ` + cut + ` then null else r.payload->'taken' end as taken,
 		case when d.handed_over_at <= ` + cut + ` then 'recorded'
 			when d.accepted_at <= ` + cut + ` and d.handoff is not null then 'pending' end as handoff,
-		case when d.handed_over_at <= ` + cut + ` then d.handed_over_at end as handed_over_at
+		case when d.handed_over_at <= ` + cut + ` then d.handed_over_at end as handed_over_at,
+		case when d.written_at <= ` + cut + ` then null else r.payload->'taken' end as taken
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (
