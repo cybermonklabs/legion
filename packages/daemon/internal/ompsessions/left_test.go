@@ -31,8 +31,9 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start its
 	"and elsewhere it runs where docker is on PATH, starting the servers itself."
 
 // The test's waits, which give a left time limit time to act inside a transaction of the client,
-// whose own statements end before one would. Only a timed case waits (leftCase): its entry is a
-// parameter whose value is a duration, and a left value of no other parameter acts on time. The
+// whose own statements end before one would. The time limits among the entries (statement_timeout,
+// lock_timeout, idle_in_transaction_session_timeout and transaction_timeout) are durations, so only
+// a timed case waits (leftCase): one whose entry is a parameter whose value is a duration. The
 // admin holds the row of the case's session FOR UPDATE while the client's Append waits for it, for
 // leftRowHold from the moment the watcher sees the Append wait (heldAppend), which a left
 // statement_timeout or lock_timeout of 50 ms cancels. The tracer waits leftPause, sending nothing,
@@ -763,8 +764,7 @@ func (r *leftRun) onBackend(t *testing.T, client packageClient, address string, 
 	read(further)
 }
 
-// operate runs the client's operations, with the waits where timed, and reports the opening, read
-// and waiting backends.
+// operate runs the client's operations and reports the opening, read and waiting backends.
 func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *leftOutcome, timed bool) (inside, waited uint32, begin ended) {
 	t.Helper()
 	ctx := context.Background()
@@ -1280,7 +1280,7 @@ func (r *leftRun) subtest(t *testing.T, name string, run func(t *testing.T) *lef
 // it with a Terminate rather than hand it out again ("obsolete connection", find_server in
 // src/objects.c at pgbouncer_1_25_2). That client signs in before the RECONNECT: one that signs in
 // after it waits for a new server connection, which PgBouncer then hands out first, and the marked
-// one stays open until PgBouncer's maintenance pass, up to a third of a second later
+// one stays open until PgBouncer's next maintenance pass, which it schedules three times a second
 // (check_unused_servers in src/janitor.c). It answers what is wrong, "" for nothing: a client of the
 // pool must then reach a new backend, and the old one must be gone from pg_stat_activity.
 func (r *leftRun) renew(t *testing.T) string {
@@ -1454,7 +1454,6 @@ func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 	docker := dockerFor(t, noDockerForLeftSettings)
 	for _, fixture := range []postgresFixture{postgres16, postgres18} {
 		t.Run(fixture.version, func(t *testing.T) {
-			// Each version has servers of its own, so the two run at once.
 			t.Parallel()
 			runLeftSettings(t, startLeftServers(t, docker, fixture))
 		})
