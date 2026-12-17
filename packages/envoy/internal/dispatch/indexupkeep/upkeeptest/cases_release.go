@@ -263,14 +263,16 @@ const (
 // ended the rebuild, not the release, or neither.
 const deadlockRuns = 3
 
-// deadlockArm is case g's deadlock arm for one release, kind. A release that starts while the
-// rebuild waits for the table's writers waits for the rebuild's table lock, and is among the
-// transactions the rebuild's later wait for old snapshots must outlast. The writer commits as soon as
-// the release waits, so the small partial graph's rebuild reaches that wait within deadlock_timeout
-// (1 s), and PostgreSQL's deadlock check ends one of the two with SQLSTATE 40P01: the release, whose
-// wait began first, before its lock watch's first reading, which comes one 25th of
-// IndexBuildLockTimeout into its wait. The release tries again; the harness's held snapshot keeps
-// the rebuild at its wait, so the retry waits under the lock watch, whose give-way then cancels the
+// deadlockArm is case g's deadlock arm for one release, kind. A release that starts during the
+// rebuild's build waits for the rebuild's table lock, and is among the transactions the rebuild's
+// later wait for old snapshots must outlast. PostgreSQL's deadlock check ends one of the two with
+// SQLSTATE 40P01: the release where the rebuild reaches that wait within deadlock_timeout (1 s) of
+// the release's own wait, before the release's lock watch's first reading, one 25th of
+// IndexBuildLockTimeout into its wait; the rebuild where it reaches it later. So two writers hold the
+// rebuild in turn, at its waits for the table's writers before its build and before its validation,
+// and the release starts at the second, just before the validation of a small partial graph and the
+// wait for old snapshots after it. The release tries again; the harness's held snapshot keeps the
+// rebuild at its wait, so the retry waits under the lock watch, whose give-way then cancels the
 // rebuild. Each run records which statement got the 40P01, and only a run in which the release got
 // it is judged; a run in which PostgreSQL ended the rebuild instead, or neither, runs again, up to
 // deadlockRuns runs.
@@ -293,13 +295,9 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 	name := qualified(t.name)
 	target := fmt.Sprintf("%s_deadlock_%d", t.name, run)
 	record = map[string]any{"run": run, "release": kind, "target": target}
-	if kind == deadlockDrop {
-		if err = h.exec(ctx, `create index `+target+` on `+name+` (id)`); err != nil {
-			return record, false, err
-		}
-	}
 	// The table grows under the pause, before the snapshot is held, as in case l, once no rebuild of
-	// an earlier run runs on.
+	// an earlier run runs on; the index the drop removes is made then too, since a plain CREATE INDEX
+	// waits for a running rebuild's lock.
 	if err = h.SetPaused(ctx, true); err != nil {
 		return record, false, err
 	}
@@ -313,6 +311,11 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 	cancelQuiet()
 	if err != nil {
 		return record, false, err
+	}
+	if kind == deadlockDrop {
+		if err = h.exec(ctx, `create index `+target+` on `+name+` (id)`); err != nil {
+			return record, false, err
+		}
 	}
 	// Four rounds over half of g_t's 20,000 rows add 40,000 elements to the whole-table graph just
 	// rebuilt, three times its population, so the cycle is due again whatever an earlier run left;
@@ -351,6 +354,22 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 	if err = h.atPhase(armCtx, pid, phaseWritersBeforeBuild); err != nil {
 		return record, false, err
 	}
+	// The second writer begins while the rebuild waits for the first, so the rebuild's wait before
+	// its build does not hold it, and its wait before validation does.
+	second, err := h.DB.Pool.Begin(armCtx)
+	if err != nil {
+		return record, false, err
+	}
+	defer func() { _ = second.Rollback(context.Background()) }()
+	if _, err = second.Exec(armCtx, `insert into `+name+` (id, kind, embedding) values (-4, 'out', '[1,0,0]')`); err != nil {
+		return record, false, err
+	}
+	if err = writer.Commit(armCtx); err != nil {
+		return record, false, err
+	}
+	if err = h.atPhase(armCtx, pid, phaseWritersBeforeValidation); err != nil {
+		return record, false, err
+	}
 	attempts := make(chan error, 64)
 	done := make(chan error, 1)
 	started := time.Now()
@@ -361,7 +380,7 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 			where relation = $1::regclass and not granted and mode = 'ShareUpdateExclusiveLock' and pid <> $2)`, name, pid).Scan(&waiting)
 		return waiting, err
 	})
-	commitErr := writer.Commit(armCtx)
+	commitErr := second.Commit(armCtx)
 	releaseErr := <-done
 	close(attempts)
 	var each []error

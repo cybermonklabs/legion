@@ -87,13 +87,15 @@ func (h Harness) startedIndex(ctx context.Context, p Process, table string, pid 
 }
 
 // The phases of a REINDEX CONCURRENTLY (pg_stat_progress_create_index) that a release meets.
-// A release that comes while the rebuild waits for the table's writers is among the transactions the
-// rebuild's later wait for old snapshots must outlast, while it waits for the rebuild's table lock:
-// a deadlock, deadlockArm's subject. One that comes once the rebuild waits for old snapshots is not,
-// and only the lock watch's give-way ends that wait, the release-first arms' subject.
+// A release that comes while the rebuild still builds, up to its wait for the table's writers before
+// validation, is among the transactions the rebuild's later wait for old snapshots must outlast,
+// while it waits for the rebuild's table lock: a deadlock, deadlockArm's subject. One that comes once
+// the rebuild waits for old snapshots is not, and only the lock watch's give-way ends that wait, the
+// release-first arms' subject.
 const (
-	phaseWritersBeforeBuild = "waiting for writers before build"
-	phaseOldSnapshots       = "waiting for old snapshots"
+	phaseWritersBeforeBuild      = "waiting for writers before build"
+	phaseWritersBeforeValidation = "waiting for writers before validation"
+	phaseOldSnapshots            = "waiting for old snapshots"
 )
 
 // atPhase waits for the rebuild that backend pid runs to reach phase.
