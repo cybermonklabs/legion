@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type rankInput struct {
@@ -19,10 +19,10 @@ type rankInput struct {
 
 // lockProjectRankAllocation serialises the ranks project's issues take, for the rest of tx. The
 // wait lifts the session's default statement_timeout while keeping any bound the transaction set of
-// its own (store.ExecLockWait), since another write of the project holds the lock through its own
-// transaction.
+// its own, as every registry take that waits does (advisorystore's lockwait.go), since another
+// write of the project holds the lock through its own transaction.
 func lockProjectRankAllocation(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+	if _, err := advisorystore.LockIssueRank(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project rank allocation: %w", err)
 	}
 	return nil

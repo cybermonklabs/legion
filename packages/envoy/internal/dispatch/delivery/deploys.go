@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
@@ -74,10 +75,12 @@ func (e *DeployNotNewest) Error() string {
 
 // lockDeployProgram takes, for the rest of tx, the lock that orders the deploy writes of one
 // program of repo. Two programs of one repository record their deploys side by side. The wait lifts
-// the session's default statement_timeout while keeping any bound the transaction set of its own
-// (store.ExecLockWait), since the deploy ahead holds the lock through its whole transaction.
+// the session's default statement_timeout while keeping any bound the transaction set of its own,
+// as every registry take that waits does (advisorystore's lockwait.go), since the deploy ahead holds
+// the lock through its whole transaction.
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
+	_, err := advisorystore.LockDeployProgram(repo, program).Exec(ctx, tx)
+	return err
 }
 
 // DeployFanOutChannel is the Postgres notification channel a deploy that owes its deploy.recorded

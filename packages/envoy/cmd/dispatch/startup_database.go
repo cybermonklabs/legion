@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -54,6 +56,9 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
+	// Register the lock timers before opening Postgres so /metrics includes the boot's locks.
+	startup.met = metrics.New()
+	advisorystore.Instrument(startup.met)
 	database, err := openServerStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)

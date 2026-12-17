@@ -153,7 +153,7 @@ func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, 
 // once tx commits. An unknown project is pgx.ErrNoRows, before anything is written.
 func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, actor model.Actor, key, assignee string) (model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
-	// (createIssue, lockEventOwner): taking the row first and the lock at the append below would
+	// (createIssue, store.QueueOwnerRow): taking the row first and the lock at the append below would
 	// wait, holding the row, on a create that holds the lock and waits for the row. The default
 	// this write moves from is read under that lock, in the statement after it
 	// (store.LockOwnerAndRead), in the transaction that replaces it: every writer of the default

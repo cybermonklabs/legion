@@ -177,6 +177,7 @@ func backlogTarget(stackPath, given string) (url, monURL, name string, err error
 		}
 		return "", "", "", fmt.Errorf("read stack: %w", err)
 	}
+	warnRetiredStackKeys(stackPath, st)
 	url = fmt.Sprintf("nats://127.0.0.1:%d", st.Ports.NATS)
 	if given != "" && given != url {
 		return "", "", "", fmt.Errorf("-nats %s is not the NATS of the stack in %s (%s); a backlog run publishes to the sessions' own subjects, so it is refused",

@@ -85,17 +85,22 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
 	// these totals without adding client calls.
 	const timeoutBookkeepingStatements = 3
+	// Each batch that holds an advisory-lock registry take opens with one select clock_timestamp(),
+	// the server time advisorystore.Batch.Send times its takes from. It goes in the same batch, so it
+	// adds a statement and no client call. The answer, the comment post and the ask's reply each send
+	// two such batches, and each answer to the ask block sends four.
+	const registryClockStatements = 1
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             12 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             10 + timeoutBookkeepingStatements,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements,
-		"cookie-post-comment":        34 + 4*timeoutBookkeepingStatements,
+		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
+		"cookie-post-comment":        34 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
 		expertPressSendName:          36 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements,
-		expertPressAskReply:          36 + 4*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements + 4*registryClockStatements,
+		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements + 4*registryClockStatements,
+		expertPressAskReply:          36 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,
@@ -142,10 +147,6 @@ func (rig *expertPressRig) readKeptComments(t *testing.T, issueKey string) *http
 		path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
 }
 
-// documentLockStatement is the statement that takes a document's advisory lock in a transaction
-// (docs' lockDocumentRoom), whose one argument is the document's id.
-const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
-
 // The answer to an ask block in a spec whose room is loaded writes the answer into the block
 // through the room, and takes the advisory lock of the block's document for that write once,
 // keyed by the document's id: the fork read takes it before it reads the head (docs'
@@ -165,9 +166,9 @@ func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
 		name: expertPressBlockAnswer, method: http.MethodPost, path: "/api/v1/asks/" + block.askID + "/answer", status: http.StatusOK,
 		body: map[string]any{"selected": []string{"Ship"}, "text": "Ship the sample first."},
 	})
-	locks := trace.sentAs(documentLockStatement)
+	locks := trace.sentAs(documentRoomLockStatement)
 	for index, lock := range locks {
-		t.Logf("document lock %d: %s with $1=%v", index+1, documentLockStatement, lock.args)
+		t.Logf("document lock %d: %s with $1=%v", index+1, documentRoomLockStatement, lock.args)
 	}
 	if len(locks) != 1 || len(locks[0].args) != 1 || fmt.Sprint(locks[0].args[0]) != block.artifactID {
 		t.Fatalf("the answer took the document's lock %d times, want once, keyed by the block's document %s", len(locks), block.artifactID)

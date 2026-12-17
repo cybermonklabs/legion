@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // holdGone takes the node target names to gone in a transaction it holds open - writeNodeState,
@@ -49,7 +49,7 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		if err := rig.database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stat_activity
 			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)) and query = $2
-		`, gone, store.OwnerLockStatement).Scan(&waiting); err != nil {
+		`, gone, storetest.OwnerLockStatement).Scan(&waiting); err != nil {
 			t.Fatalf("read what waits on the gone: %v", err)
 		}
 		return waiting

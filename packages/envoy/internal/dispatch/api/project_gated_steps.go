@@ -174,7 +174,7 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 // PATCH /api/v2/projects/{key} (patchProjectV2) write the list through it alike.
 func (s *server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, steps []string) (*model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
-	// (createIssue, putProjectDefaultAssignee, lockEventOwner). Taking the row first and the lock
+	// (createIssue, putProjectDefaultAssignee, store.QueueOwnerRow). Taking the row first and the lock
 	// at the append below waited, holding the row, on an issue create that holds the lock in its
 	// read phase and waits for the row to number the issue: the daemon publishes this list at
 	// every boot, beside the creates of the project's sessions, and Postgres broke that cycle by

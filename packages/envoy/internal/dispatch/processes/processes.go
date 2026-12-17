@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The registry's intervals. Variables rather than constants only so this package's serial tests,
@@ -90,7 +91,7 @@ const heartbeatTimeout = 2 * time.Second
 // of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
 // hashtextextended, which is 64 bits wide and could meet it only by a collision of its hash. The
 // two-key form other locks take is a key space of its own.
-const registryLock int64 = 0x4450524F43524547
+const registryLock = advisorystore.ProcessRegistryKey
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
@@ -506,11 +507,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
-// lockRegistry takes registryLock in tx, a wait that lifts the session's default
-// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
-// admission or the renewal of another process ahead holds it through its whole transaction.
+// lockRegistry takes the registry's lock (advisorystore.ProcessRegistry, registryLock) in tx, a
+// wait that lifts the session's default statement_timeout and keeps any bound the transaction set
+// of its own, as every registry take that waits does (advisorystore's lockwait.go): the admission
+// or the renewal of another process ahead holds it through its whole transaction.
 func lockRegistry(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock)
+	_, err := advisorystore.LockProcessRegistry().Exec(ctx, tx)
+	return err
 }
 
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:

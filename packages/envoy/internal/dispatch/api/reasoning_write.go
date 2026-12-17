@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -68,7 +67,7 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 }
 
 // lockReasoningOwners takes every owner lock a reasoning write stands under, in one
-// events.LockOwnerRows call, so once each and in ascending lock key, before the write reads a
+// store.LockOwnerRows call, so once each and in store.LockOwners order, before the write reads a
 // node: the issue's own, and the owner of the document of each check a prevented_by of the write
 // asserts, which checks names by the dispatch:// addresses the request gave, none for a write that
 // asserts no prevented_by. A retirement of a document (docs.RetireDocument) and an index pass that
@@ -84,7 +83,7 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 // names no block of a document names no owner, and the read under the locks answers it as one
 // that does not exist.
 func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) error {
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	owners.Add(issue, "")
 	documents := make(map[string]struct{}, len(checks))
 	for _, check := range checks {
@@ -112,7 +111,7 @@ func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []
 			return fmt.Errorf("read the documents of the checks the write names: %w", err)
 		}
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 // writeReasoningNodes is the one write path of the lenses, the findings, the risks and the

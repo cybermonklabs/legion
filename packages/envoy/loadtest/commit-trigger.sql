@@ -4,8 +4,8 @@
 -- not the transaction that inserted it. This trigger copies each new event that carries a load
 -- marker (the first lgm[0-9]+x in its payload) into public.loadtest_event_commits inside the
 -- inserting transaction, so pg_xact_commit_timestamp(xmin) of that row is the event's commit time
--- (track_commit_timestamp = on). It runs inside the transaction, and the commit-order lock, that
--- it measures: one small insert, no round trip. Events without a marker (the seed's, Dispatch's
+-- (track_commit_timestamp = on). It runs inside the transaction that it measures: one small
+-- insert, no round trip. Events without a marker (the seed's, Dispatch's
 -- own) insert nothing.
 --
 -- A marker is lgm<nonce><counter>x (loadtest/marker.go): the run's 9-digit nonce, then the write's

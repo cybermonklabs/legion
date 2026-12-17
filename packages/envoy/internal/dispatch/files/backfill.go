@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Querier is the slice of a database pool the backfill runs on: what *store.Pool offers, named
@@ -26,15 +27,14 @@ type Querier interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
-// backfillLock is the advisory lock one pass of BackfillRows or RestoreRows holds for its run, so
-// two passes started together (a one-off task run twice) do not both move or restore the same
+// The advisory registry's files-backfill lock is held by one pass of BackfillRows or RestoreRows,
+// so two passes started together (a one-off task run twice) do not both move or restore the same
 // rows in lockstep. Session-scoped, so a pass that dies releases it with its connection.
-const backfillLock = 0x4c45_4749_4f4e_3532 // "LEGION52"
 
 // ErrAnotherPassRunning is the refusal when the advisory lock is held by another run.
 var ErrAnotherPassRunning = errors.New("another backfill-files pass holds the lock; wait for it to finish")
 
-// acquire takes backfillLock on a connection of pool it holds for the pass, or answers
+// acquire takes the backfill lock on a connection of pool it holds for the pass, or answers
 // ErrAnotherPassRunning. The lock is the session's, so it lives on that one connection, which the
 // returned release unlocks and gives back (duty.FreeSessionLock). The pass's own statements run
 // through pool, not that connection, so the unlock is bounded by that call alone.
@@ -43,8 +43,9 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("take a connection for the backfill lock: %w", err)
 	}
-	var held bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, backfillLock).Scan(&held); err != nil {
+	lock := advisorystore.LockFilesBackfill()
+	held, err := lock.Try(ctx, conn)
+	if err != nil {
 		conn.Release()
 		return nil, fmt.Errorf("take the backfill lock: %w", err)
 	}
@@ -53,7 +54,7 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 		return nil, ErrAnotherPassRunning
 	}
 	return func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, backfillLock); err != nil {
+		if err := duty.FreeSessionLock(conn, lock.Unlock()); err != nil {
 			slog.Warn("dispatch: free the backfill lock", "error", err)
 		}
 	}, nil

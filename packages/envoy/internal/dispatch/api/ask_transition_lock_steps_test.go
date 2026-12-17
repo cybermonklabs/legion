@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestEveryAskTransitionAndKeepTakesTheStoreLockOrder holds the routes of this package that write
@@ -87,7 +89,7 @@ func runOwnerLockStep(issue *string) storeStep {
 			t.Helper()
 			ownerLockStep(store.IssueOwner(*issue)).hold(t, ctx, holder, run)
 		},
-		at: store.OwnerLockStatement,
+		at: storetest.OwnerLockStatement,
 	}
 }
 

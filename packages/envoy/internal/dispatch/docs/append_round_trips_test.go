@@ -199,12 +199,12 @@ func takesRoomLock(trip roundTrip) bool {
 // connOf waits for a round trip naming room, a statement or a pipeline, one of whose statements
 // holds statement, and returns the connection it went on: the one the call that made it runs on,
 // whose backend a lock wait watches (storetest.WaitForQueuedBehind). A lock that waits goes in a
-// pipeline with the statements that lift its statement_timeout around it (store.ExecLockWait),
-// so the statement can stand anywhere in the trip. pgx reports a query or a pipeline as it
-// starts, before the server answers, so the connection is named while the call still waits on
-// its lock. The caller resets the recorder first, so the trip found is the call's own. A result
-// on answered, the call's, before that trip is found fails the wait at once: a call that answered
-// makes no more trips.
+// pipeline with the statements that lift its statement_timeout around it (advisorystore's
+// lockwait.go, store.ExecLockWait), so the statement can stand anywhere in the trip. pgx reports
+// a query or a pipeline as it starts, before the server answers, so the connection is named while
+// the call still waits on its lock. The caller resets the recorder first, so the trip found is
+// the call's own. A result on answered, the call's, before that trip is found fails the wait at
+// once: a call that answered makes no more trips.
 func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answered <-chan error) *pgx.Conn {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("a round trip running %q for document %s", statement, room), func() (*pgx.Conn, bool) {
@@ -625,7 +625,7 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 // it does not: the rule appendXidWindowFailure judges an append's queued statements by, which
 // stands in for the xid rig over a transaction the rig sees nothing of (room_appends.go's
 // appendRoomTx). The two an append's own writes do not cover are the pg_current_xact_id() an
-// event's write phase takes its id with (events.lockEventOwner) and a trailing row lock: neither
+// event's write phase takes its id with (store.QueueOwnerRow) and a trailing row lock: neither
 // writes a row, and each opens the window all the same, so a pipeline that queued one before the
 // commit would be a gap this guard must see. The call that asks whether an id was assigned
 // without assigning one is the near miss they must not drag in.

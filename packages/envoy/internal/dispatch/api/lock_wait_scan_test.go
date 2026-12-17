@@ -93,7 +93,7 @@ func takeLockWaitInventoryWith(sources []moduleSource, constants map[string]stri
 			default:
 				for _, site := range sites {
 					inventory.problems = append(inventory.problems, fmt.Sprintf("%s %s takes a lock that waits, outside the lock-wait helpers and on neither list: %s. "+
-						"Send it through store.ExecLockWait, store.QueueLockWait or WriteBatch.QueueLockWait, or name it in lockWaitExemptions with its reason",
+						"Take an advisory lock through its advisorystore row without Embed, send a row's or a table's lock through store.ExecLockWait or WriteBatch.QueueLockWait, or name it in lockWaitExemptions with its reason",
 						site.file, site.location, site.statement))
 				}
 			}
@@ -122,9 +122,9 @@ func takeLockWaitInventoryWith(sources []moduleSource, constants map[string]stri
 	return inventory
 }
 
-// problem is what is wrong with site standing in lockWaitExemptions for reason, whose location
-// holds statements, or "" where its statement shows nothing wrong.
-func (reason lockWaitReason) problem(site lockWaitSite, statements []string, lockFunctions map[string]bool) string {
+// problem is what is wrong with site standing in lockWaitExemptions for reason, or "" where its
+// statement shows nothing wrong.
+func (reason lockWaitReason) problem(site lockWaitSite, lockFunctions map[string]bool) string {
 	var fault string
 	switch reason {
 	case rowLockReadsItsAnswer:
@@ -140,9 +140,9 @@ func (reason lockWaitReason) problem(site lockWaitSite, statements []string, loc
 		if !strings.HasPrefix(site.statement, "with ") {
 			fault = "it is not a with ahead of a write or a read"
 		}
-	case lockUnderABoundOfItsOwn:
-		if !slices.ContainsFunc(statements, setsLockTimeout.MatchString) {
-			fault = "nothing beside it sets a lock_timeout"
+	case lockUnderItsOwnStatementTimeout:
+		if !strings.HasPrefix(site.statement, statementTimeoutSpelled) {
+			fault = "its statement does not set its statement_timeout ahead of its lock"
 		}
 	case migrationLockWait:
 		if !strings.HasPrefix(site.file, "internal/pgmigrate/") {
@@ -189,11 +189,23 @@ func lockWaitTestsIn(dir string) ([]string, error) {
 // inventory reads: the Dispatch server, its seed command, its packages and the migration runner.
 var lockWaitScopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}
 
+// advisoryRegistryDir is the advisory lock registry, whose files the inventory does not read: each
+// of its statements is a take a caller makes through one of its take paths (Take.Exec, Scan and
+// Query, Batch.Send), which send every take that waits between the statements that lift the
+// session's default statement_timeout around it, its own rule (advisorystore's lockwait.go, held by
+// its TestEveryTakeThatWaitsWaitsPastTheRolesDefault). TestNoAdvisoryLockOutsideTheRegistry holds
+// every advisory lock to the registry, and the one take that goes out without the lift, a take a
+// caller embeds in a statement of its own (Take.Embed), is a site of the inventory at the caller
+// (embeddedTakes).
+const advisoryRegistryDir = "internal/dispatch/store/advisorystore/"
+
 // inLockWaitScope reports whether the file at rel, a module-relative path, is one the inventory
-// reads: under a scope root, and in no directory that holds test support only (a name that ends
-// in test, such as storetest or legiontest, and testdata, testlimits and benchtime).
+// reads: under a scope root, outside the advisory lock registry (advisoryRegistryDir), and in no
+// directory that holds test support only (a name that ends in test, such as storetest or
+// legiontest, and testdata, testlimits and benchtime).
 func inLockWaitScope(rel string) bool {
-	if !slices.ContainsFunc(lockWaitScopeRoots, func(root string) bool { return strings.HasPrefix(rel, root) }) {
+	if !slices.ContainsFunc(lockWaitScopeRoots, func(root string) bool { return strings.HasPrefix(rel, root) }) ||
+		strings.HasPrefix(rel, advisoryRegistryDir) {
 		return false
 	}
 	for _, directory := range strings.Split(path.Dir(rel), "/") {
@@ -202,6 +214,63 @@ func inLockWaitScope(rel string) bool {
 		}
 	}
 	return true
+}
+
+// statementTimeoutSpelled is how an embedded take's statement renders a call of
+// store.StatementTimeoutSetting (embeddedTakeText): the `set local` it spells, its bound a gap.
+const statementTimeoutSpelled = "set local statement_timeout = ?"
+
+// embeddedTakes are the registry takes file's functions embed in a statement of their own: each call
+// of Embed whose first argument renders to text (embeddedTakeText), named by its function, with that
+// statement normalised. Such a take goes out without the lift (Take.Embed), so each is a site the
+// inventory holds to the two lists, whatever its statement shows: the take's own lock is a fragment
+// the statement reads at run time (Take.Fragment), which renders as a gap. An Embed whose statement
+// is no text the scan renders is beyond its reach. A call of an embedder's Embed takes a context
+// first, which renders to no text.
+func embeddedTakes(file *ast.File, constants map[string]string, locals map[ast.Node]foldedLocals) []locatedStatement {
+	var takes []locatedStatement
+	for _, declared := range file.Decls {
+		function, ok := declared.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		ast.Inspect(function, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || calledName(call) != "Embed" || len(call.Args) == 0 {
+				return true
+			}
+			for _, text := range embeddedTakeText(call.Args[0], file.Name.Name, constants, locals[function]) {
+				takes = append(takes, locatedStatement{function: function.Name.Name, statement: normalSQL(text)})
+			}
+			return true
+		})
+	}
+	return takes
+}
+
+// embeddedTakeText is the text argumentTexts renders of an embedded take's statement, with each
+// call of StatementTimeoutSetting its `+` chain concatenates spelled as the setting it writes
+// (statementTimeoutSpelled), so a statement that bounds its own lock reads so.
+func embeddedTakeText(expression ast.Expr, pkg string, constants map[string]string, locals foldedLocals) []string {
+	return argumentTexts(withStatementTimeoutsSpelled(ast.Unparen(expression)), pkg, constants, locals)
+}
+
+// withStatementTimeoutsSpelled is expression with each call of StatementTimeoutSetting its `+`
+// chain concatenates put in place as a literal of statementTimeoutSpelled.
+func withStatementTimeoutsSpelled(expression ast.Expr) ast.Expr {
+	switch node := expression.(type) {
+	case *ast.CallExpr:
+		if calledName(node) == "StatementTimeoutSetting" {
+			return &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(statementTimeoutSpelled)}
+		}
+	case *ast.ParenExpr:
+		return withStatementTimeoutsSpelled(node.X)
+	case *ast.BinaryExpr:
+		if node.Op == token.ADD {
+			return &ast.BinaryExpr{X: withStatementTimeoutsSpelled(node.X), Op: token.ADD, Y: withStatementTimeoutsSpelled(node.Y)}
+		}
+	}
+	return expression
 }
 
 const (
@@ -242,8 +311,6 @@ var (
 	waitingRowLockClause = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b(?:\s+of\s+[a-z_"][a-z0-9_."]*(?:\s*,\s*[a-z_"][a-z0-9_."]*)*)?(\s+(?:skip\s+locked|nowait)\b)?`)
 	// constantSelect is a select whose one column is a constant, which returns no data.
 	constantSelect = regexp.MustCompile(`^select (?:\d+|true|false|null|'[^']*')(?: as [a-z_]+)?(?: (?:from|where|for|limit)\b|$)`)
-	// setsLockTimeout is a statement that sets lock_timeout.
-	setsLockTimeout = regexp.MustCompile(`\bset(?:_config\(\s*'lock_timeout'| local lock_timeout\b| lock_timeout\b)`)
 )
 
 // takesALockThatWaits reports whether statement, normalised, takes a lock that waits for its
@@ -306,8 +373,7 @@ func isSprintf(call *ast.CallExpr) bool {
 
 // sprintfText renders a fmt.Sprintf call whose format resolves to text, each argument that
 // resolves put in place of its verb and each other one as its own literals (literalsWithin), so a
-// statement that names its lock function through a verb, as store's machineLoginApprovalsLockSQL
-// does, is read with that name in place.
+// statement that names its lock function through a verb is read with that name in place.
 func sprintfText(call *ast.CallExpr, pkg string, constants map[string]string) (string, bool) {
 	if !isSprintf(call) || len(call.Args) == 0 {
 		return "", false
@@ -459,7 +525,7 @@ func builderFields(file *ast.File, constants map[string]string) map[string]map[s
 
 // lockWaitHelperNames are the lock-wait helpers, as a call names them by its selector's name or
 // a bare identifier (calledName, issue_route_writer_guard_test.go's): store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait and (*store.WriteBatch).QueueLockWait.
+// store.ExecLockWaitTag and (*store.WriteBatch).QueueLockWait.
 var lockWaitHelperNames = []string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait"}
 
 // liftsTheDefault reports whether call lifts the session's default statement_timeout for the
@@ -550,14 +616,12 @@ type lockWaitRange struct {
 	uses []*ast.Ident
 }
 
-// lockWaitFile is one file in scope as the inventory reads it: its sites, every statement of each
-// location, lock or not, its calls and ranges over a call, and the locals each of its functions
-// folds (foldableLocals), where it folds one.
+// lockWaitFile is one file in scope as the inventory reads it: its sites, its calls and ranges
+// over a call, and the locals each of its functions folds (foldableLocals), where it folds one.
 type lockWaitFile struct {
 	rel, dir, pkg string
 	source        moduleSource
 	sites         []lockWaitSite
-	statements    map[string][]string
 	calls         []lockWaitCall
 	ranges        []lockWaitRange
 	locals        map[ast.Node]foldedLocals
@@ -570,7 +634,7 @@ func (f *lockWaitFile) at(node ast.Node) string {
 
 func readLockWaitFile(source moduleSource, rel string, constants map[string]string, lockFunctions map[string]bool) *lockWaitFile {
 	file := source.file
-	f := &lockWaitFile{rel: rel, dir: path.Dir(rel), pkg: file.Name.Name, source: source, statements: map[string][]string{}, locals: map[ast.Node]foldedLocals{}}
+	f := &lockWaitFile{rel: rel, dir: path.Dir(rel), pkg: file.Name.Name, source: source, locals: map[ast.Node]foldedLocals{}}
 	for _, declared := range file.Decls {
 		if function, ok := declared.(*ast.FuncDecl); ok {
 			if locals := foldableLocals(function, f.pkg, constants); len(locals) > 0 {
@@ -588,12 +652,18 @@ func readLockWaitFile(source moduleSource, rel string, constants map[string]stri
 				site.location, site.kind = located.value+"."+field, inAField
 			}
 		}
-		f.statements[site.location] = append(f.statements[site.location], site.statement)
 		if seen[site] || !takesALockThatWaits(site.statement, lockFunctions) {
 			continue
 		}
 		seen[site] = true
 		f.sites = append(f.sites, site)
+	}
+	for _, located := range embeddedTakes(file, constants, f.locals) {
+		site := lockWaitSite{file: rel, location: located.function, kind: inAFunction, statement: strings.TrimSpace(located.statement)}
+		if !seen[site] {
+			seen[site] = true
+			f.sites = append(f.sites, site)
+		}
 	}
 	for _, declared := range file.Decls {
 		f.readCalls(declared, constants)

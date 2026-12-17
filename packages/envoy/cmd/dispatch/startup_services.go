@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -205,11 +204,12 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
-	// the probe answers from the moment the server does, and a process with no bus simply leaves
-	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
-	met := metrics.New()
+	// The registry /metrics serves (dispatchHandler), made before the database opened so it holds
+	// the boot's lock timers (openDatabase), and built whether or not NATS is configured: the probe
+	// answers from the moment the server does, and a process with no bus simply leaves the outbox's
+	// counter at zero. The API adds the gauges of the mention sends it holds behind an earlier event
+	// to it (api.Deps.Metrics), and the outbox those of its fallback copies.
+	met := startup.met
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -242,7 +242,6 @@ func (startup *startupState) configureRuntime() {
 	// startStoreLoops and prepareServer start them.
 	startup.serving = make(chan struct{})
 	startup.built = built
-	startup.met = met
 	startup.shares = shares
 }
 

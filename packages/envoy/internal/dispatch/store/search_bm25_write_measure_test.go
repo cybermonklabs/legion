@@ -79,7 +79,7 @@ func TestBM25CountsSyntheticWriteCost(t *testing.T) {
 		default:
 			t.Fatalf("unknown policy %q", label)
 		}
-		if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
+		if err := lockSearchItems(ctx, tx); err != nil {
 			t.Fatal(err)
 		}
 		input := unchanged
@@ -153,7 +153,7 @@ func TestBM25CountsSyntheticWriteCost(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
+		if err := lockSearchItems(ctx, tx); err != nil {
 			t.Fatal(err)
 		}
 		start := time.Now()

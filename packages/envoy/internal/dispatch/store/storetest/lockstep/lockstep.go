@@ -123,7 +123,7 @@ func HoldRow(t testing.TB, database *store.Store, hold *Hold, statement string, 
 
 // OwnerLockStatement is how the statement that takes an owner's lock starts, lower-cased with its
 // whitespace collapsed as RequireStoppedAt reads it: store.LockOwners' advisory lock.
-var OwnerLockStatement = strings.ToLower(store.OwnerLockStatement)
+var OwnerLockStatement = strings.ToLower(storetest.OwnerLockStatement)
 
 // HoldOwner holds owner's lock, the transaction advisory lock every writer of that owner takes
 // first (store.LockOwner), as one of those writers takes it.
@@ -183,7 +183,7 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 //   - the project of the event last;
 //   - several rows of one step in ascending order: node rows in ascending (kind, id), and owner
 //     locks in ascending owner key and fence rows in document id order, the order every writer of
-//     several documents takes them in (graphcensus's lockBlockDocuments, events.LockOwnerRows,
+//     several documents takes them in (graphcensus's lockBlockDocuments, store.LockOwnerRows,
 //     store.LockOwners).
 //
 // The third invariant, the event before the tuples it causes, holds of a writer with nothing to

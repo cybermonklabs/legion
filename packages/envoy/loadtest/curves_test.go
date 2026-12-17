@@ -115,7 +115,6 @@ func goodSummary(f float64) summary {
 				"idle in tx|x": {N: 120, P50: 1, Max: 2},
 			},
 		},
-		CommitOrderLock: lockSummary{Samples: 25000, Waiters: stat{N: 25000, P50: 1, Max: 6}, HeldFraction: 0.12},
 	}
 }
 

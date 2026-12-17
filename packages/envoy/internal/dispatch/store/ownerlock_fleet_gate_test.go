@@ -80,7 +80,7 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			testwait.Quiet(t, arrival.name+"'s end while the writer is between its owner lock and its write", arrived, 300*time.Millisecond,
 				"the arrival's wait for the gate, or the writer's hold of it, can be ended by a timer inside a database backend (a lock_timeout the gate function sets and catches, a timeout that ends the writer's session), which no state the test reads shows before it fires; synctest cannot hold a real database, and no later action is ordered after a timer that has not fired. Main held the same 300 ms")
 
-			if _, err := writer.Exec(ctx, ownerLock, OwnerLockNamespace, owners.issueA.LockKey()); err != nil {
+			if _, err := writer.Exec(ctx, ownerWriteLock, OwnerLockNamespace, owners.issueA.LockKey()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := writer.Exec(ctx, `update issues set last_seq = $2 where key = $1`, owners.issueA.Key, seq+1); err != nil {

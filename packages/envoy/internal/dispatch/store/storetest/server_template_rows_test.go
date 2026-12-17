@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -202,6 +203,7 @@ func closeTemplateConn(c *templateConn) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_ = c.conn.Close(context.Background())
+	advisorystore.ReportClosed(c.conn)
 }
 
 // closeAndAwaitEnd closes c, as a process that exits closes its template connection, and waits,
@@ -258,16 +260,25 @@ func makeRowTemplate(t *testing.T, c *templateConn, s scheme, digest string) str
 func holdBuildLock(t *testing.T, s scheme) (release func()) {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, "postgres")))
+	config, err := pgx.ParseConfig(testdb.WithConnectDeadline(t, databaseURL(shared.server, "postgres")))
 	if err != nil {
 		t.Fatalf("open the connection that holds the build lock: %v", err)
 	}
-	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
-	if _, err := holder.Exec(ctx, buildLockTake, s.buildClass); err != nil {
+	advisorystore.TraceConn(config)
+	holder, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the connection that holds the build lock: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		_ = holder.Close(context.Background())
+		advisorystore.ReportClosed(holder)
+	})
+	lock := advisorystore.LockStoretestTemplateBuild(s.buildClass)
+	if _, err := lock.Exec(ctx, holder); err != nil {
 		t.Fatalf("take the build lock %s: %v", buildLock(s), err)
 	}
 	return func() {
-		if _, err := holder.Exec(context.Background(), buildLockRelease, s.buildClass); err != nil {
+		if _, err := lock.Unlock().Try(context.Background(), holder); err != nil {
 			t.Fatalf("release the build lock %s: %v", buildLock(s), err)
 		}
 	}

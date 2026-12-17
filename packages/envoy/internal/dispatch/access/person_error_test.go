@@ -24,7 +24,7 @@ func (failingRow) Scan(...any) error { return errDatabaseGone }
 
 // failAtTx is a transaction whose statement number failAt fails as a database that stopped
 // answering fails it, and whose every other statement runs on the real transaction. A batch, the
-// one round trip of a lock wait (store.ExecLockWait), counts as one statement, and fails whole.
+// one round trip of a registry take or store.ExecLockWait, counts as one statement, and fails whole.
 type failAtTx struct {
 	pgx.Tx
 	failAt, seen int

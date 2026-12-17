@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -77,12 +77,14 @@ var ErrLensKindMalformed = errors.New("the lens kind is not one the catalogue ca
 //
 // An id the catalogue holds, at any state, is refused with a LensKindHeldError and nothing is
 // written. The read of it takes a transaction lock on the id first, so two adds of one id at once
-// run one after the other, and the second reads the first's node and is refused.
+// run one after the other, and the second reads the first's node and is refused. The lock's wait
+// lifts the session's default statement_timeout while keeping any bound the transaction set of its
+// own, as every registry take that waits does (advisorystore's lockwait.go).
 func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (string, error) {
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
+	if _, err := advisorystore.LockLensKind(kind.ID).Exec(ctx, tx); err != nil {
 		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
 	}
 	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {

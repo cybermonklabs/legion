@@ -10,8 +10,9 @@ import (
 )
 
 // Each lock a writer of a document takes waits for its holder past the role's default
-// statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
-// store.WriteBatch.QueueLockWait, and the owner lock's own, lockArtifactOwner through
+// statement_timeout and gives its transaction back the bound in force before (a row's lock through
+// store.WriteBatch.QueueLockWait, an advisory lock as every take of the registry that waits,
+// advisorystore's lockwait.go, and the owner lock's own, lockArtifactOwner through
 // store.LockOwnerAndRead): a settlement, a live write, an upload or a block-index pass ahead holds
 // it through its whole transaction (storetest.RequireLockWaitsPastTheRolesDefault). The revision
 // fence's row is the document_block_versions row the document's first version gave it.
