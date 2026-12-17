@@ -270,13 +270,30 @@ def ci_run_targets():
     # script and through each job condition of ci.yaml (and of the two native leg workflows it
     # calls) with the shared evaluator, the broken copies that must disagree, ci-ok's verdict over
     # fixtures of its needs, the jobs each route starts with each test job at its most legs
-    # (targets.py's JOBS), and the steps an empty leg runs.
+    # (targets.py's JOBS), the steps an empty leg runs, and the native legs' merge-bot steps, whose
+    # decision (native-attribute.sh) runs over each route's selection.
     harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
             "ci-route.sh",
             "ci-targets/targets.py",
+            "native-attribute.sh",
+            "workflow_expressions.py",
+            "//:github_workflows",
+        ],
+    )
+
+    # Jobs envoy-go-legs and envoy-go-race-docs: the merge bot's evidence of a failed native leg
+    # (native-attribute.sh), its decision and its writer's command line over a stand-in Bazel, and
+    # the two workflows' own merge-bot steps run as each writes them, read with the shared
+    # evaluator (workflow_expressions.py).
+    harness_test(
+        name = "native_attribute_test",
+        src = "native-attribute.test.sh",
+        data = [
+            "native-attribute.sh",
+            "test-lib.sh",
             "workflow_expressions.py",
             "//:github_workflows",
         ],

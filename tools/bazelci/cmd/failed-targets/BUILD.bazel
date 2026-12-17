@@ -8,6 +8,7 @@ go_library(
         "graph.go",
         "limit.go",
         "main.go",
+        "native.go",
         "resolve.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/failed-targets",
@@ -33,11 +34,14 @@ go_test(
         "failedtargets_test.go",
         "graph_test.go",
         "limit_test.go",
+        "native_test.go",
         "resolve_test.go",
     ],
     data = [
         # Bazel's captured build events and query (testdata/bazel).
         "//tools:bazelci_testdata",  # keep
+        # The merge bot's native fixture, which the native test's output must equal.
+        "//packages/envoy/internal/dispatch/mergebot:testdata/native-failed-targets.json",  # keep
     ],
     embed = [":failed-targets_lib"],
     deps = [

@@ -22,6 +22,9 @@ import (
 type failedOptions struct {
 	leg, part, out, workspace, bazel string
 	startup, query, also             []string
+	// goEvents, goModule, gocmd and goFlags are a native leg's evidence and its go (runNative).
+	goEvents, goFlags []string
+	goModule, gocmd   string
 	// loadBudget is how long the writer asks for each failed target's loads alone (queryGraph).
 	loadBudget time.Duration
 	// limit is the most bytes the file may hold with its newline (limited).
@@ -46,8 +49,11 @@ func fromWorkingDirectory(p string) string {
 }
 
 func (o *failedOptions) run(ctx context.Context, stdout, stderr io.Writer) error {
+	if len(o.goEvents) > 0 {
+		return o.runNative(ctx, stdout, stderr)
+	}
 	if o.leg == "" || o.part == "" || o.out == "" {
-		return usageError{errors.New("--leg, --part and --out are needed")}
+		return usageError{errors.New("--leg, --part and --out are needed, or --go-events with --go-module and --out")}
 	}
 	workspace, err := filepath.Abs(fromWorkingDirectory(o.workspace))
 	if err != nil {

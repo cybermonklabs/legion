@@ -39,8 +39,8 @@ import yaml
 
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
-from workflow_expressions import (Evaluator, evaluated_env, expression_of, interpolate, resolved_matrix,  # noqa: E402
-                                  runs, truthy)
+from workflow_expressions import (Evaluator, Skipped, evaluated_env, expression_of, interpolate,  # noqa: E402
+                                  resolved_matrix, runs, truthy)
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -558,7 +558,7 @@ class NativeStormRoute(unittest.TestCase):
             xargs.chmod(0o755)
             capture = directory / "arguments"
             env = {**case.environment(), "PATH": str(directory) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
-                   "CAPTURE": str(capture)}
+                   "CAPTURE": str(capture), "RUNNER_TEMP": str(directory)}
             env.update(evaluated_env(step, Evaluator(case.context(load(CI_TEXT)))))
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", command], cwd=directory,
                                  env=env, capture_output=True, text=True)
@@ -1156,6 +1156,157 @@ class FailedTargets(unittest.TestCase):
                  "the upload runs where the writer did not write")):
             with self.subTest(fault=fault):
                 self.assertIn(fault, "\n".join(failed_target_faults(document, case)))
+
+
+# The native envoy-go legs (ci-job-envoy-go.yaml, ci-job-envoy-go-race-docs.yaml) run go test in a
+# test step of their own, so the bot reads a native leg's file where that step is its one failed
+# step (mergebot.FailedTargetsStepOf). After a failed test step each leg decides
+# (native-attribute.sh decide, over the run's selection, whose route the targets job recorded),
+# then sets up Bazel, writes and uploads the file: no step of that can fail the leg, the writer
+# runs on the group route alone, and the upload keeps the file alone under the bot's name where
+# the writer said it wrote one. native-attribute.test.sh runs the steps' own commands.
+NATIVE_TEST_STEPS = {"ci-job-envoy-go.yaml": "Unit test envoy Go package",
+                     "ci-job-envoy-go-race-docs.yaml": "Race-test the document service"}
+
+
+def native_documents():
+    return {name: load((REPO / ".github/workflows" / name).read_text()) for name in NATIVE_TEST_STEPS}
+
+
+def mutate_native(name, *replacements):
+    text = (REPO / ".github/workflows" / name).read_text()
+    for old, new in replacements:
+        if text.count(old) != 1:
+            raise AssertionError(f"{name} holds {old!r} {text.count(old)} times, where the broken copy needs one")
+        text = text.replace(old, new)
+    documents = native_documents()
+    documents[name] = load(text)
+    return documents
+
+
+def decided(step, route):
+    """The outputs the decision step's own run: writes, in the checkout, over a RUNNER_TEMP whose
+    selection records route and whose test step kept its events."""
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp)
+        (temp / "ci-targets").mkdir()
+        (temp / "ci-targets/selection.json").write_text(json.dumps({"route": route, "legs": {"test-arm64": {"1": {"labels": ["//a:a_test"]}}}}))
+        (temp / "go-test-events").mkdir()
+        for name in ("database-skips-a.jsonl", "race-memory-a.jsonl"):
+            (temp / "go-test-events" / name).write_text('{"Action":"fail","Package":"example.com/a"}\n')
+        result = subprocess.run(["bash", "-c", interpolate(step["run"], Evaluator({}))], cwd=REPO, capture_output=True, text=True,
+                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": str(temp),
+                                     "GITHUB_OUTPUT": str(temp / "output")})
+        if result.returncode != 0:
+            raise AssertionError(f"the decision exited {result.returncode}: {result.stderr}")
+        lines = (temp / "output").read_text().splitlines() if (temp / "output").exists() else []
+        return dict(line.partition("=")[::2] for line in lines)
+
+
+def native_failed_target_faults(documents, case):
+    """What keeps a failed native leg of case's run from leaving the bot its file, or lets the
+    writer run where the bot reads no cause, as text lines."""
+    faults = []
+    ci = load(CI_TEXT)
+    route = case.run_route(ci).stdout.strip()
+    for name, test_name in NATIVE_TEST_STEPS.items():
+        for job_name, job in documents[name]["jobs"].items():
+            where = f"{name} {job_name}"
+            steps = job["steps"]
+            tests = [index for index, step in enumerate(steps) if step.get("name") == test_name and step.get("id")]
+            uploads = [index for index, step in enumerate(steps)
+                       if str(step.get("uses", "")).split("@")[0] == "actions/upload-artifact"
+                       and str((step.get("with") or {}).get("path", "")).endswith("/" + FAILED_TARGETS_FILE)]
+            if len(tests) != 1 or len(uploads) != 1:
+                faults.append(f"{where}: {len(tests)} test steps named {test_name!r} with an id and {len(uploads)} uploads "
+                              f"of {FAILED_TARGETS_FILE}, where the bot needs one of each")
+                continue
+            test, upload = steps[tests[0]], steps[uploads[0]]
+            read = WRITTEN.findall(str(upload.get("if", "")))
+            writers = [index for index, step in enumerate(steps) if read and step.get("id") == read[0]]
+            if len(writers) != 1:
+                faults.append(f"{where}: the upload's condition reads the written output of no step")
+                continue
+            writer = steps[writers[0]]
+            if not tests[0] < writers[0] < uploads[0]:
+                faults.append(f"{where}: the writer and its upload are not after '{test_name}', in that order")
+            if upload["with"].get("name") != FAILED_TARGETS_ARTIFACT:
+                faults.append(f"{where}: the upload is named {upload['with'].get('name')!r}, where the bot reads {FAILED_TARGETS_ARTIFACT!r}")
+            ours = [step for step in steps[tests[0] + 1:] if "steps." in str(step.get("if", ""))]
+            for step in ours:
+                if step.get("continue-on-error") is not True:
+                    faults.append(f"{where}: '{step.get('name')}' can fail the leg, whose failure is its test step's")
+            for failed, wrote in ((True, True), (True, False), (False, True)):
+                context = {**case.context(ci), "matrix": {"leg": 1}, "job": {}, "runner": {"temp": "/tmp/runner"},
+                           "steps": {step["id"]: Skipped() for step in steps if step.get("id")}}
+                context["steps"][test["id"]] = {"outcome": "failure" if failed else "success", "outputs": {}}
+                ran = set()
+                for step in ours:
+                    if not runs(step, Evaluator(context, failure=failed), f"{where} {step.get('name')}"):
+                        if step.get("id"):
+                            context["steps"][step["id"]] = Skipped()
+                        continue
+                    ran.add(step.get("name"))
+                    outputs = {}
+                    if "native-attribute.sh decide" in str(step.get("run", "")):
+                        outputs = decided(step, route)
+                    elif step is writer and wrote:
+                        outputs = {"written": "true"}
+                    if step.get("id"):
+                        context["steps"][step["id"]] = {"outcome": "success", "outputs": outputs}
+                if not failed and ran:
+                    faults.append(f"{where}: {sorted(ran)} run after a passing test step")
+                if failed and (writer.get("name") in ran) != (route == "group"):
+                    faults.append(f"{where}: the writer {'runs' if writer.get('name') in ran else 'does not run'} "
+                                  f"after a failed test step on the {route} route")
+                if failed and (upload.get("name") in ran) != (wrote and route == "group"):
+                    faults.append(f"{where}: the upload {'runs' if upload.get('name') in ran else 'does not run'} "
+                                  f"on the {route} route where the writer {'wrote' if wrote else 'did not write'} the file")
+    return faults
+
+
+class NativeFailedTargets(unittest.TestCase):
+    def admitted(self):
+        cases = [case for case in CASES if case.refusal is None]
+        self.assertTrue(any(case.route == "group" and case.bot for case in cases))
+        self.assertTrue(any(case.route == "pull_request" for case in cases))
+        return cases
+
+    def test_each_failed_native_leg_writes_its_failed_targets_on_the_group_route_alone(self):
+        documents = native_documents()
+        for case in self.admitted():
+            with self.subTest(case=case.name):
+                self.assertEqual(native_failed_target_faults(documents, case), [])
+
+    def test_a_missing_misnamed_misplaced_ungated_or_failing_step_is_caught(self):
+        cases = {case.route: case for case in self.admitted() if case.event in ("merge_group", "pull_request")}
+        missing = native_documents()
+        steps = missing["ci-job-envoy-go-race-docs.yaml"]["jobs"]["envoy-go-race-docs-legs"]["steps"]
+        steps[:] = [step for step in steps if not str((step.get("with") or {}).get("path", "")).endswith(FAILED_TARGETS_FILE)]
+        early = native_documents()
+        steps = early["ci-job-envoy-go.yaml"]["jobs"]["envoy-go-legs"]["steps"]
+        writer = next(step for step in steps if step.get("id") == "attribute")
+        steps.remove(writer)
+        steps.insert(0, writer)
+        ungated = native_documents()
+        writer = next(step for step in ungated["ci-job-envoy-go.yaml"]["jobs"]["envoy-go-legs"]["steps"] if step.get("id") == "attribute")
+        writer["if"] = "${{ !cancelled() && steps.unit.outcome == 'failure' }}"
+        failing = native_documents()
+        writer = next(step for step in failing["ci-job-envoy-go.yaml"]["jobs"]["envoy-go-legs"]["steps"] if step.get("id") == "attribute")
+        del writer["continue-on-error"]
+        for documents, route, fault in (
+                (missing, "group", "envoy-go-race-docs-legs: 1 test steps named 'Race-test the document service' with an id and 0 uploads"),
+                (mutate_native("ci-job-envoy-go.yaml", (FAILED_TARGETS_ARTIFACT, "bazel-failed-${{ github.job }}-${{ matrix.leg }}")), "group",
+                 "the upload is named 'bazel-failed-${{ github.job }}-${{ matrix.leg }}'"),
+                (early, "group", "envoy-go-legs: the writer and its upload are not after 'Unit test envoy Go package'"),
+                (ungated, "pull_request", "envoy-go-legs: the writer runs after a failed test step on the pull_request route"),
+                (failing, "group", "'Write this leg's failed targets for the merge bot' can fail the leg"),
+                (mutate_native("ci-job-envoy-go.yaml", (" && steps.attribute.outputs.written == 'true'", " || steps.attribute.outputs.written == 'true'")),
+                 "group", "envoy-go-legs: the upload runs on the group route where the writer did not write the file"),
+                (mutate_native("ci-job-envoy-go-race-docs.yaml", ("native-attribute.sh decide envoy-go-race-docs", "native-attribute.sh decide envoy-go-race")),
+                 "group", "envoy-go-race-docs-leg-3: the writer does not run after a failed test step on the group route")):
+            with self.subTest(fault=fault):
+                self.assertIn(fault, "\n".join(native_failed_target_faults(documents, cases[route])))
 
 
 class MergeBotDispatch(unittest.TestCase):

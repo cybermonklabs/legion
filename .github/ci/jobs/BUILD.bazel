@@ -111,7 +111,8 @@ filegroup(
 # workspace, and reads each service's address with postgres-service-address.sh. Its leg 3 installs
 # the pinned Bun and the workspace's packages (//:bun_install_inputs), which cmd/dispatch's merge
 # bot runtime proof runs the dispatch command with; this target holds them, so a change to the
-# lock, a manifest or the Bun version runs the job.
+# lock, a manifest or the Bun version runs the job. After a failed unit step on the group route it
+# runs .github/scripts/native-attribute.sh, the merge bot's evidence.
 go_srcs(
     name = "envoy_go_roundtrips_go_srcs",
     deps = ["//packages/envoy/internal/testpg/roundtrips"],
@@ -134,6 +135,7 @@ job_steps_test(
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:native-attribute.sh",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:bun_install_inputs",
@@ -150,7 +152,8 @@ job_steps_test(
     ],
 )
 
-# envoy-go-race-docs: .github/workflows/ci-job-envoy-go-race-docs.yaml.
+# envoy-go-race-docs: .github/workflows/ci-job-envoy-go-race-docs.yaml. After a failed race step
+# on the group route it runs .github/scripts/native-attribute.sh, the merge bot's evidence.
 job_steps_test(
     name = "envoy-go-race-docs_steps",
     data = [
@@ -158,6 +161,7 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:native-attribute.sh",
         "//.github/scripts:race_memory.py",
         "//:native_go_legs",
         "//packages/envoy:go.mod",

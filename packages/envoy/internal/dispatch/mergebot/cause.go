@@ -17,14 +17,15 @@ import (
 // cievidence.FailedTargetsName, which delivery.ReadArtifactFile reads.
 //
 // The producer is a step of each test leg of ci.yaml (.github/scripts/ci-leg.sh attribute), which
-// runs tools/bazelci/cmd/failed-targets on the group route after a failed ordinary run. A missing
-// file means that the job failed outside the leg's verdict step or before its tests ran, or that
-// the writer failed, and it leaves the cause unknown.
+// runs tools/bazelci/cmd/failed-targets on the group route after a failed ordinary run, and a step
+// of each native envoy-go leg (.github/scripts/native-attribute.sh), which runs it over the leg's
+// go test events after a failed test step. A missing file means that the job failed outside the
+// step its file may explain or before its tests ran, or that the writer failed, and it leaves the
+// cause unknown.
 //
-// A file may explain only the targets of the verdict step identified by
-// FailedTargetsStep, not other work in the job. The caller passes a file only
-// when that step is the job's sole failed step. Every other failed job contributes
-// nil, an unexplained failure, whatever artifact it uploaded.
+// A file may explain only the targets of the step FailedTargetsStepOf names for its job, not other
+// work in the job. The caller passes a file only when that step is the job's sole failed step.
+// Every other failed job contributes nil, an unexplained failure, whatever artifact it uploaded.
 //
 // A job GitHub cancelled while another job of the run failed (the matrix's fail-fast) never ran
 // its tests, so it is no failed job: it adds no entry and leaves the run explained, but it forbids
@@ -36,9 +37,39 @@ import (
 const (
 	ExecutedTargetsArtifactPrefix = "bazel-executed-"
 	ExecutedTargetsName           = "executed-targets.json"
-	// FailedTargetsStep identifies the verdict step a failed-target file may explain.
+	// FailedTargetsStep identifies the verdict step of a Bazel test leg, the step a failed-target
+	// file may explain.
 	FailedTargetsStep = "Judge this leg"
+	// EnvoyGoTestStep and RaceDocsTestStep are the test steps of the native envoy-go and race-docs
+	// legs (.github/workflows/ci-job-envoy-go.yaml and ci-job-envoy-go-race-docs.yaml), which run go
+	// test themselves, so a failed test fails that step and no verdict step of its own.
+	EnvoyGoTestStep  = "Unit test envoy Go package"
+	RaceDocsTestStep = "Race-test the document service"
 )
+
+// FailedTargetsStepOf is the step whose failure job's failed-target file may explain, by the job's
+// name as GitHub lists it: a native leg of ci.yaml's envoy-go or envoy-go-race-docs call, named
+// "<calling job> / <called job>", its test step, and every other job FailedTargetsStep. A native
+// leg holds no step of that name, and no other job runs a native test step.
+func FailedTargetsStepOf(job string) string {
+	switch {
+	case numberedLeg(job, "envoy-go / envoy-go (leg "):
+		return EnvoyGoTestStep
+	case numberedLeg(job, "envoy-go-race-docs / envoy-go-race-docs (leg "):
+		return RaceDocsTestStep
+	}
+	return FailedTargetsStep
+}
+
+// numberedLeg is whether job is prefix, a leg number and ")".
+func numberedLeg(job, prefix string) bool {
+	number, ok := strings.CutPrefix(job, prefix)
+	if !ok {
+		return false
+	}
+	number, ok = strings.CutSuffix(number, ")")
+	return ok && number != "" && strings.Trim(number, "0123456789") == ""
+}
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
 // pull request's files (GET /repos/{owner}/{repo}/pulls/{number}/files). Files holds each path the
@@ -99,8 +130,8 @@ type Cause struct {
 // FindCause reads the failed-target file of each failed job of a run of the group's commit, and
 // finds which members' changes reach each failed target. artifacts holds one entry for each failed
 // job of the run: the bytes of its artifact cievidence.FailedTargetsArtifactPrefix + "<job id>" where the job's
-// one failed step is FailedTargetsStep, or nil for any other failed job (one that failed in
-// another step or wrote no file). The cause is
+// one failed step is the step FailedTargetsStepOf names for it, or nil for any other failed job
+// (one that failed in another step or wrote no file). The cause is
 // unknown, and the group splits, when artifacts is empty (with no build graph no test has inputs to
 // read), when an entry is nil or no file this reader reads, and when the files name no failed
 // target, since the run then failed outside them.

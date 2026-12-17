@@ -179,3 +179,11 @@ exports_files(
     ["testdata/main-record.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
+
+# The file the failed-target writer's native test holds its output to, which
+# TestMergeBotRedGroupReadsANativeLegsFile reads.
+# keep
+exports_files(
+    ["testdata/native-failed-targets.json"],
+    visibility = ["//tools/bazelci/cmd/failed-targets:__pkg__"],
+)

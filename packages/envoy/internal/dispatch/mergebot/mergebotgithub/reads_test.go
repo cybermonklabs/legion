@@ -56,6 +56,16 @@ type fixtureJob struct {
 var groupsFailed = []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "failure"),
 	ran("Write each failed target and the files it reads", "success"), ran("Upload the failed targets", "success")}
 
+// nativeFailed are the steps of a native leg whose test step failed alone: the steps after it,
+// the merge bot's among them, passed.
+func nativeFailed(test string) []step {
+	return []step{ran("Set up job", "success"), ran(test, "failure"), ran("Report the round trips", "success"),
+		ran("Download this run's selection for the merge bot", "success"), ran("Decide whether the merge bot reads this leg's failure", "success"),
+		ran("Set up Bazel for the merge bot's failed targets", "success"), ran("Write this leg's failed targets for the merge bot", "success"),
+		ran("Keep this leg's failed targets for the merge bot", "success"), ran("Check the job kept go test events", "success"),
+		ran("Upload the go test events", "success")}
+}
+
 // failedRuns is each fixture run's jobs, by run id. Run 21 holds a lint job that timed out and
 // uploaded nothing, a go job whose groups failed and that uploaded its file, ci-ok, and a go job
 // that passed. Runs 31 to 39 each hold one failed job that uploaded its file, but run 37's.
@@ -104,6 +114,15 @@ var failedRuns = map[int64][]fixtureJob{
 	54: {{7001, "test-arm64 (2)", "failure", []step{ran("Run this leg's ordinary bazel test", "failure")}, true}},
 	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (staging)", "failure", []step{ran("Check every job", "failure")}, false}},
 	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
+	// Runs 57 to 62 hold a native leg of the envoy-go and race-docs calls, as GitHub names a
+	// called workflow's job: the caller's name, " / ", the called job's.
+	57: {{8001, "envoy-go / envoy-go (leg 3)", "failure", nativeFailed("Unit test envoy Go package"), true}},
+	58: {{8002, "envoy-go / envoy-go (leg 3)", "failure", []step{ran("Set up job", "success"), ran("Read the service's settings back", "failure"),
+		ran("Unit test envoy Go package", "skipped"), ran("Upload the go test events", "success")}, true}},
+	59: {{8003, "envoy-go-race-docs / envoy-go-race-docs (leg 2)", "failure", nativeFailed("Race-test the document service"), true}},
+	60: {{8004, "go (leg 1)", "failure", nativeFailed("Unit test envoy Go package"), true}},
+	61: {{8005, "envoy-go / envoy-go (leg 3)", "failure", []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "failure")}, true}},
+	62: {{8006, "envoy-go / envoy-go (leg 3)", "failure", append(nativeFailed("Unit test envoy Go package"), ran("Check the job kept go test events", "failure")), true}},
 }
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of
@@ -365,6 +384,37 @@ func TestFailedTargetsExplainsALegThatFailedInItsVerdict(t *testing.T) {
 		if err != nil || len(result.Jobs) != 1 || (result.Jobs[0].TargetsFile != nil) != tc.explained {
 			t.Errorf("run %d: %+v, %v; explained = %t", tc.run, result.Jobs, err, tc.explained)
 		}
+	}
+}
+
+// A native leg of the envoy-go call (run 57) or the race-docs call (59) runs its tests in its own
+// test step, so its file explains it where that step is its one failed step. One that failed in
+// a setup step (58), in its test step and its events check (62), or in a step named as a Bazel
+// leg's verdict (61) stays unexplained, and so does a job the native calls do not name whose one
+// failed step carries a native test step's name (60). A rule that reads only the step's name
+// explains 60; one that keeps the Bazel legs' step alone leaves 57 and 59 unexplained.
+func TestFailedTargetsExplainsANativeLegThatFailedInItsTestStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		run       int64
+		explained bool
+	}{
+		{"an envoy-go leg whose test step failed alone", 57, true},
+		{"an envoy-go leg that failed in a setup step", 58, false},
+		{"a race-docs leg whose test step failed alone", 59, true},
+		{"another job whose one failed step has the test step's name", 60, false},
+		{"an envoy-go leg whose failed step is a Bazel leg's verdict", 61, false},
+		{"an envoy-go leg whose test step and events check failed", 62, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reads, _ := newReads(t)
+			result, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1, Completed: true, Conclusion: "failure"})
+			if err != nil || len(result.Jobs) != 1 || (result.Jobs[0].TargetsFile != nil) != tc.explained {
+				t.Fatalf("run %d: %+v, %v; want one entry, explained %t", tc.run, result.Jobs, err, tc.explained)
+			}
+		})
 	}
 }
 

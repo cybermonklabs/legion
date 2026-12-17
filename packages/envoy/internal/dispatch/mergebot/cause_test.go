@@ -334,3 +334,37 @@ func TestMergeBotRedGroupReadsAFileCIsWriterWrote(t *testing.T) {
 		})
 	}
 }
+
+// testdata/native-failed-targets.json is the file CI's writer writes for a native envoy-go leg
+// whose package example.com/mod/a failed (tools/bazelci/cmd/failed-targets's
+// TestNativeFailedTargetsNameWhatTheFailedPackageReads holds the writer to this file): it reads
+// what go builds of mod/a and of mod/lib, which it imports, and every file under mod/a. A member
+// that changes a compiled input or the test's testdata is the one the failure names, and leaves.
+// The file is never complete, since the leg's packages share one Postgres and one NATS, so with no
+// member reaching the failure the group splits and never lands.
+func TestMergeBotRedGroupReadsANativeLegsFile(t *testing.T) {
+	t.Parallel()
+	written, err := os.ReadFile("testdata/native-failed-targets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		path  string
+		want  mergebot.CauseVerdict
+		leave []int
+	}{
+		{"a change to the failed test's testdata", "mod/a/testdata/golden.txt", mergebot.CauseLeaves, []int{2}},
+		{"a change to a package the failed one imports", "mod/lib/lib.go", mergebot.CauseLeaves, []int{2}},
+		{"a change to a package whose tests passed", "mod/b/b_test.go", mergebot.CauseSplits, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := mergebot.FindCause(failureEntries(written), []mergebot.MemberChange{change(1, "mod/z/z.go"), change(2, tc.path)})
+			if c.Unknown != "" || c.Complete || len(c.Targets) != 1 || c.Targets[0].Label != "example.com/mod/a" {
+				t.Fatalf("cause %+v, want example.com/mod/a, the one failed target of an incomplete file", c)
+			}
+			wantVerdict(t, c, tc.want, tc.leave)
+		})
+	}
+}

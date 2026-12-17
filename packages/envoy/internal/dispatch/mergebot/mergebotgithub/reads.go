@@ -134,7 +134,8 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // them. A producer must upload each file as the artifact named
 // cievidence.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
 // jobs list supplies that id in check_run_url (delivery.FetchedJob.CheckRunID).
-// Each test leg of ci.yaml uploads it (.github/scripts/ci-leg.sh attribute), and a missing
+// Each test leg of ci.yaml uploads it (.github/scripts/ci-leg.sh attribute), and so does each
+// native envoy-go leg (.github/scripts/native-attribute.sh); a missing
 // file leaves the job's cause unknown. Each conclusion is read by its class in the one table of
 // conclusion classes (cievidence.Conclusion.Class). Only a pass or no result (success,
 // neutral and skipped) counts as passed: they carry no failed work to explain. Other
@@ -142,7 +143,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // ci-ok's fail is aggregation only where it ran to a failure (ranToAFailure), since it runs
 // no configuration groups of its own.
 //
-// A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
+// A file may cover only the step mergebot.FailedTargetsStepOf names for its job,
 // not other work in the job. It explains the job only when explains says the job
 // failed there alone. Every other failed job is a nil entry, so mergebot.FindCause
 // keeps its cause unknown and the group splits. This includes jobs that failed in
@@ -249,15 +250,15 @@ func failedInSetup(job delivery.FetchedJob) bool {
 
 // explains is whether job's failed-target file explains its failure: GitHub completed the job
 // with the conclusion failure, every step it lists completed, none was cancelled or left
-// unfinished, and exactly one failed, the step that runs the job's configuration groups, with
-// the conclusion failure. A job GitHub lists no step of, or a step with no conclusion, is not
-// explained, and neither is one whose own conclusion or a failed step's is another of the fail
-// class (failedExactly).
+// unfinished, and exactly one failed, the step mergebot.FailedTargetsStepOf names for the job (a
+// Bazel leg's verdict, a native leg's test step), with the conclusion failure. A job GitHub lists
+// no step of, or a step with no conclusion, is not explained, and neither is one whose own
+// conclusion or a failed step's is another of the fail class (failedExactly).
 func explains(job delivery.FetchedJob) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) || len(job.Steps) == 0 {
 		return false
 	}
-	groupsFailed := false
+	groupsFailed, want := false, mergebot.FailedTargetsStepOf(job.Name)
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil {
 			return false
@@ -266,7 +267,7 @@ func explains(job delivery.FetchedJob) bool {
 		case cievidence.ClassCancelled, cievidence.ClassNotCompleted:
 			return false
 		case cievidence.ClassFail:
-			if step.Name != mergebot.FailedTargetsStep || groupsFailed || !failedExactly(step.Conclusion) {
+			if step.Name != want || groupsFailed || !failedExactly(step.Conclusion) {
 				return false
 			}
 			groupsFailed = true
