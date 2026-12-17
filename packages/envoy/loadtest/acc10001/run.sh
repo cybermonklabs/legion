@@ -118,14 +118,14 @@ stop_listener() {
   {
     echo "lines $(wc -l < "$DATA/$name-listener.log")"
     echo "error lines $(grep -c '"level":"ERROR"' "$DATA/$name-listener.log")"
-    echo "ci lane failed lines $(grep -c 'github ci lane failed' "$DATA/$name-listener.log")"
+    echo "github publish failed/refused lines $(grep -cE 'github publish (failed|refused)' "$DATA/$name-listener.log")"
     echo "ci lane stored lines $(grep -c 'github ci lane stored' "$DATA/$name-listener.log")"
     echo "ci lane duplicate lines $(grep -c 'github ci lane duplicate' "$DATA/$name-listener.log")"
     echo "ci lane marker lines $(grep -c 'github ci lane marker' "$DATA/$name-listener.log")"
     echo "delivery failed lines $(grep -c 'failed delivery=\|deliveryFailed\|github publish failed\|record failed' "$DATA/$name-listener.log")"
     echo "nats disconnect/reconnect lines $(grep -ci 'disconnect\|reconnect' "$DATA/$name-listener.log")"
     echo "--- first 30 ERROR lines"; grep '"level":"ERROR"' "$DATA/$name-listener.log" | head -30 | cut -c1-600
-    echo "--- ci lane failed (first 20)"; grep 'github ci lane failed' "$DATA/$name-listener.log" | head -20 | cut -c1-600
+    echo "--- github publish failed/refused (first 20)"; grep -E 'github publish (failed|refused)' "$DATA/$name-listener.log" | head -20 | cut -c1-600
     echo "--- disconnect/reconnect (first 20)"; grep -i 'disconnect\|reconnect' "$DATA/$name-listener.log" | head -20 | cut -c1-600
     echo "--- start lines"; head -80 "$DATA/$name-listener.log" | cut -c1-600
   } > "$OUT/$name-listener-summary.txt" 2>&1
@@ -203,16 +203,29 @@ echo "phase start 1x $(date +%s%3N)" >> "$OUT/s2-phases.txt"
 replay s2-1x corpus "$JOB_RATE_1X" "$DUR_1X"
 echo "phase end 1x $(date +%s%3N)" >> "$OUT/s2-phases.txt"
 metrics s2-1x
-"$BIN/hub" verify -dir "$H/cfg" -sent "$DATA/s2-1x-sent.jsonl" -completed "$FIX/workflow_job-completed.json" -from-seq 1 -out "$OUT/s2-1x-verify.json"
+"$BIN/hub" verify -dir "$H/cfg" -sent "$DATA/s2-1x-sent.jsonl" -fixtures "$FIX" -from-seq 1 -out "$OUT/s2-1x-verify.json"
 LAST1=$(jq '.stream_last_seq' "$OUT/s2-1x-verify.json")
 echo "phase start 10x $(date +%s%3N)" >> "$OUT/s2-phases.txt"
 replay s2-10x corpus "$JOB_RATE_10X" "$DUR_10X"
 echo "phase end 10x $(date +%s%3N)" >> "$OUT/s2-phases.txt"
 metrics s2-10x
-"$BIN/hub" verify -dir "$H/cfg" -sent "$DATA/s2-10x-sent.jsonl" -completed "$FIX/workflow_job-completed.json" -from-seq "$((LAST1 + 1))" -out "$OUT/s2-10x-verify.json"
+"$BIN/hub" verify -dir "$H/cfg" -sent "$DATA/s2-10x-sent.jsonl" -fixtures "$FIX" -from-seq "$((LAST1 + 1))" -out "$OUT/s2-10x-verify.json"
 "$BIN/hub" streams -dir "$H/cfg" > "$OUT/s2-streams-end.txt" 2>&1
 cut -c1-300 "$OUT/s2-streams-end.txt"
 sleep 10
+kill "$SAMPLER"; wait "$SAMPLER" 2>/dev/null
+log "==== FAILURE LINE CHECK: the stream refused, one completed delivery sent twice"
+"$BIN/hub" delstream -dir "$H/cfg" -name ENVOY_CI_EVENTS | tee "$OUT/s2-failure-line.txt"
+sleep 2
+G=$(cat /proc/sys/kernel/random/uuid)
+N0=$(wc -l < "$DATA/s2-listener.log")
+"$BIN/hub" post1 -url "$URL" -secret "$SECRET" -file "$FIX/workflow_job-completed.json" -event workflow_job -delivery "$G" | tee -a "$OUT/s2-failure-line.txt"
+sleep 2
+N1=$(wc -l < "$DATA/s2-listener.log")
+"$BIN/hub" post1 -url "$URL" -secret "$SECRET" -file "$FIX/workflow_job-completed.json" -event workflow_job -delivery "$G" | tee -a "$OUT/s2-failure-line.txt"
+sleep 2
+{ echo "--- the listener's lines for the first send"; sed -n "$((N0 + 1)),${N1}p" "$DATA/s2-listener.log" | grep -v 'github delivery identity' | cut -c1-500
+  echo "--- the listener's lines for the second send"; sed -n "$((N1 + 1)),\$p" "$DATA/s2-listener.log" | grep -v 'github delivery identity' | cut -c1-500; } | tee -a "$OUT/s2-failure-line.txt"
 kill "$SAMPLER"; wait "$SAMPLER" 2>/dev/null
 stop_listener s2
 kill "$WATCH"; wait "$WATCH" 2>/dev/null

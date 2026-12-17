@@ -88,6 +88,10 @@ func main() {
 		err = streams(args)
 	case "stats":
 		err = stats(args)
+	case "delstream":
+		err = delstream(args)
+	case "post1":
+		err = post1(args)
 	default:
 		err = fmt.Errorf("unknown command %q", cmd)
 	}
@@ -451,18 +455,23 @@ func verifyCmd(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	dir := fs.String("dir", "", "")
 	sentFiles := fs.String("sent", "", "")
-	completedFile := fs.String("completed", "", "the recorded workflow_job-completed.json")
+	fixturesDir := fs.String("fixtures", "", "the recorded workflow_job-<action>.json bodies")
 	fromSeq := fs.Uint64("from-seq", 1, "")
 	out := fs.String("out", "", "")
 	_ = fs.Parse(args)
-	raw, err := os.ReadFile(*completedFile)
-	if err != nil {
-		return err
+	bodies := map[string]string{}
+	for _, action := range []string{"queued", "waiting", "in_progress", "completed"} {
+		raw, err := os.ReadFile(filepath.Join(*fixturesDir, "workflow_job-"+action+".json"))
+		if err != nil {
+			return err
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, raw); err != nil {
+			return err
+		}
+		bodies[action] = compact.String()
 	}
-	var completed bytes.Buffer
-	if err := json.Compact(&completed, raw); err != nil {
-		return err
-	}
+	storedAction := map[string]string{}
 	type sent struct {
 		action     string
 		ok, failed int
@@ -534,15 +543,16 @@ func verifyCmd(args []string) error {
 					BodyOmitted string `json:"body_omitted"`
 				}
 				_ = json.Unmarshal([]byte(item.Payload), &payload)
+				storedAction[id] = payload.Action
 				switch {
 				case payload.BodyOmitted != "":
 					result["markers"]++
-				case payload.Action != "completed":
-					result["stored_action_not_completed"]++
-				case item.Payload != completed.String():
+				case bodies[payload.Action] == "":
+					result["stored_action_unknown"]++
+				case item.Payload != bodies[payload.Action]:
 					result["payload_not_byte_for_byte"]++
 				default:
-					result["payload_byte_for_byte"]++
+					result["payload_byte_for_byte_"+payload.Action]++
 				}
 				if !strings.HasPrefix(msg.Subject(), "notifications.ci.") || !strings.HasSuffix(msg.Subject(), ".workflow_job") || item.SourceEventID != id {
 					result["subject_or_delivery_mismatch"]++
@@ -559,8 +569,8 @@ func verifyCmd(args []string) error {
 		switch {
 		case s == nil:
 			result["stored_id_not_sent"] += n
-		case s.action != "completed":
-			result["stored_id_of_other_action"] += n
+		case s.action != storedAction[id]:
+			result["stored_payload_action_differs_from_sent"] += n
 		}
 		if n > 1 {
 			result["ids_stored_more_than_once"]++
@@ -568,21 +578,19 @@ func verifyCmd(args []string) error {
 	}
 	for id, s := range byID {
 		result["sent_ids_"+s.action]++
-		if s.action != "completed" {
-			continue
-		}
+		action := s.action
 		n := stored[id]
 		switch {
 		case s.ok > 0 && n == 1:
-			result["completed_2xx_stored_once"]++
+			result[action+"_2xx_stored_once"]++
 		case s.ok > 0 && n == 0:
-			result["completed_2xx_not_stored"]++
+			result[action+"_2xx_not_stored"]++
 		case s.ok > 0:
-			result["completed_2xx_stored_more"]++
+			result[action+"_2xx_stored_more"]++
 		case n > 0:
-			result["completed_never_2xx_but_stored"]++
+			result[action+"_never_2xx_but_stored"]++
 		default:
-			result["completed_never_2xx_not_stored"]++
+			result[action+"_never_2xx_not_stored"]++
 		}
 	}
 	report := map[string]any{"from_seq": *fromSeq, "stream_last_seq": info.State.LastSeq, "stream_msgs": info.State.Msgs, "stream_bytes": info.State.Bytes, "read": read, "distinct_stored_ids": len(stored), "counts": result}
@@ -815,5 +823,60 @@ func stats(args []string) error {
 	for _, k := range names {
 		fmt.Printf("status: %s %d\n", k, statuses[k])
 	}
+	return nil
+}
+
+// delstream deletes the stream -name as the admin, the refused stream of the failure-line check.
+func delstream(args []string) error {
+	fs := flag.NewFlagSet("delstream", flag.ExitOnError)
+	dir := fs.String("dir", "", "")
+	name := fs.String("name", "", "")
+	_ = fs.Parse(args)
+	conn, err := adminConn(*dir)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		return err
+	}
+	if err := js.DeleteStream(*name); err != nil {
+		return err
+	}
+	fmt.Println("delstream: deleted", *name)
+	return nil
+}
+
+// post1 posts the compacted body of -file as -event under -delivery, signed with -secret, and
+// prints the answer's status and body.
+func post1(args []string) error {
+	fs := flag.NewFlagSet("post1", flag.ExitOnError)
+	url := fs.String("url", "", "")
+	secret := fs.String("secret", "", "")
+	file := fs.String("file", "", "")
+	event := fs.String("event", "", "")
+	delivery := fs.String("delivery", "", "")
+	_ = fs.Parse(args)
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+	var body bytes.Buffer
+	if err := json.Compact(&body, raw); err != nil {
+		return err
+	}
+	req, _ := http.NewRequest(http.MethodPost, *url, bytes.NewReader(body.Bytes()))
+	req.Header.Set("X-GitHub-Delivery", *delivery)
+	req.Header.Set("X-GitHub-Event", *event)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(*secret, body.Bytes()))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	answer, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	fmt.Printf("post1: delivery=%s status=%d body=%q\n", *delivery, resp.StatusCode, strings.TrimSpace(string(answer)))
 	return nil
 }
