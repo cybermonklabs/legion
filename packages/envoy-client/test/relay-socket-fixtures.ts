@@ -91,7 +91,7 @@ export function relaySocketFixtures(prefix: string) {
               heard.tradeFails.count -= 1;
               answer = Promise.reject(new Error("the secrets broker refused the trade (fixture)"));
             } else {
-              answer = credential.headers(...args);
+              answer = Promise.resolve(credential.headers(...args));
             }
             const answers = heard.answers;
             if (answers !== undefined) {
