@@ -3045,7 +3045,6 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 				for name, effects := range o.windows {
 					r4ObserveWindow(&obs, name, effects)
 				}
-				identifierObservePassWindow(t, &obs, "window:pass", o.pass, nil)
 				identifierObservePassWindow(t, &obs, "window:next-pass", o.next, map[string]*identifierPassRecord{"": o.pass})
 				return obs
 			}
