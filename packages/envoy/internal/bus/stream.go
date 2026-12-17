@@ -82,8 +82,9 @@ const (
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// ListenerStateBucket holds the state every listener pod of a machine shares: the machine's
 	// delivery lease (ListenerLeaseKey, cmd/listener), the clean-hand-back marks of its stopping
-	// pods (ListenerHandBackPrefix) and its delivery ledger (ListenerLedgerPrefix,
-	// internal/dedupe). The listener keeps its keys 20 minutes past their last write
+	// pods (ListenerHandBackPrefix), the standby marks of its pods that delivered without a lease
+	// (ListenerStandbyPrefix) and its delivery ledger (ListenerLedgerPrefix, internal/dedupe). The
+	// listener keeps its keys 20 minutes past their last write
 	// (cmd/listener's listenerStateMaxAge). Like LastSeenBucket it is in no ListenerBuckets list:
 	// its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns its
 	// name and declares the same retention policy.
@@ -201,6 +202,18 @@ func ListenerLedgerPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
+}
+
+// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
+// durable (ListenerDurable): a pod that delivered without a lease and stands by once its join reads
+// another pod holding the lease writes `standby.<durable>.<holder boot>`, the boot that record
+// names, and that holder's relays, which may have started beside this pod's binding, wait for the
+// mark before they restart a session's consumer (cmd/listener, lease.MarkStandby and
+// lease.StandbyMarked). The listener's grant writes its own machine's marks and no other's, and
+// the bucket's MaxAge removes a mark nobody reads. durable is spelled in the key as
+// listenerStateToken spells it.
+func ListenerStandbyPrefix(durable string) string {
+	return "standby." + listenerStateToken(durable) + "."
 }
 
 // listenerStateToken is durable, a listener's durable name (ListenerDurable), as one token of a

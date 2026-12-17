@@ -521,7 +521,8 @@ where a listener keeps its machine's delivery lease and the delivery state every
 (see `packages/envoy/cmd/listener/README.md`).
 By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
-`handback.listener-<machine id>.*` (the lease's hand-back marks)
+`handback.listener-<machine id>.*` (the lease's hand-back marks),
+`standby.listener-<machine id>.*` (the standby marks of a listener that delivered without a lease)
 and `delivery.listener-<machine id>.*.*` (the delivery ledger)
 (`natsgrant.ListenerState`),
 with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).

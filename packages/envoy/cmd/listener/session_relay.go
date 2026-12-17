@@ -280,9 +280,12 @@ type sessionRelays struct {
 	// relay waits it out before it restarts a session's consumer at its ack floor, so the acks
 	// the stopping pod is still writing have moved that floor as far as it will go before the
 	// restart reads it. A restart sends again every frame left above the floor (the README's
-	// "When a session can see a message twice"). main reads it from the pod's lease, which answers
-	// zero while the pod has none and follows a lease it joins later; nil in a rig that takes
-	// nothing over, which waits for nothing.
+	// "When a session can see a message twice"). It also holds the wait of a term that subscribed
+	// beside a binding for the standby mark of a pod that delivered without a lease there
+	// (lease.BesideWait), which a mark read during the wait can shorten or lengthen, so the relay
+	// reads it again every settlePoll until it is zero. main reads it from the pod's lease, which
+	// answers zero while the pod has none and follows a lease it joins later; nil in a rig that
+	// takes nothing over, which waits for nothing.
 	formerSettle func() time.Duration
 	// clock times the consumer list and restart budgets, retry and pause waits, frame receipts,
 	// gap-mark writes and refused-reply log throttle; nil is the wall clock.
@@ -1480,10 +1483,15 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		// A pod that released this machine's lease has its stopped relays settling the frames
 		// they had unanswered (settleStoppedFrames); restarting the session's consumer at its
 		// ack floor before that is over would publish a frame it is still acking a second time.
+		// A pod that delivered without a lease beside this term's subscription may still be
+		// relaying the session until its standby mark is read (lease.BesideWait), so the wait is
+		// read again every settlePoll.
 		m.logger.LogEvent(slog.LevelDebug, "session relay waits out the former holder's settle bound before it restarts the session's consumer",
 			slog.String("session_id", run.sessionID), slog.String("wait", wait.String()))
-		if waitUnlessDone(ctx, wait) != nil {
-			return
+		for ; wait > 0; wait = m.formerSettleWait() {
+			if waitUnlessDone(ctx, min(wait, settlePoll)) != nil {
+				return
+			}
 		}
 	}
 	retry, pause, paused, resumed := relayRetryFirst, m.pauseFirst, false, false

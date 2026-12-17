@@ -148,8 +148,11 @@ type lease struct {
 	kv  bus.KeyValue
 	key string
 	// handBackKeys begins this machine's clean-hand-back marks (bus.ListenerHandBackPrefix): one
-	// key per lease revision a graceful stop of this machine vouched for.
+	// key per lease revision a graceful stop of this machine vouched for. standbyKeys begins its
+	// standby marks (bus.ListenerStandbyPrefix): one key per holder boot a pod that delivered
+	// without a lease stood by for (lease_standby.go).
 	handBackKeys string
+	standbyKeys  string
 	instance     string
 	boot         string
 	cfg          leaseConfig
@@ -198,10 +201,21 @@ type lease struct {
 	// handBack is whether the term is a candidate for a clean hand-back and replaced the revision
 	// of the record its acquiring write wrote over, which the mark that would vouch for that
 	// hand-back is keyed by (leaseStatus, HandBackMarked).
-	handBack       bool
-	replaced       uint64
-	resumed        bool
-	record         leaseRecord
+	handBack bool
+	replaced uint64
+	resumed  bool
+	// termRev is the revision of the write that began the term, an acquisition or a resume: a
+	// standby mark written after it is this term's (StandbyMarked). besideTerm is the term that
+	// subscribed beside a push binding it did not wait out (SubscribedBeside), zero while none did,
+	// and standbySeen when this process first read a standby mark for it, zero until then
+	// (BesideWait).
+	termRev     uint64
+	besideTerm  uint64
+	standbySeen time.Time
+	record      leaseRecord
+	// contendFirst is the record Contend's rounds first found another process holding, zero when
+	// none did (StoodByForAnEarlierReceiver).
+	contendFirst   leaseRecord
 	deliverSubject string
 	// staleBinding, unsettled and receiving are the holder's stale_binding, unsettled and
 	// receiving, written into the record from the next renewal or release on (SetStaleBinding,
@@ -241,6 +255,7 @@ func newLease(kv bus.KeyValue, machineID, instance string, cfg leaseConfig, now 
 		kv:           kv,
 		key:          bus.ListenerLeaseKey(machineID),
 		handBackKeys: bus.ListenerHandBackPrefix(bus.ListenerDurable(machineID)),
+		standbyKeys:  bus.ListenerStandbyPrefix(bus.ListenerDurable(machineID)),
 		instance:     instance,
 		boot:         hex.EncodeToString(boot[:]),
 		cfg:          cfg,
@@ -301,7 +316,10 @@ func (l *lease) Start(ctx context.Context) {
 // holder's next renewal lands, within renewEvery and one standby poll, not at its first read. A
 // round whose read failed, or whose take another write beat, runs again after the wait it
 // returned, and a round while this pod's receive connection is down takes nothing (poll). The
-// rounds' state is the loop's own (step), so Contend runs before Start and never beside it.
+// rounds' state is the loop's own (step), so Contend runs before Start and never beside it. The
+// first record its rounds find another process holding is kept (contendFirst), so the join can
+// tell a holder that already received when it first read the bucket from one that took the record
+// after (StoodByForAnEarlierReceiver).
 func (l *lease) Contend(ctx context.Context) leaseStatus {
 	var met uint64
 	for {
@@ -313,6 +331,11 @@ func (l *lease) Contend(ctx context.Context) leaseStatus {
 		if l.otherRev != 0 {
 			if met != 0 && l.otherRev != met {
 				return status
+			}
+			if met == 0 {
+				l.mu.Lock()
+				l.contendFirst = l.record
+				l.mu.Unlock()
 			}
 			met = l.otherRev
 		}
@@ -851,7 +874,9 @@ func (l *lease) renew() time.Duration {
 // a record its own release wrote (released, MarkHandBack). acquire records stale_binding itself,
 // which it carries over from the record it took. It stamps the term's start on this pod's
 // monotonic clock, which is how long a former holder that released the record has had to settle
-// (FormerHolder). Callers must hold l.mu.
+// (FormerHolder), and records the revision of the write that began it (l.rev, which both callers
+// set first), after which a standby mark for it is written (StandbyMarked); no term has subscribed
+// beside a binding when it starts (SubscribedBeside). Callers must hold l.mu.
 func (l *lease) startTermLocked(how leaseAcquisition, settle, handBack bool, replaced uint64, resumed bool) {
 	l.term++
 	l.termStarted = l.now()
@@ -859,6 +884,7 @@ func (l *lease) startTermLocked(how leaseAcquisition, settle, handBack bool, rep
 	l.settle, l.handBack, l.replaced, l.resumed = settle, handBack, replaced, resumed
 	l.unsettled, l.ackWaitOwed, l.receiving = settle, settle, false
 	l.released, l.releasedStale = 0, false
+	l.termRev, l.besideTerm, l.standbySeen = l.rev, 0, time.Time{}
 }
 
 // stepDown ends the holder's hold after a renewal found another pod's record.

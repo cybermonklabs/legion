@@ -1137,21 +1137,21 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 }
 
 // A listener takes part in its machine's delivery lease only when its NATS user may make each call
-// that the lease, its clean-hand-back marks and its delivery ledger send on the listener state
-// bucket: an open of the bucket that the grant refuses leaves the listener delivering without a
-// lease (cmd/listener's openDeliveryLease), and the session relays of such a listener follow no
-// loss deadline. Every pod of a machine id connects as that machine's one user, so the grant
-// decides for all of them alike. So every grant built on listenerGrant admits each of those calls
-// for its own machine and denies none of them: the sets the auth service answers a listener, a
-// webhook listener and Dispatch with (Listener, WebhookListener, Dispatch), and the sets a hub
-// renders for its listener, listener-host, webhook-listener-host, Dispatch and host users
-// (Listener, ListenerHost, WebhookListenerHost, Dispatch, Host). The calls are the bucket's stream
-// info, create and update, the account info a create sends first, a direct get and a write of the
-// lease key, of a hand-back mark and of a ledger key, and the reply inbox each answer comes back
-// on. The edge's grant admits none of the bucket's calls, since an edge listener runs without a
-// lease by design, and neither does a listener grant with ListenerState taken off, so no other
-// entry of these grants, every notification topic among them, admits them in ListenerState's
-// place.
+// that the lease, its clean-hand-back marks, its standby marks and its delivery ledger send on the
+// listener state bucket: an open of the bucket that the grant refuses leaves the listener
+// delivering without a lease (cmd/listener's openDeliveryLease), and the session relays of such a
+// listener follow no loss deadline. Every pod of a machine id connects as that machine's one user,
+// so the grant decides for all of them alike. So every grant built on listenerGrant admits each of
+// those calls for its own machine and denies none of them: the sets the auth service answers a
+// listener, a webhook listener and Dispatch with (Listener, WebhookListener, Dispatch), and the
+// sets a hub renders for its listener, listener-host, webhook-listener-host, Dispatch and host
+// users (Listener, ListenerHost, WebhookListenerHost, Dispatch, Host). The calls are the bucket's
+// stream info, create and update, the account info a create sends first, a direct get and a write
+// of the lease key, of a hand-back mark, of a standby mark and of a ledger key, and the reply inbox
+// each answer comes back on. The edge's grant admits none of the bucket's calls, since an edge
+// listener runs without a lease by design, and neither does a listener grant with ListenerState
+// taken off, so no other entry of these grants, every notification topic among them, admits them
+// in ListenerState's place.
 func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T) {
 	stream, keys := "KV_"+bus.ListenerStateBucket, "$KV."+bus.ListenerStateBucket+"."
 	bucketCalls := func(machineID string) []string {
@@ -1164,6 +1164,7 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 		for _, key := range []string{
 			bus.ListenerLeaseKey(machineID),
 			bus.ListenerHandBackPrefix(durable) + "7",
+			bus.ListenerStandbyPrefix(durable) + "0123456789abcdef",
 			bus.ListenerLedgerPrefix(durable) + "0123456789abcdef0123456789abcdef.ses_a",
 		} {
 			calls = append(calls, "$JS.API.DIRECT.GET."+stream+"."+keys+key, keys+key)
