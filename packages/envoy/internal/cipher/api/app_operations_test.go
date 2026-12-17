@@ -42,6 +42,9 @@ import (
 const (
 	// appDaemonAccount is the ServiceAccount BROKER_API_ACCOUNTS names as the daemons' caller.
 	appDaemonAccount = "system:serviceaccount:legion-system:example-daemond"
+	// appProofAccount is the answer-loop proof's ServiceAccount. The broker knows no caller name for
+	// the proof, so no BROKER_API_ACCOUNTS entry may list it, and the rig lists it under none.
+	appProofAccount = "system:serviceaccount:example-ns:example-answer-loop-proof"
 	// appSource is the stored github-app-kms (or github-app) secret every binding names, served
 	// through one profile of another name, as the deployment's App is; appID is the App its value
 	// names (policytest.TypeValue).
@@ -161,8 +164,8 @@ type appOpsRig struct {
 type appOpsSetup struct {
 	// secretType is appSource's type, policy.TypeGitHubAppKMS where empty.
 	secretType string
-	// bindings is BROKER_GITHUB_APP_OPERATIONS; nil binds Dispatch, the daemons and the proof to
-	// appSource and appID.
+	// bindings is BROKER_GITHUB_APP_OPERATIONS; nil binds Dispatch and the daemons to appSource and
+	// appID.
 	bindings map[string]appops.Binding
 	// unchecked leaves a github-app-kms binding unchecked, so the first operation signs.
 	unchecked bool
@@ -408,8 +411,9 @@ func TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer(t *testi
 }
 
 // TestAppOperationsAreRefusedToEveryOtherAccount: the Envoy listener and the access review are
-// listed callers without the power, and an account BROKER_API_ACCOUNTS does not list is no caller
-// at all; each is refused before GitHub or Cloud KMS is asked anything.
+// listed callers without the power, and an account BROKER_API_ACCOUNTS does not list, the
+// answer-loop proof's among them, is no caller at all; each is refused before GitHub or Cloud KMS
+// is asked anything.
 func TestAppOperationsAreRefusedToEveryOtherAccount(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -418,6 +422,7 @@ func TestAppOperationsAreRefusedToEveryOtherAccount(t *testing.T) {
 		{listenerAccount, "ACCOUNT_LACKS_POWER"},
 		{reviewAccount, "ACCOUNT_LACKS_POWER"},
 		{unlistedAccount, "ACCOUNT_NOT_LISTED"},
+		{appProofAccount, "ACCOUNT_NOT_LISTED"},
 	} {
 		for _, c := range appCalls {
 			_, err := c.call(rig.client(t, row.account))

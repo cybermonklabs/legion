@@ -352,7 +352,8 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 // secret must name, whitespace-separated <caller>=<SECRET NAME>:<App id> entries; unset binds
 // none. Each refusal names the setting and the whole entry: an entry of another form, a caller
 // the broker does not know or one that holds no App operation, a name that is no secret's, an App
-// id that is no number and a caller named twice.
+// id that is no number and a caller named twice. The answer-loop proof holds no caller name, so a
+// BROKER_API_ACCOUNTS entry naming it refuses the boot as any name the broker does not know does.
 func TestAppOperationsBindingsAreReadFromTheirSetting(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -397,6 +398,13 @@ func TestAppOperationsBindingsAreReadFromTheirSetting(t *testing.T) {
 	}
 	if daemons != 2 {
 		t.Fatalf("BROKER_API_ACCOUNTS loaded %d accounts calling as legion-daemond, want 2", daemons)
+	}
+
+	proof := maps.Clone(e)
+	proof["BROKER_API_ACCOUNTS"] += " answer-loop-proof=system:serviceaccount:example-ns:example-answer-loop-proof"
+	if _, err := Load(env(proof)); err == nil || !strings.HasPrefix(err.Error(), "BROKER_API_ACCOUNTS ") ||
+		!strings.Contains(err.Error(), strconv.Quote("answer-loop-proof")) || !strings.Contains(err.Error(), "does not know") {
+		t.Fatalf("Load with BROKER_API_ACCOUNTS naming answer-loop-proof = %v; want the refusal of a caller the broker does not know", err)
 	}
 
 	for _, row := range []struct{ entry, want string }{
