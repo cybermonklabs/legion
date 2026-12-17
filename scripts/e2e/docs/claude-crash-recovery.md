@@ -84,7 +84,7 @@ The rest run on the test binary, each for a fault no release path reaches:
 
 - `capture-off-managed` (`CF_MANAGED_DIR`): Claude Code reads managed settings from `/etc/claude-code`, which the build Job, running as uid 1000, cannot write; a guest with root reaches the fault on the released bridge.
 
-- `abandoned-response` (`hold_response`, `release_response`): the sync of the answer's record must still be in flight when Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it.
+- `abandoned-response-relaunch` and `abandoned-response-fresh` (`hold_response`, `release_response`): the sync of the answer's record must still be in flight when Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it.
 
 - `durable-take-loss` and `failed-read-take` (`arm_pipe`): the held reader stands for a hand-over record waiting for its sync while the frame's bound and the read that takes it run.
 
@@ -124,8 +124,11 @@ Wherever the reader is held, a release bridge would read Claude Code's stdout at
   The cut is `healthy-replay`'s, and its hand-over names no capture.
   The restart answers `undecided`, logs that the hand-over names no capture, and hands nothing over.
 
-- `abandoned-response`: Claude Code writes the Send's row and sends its model request; the helper holds the sync of the answer's first record, Claude Code is killed alone and reaped, and the sync then commits, so the capture's write of that answer goes to a closed connection.
-  With the transcript restored without the Send, the restart answers `undecided` and logs the model response of its capture after the hand-over as why.
+- `abandoned-response-relaunch` and `abandoned-response-fresh`: Claude Code writes the Send's row and sends its model request; the helper holds the sync of the answer's first record, Claude Code is killed alone and reaped, and the sync then commits.
+  The bridge, stopping after Claude Code's exit, cancels that batch's store append, so the capture holds the answer and the record is in the journal's file alone; the transcript is restored without the Send.
+  A restart reaches it by one of two paths.
+  A relaunch into the same pod keeps the file, whose record the bridge's open sends to the store (`-relaunch`): the restart answers `undecided`, logs the model response of its capture after the hand-over as why, and hands nothing over.
+  A new pod restores the journal from the store, which lacks the record (`-fresh`): the first answer after a hand-over reaches Claude Code only once its record is in the store, so this one never did, and the restart hands the Send over once more, its turn writes one row of it, and the abandoned answer is in no transcript.
 
 - `foreign-hook`: the person's own settings install a `UserPromptSubmit` hook, which logs each run and, on the Send, waits until the kill, so Claude Code sends no model request.
   With the transcript cut there, the restart hands the frame over once with the same line, its hand-over record's reason names the settings file's hook, the bridge logs the hook's second run, the hook runs again, and the transcript holds one row of the Send.
@@ -188,7 +191,9 @@ Each control removes the rule under test inside its row, after the row's claim p
 
 - `replay-without-capture`, in `capture-off-managed` and `capture-off-provider`: a hand-over that names no capture bars nothing, so the restart hands the frame over and the claim of `undecided` fails.
 
-- `remove-abandoned-response`, in `abandoned-response`: the journal is restored without the response records after the hand-over; the restart hands the frame over once more.
+- `remove-abandoned-response`, in `abandoned-response-relaunch`: the journal's file and row lose the response records after the hand-over; the restart hands the frame over once more.
+
+- `false-take-absent-context`, in `abandoned-response-fresh`: the restart takes the Send while the restored transcript holds no row of it, and the claim of one hand-over fails.
 
 - `hook-rerun-unrecorded`, in `foreign-hook`: the replay's hand-over record leaves out the hook's second run, and the claim on its reason fails.
 

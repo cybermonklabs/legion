@@ -475,6 +475,17 @@ class Case:
                 self.put_row(path, data)
         self.journal_row = self.transcript_row = None
 
+    def kept_workspace(self):
+        """The workspace a relaunch into the same pod starts in: the configuration directory as the
+        kill left it, which the launcher's restore never shortens. A transcript or journal the row
+        names goes into its file as well as its row: a transcript as Claude Code leaves it when its
+        append of a row fails, a journal as the bridge left its file."""
+        for path, data in ((self.journal, self.journal_row), (self.transcript, self.transcript_row)):
+            if data is not None:
+                path.write_bytes(data)
+                self.put_row(path, data)
+        self.journal_row = self.transcript_row = None
+
     def start_keeper(self, seed):
         """Runs the launcher's keeper of the session (crashkeeper_test.go.txt), as a start runs it
         before its child: a resume restores the transcript, the phase-reminder record and the
@@ -562,7 +573,10 @@ class Case:
         generation['envoy'] = dict(server=None, why='the native ended before it started the claude-envoy server' if not same_process(native)
                                    else 'no claude-envoy server under the native in 60 s')
 
-    def start(self, seed=False, control=None, env=None):
+    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True):
+        """Starts a generation: in a fresh workspace, or with relaunch in the kept one, after the
+        launcher's restore. With envoy it returns once the claude-envoy server runs under Claude Code;
+        a row that stops the native at once starts it without."""
         if self.native is not None:
             require(not same_process(self.native), 'an earlier native process still lives at the replacement start')
         self.gen += 1
@@ -572,6 +586,8 @@ class Case:
         self.inboxtmp.mkdir()
         if seed:
             shutil.copytree(self.config, self.d / 'launch-config')
+        elif relaunch:
+            self.kept_workspace()
         else:
             self.fresh_workspace()
         restored = self.start_keeper(seed)
@@ -628,7 +644,8 @@ class Case:
         name = control or ('bridge.test' if self.mode == 'seam' else 'legion')
         generation = dict(generation=self.gen, binary=name, binary_sha256=digest, bridge=bridge, native=self.native,
                           capture_id=capture and capture.group(1), capture_off=direct,
-                          launcher_restore=dict(resumed=not seed, files=restored, after_restore=acts), envoy=None)
+                          launcher_restore=dict(resumed=not seed, workspace='kept' if relaunch else 'fresh', files=restored,
+                                                after_restore=acts), envoy=None)
         self.result['generations'].append(generation)
         self.watcher = threading.Thread(target=self.watch_envoy, args=(generation, self.native), daemon=True)
         self.watcher.start()
@@ -640,6 +657,9 @@ class Case:
             require(not capture and direct, 'the bridge started a capture where none may start')
         if seed:
             wait_for(lambda: 'seeded session' in self.stderr(), 'native seed')
+        if envoy:
+            seen = wait_for(lambda: generation['envoy'], 'the claude-envoy server under Claude Code', 75)
+            setup(seen.get('server'), 'no claude-envoy server under Claude Code: ' + repr(seen.get('why')))
         return self
 
     @property
@@ -783,14 +803,17 @@ class Case:
         path = self.d / 'effects'
         return path.read_text().splitlines().count(self.token) if path.exists() else 0
 
-    def crash(self, together=False):
+    def crash(self, together=False, stored=True):
+        """Kills the generation once the keeper's save holds the transcript and, with stored, once the
+        journal's row holds every record the bridge committed; answers the journal's row then."""
         self.await_save()
         last = max((r['seq'] for event in self.commits() for r in event.get('added') or []), default=0)
 
-        def stored():
+        def in_store():
             rows = [json.loads(line) for line in (self.row(self.journal) or b'').splitlines() if line.strip()]
             return max((r['seq'] for r in rows), default=0) >= last
-        wait_for(stored, "the journal store's append of every committed record", 30)
+        if stored:
+            wait_for(in_store, "the journal store's append of every committed record", 30)
         keeper = identity(self.keeper.pid)
         self.keeper.kill()
         self.keeper.wait(timeout=10)
@@ -1590,7 +1613,7 @@ def replay_into_stopped(c, line):
     writes the replay only at its 30 s initialize bound, into the stopped native's stdin, which
     Claude Code never reads. Answers the replay's handover, the transcript at the kill and the
     committed image."""
-    c.start()
+    c.start(envoy=False)
     os.kill(c.native['pid'], signal.SIGSTOP)
     wait_for(lambda: identity(c.native['pid'])['state'] == 'T', 'restarted native stopped')
     replays = wait_for(c.appended_handovers, 'replay handover into the stopped native', 60)
@@ -2098,19 +2121,20 @@ def capture_off(c, how):
     require(base64.b64decode(replays[0]['line']) == line, 'the control replayed another line')
 
 
-def abandoned_response(c):
-    """abandoned-response: the model's answer to the Send's request is recorded durably after Claude
-    Code died, so the capture's write of it fails; with the transcript restored without the Send,
-    the restart leaves it undecided. The helper holds the sync of that answer's record until the
-    native is gone: the window in which a slow sync meets Claude Code's exit."""
+def abandoned_cut(c):
+    """The cut of both abandoned-response rows: the model's answer to the Send's request is recorded
+    in the journal's file after Claude Code died. The helper holds the sync of that answer's record
+    until the native is gone, the window in which a slow sync meets Claude Code's exit; once the sync
+    commits, the bridge, stopping after that exit, cancels the batch's store append, and the capture
+    holds the answer. So the record is in the file alone, and the session table's row lacks it."""
     c.prepare()
     c.response_gate = threading.Event()
     c.send()
     wait_for(lambda: len(c.appended_handovers()) == 1, 'durable handover')
     h = c.appended_handovers()[0]
     wait_for(c.own, 'native own row of the live delivery')
-    wait_for(lambda: any(c.token in user_texts(r['body']) for r in c.requests if r['generation'] == c.gen),
-             'native model request carrying the delivery')
+    request = wait_for(lambda: next((r for r in c.requests if r['generation'] == c.gen and c.token in user_texts(r['body'])), None),
+                       'native model request carrying the delivery')
     c.control('hold_response')
     c.response_gate.set()
     held = wait_for(lambda: next((e for e in records(c.g / 'seams.jsonl') if e.get('event') == 'sync_held'
@@ -2124,9 +2148,28 @@ def abandoned_response(c):
     c.control('release_response')
     recorded = wait_for(lambda: [r for _, r in c.committed('response') if r['seq'] > h['seq'] and not r.get('auxiliary')
                                  and r.get('capture_id') == h.get('capture_id')], "durable record of the abandoned model answer")
-    durable = c.crash()
-    coverage_preconditions(c, durable)
+    holding = wait_for(lambda: next((l for l in c.stderr().splitlines() if 'holding the answer, since the journal did not record its batch' in l), None),
+                       'the capture holding the abandoned answer')
+    durable = c.crash(stored=False)
+    physical = c.journal.read_bytes()
+    coverage_preconditions(c, physical)
+    setup(not model_answers([json.loads(l) for l in durable.splitlines()], h['seq']), "the session table's row holds the abandoned answer's record")
     setup(c.own(), 'the transcript at the kill holds no own row')
+    answer = next(e['message_id'] for e in c.responses if e['number'] == request['number'])
+    c.fact(held_records=[dict(seq=r.get('seq'), request=r.get('request'), bytes=r.get('bytes')) for r in held['added'] if r.get('kind') == 'response'],
+           abandoned_records=[dict(seq=r['seq'], request=r['request'], final=r.get('final'), bytes=r.get('bytes')) for r in recorded],
+           capture_log=holding, abandoned_message_id=answer)
+    return dict(h=h, durable=durable, physical=physical, answer=answer)
+
+
+def abandoned_response_relaunch(c):
+    """abandoned-response-relaunch: abandoned_cut, then a relaunch into the same pod, whose disk keeps
+    the journal's file with the abandoned answer's record, which the bridge's open sends the session
+    table, and a transcript without the Send, as Claude Code's dropped append of its row leaves it;
+    the restart leaves the Send undecided and logs the model response of its capture after the
+    handover as why."""
+    cut = abandoned_cut(c)
+    h = cut['h']
     c.restore_projects(c.baseline)
 
     def stays_undecided():
@@ -2134,22 +2177,59 @@ def abandoned_response(c):
         restart = c.restart_lines()
         require(restart and 'a model response of its capture after its handover' in restart[0], 'undecided for another reason: ' + repr(restart))
         return restart
-    c.start()
+    c.start(relaunch=True)
     restart = stays_undecided()
-    c.fact(held_records=[dict(seq=r.get('seq'), request=r.get('request'), bytes=r.get('bytes')) for r in held['added'] if r.get('kind') == 'response'],
-           abandoned_records=[dict(seq=r['seq'], request=r['request'], final=r.get('final'), bytes=r.get('bytes')) for r in recorded],
-           restart_log=restart[0], absent_context_answer=c.last_answer)
+    c.fact(restart_log=restart[0], absent_context_answer=c.last_answer)
     c.crash()
 
-    c.restore_journal(without_answers(durable, h))
+    c.restore_journal(without_answers(cut['physical'], h))
     c.restore_projects(c.baseline)
-    c.start()
+    c.start(relaunch=True)
     c.last_answer = None
-    refuted(c, 'remove-abandoned-response', "the abandoned answer's records removed from the restored journal",
+    refuted(c, 'remove-abandoned-response', "the abandoned answer's records removed from the journal's file and row",
             'a Send whose answer was recorded and never reached Claude Code stays undecided, with no replay', stays_undecided,
             lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
     replays = wait_for(c.appended_handovers, 'the control hands the frame over', 20)
     require(replays[0]['line'] == h['line'], 'the control replayed another line')
+
+
+def abandoned_response_fresh(c):
+    """abandoned-response-fresh: abandoned_cut, then the fresh workspace a replacement pod starts in,
+    whose restore of the journal from the session table lacks the abandoned answer's record, with a
+    transcript without the Send; the restart hands the Send over once more, its turn writes one row
+    of it, and the abandoned answer reaches no Claude Code."""
+    cut = abandoned_cut(c)
+    h = cut['h']
+    line = base64.b64decode(h['line'])
+    c.restore_projects(c.baseline)
+
+    def one_safe_handover():
+        restart, replay = replay_claim(c, line)
+        require('over once more' in restart, 'the restart did not hand the frame over once more: ' + restart)
+        require(names_this_generation(c, replay), 'replay handover does not name this generation native and capture')
+        wait_for(c.own_rows, 'own row of the frame handed over once more')
+        wait_for(c.idle, 'the replayed turn ends')
+        one_own_row(c)
+        forwarded = [r for _, r in c.native_rows() if r.get('type') == 'assistant' and (r.get('message') or {}).get('id') == cut['answer']]
+        require(not forwarded, 'the abandoned answer reached Claude Code: ' + json.dumps(forwarded)[:1000])
+        return restart, replay
+    restored = sha(next((c.baseline / 'projects').glob(f'*/{c.sid}.jsonl')).read_bytes())
+    c.start()
+    files = {f['path']: f['sha256'] for f in c.result['generations'][-1]['launcher_restore']['files']}
+    require(restored in files.values() and not c.own(c.baseline), "the launcher's restore did not bring back a transcript that lacks the Send")
+    restart, replay = one_safe_handover()
+    c.fact(restart_log=restart, replay_seq=replay['seq'], replay_answer=c.last_answer, own_rows=len(c.own_rows()))
+    c.crash()
+
+    c.restore_journal(cut['durable'])
+    c.restore_projects(c.baseline)
+    c.start(control='false-take-absent-context')
+    c.last_answer = None
+    refuted(c, 'false-take-absent-context', "a restart reads the held answer's absence as a take",
+            "a Send whose answer's record never reached the session table is handed over once more", one_safe_handover,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    control_restart = c.restart_lines()
+    require(control_restart and 'takes attempt' in control_restart[0], 'the control did not take the Send: ' + repr(control_restart))
 
 
 HOOK = '''import json, os, sys, time
@@ -2621,7 +2701,8 @@ ROWS = {
     'background-response': background_response,
     'capture-off-managed': lambda c: capture_off(c, 'managed'),
     'capture-off-provider': lambda c: capture_off(c, 'provider'),
-    'abandoned-response': abandoned_response,
+    'abandoned-response-relaunch': abandoned_response_relaunch,
+    'abandoned-response-fresh': abandoned_response_fresh,
     'foreign-hook': foreign_hook,
     'durable-take-loss': durable_take_loss,
     'failed-read-replay': failed_read_replay,
@@ -2663,6 +2744,7 @@ CONTROLS = {
     'auxiliary-oauth': ('auxiliary-counted',),
     'auxiliary-rewrite': ('first-response-kept',),
     'refused-fold': ('output-takes',),
+    'abandoned-response-fresh': ('false-take-absent-context',),
 }
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
@@ -2684,8 +2766,10 @@ SEAM_ROWS = {
                             'so it hands the Send over while that turn waits for its model; ' + HELD_READER),
     'capture-off-managed': ('CF_MANAGED_DIR', 'Claude Code reads managed settings from /etc/claude-code, which the build Job '
                             'runs as uid 1000 and cannot write; a guest with root reaches the fault on the released bridge'),
-    'abandoned-response': ('hold_response, release_response', "the sync of the answer's record must still be in flight when "
-                           "Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it"),
+    'abandoned-response-relaunch': ('hold_response, release_response', "the sync of the answer's record must still be in flight "
+                                    "when Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it"),
+    'abandoned-response-fresh': ('hold_response, release_response', "the sync of the answer's record must still be in flight when "
+                                 "Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it"),
     'durable-take-loss': ('arm_pipe', "the held reader stands for a hand-over record waiting for its sync, while the frame's bound "
                           'and the read that takes it run; ' + HELD_READER),
     'failed-read-take': ('arm_pipe', "durable-take-loss's cut; " + HELD_READER),

@@ -15,8 +15,8 @@ import (
 
 // crashKeeperVariable runs this test binary as the launcher side of
 // scripts/e2e/claude-crash-recovery/fixture.py, which names the act in it: keep, read or put.
-// TestMain runs a mainHelpers helper before its guard, so the guard's own git and jj runs cost a
-// read nothing.
+// TestMain runs a mainHelpers helper before its guard, which starts git and jj, so the fixture's
+// frequent reads do not wait on them.
 const crashKeeperVariable = "CRASH_FIXTURE_KEEPER"
 
 func init() {
