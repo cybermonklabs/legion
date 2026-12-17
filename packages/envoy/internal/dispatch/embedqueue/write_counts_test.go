@@ -107,13 +107,13 @@ var wantQueueWrites = map[string]map[string]int64{
 	"insert":        {"insert": 2},
 	"same title":    {},
 	"changed title": {"update_keep": 1},
-	"batch":         {"update_keep": 2, "update_vector": 1},
+	"batch":         {"update_keep": 2, "update_embed": 1},
 }
 
 // TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode makes each write of queueWrites:
 // the enqueue's inserts count as inserts, its write of an unchanged text counts nothing, its
 // update counts as one that keeps the vector, and the batch counts its settle and its claim as
-// updates that keep the vector and its commit as one that changes it.
+// updates that keep the vector and its commit of the row's first vector as update_embed.
 func TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -127,9 +127,10 @@ func TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode(t *testing.
 
 // TestTheQueueWritesCatchACountByEmbeddedAt is the control of
 // TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode: with a test of embedded_at put
-// in the place of the trigger function's tests of the vector, as a wrong build of it would be, the
-// batch's settle, which sets embedded_at and leaves the vector null, counts as an update that
-// changes the vector, and the batch's counts differ from those the test wants.
+// in the place of the trigger function's test of a changed vector and its TOAST-value test, as a
+// wrong build of it would be, the batch's settle, which sets embedded_at and leaves the vector
+// null, counts as an update that changes the vector, and the batch's counts differ from those the
+// test wants.
 func TestTheQueueWritesCatchACountByEmbeddedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -148,7 +149,7 @@ func TestTheQueueWritesCatchACountByEmbeddedAt(t *testing.T) {
 	wrong = strings.Replace(wrong, byVector, "when o.embedded_at is distinct from n.embedded_at then 'update_vector'", 1)
 	mustExec(t, database.Pool, wrong)
 	got := queueWrites(t, database)
-	if want := map[string]int64{"update_keep": 1, "update_vector": 2}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
+	if want := map[string]int64{"update_keep": 1, "update_vector": 1, "update_embed": 1}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
 		t.Fatalf("under a count by embedded_at the batch added %v, want %v, which differs from the %v the test wants", got["batch"], want, wantQueueWrites["batch"])
 	}
 }

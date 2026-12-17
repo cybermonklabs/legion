@@ -6,34 +6,37 @@
 -- transactions too and does not tell an update that changes the vector from one that keeps it,
 -- and embedded_at is overwritten at each embed and also set when a text with nothing to embed
 -- settles with no vector (embedqueue's settledNothingToEmbed). Each class costs the HNSW indexes of
--- embeddings differently: an insert and a vector change add an element to each graph that holds
--- the row, a delete and a vector change leave a dead one, and an update that keeps the vector adds
--- its tuple to the element it has.
+-- embeddings differently: an insert and a row's first vector add an element to each graph that
+-- holds the row and kill none; a vector replaced or removed, and a delete, leave a dead element;
+-- and an update that keeps the vector adds its tuple to the element it has.
 --
--- The table. Each row is one class of one write statement: insert, delete, update_vector (an
--- update that changes the vector, null included) or update_keep (one that leaves it as it was),
--- with how many rows of that class the statement wrote (n) and the start of its transaction (at,
--- now()). The hourly counts are the rows summed by the UTC hour of at and by class, so a
--- transaction counts in the hour it started. A row is written by the trigger function inside the
--- writing transaction, so a write that rolls back leaves none, whatever path wrote it. The table
--- takes appends alone, so no two writers wait on one row. The server's maintenance sweep
--- (store.SweepEmbeddingsWriteCounts) folds the rows older than two hours of each UTC hour and
--- class into one row stamped at the hour's start, and deletes the rows of the hours that ended
--- more than 35 days ago.
+-- The table. Each row is one class of one write statement: insert; delete; update_embed (an update
+-- that gives a row its first vector, the old one null and the new one not); update_vector (one that
+-- replaces or removes a vector, the old one not null and distinct from the new one); or update_keep
+-- (one that leaves the vector as it was), with how many rows of that class the statement wrote (n)
+-- and the start of its transaction (at, now()). The hourly counts are the rows summed by the UTC
+-- hour of at and by class, so a transaction counts in the hour it started. A row is written by the
+-- trigger function inside the writing transaction, so a write that rolls back leaves none,
+-- whatever path wrote it. The table takes appends alone, so no two writers wait on one row. The
+-- server's maintenance sweep (store.SweepEmbeddingsWriteCounts) folds the rows older than two
+-- hours of each UTC hour and class into one row stamped at the hour's start, and deletes the rows
+-- of the hours that ended more than 35 days ago.
 --
 -- The triggers. PostgreSQL takes transition tables only on a trigger of one event, so three
 -- statement-level AFTER triggers on embeddings share the function below, which branches on TG_OP.
 -- An INSERT ... ON CONFLICT DO UPDATE fires the INSERT trigger with the rows it inserted and the
 -- UPDATE trigger with the rows it updated. The function reads only the statement's transition
--- tables, never embeddings, and appends at most one row for each class with a count above zero.
--- The update branch joins the old and the new rows on the primary key (kind, id), which no writer
--- changes. A vector is 6,152 bytes, and vector's storage is EXTERNAL, so every stored vector lives
--- in embeddings' TOAST table and a transition table holds a pointer to it; comparing two vectors
--- reads both from there. An update that keeps the vector leaves the old row's TOAST value in the
--- new row, and PostgreSQL never changes a TOAST value in place, so where the old and the new row
--- name the same TOAST value (pg_column_toast_chunk_id) the vector is kept and neither is read.
--- Every other row, a vector the update writes, which the statement has not stored yet, or a null
--- vector, is compared with IS DISTINCT FROM. The other statement triggers of embeddings already
+-- tables, never embeddings, and appends at most one row for each class with a count above zero,
+-- so at most five rows a statement. The update branch joins the old and the new rows on the
+-- primary key (kind, id), which no writer changes. A vector is 6,152 bytes, and vector's storage
+-- is EXTERNAL, so every stored vector lives in embeddings' TOAST table and a transition table holds
+-- a pointer to it; comparing two vectors reads both from there. An update that keeps the vector
+-- leaves the old row's TOAST value in the new row, and PostgreSQL never changes a TOAST value in
+-- place, so where the old and the new row name the same TOAST value (pg_column_toast_chunk_id) the
+-- vector is kept and neither is read. Every other row, a vector the update writes, which the
+-- statement has not stored yet, or a null vector on either side, whose TOAST value is null, takes
+-- the explicit tests: a null old vector and a new one is update_embed, and otherwise IS DISTINCT
+-- FROM tells update_vector from update_keep. The other statement triggers of embeddings already
 -- make PostgreSQL keep its old and new rows for each statement, in tuplestores that all of one
 -- event's triggers share, so these triggers add the function's join and insert, not those copies.
 --
@@ -49,7 +52,7 @@
 -- deletes the rows, until this release's sweep serves again and folds that backlog.
 
 create table public.embeddings_write_counts (
-  class text not null check (class in ('insert', 'delete', 'update_vector', 'update_keep')),
+  class text not null check (class in ('insert', 'delete', 'update_embed', 'update_vector', 'update_keep')),
   n bigint not null check (n > 0),
   at timestamptz not null default now()
 );
@@ -71,6 +74,7 @@ begin
     select w.class, pg_catalog.count(*)
     from (select case
                    when pg_catalog.pg_column_toast_chunk_id(o.embedding) = pg_catalog.pg_column_toast_chunk_id(n.embedding) then 'update_keep'
+                   when o.embedding is null and n.embedding is not null then 'update_embed'
                    when o.embedding is distinct from n.embedding then 'update_vector'
                    else 'update_keep'
                  end as class

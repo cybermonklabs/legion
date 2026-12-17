@@ -127,10 +127,10 @@ var wrongBuilds = []wrongBuild{
 	{"in-migration", "i", []string{"i/serves_behind_holder"}, nil, []change{{
 		source: migrationSource, old: "\nend;\n$$;", new: inMigration,
 	}}},
-	{"own-transactions", "i", []string{"i/atomic"}, []string{"i/race", "i/coverage_start", "i/previous_build", "i/pg_trigger"}, []change{{
+	{"own-transactions", "i", []string{"i/atomic"}, []string{"i/race", "i/race_duplicate_object", "i/coverage_start", "i/previous_build", "i/pg_trigger"}, []change{{
 		source: triggersSource, old: createLoop, new: ownTransactions,
 	}}},
-	{"no-recheck", "i", []string{"i/race"}, nil, []change{{
+	{"no-recheck", "i", []string{"i/race_duplicate_object"}, []string{"i/race"}, []change{{
 		source: triggersSource, old: recheck, new: "\tvar present []string\n",
 	}}},
 	{"separate-transaction", "b", []string{"b/rollback"}, nil, []change{{
@@ -138,11 +138,14 @@ var wrongBuilds = []wrongBuild{
 		old:    "create index embeddings_write_counts_at on public.embeddings_write_counts (at);\n",
 		new:    "create index embeddings_write_counts_at on public.embeddings_write_counts (at);\n" + elsewhere,
 	}}},
-	{"embedded-at", "a", []string{"a/settle"}, nil, []change{
+	{"embedded-at", "a", []string{"a/settle"}, []string{"a/update_vector_null"}, []change{
 		{source: migrationSource, old: "                   when " + keptByToastValue + " then 'update_keep'\n", new: ""},
 		{source: migrationSource, old: "when o.embedding is distinct from n.embedding then 'update_vector'", new: "when o.embedded_at is distinct from n.embedded_at then 'update_vector'"},
 	}},
-	{"hot-flag", "a", []string{"a/update_keep", "a/settle", "a/upsert_update", "a/enqueue_update"}, nil, []change{{
+	{"first-vector-as-vector", "a", []string{"a/update_embed"}, nil, []change{{
+		source: migrationSource, old: "                   when o.embedding is null and n.embedding is not null then 'update_embed'\n", new: "",
+	}}},
+	{"hot-flag", "a", []string{"a/update_keep", "a/settle", "a/upsert_update", "a/enqueue_update"}, []string{"a/update_embed"}, []change{{
 		source:  migrationSource,
 		new:     hotFlag,
 		between: [2]string{"  else\n    insert into public.embeddings_write_counts (class, n)\n", "    group by w.class;\n  end if;"},
@@ -164,7 +167,7 @@ var wrongBuilds = []wrongBuild{
 		old:    "select class, sum(n), hour from rolled group by class, hour",
 		new:    "select class, sum(n), hour from rolled where class <> 'update_keep' group by class, hour",
 	}}},
-	{"null-chunk-kept", "a", []string{"a/update_vector"}, nil, []change{{
+	{"null-chunk-kept", "a", []string{"a/update_vector"}, []string{"a/update_embed", "a/update_vector_null"}, []change{{
 		source: migrationSource,
 		old:    keptByToastValue,
 		new:    "coalesce(" + keptByToastValue + ", true)",

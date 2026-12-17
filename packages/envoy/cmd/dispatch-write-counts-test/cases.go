@@ -119,7 +119,9 @@ func seed(ctx context.Context, c *caseRun) error {
 		  ('comment', 'wc-settle', '   ', 'h4', null, null, null, null),
 		  ('comment', 'wc-upsert-old', 'an old text', 'upsert-old', null, null, null, null),
 		  ('comment', 'wc-other', 'another vector', 'h5', 'h5', 'wc-model', `+vector("0.02")+`, now()),
-		  ('comment', 'wc-hour', 'a vector across an hour', 'h6', 'h6', 'wc-model', `+vector("0.01")+`, now())`,
+		  ('comment', 'wc-hour', 'a vector across an hour', 'h6', 'h6', 'wc-model', `+vector("0.01")+`, now()),
+		  ('comment', 'wc-embed', 'a first vector', 'h7', null, null, null, null),
+		  ('comment', 'wc-null', 'a vector removed', 'h8', 'h8', 'wc-model', `+vector("0.01")+`, now())`,
 		`insert into projects (key, name, default_assignee) values ('WCNT', 'Write counts', 'alice')`)
 	return err
 }
@@ -355,6 +357,10 @@ var classWrites = []write{
 		map[string]int64{"insert": 1}},
 	{"a/update_vector", `update embeddings set embedding = ` + vector("0.03") + `, embedded_at = now() where kind = 'comment' and id = 'wc-vector'`,
 		map[string]int64{"update_vector": 1}},
+	{"a/update_embed", `update embeddings set embedding = ` + vector("0.03") + `, embedded_at = now() where kind = 'comment' and id = 'wc-embed'`,
+		map[string]int64{"update_embed": 1}},
+	{"a/update_vector_null", `update embeddings set embedding = null where kind = 'comment' and id = 'wc-null'`,
+		map[string]int64{"update_vector": 1}},
 	{"a/update_keep", `update embeddings set next_attempt_at = now() + interval '10 minutes' where kind = 'comment' and id = 'wc-keep'`,
 		map[string]int64{"update_keep": 1}},
 	{"a/settle", settle, map[string]int64{"update_keep": 1}},
@@ -451,7 +457,7 @@ func caseB(ctx context.Context, c *caseRun) error {
 	if err != nil {
 		return err
 	}
-	want := map[string]int64{"insert": 2, "update_vector": 1, "update_keep": 3, "delete": 1}
+	want := map[string]int64{"insert": 2, "update_embed": 1, "update_vector": 2, "update_keep": 3, "delete": 1}
 	got := map[string]int64{}
 	for class := range want {
 		got[class] = committed[hourKey(started, class)] - sumOf(after, started, class)

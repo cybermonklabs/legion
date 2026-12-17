@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -94,12 +97,19 @@ func removeTheCounts(ctx context.Context, c *caseRun) error {
 	}
 }
 
+// writerWrite is one write of the writer: its transaction's start, now() as it read it before its
+// insert, and a time on the database's clock read after its commit.
+type writerWrite struct {
+	Started   time.Time `json:"started"`
+	Committed time.Time `json:"committed_by"`
+}
+
 // writer is a session of the build before: it inserts a comment's row of embeddings in a
-// transaction of its own every 300 ms, reading each transaction's start, knowing nothing of the
-// counts, until stopped.
+// transaction of its own every 100 ms, knowing nothing of the counts, until stopped, and keeps each
+// write's start and a clock read after its commit.
 type writer struct {
 	mu       sync.Mutex
-	starts   []time.Time
+	writes   []writerWrite
 	err      error
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -113,45 +123,125 @@ func startWriter(ctx context.Context, c *caseRun) *writer {
 		for n := 1; ; n++ {
 			started, err := countedTx(ctx, c.pool, fmt.Sprintf(
 				`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-previous-%d', 'a row', 'h')`, n))
+			var committed time.Time
+			if err == nil {
+				committed, err = databaseNow(ctx, c.pool)
+			}
 			w.mu.Lock()
 			if err != nil {
 				w.err = err
 				w.mu.Unlock()
 				return
 			}
-			w.starts = append(w.starts, started)
+			w.writes = append(w.writes, writerWrite{started.UTC(), committed.UTC()})
 			w.mu.Unlock()
 			select {
 			case <-w.stop:
 				return
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(100 * time.Millisecond):
 			}
 		}
 	}()
 	return w
 }
 
-// finish stops the writer, once however often it is called, and answers the starts of its writes,
-// or the error of the one that failed.
-func (w *writer) finish() ([]time.Time, error) {
+// awaitStartedFrom waits, at most bound, until the writer has committed a write whose transaction
+// started at or after at.
+func (w *writer) awaitStartedFrom(ctx context.Context, at time.Time, bound time.Duration) error {
+	return await(ctx, "a write of the writer that started after the coverage start", bound, func() (bool, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.err != nil {
+			return false, w.err
+		}
+		return slices.ContainsFunc(w.writes, func(write writerWrite) bool { return !write.Started.Before(at) }), nil
+	})
+}
+
+// finish stops the writer, once however often it is called, and answers its writes, or the error
+// of the one that failed.
+func (w *writer) finish() ([]writerWrite, error) {
 	w.stopOnce.Do(func() { close(w.stop) })
 	<-w.done
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.starts, w.err
+	return w.writes, w.err
 }
 
-// caseI checks the install of the triggers after boot (Verification's case i): a server boots on a
-// database one migration behind while another session holds embeddings, serves within
-// servingBehindAHolder (i/serves_behind_holder), logs its refused attempts (i/refused_logged), and
-// installs nothing while held (i/none_while_held); an attempt that fails after it created one
-// trigger leaves none and no coverage start (i/atomic); two attempts of the build under test that
-// race, the server's own install attempt run twice at once through a barrier, since the maintenance
-// lease runs one server's attempt at a time, each end in success or already installed, with one
-// creator, three triggers and one coverage start (i/race); a server logs the triggers in place
-// (i/installed_line), pg_trigger reads the three with that coverage start (i/pg_trigger,
-// i/coverage_start); and a writer of the build before, writing throughout, is counted from the
-// coverage start on and not before (i/previous_build).
+// lockBarrier is a pgx tracer that stops each attempt's first statement locking embeddings until
+// need attempts have reached it, then lets them all go at once: both racing attempts have then read
+// the catalog before their transaction, and they request the lock together, with all of their
+// 500 ms lock_timeout left. A later lock statement passes through. An attempt that waits for the
+// others longer than ten seconds goes on, and the barrier records that it timed out.
+type lockBarrier struct {
+	mu       sync.Mutex
+	need     int
+	arrived  int
+	open     chan struct{}
+	timedOut bool
+}
+
+func newLockBarrier(need int) *lockBarrier {
+	return &lockBarrier{need: need, open: make(chan struct{})}
+}
+
+func (b *lockBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.HasPrefix(strings.TrimSpace(data.SQL), "lock table public.embeddings") {
+		return ctx
+	}
+	b.mu.Lock()
+	select {
+	case <-b.open:
+		b.mu.Unlock()
+		return ctx
+	default:
+	}
+	b.arrived++
+	if b.arrived == b.need {
+		close(b.open)
+	}
+	b.mu.Unlock()
+	select {
+	case <-b.open:
+	case <-time.After(10 * time.Second):
+		b.mu.Lock()
+		b.timedOut = true
+		b.mu.Unlock()
+	}
+	return ctx
+}
+
+func (b *lockBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// dropTheTriggers drops the three write-count triggers on the case's database, where nothing holds
+// embeddings and no server runs.
+const dropTheTriggers = `drop trigger if exists embeddings_write_counts_insert on public.embeddings;
+	drop trigger if exists embeddings_write_counts_update on public.embeddings;
+	drop trigger if exists embeddings_write_counts_delete on public.embeddings`
+
+// duplicateObject reports whether err, or its message, is Postgres's duplicate_object (42710).
+func duplicateObject(err error) bool {
+	var pgErr *pgconn.PgError
+	return (errors.As(err, &pgErr) && pgErr.Code == "42710") || (err != nil && strings.Contains(err.Error(), "SQLSTATE 42710"))
+}
+
+// caseI checks the install of the triggers after boot (Verification's case i).
+//
+// On a database one migration behind, a writer of the build before starts and a session of the
+// case holds embeddings; two servers of the build boot behind the holder and serve within
+// servingBehindAHolder (i/serves_behind_holder), log refused attempts (i/refused_logged) and
+// install nothing while held (i/none_while_held). Once the holder leaves, a server installs them
+// and logs so (i/installed_line), and pg_trigger reads the three with one coverage start
+// (i/pg_trigger, i/coverage_start). The writer, which wrote throughout, is not counted for a write
+// that committed before the coverage start, and is counted for one whose transaction started at or
+// after it (i/previous_build), the case waiting for such a write.
+//
+// The servers are then stopped, so no maintenance pass runs beside the case's own attempts, and the
+// triggers dropped. An attempt whose UPDATE trigger the database refuses leaves no trigger and no
+// coverage start (i/atomic). Two attempts of the build, the server's own install function, are
+// let go at once just before their lock (lockBarrier): each ends in success or already installed,
+// with one creator and one coverage start, and three triggers carry it (i/race); none answers
+// duplicate_object, and no server logged one (i/race_duplicate_object).
 func caseI(ctx context.Context, c *caseRun) error {
 	first, err := c.startServer(ctx, "first", serverReadiness)
 	if err != nil {
@@ -166,13 +256,14 @@ func caseI(ctx context.Context, c *caseRun) error {
 	if err := removeTheCounts(ctx, c); err != nil {
 		return err
 	}
+	w := startWriter(ctx, c)
+	defer func() { _, _ = w.finish() }()
 	release, err := holdEmbeddings(ctx, c)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = release() }()
 
-	// Two servers of the build under test boot behind the holder.
 	servers := make([]serverProcess, 2)
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
@@ -190,21 +281,21 @@ func caseI(ctx context.Context, c *caseRun) error {
 	if len(c.failures) > 0 {
 		return nil
 	}
-	w := startWriter(ctx, c)
-	defer func() { _, _ = w.finish() }()
-	held := await(ctx, "a refused install attempt", triggersInstallBound, func() (bool, error) {
-		for _, process := range servers {
-			logged, err := os.ReadFile(process.logPath)
-			if err != nil {
-				return false, err
+	logsHold := func(line string) func() (bool, error) {
+		return func() (bool, error) {
+			for _, process := range servers {
+				logged, err := os.ReadFile(process.logPath)
+				if err != nil {
+					return false, err
+				}
+				if strings.Contains(string(logged), line) {
+					return true, nil
+				}
 			}
-			if strings.Contains(string(logged), triggersHeldLine) {
-				return true, nil
-			}
+			return false, nil
 		}
-		return false, nil
-	})
-	if held != nil {
+	}
+	if held := await(ctx, "a refused install attempt", triggersInstallBound, logsHold(triggersHeldLine)); held != nil {
 		c.fail("i/refused_logged", "no server logged a refused install attempt while embeddings was held: %v", held)
 	}
 	var triggers int
@@ -215,13 +306,78 @@ func caseI(ctx context.Context, c *caseRun) error {
 	if triggers != 0 {
 		c.fail("i/none_while_held", "embeddings carries %d write-count triggers while held, want none", triggers)
 	}
-
-	// Right after a pass a holder refused, the next is a minute away. The refusal is in place before
-	// the holder leaves, so a server's pass in between fails as the driver's attempt does.
-	if _, err := c.pool.Exec(ctx, refuseTheUpdateTrigger); err != nil {
+	if err := release(); err != nil {
 		return err
 	}
-	if err := release(); err != nil {
+	if installed := await(ctx, "a server's line that the triggers are in place", triggersInstallBound, logsHold(triggersInPlaceLine)); installed != nil {
+		c.fail("i/installed_line", "no server logged the triggers in place: %v", installed)
+		return nil
+	}
+	coverage, err := checkTriggers(ctx, c, "i")
+	if err != nil {
+		return err
+	}
+	if coverage.IsZero() {
+		return nil
+	}
+	if err := w.awaitStartedFrom(ctx, coverage, time.Minute); err != nil {
+		return err
+	}
+	writes, err := w.finish()
+	if err != nil {
+		return fmt.Errorf("the writer of the build before: %w", err)
+	}
+	rows, err := countRows(ctx, c.pool)
+	if err != nil {
+		return err
+	}
+	counted := map[time.Time]bool{}
+	for _, row := range rows {
+		if row.Class == "insert" && row.N == 1 {
+			counted[row.At] = true
+		}
+	}
+	before, after := 0, 0
+	for _, write := range writes {
+		switch {
+		case write.Committed.Before(coverage):
+			before++
+			if counted[write.Started] {
+				c.fail("i/previous_build", "the write that committed by %s, before the coverage start %s, is counted", write.Committed.Format(time.RFC3339Nano), coverage.Format(time.RFC3339Nano))
+			}
+		case !write.Started.Before(coverage):
+			after++
+			if !counted[write.Started] {
+				c.fail("i/previous_build", "the write whose transaction started at %s, not before the coverage start %s, is not counted", write.Started.Format(time.RFC3339Nano), coverage.Format(time.RFC3339Nano))
+			}
+		}
+	}
+	if before == 0 || after == 0 {
+		return fmt.Errorf("the writer of the build before committed %d writes before the coverage start and started %d after it; the case needs both", before, after)
+	}
+
+	for _, process := range servers {
+		if err := process.stop(); err != nil {
+			return err
+		}
+	}
+	duplicates := 0
+	for _, process := range servers {
+		logged, err := os.ReadFile(process.logPath)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(logged), "SQLSTATE 42710") || strings.Contains(string(logged), "already exists") {
+			duplicates++
+		}
+	}
+	if duplicates > 0 {
+		c.fail("i/race_duplicate_object", "%d servers logged a duplicate trigger", duplicates)
+	}
+	if _, err := c.pool.Exec(ctx, dropTheTriggers); err != nil {
+		return err
+	}
+	if _, err := c.pool.Exec(ctx, refuseTheUpdateTrigger); err != nil {
 		return err
 	}
 	pool := store.NewPool(c.pool)
@@ -240,139 +396,81 @@ func caseI(ctx context.Context, c *caseRun) error {
 			created, atomicErr, left, start)
 	}
 
+	if _, err := c.pool.Exec(ctx, dropTheTriggers); err != nil {
+		return err
+	}
+	config, err := pgxpool.ParseConfig(c.dsn)
+	if err != nil {
+		return err
+	}
+	barrier := newLockBarrier(2)
+	config.ConnConfig.Tracer = barrier
+	gated, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer gated.Close()
 	type attempt struct {
 		Start   time.Time `json:"coverage_start"`
 		Created bool      `json:"created"`
 		Error   string    `json:"error,omitempty"`
 	}
 	attempts := make([]attempt, 2)
-	barrier := make(chan struct{})
-	// The two attempts meet inside the install's lock wait: a holder of embeddings keeps both waiting
-	// on their LOCK TABLE, past their read of the catalog before the transaction, until the driver
-	// sees both waiting and lets the holder go; the first then installs, and the second waits for
-	// its commit, well within its 500 ms.
-	raceRelease, err := holdEmbeddings(ctx, c)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = raceRelease() }()
+	racePool := store.NewPool(gated)
 	for i := range attempts {
 		wg.Go(func() {
-			<-barrier
-			at, created, err := store.InstallEmbeddingsWriteCountsTriggers(ctx, pool)
+			at, created, err := store.InstallEmbeddingsWriteCountsTriggers(ctx, racePool)
 			attempts[i] = attempt{Start: at, Created: created}
 			if err != nil {
 				attempts[i].Error = err.Error()
+				if duplicateObject(err) {
+					c.fail("i/race_duplicate_object", "racing attempt %d ended in duplicate_object: %v", i+1, err)
+				}
 			}
 		})
 	}
-	close(barrier)
-	waiting, deadline := 0, time.Now().Add(400*time.Millisecond)
-	for waiting < 2 && time.Now().Before(deadline) {
-		if err := c.pool.QueryRow(ctx, `select count(*) from pg_locks
-			where relation = 'public.embeddings'::regclass and mode = 'ShareRowExclusiveLock' and not granted`).Scan(&waiting); err != nil {
-			return err
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := raceRelease(); err != nil {
-		return err
-	}
 	wg.Wait()
-	if waiting < 2 {
-		return fmt.Errorf("the racing attempts did not both wait on the install's lock within 400 ms (%d did; attempts %+v)", waiting, attempts)
+	if barrier.timedOut {
+		return fmt.Errorf("the racing attempts did not both reach the lock within 10 s (attempts %+v)", attempts)
 	}
 	creators := 0
 	for i, a := range attempts {
-		if a.Error != "" {
+		if a.Error != "" && !strings.Contains(a.Error, "SQLSTATE 42710") {
 			c.fail("i/race", "racing attempt %d ended in %s, want success or already installed", i+1, a.Error)
 		}
 		if a.Created {
 			creators++
 		}
 	}
-	if creators != 1 || !attempts[0].Start.Equal(attempts[1].Start) {
-		c.fail("i/race", "the racing attempts answered %+v, want one creator and one coverage start", attempts)
-	}
-
-	installed := await(ctx, "a server's line that the triggers are in place", triggersInstallBound, func() (bool, error) {
-		for _, process := range servers {
-			logged, err := os.ReadFile(process.logPath)
-			if err != nil {
-				return false, err
-			}
-			if strings.Contains(string(logged), triggersInPlaceLine) {
-				return true, nil
-			}
-		}
-		return false, nil
-	})
-	if installed != nil {
-		c.fail("i/installed_line", "no server logged the triggers in place: %v", installed)
-	}
-	coverage, err := checkTriggers(ctx, c, "i")
+	raced, err := checkRaceEnd(ctx, c)
 	if err != nil {
 		return err
 	}
-	if !coverage.IsZero() && creators == 1 {
-		for _, a := range attempts {
-			if a.Created && !a.Start.Equal(coverage) {
-				c.fail("i/coverage_start", "the creating attempt answered coverage start %s, the triggers record %s", a.Start.Format(time.RFC3339Nano), coverage.Format(time.RFC3339Nano))
-			}
-		}
+	if creators != 1 || !attempts[0].Start.Equal(attempts[1].Start) || raced.IsZero() || !raced.Equal(attempts[0].Start) {
+		c.fail("i/race", "the racing attempts answered %+v and the triggers record %s, want one creator, one coverage start and three triggers carrying it",
+			attempts, raced.Format(time.RFC3339Nano))
 	}
+	return c.record("install", map[string]any{"attempts": attempts, "coverage_start": coverage, "writes_before": before, "writes_after": after,
+		"atomic_error": fmt.Sprint(atomicErr), "race_coverage_start": raced})
+}
 
-	time.Sleep(time.Second)
-	starts, err := w.finish()
+// checkRaceEnd reads the triggers after the race: the coverage start the three carry where all
+// three are there with one, and the zero time otherwise.
+func checkRaceEnd(ctx context.Context, c *caseRun) (time.Time, error) {
+	var names, comments []string
+	if err := c.pool.QueryRow(ctx, `select coalesce(array_agg(tgname::text order by tgname), '{}'),
+		coalesce(array_agg(coalesce(obj_description(oid, 'pg_trigger'), '') order by tgname), '{}')
+		from pg_trigger where tgrelid = 'public.embeddings'::regclass and tgname like 'embeddings_write_counts_%'`).Scan(&names, &comments); err != nil {
+		return time.Time{}, err
+	}
+	if len(names) != 3 || slices.ContainsFunc(comments, func(comment string) bool { return comment != comments[0] }) {
+		return time.Time{}, nil
+	}
+	start, err := time.Parse(time.RFC3339Nano, comments[0])
 	if err != nil {
-		return fmt.Errorf("the writer of the build before: %w", err)
+		return time.Time{}, nil
 	}
-	rows, err := countRows(ctx, c.pool)
-	if err != nil {
-		return err
-	}
-	counted := map[time.Time]bool{}
-	for _, row := range rows {
-		if row.Class == "insert" && row.N == 1 {
-			counted[row.At] = true
-		}
-		if !coverage.IsZero() && row.At.Before(coverage.Add(-time.Second)) {
-			c.fail("i/previous_build", "a count stamped %s, before the coverage start %s: %+v", row.At.Format(time.RFC3339Nano), coverage.Format(time.RFC3339Nano), row)
-		}
-	}
-	before, after := 0, 0
-	for _, started := range starts {
-		switch {
-		case coverage.IsZero():
-		case started.Before(coverage.Add(-time.Second)):
-			before++
-			if counted[started.UTC()] {
-				c.fail("i/previous_build", "the write of %s, before the coverage start %s, is counted", started.Format(time.RFC3339Nano), coverage.Format(time.RFC3339Nano))
-			}
-		case started.After(coverage.Add(time.Second)):
-			after++
-			if !counted[started.UTC()] {
-				c.fail("i/previous_build", "the write of %s, after the coverage start %s, is not counted", started.Format(time.RFC3339Nano), coverage.Format(time.RFC3339Nano))
-			}
-		}
-	}
-	if before == 0 || after == 0 {
-		return fmt.Errorf("the writer of the build before wrote %d times before the coverage start and %d after it; the case needs both", before, after)
-	}
-	failed := 0
-	for _, process := range servers {
-		logged, err := os.ReadFile(process.logPath)
-		if err != nil {
-			return err
-		}
-		if strings.Contains(string(logged), "duplicate_object") || strings.Contains(string(logged), "already exists") {
-			failed++
-		}
-	}
-	if failed > 0 {
-		c.fail("i/race", "%d servers logged a duplicate trigger", failed)
-	}
-	return c.record("install", map[string]any{"attempts": attempts, "coverage_start": coverage, "writes_before": before, "writes_after": after, "atomic_error": fmt.Sprint(atomicErr)})
+	return start.UTC(), nil
 }
 
 // caseG checks the rollback under a held lock (Verification's case g): with the triggers in place

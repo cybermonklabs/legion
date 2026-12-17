@@ -18,8 +18,11 @@ import (
 // longer than the runner's retry budget (pgmigrate.LockTimeoutRetryBudget, three minutes) fails the
 // boot. The maintenance sweep instead makes one attempt each pass (api's maintenancePass), which
 // gives up within EmbeddingsWriteCountsTriggersLockTimeout, so such a holder delays the counts and
-// never the boot. Migration 20261216191120_embeddings_write_counts creates the table and the
-// function the triggers call.
+// never the boot. A routine autovacuum holds it off too: Postgres cancels one for a lock request
+// only after deadlock_timeout (1 s by default), and an attempt gives up before then. While the
+// triggers are not installed, each attempt that waits holds the writes of embeddings queued behind
+// its request for up to its lock timeout, once a minute. Migration
+// 20261216191120_embeddings_write_counts creates the table and the function the triggers call.
 //
 // The triggers are the table's, so every session's writes count from the install's commit on,
 // whatever build wrote them: during a roll, the release before's writes count as this release's
@@ -32,7 +35,7 @@ const EmbeddingsWriteCountsTriggersLockTimeout = 500 * time.Millisecond
 
 // ErrEmbeddingsWriteCountsTriggersHeld is an attempt giving up within its lock timeout behind
 // another session's lock on embeddings.
-var ErrEmbeddingsWriteCountsTriggersHeld = errors.New("another session holds a lock on embeddings that the write counts' triggers wait for (a vacuum to prevent wraparound, a manual VACUUM or an index build), so this attempt installs none")
+var ErrEmbeddingsWriteCountsTriggersHeld = errors.New("another session holds a lock on embeddings that the write counts' triggers wait for (an autovacuum, a manual VACUUM or an index build), so this attempt installs none")
 
 // writeCountsTrigger is one of the three triggers and the statement that creates it: a
 // statement-level AFTER trigger of one event, since Postgres takes transition tables only on a
