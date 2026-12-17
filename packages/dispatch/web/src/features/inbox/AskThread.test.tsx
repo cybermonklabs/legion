@@ -686,9 +686,10 @@ test("the thread's read of its unsent reply draws again only when that text chan
 });
 
 // The Inbox's reading column draws an ask's whole thread, and the column draws again whenever the
-// thread's row is read again - a reply elsewhere, a read mark - with the row's issue unchanged. A
-// reply already on screen is not drawn again then, since a long thread drawn whole at each read
-// holds the page while it draws.
+// thread's row is read again - a reply elsewhere, a read mark, a row added above it - and the read
+// hands back the row's unchanged issue as a new object of the same value. A reply already on
+// screen is not drawn again then, since a long thread drawn whole at each read holds the page
+// while it draws.
 test("a thread row read again with its issue unchanged draws none of the thread's replies again", () => {
   const row = {
     issue: { key: "CORE-1", title: "Ship it" },
@@ -723,7 +724,8 @@ test("a thread row read again with its issue unchanged draws none of the thread'
     const shown = view.container.querySelectorAll("[data-reply]").length;
     expect(shown).toBe(2);
     expect(drawnReplies).toHaveBeenCalledTimes(shown);
-    view.rerender(page({ ...row, last_reply_at: "2026-09-09T03:00:00Z" } as MyReplyRow));
+    const readAgain = { ...row, issue: { key: "CORE-1", title: "Ship it" } };
+    view.rerender(page({ ...readAgain, last_reply_at: "2026-09-09T03:00:00Z" } as MyReplyRow));
     expect(drawnReplies).toHaveBeenCalledTimes(shown);
   } finally {
     view.unmount();

@@ -148,23 +148,35 @@ export function threadKind(thread: MyReplyRow): InboxThreadKind {
   return thread.kind === "agent" ? "agent" : "reply";
 }
 
-/** The owner `threadOwner` answered for each issue and document a row names. A read that answers
- *  again keeps each unchanged issue and document as it was, so the rows of every read name one
- *  owner, and a reply drawn again only when its props change (`AskThread`'s `AskReply`) is not
- *  drawn again whenever the row of its thread is. */
-const owners = new WeakMap<object, OpenAskOwner>();
+/** One owner object for each issue and document a row names, by value: a read that answers
+ *  again, or a row moved by one added or removed above it, names the same issue in a new object,
+ *  and a reply drawn again only when its props change (`AskThread`'s `AskReply`) must still see
+ *  one owner, or a long thread is drawn whole at each read. */
+const owners = new Map<string, OpenAskOwner>();
 
 /** The issue or project document a thread belongs to, or null for an Agent row, which belongs
  *  to neither: its thread is a message the reader sent a session. */
 export function threadOwner(thread: MyReplyRow): OpenAskOwner | null {
   if (thread.kind === "agent") return null;
   const { document, issue } = thread;
-  if (issue !== undefined) return keptOwner(issue, owners.get(issue) ?? { issue });
-  return document === undefined ? null : keptOwner(document, owners.get(document) ?? { document });
+  if (issue !== undefined) return keptOwner(`issue ${JSON.stringify(issue)}`, { issue });
+  if (document === undefined) return null;
+  return keptOwner(`document ${JSON.stringify(document)}`, { document });
 }
 
-function keptOwner(named: object, owner: OpenAskOwner): OpenAskOwner {
-  owners.set(named, owner);
+/** The project document a thread's row names, the one object for its value (`threadOwner`), or
+ *  undefined where the row names none. */
+export function threadDocument(thread: MyReplyRow): MyReplyRow["document"] {
+  const { document } = thread;
+  if (document === undefined) return undefined;
+  const owner = keptOwner(`document ${JSON.stringify(document)}`, { document });
+  return "document" in owner ? owner.document : document;
+}
+
+function keptOwner(key: string, owner: OpenAskOwner): OpenAskOwner {
+  const kept = owners.get(key);
+  if (kept !== undefined) return kept;
+  owners.set(key, owner);
   return owner;
 }
 
