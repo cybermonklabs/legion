@@ -382,12 +382,12 @@ func TestTheOldestRelationLineIsReadAfterThePassesLastVacuum(t *testing.T) {
 			if oldest != "" {
 				t.Fatalf("a run line follows the oldest-relation line:\n%s", output.String())
 			}
-			lastRun = line
+			lastRun = strings.TrimSuffix(line, "\n")
 		case oldestMessage:
 			if oldest != "" {
 				t.Fatalf("one pass logged two oldest-relation lines:\n%s", output.String())
 			}
-			oldest = line
+			oldest = strings.TrimSuffix(line, "\n")
 		case "dispatch: HNSW freeze inventory":
 			if oldest == "" {
 				t.Fatalf("the inventory came before the oldest-relation line:\n%s", output.String())
