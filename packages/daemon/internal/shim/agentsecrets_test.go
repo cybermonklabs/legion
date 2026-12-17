@@ -1,6 +1,8 @@
 package shim_test
 
 import (
+	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/ghairlock"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -55,6 +58,44 @@ esac
 	return path
 }
 
+// writeFakeLegion is `legion` as the shim runs it beside the renewer: each run appends to keep.log
+// beside the key a line with its pid and a line of its arguments, each NUL-terminated, then exits
+// AGENT_SECRETS_TEST_KEEP_EXIT where that is set, and sleeps where it is not.
+func writeFakeLegion(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "legion")
+	script := `#!/bin/sh
+{ printf 'keep %s\n' "$$"; printf '%s\0' "$@"; printf '\n'; } >>"$AGENT_SECRETS_KEY_DIR/keep.log"
+if [ -n "$AGENT_SECRETS_TEST_KEEP_EXIT" ]; then exit "$AGENT_SECRETS_TEST_KEEP_EXIT"; fi
+exec sleep 300
+`
+	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// keeperRuns is the arguments of each run keep.log records.
+func keeperRuns(t *testing.T, keyDir string) [][]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(keyDir, "keep.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines)%2 != 0 {
+		t.Fatalf("keep.log holds %q, which is no list of runs", raw)
+	}
+	var recorded [][]string
+	for i := 0; i < len(lines); i += 2 {
+		if _, err := strconv.Atoi(strings.TrimPrefix(lines[i], "keep ")); err != nil || !strings.HasPrefix(lines[i], "keep ") {
+			t.Fatalf("keep.log holds %q, which is no list of runs", raw)
+		}
+		recorded = append(recorded, strings.Split(strings.TrimSuffix(lines[i+1], "\x00"), "\x00"))
+	}
+	return recorded
+}
+
 func agentSecretsConfig(t *testing.T, socket string, o *omp) (shim.Config, string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -67,7 +108,7 @@ func agentSecretsConfig(t *testing.T, socket string, o *omp) (shim.Config, strin
 		t.Fatal(err)
 	}
 	cfg := config(t, socket, o)
-	cfg.AgentSecrets = &shim.AgentSecrets{KeyDir: keyDir, TokenFile: tokenFile, Binary: writeFakeAgentSecrets(t, dir)}
+	cfg.AgentSecrets = &shim.AgentSecrets{KeyDir: keyDir, TokenFile: tokenFile, Binary: writeFakeAgentSecrets(t, dir), Legion: writeFakeLegion(t, dir)}
 	cfg.Env = append(cfg.Env, "AGENT_SECRETS_KEY_DIR="+keyDir, "AGENT_SECRETS_URL=http://broker.test")
 	return cfg, keyDir, tokenFile
 }
@@ -155,6 +196,40 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	r.stop(t)
 	if after, err := os.ReadFile(filepath.Join(keyDir, "renew.log")); err != nil || !slices.Equal(after, raw) {
 		t.Fatalf("renew.log %q (%v), want exactly the one renewer already recorded in %q", after, err, raw)
+	}
+	if _, err := os.Stat(filepath.Join(keyDir, "keep.log")); !errors.Is(err, fs.ErrNotExist) || r.log.count("keeper") != 0 {
+		t.Fatalf("a role whose environment names no %s started the gh-airlock keeper (keep.log: %v):\n%s", ghairlock.DirVar, err, r.log)
+	}
+}
+
+// TestEnrollmentStartsTheKeeperBesideTheRenewer: a role whose environment names the airlock mirror
+// gets `<legion> gh-airlock keep --agent-secrets-bin <agent-secrets>` beside its renewer, which
+// keeps a broker grant for each owner its gh files mark: one keeper per shim, started again
+// renewRestartDelay after it exits, as the renewer is, and none more for a later enrollment frame.
+func TestEnrollmentStartsTheKeeperBesideTheRenewer(t *testing.T) {
+	path := socketPath(t)
+	stub := listen(t, path)
+	o := newOMP(t)
+	cfg, keyDir, _ := agentSecretsConfig(t, path, o)
+	cfg.Env = append(cfg.Env, ghairlock.DirVar+"="+filepath.Join(t.TempDir(), "gh-airlock"), "AGENT_SECRETS_TEST_KEEP_EXIT=1")
+	clock := newClock()
+	r := run(t, cfg, clock)
+	peer := stub.accept(t)
+	peer.open(t)
+
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
+	clock.next(t, fakeRenewRestartDelay).elapse()
+	clock.next(t, fakeRenewRestartDelay)
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-2", EnrollmentID: "enr-2"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-2", OK: true})
+	r.stop(t)
+	want := []string{"gh-airlock", "keep", "--agent-secrets-bin", cfg.AgentSecrets.Binary}
+	if runs := keeperRuns(t, keyDir); len(runs) != 2 || !slices.Equal(runs[0], want) || !slices.Equal(runs[1], want) {
+		t.Fatalf("the keeper ran %q, want %q twice: at the enrollment, and once after it exited", runs, want)
+	}
+	if r.log.count("renewer started") != 1 || r.log.count("gh-airlock keeper started") != 2 || r.log.count("gh-airlock keeper exited") != 2 {
+		t.Fatalf("shim log:\n%s", r.log)
 	}
 }
 
