@@ -82,8 +82,8 @@
 #                                no workflow, and one narrowed past A3, opens no page and installs
 #                                nothing.
 #
-# Everything the run starts is its own and stopped by exact pid on exit: Postgres (the zonky
-# embedded-postgres binaries with Debian's pgvector), nats-server, the recording proxy, the Envoy
+# Everything the run starts is its own and stopped by exact pid on exit: Postgres (theseus-rs's
+# PostgreSQL 18 with pgvector and pg_textsearch), nats-server, the recording proxy, the Envoy
 # inbox, the listener, Dispatch, each daemon and its private tmux server, and the keepers holding
 # the listener's, Dispatch's and the daemons' ports. The run's GitHub writes
 # are on the smoke repository (A17, A18, A19's pull requests, comments and reviews, each recorded by
@@ -109,14 +109,18 @@ transcript_to "$evidence/transcript.log"
 export LEGION_E2E_RUN=$work
 
 # ---- pins ------------------------------------------------------------------------------------------
-# Postgres 17 from the zonky embedded-postgres jar on Maven Central, with Debian trixie's pgvector
-# for 17 copied into it (Dispatch's migrations create the vector extension).
-pg_version=17.6.0
-pg_jar_url=https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/$pg_version/embedded-postgres-binaries-linux-amd64-$pg_version.jar
-pg_jar_sha256=23da5a044b4fb7a5a081a45008c95749c873305328d73f86aefd56922ce1d29d
+# PostgreSQL 18 as //bazel/postgres builds it (bazel/postgres/extensions.bzl): theseus-rs's
+# relocatable binaries, conda-forge's pgvector (Dispatch's migrations create the vector extension)
+# and PGDG's pg_textsearch, which Dispatch's search needs preloaded (migration 20261208053027).
+pg_version=18.7.0
+pg_archive_url=https://github.com/theseus-rs/postgresql-binaries/releases/download/$pg_version/postgresql-$pg_version-x86_64-unknown-linux-gnu.tar.gz
+pg_archive_sha256=53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4
+pgvector_package=pgvector-0.8.6-h1b92c21_0
+pgvector_url=https://conda.anaconda.org/conda-forge/linux-64/$pgvector_package.conda
+pgvector_sha256=c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395
+pg_textsearch_url=https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04%2B2_amd64.deb
+pg_textsearch_sha256=5889340d153f7454e773725d187f196cd8d2914c51e0cee9fba518e9ab83ba33
 debian_pool=https://deb.debian.org/debian/pool/main
-pgvector_deb=p/pgvector/postgresql-17-pgvector_0.8.0-1_amd64.deb
-pgvector_sha256=6e8a457eb252617b66cf7b2908c736127eae43703fffec94492ac131ca921515
 # tmux and the libraries it links, unpacked with dpkg-deb when the host has no tmux.
 tmux_debs=(
   "t/tmux/tmux_3.5a-3_amd64.deb e6b6aa51780044e2c4a0e618c33f832b70ec80caa30303e6c254a0c851b5af78"
@@ -479,23 +483,26 @@ fetch_pinned() {
   [ "$got" = "$want" ] || fail "$url has sha256 $got, not the pinned $want"
 }
 
-# provision_postgres unpacks the zonky jar's postgres-linux-x86_64.txz (Python's lzma and tarfile:
-# a pod has no xz) and copies pgvector's library and extension files into it, once per cache.
+# provision_postgres unpacks theseus-rs's tree, and merges into its lib/ and share/extension/
+# conda-forge's pgvector (a zip holding pkg-<package>.tar.zst) and pg_textsearch's library and
+# extension files from PGDG's .deb, once per cache, as bazel/postgres/extensions.bzl does.
 provision_postgres() {
   pg_root=$cache/postgres-$pg_version
-  [ -x "$pg_root/bin/postgres" ] && [ -f "$pg_root/lib/postgresql/vector.so" ] && return 0
-  fetch_pinned "$pg_jar_url" "$pg_jar_sha256" "$cache/postgres-$pg_version.jar"
-  fetch_pinned "$debian_pool/$pgvector_deb" "$pgvector_sha256" "$cache/$(basename "$pgvector_deb")"
-  rm -rf "$pg_root.part" "$work/pgvector"
-  python3 - "$cache/postgres-$pg_version.jar" "$pg_root.part" <<'PY'
-import io, lzma, sys, tarfile, zipfile
-jar = zipfile.ZipFile(sys.argv[1])
-name = next(n for n in jar.namelist() if n.endswith(".txz"))
-tarfile.open(fileobj=io.BytesIO(lzma.decompress(jar.read(name)))).extractall(sys.argv[2], filter="tar")
-PY
-  dpkg-deb -x "$cache/$(basename "$pgvector_deb")" "$work/pgvector"
-  cp "$work/pgvector/usr/lib/postgresql/17/lib/vector.so" "$pg_root.part/lib/postgresql/"
-  cp "$work/pgvector/usr/share/postgresql/17/extension/"vector* "$pg_root.part/share/postgresql/extension/"
+  [ -x "$pg_root/bin/postgres" ] && [ -f "$pg_root/lib/vector.so" ] && [ -f "$pg_root/lib/pg_textsearch.so" ] && return 0
+  fetch_pinned "$pg_archive_url" "$pg_archive_sha256" "$cache/postgresql-$pg_version.tar.gz"
+  fetch_pinned "$pgvector_url" "$pgvector_sha256" "$cache/$pgvector_package.conda"
+  fetch_pinned "$pg_textsearch_url" "$pg_textsearch_sha256" "$cache/pg-textsearch.deb"
+  rm -rf "$pg_root.part" "$work/pgvector" "$work/pg-textsearch"
+  mkdir -p "$pg_root.part" "$work/pgvector"
+  tar -xzf "$cache/postgresql-$pg_version.tar.gz" -C "$pg_root.part" --strip-components=1
+  python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])' \
+    "$cache/$pgvector_package.conda" "pkg-$pgvector_package.tar.zst" "$work/pgvector"
+  tar -I zstd -xf "$work/pgvector/pkg-$pgvector_package.tar.zst" -C "$pg_root.part" lib share
+  dpkg-deb -x "$cache/pg-textsearch.deb" "$work/pg-textsearch"
+  cp "$work/pg-textsearch/usr/lib/postgresql/18/lib/pg_textsearch.so" "$pg_root.part/lib/"
+  cp "$work/pg-textsearch/usr/share/postgresql/18/extension/"pg_textsearch* "$pg_root.part/share/extension/"
+  [ -f "$pg_root.part/lib/vector.so" ] && [ -f "$pg_root.part/share/extension/vector.control" ] &&
+    [ -f "$pg_root.part/share/extension/pg_textsearch.control" ] || fail "the PostgreSQL tree lacks pgvector or pg_textsearch"
   mv "$pg_root.part" "$pg_root"
 }
 
@@ -531,7 +538,7 @@ TS
   for attempt in 1 2 3 4 5; do
     port_pg=$((10000 + RANDOM % (low - 10000)))
     if LD_LIBRARY_PATH="$pg_root/lib" "$pg_root/bin/pg_ctl" -D "$work/pg-data" -l "$evidence/logs/postgres.log" -w -t 60 \
-      -o "-p $port_pg -h 127.0.0.1 -k $work/pg-sock" start >/dev/null; then
+      -o "-p $port_pg -h 127.0.0.1 -k $work/pg-sock -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off" start >/dev/null; then
       pg_pid=$(head -1 "$work/pg-data/postmaster.pid")
       record_start "$pg_pid" || started_at[$pg_pid]=gone
       return 0
