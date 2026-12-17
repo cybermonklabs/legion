@@ -163,6 +163,9 @@ type recorder struct {
 	inboxDismissedSet, inboxGatedSet, inboxQuotedSet bool
 	inboxState                                       InboxState
 	inboxPage                                        InboxPage
+	// shape is which shape of answer a read that answers more than one wrote (NoteShape): counts or
+	// list on GET /api/v2/me/inbox. Empty is not written.
+	shape string
 }
 
 // log is the logger the request's lines are written to: its logger, and slog.Default() while that
@@ -710,6 +713,19 @@ func NoteInboxQuoted(ctx context.Context, n int) {
 	rec.mu.Unlock()
 }
 
+// NoteShape records which shape of answer the request's read wrote, as shape: GET
+// /api/v2/me/inbox writes counts for limit=0 and list otherwise, which the production readings
+// of INFRA-1152 compare by. A later call replaces the earlier. Every caller's line names it.
+func NoteShape(ctx context.Context, shape string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.shape = shape
+	rec.mu.Unlock()
+}
+
 // Part is a writer that records one part of a request's answer apart from the request's own
 // writer, on a goroutine of its own: a member of a read of several records (api's readAnswer). It
 // names the writer of the request it is a part of (PartOf), whose client's close it reads and whose
@@ -876,6 +892,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxState, inboxPage := rec.inboxState, rec.inboxPage
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
+	shape := rec.shape
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -972,6 +989,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if inboxQuotedSet {
 			attrs = append(attrs, "inbox_quoted", inboxQuoted)
 		}
+	}
+	// The shape is written on every caller's line, the CLI's included, where the read noted one.
+	if shape != "" {
+		attrs = append(attrs, "shape", shape)
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)

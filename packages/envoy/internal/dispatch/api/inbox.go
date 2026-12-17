@@ -244,27 +244,12 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	defer rows.Close()
 	asks := []inboxAsk{}
 	for rows.Next() {
-		var ask inboxAsk
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
-		var snoozedUntil *time.Time
-		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
+		ask, err := scanInboxAsk(rows)
 		if err != nil {
 			return nil, err
 		}
-		if atCut && assigneeMode != "" && row.WaitingOnPerson == "" {
+		if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
 			continue
-		}
-		ask.Ask = row
-		ask.LastReply = reply
-		if snoozedUntil != nil {
-			stamp := timestampValue(*snoozedUntil)
-			ask.SnoozedUntil = &stamp
-		}
-		if issueKey != nil {
-			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
-		}
-		if documentProject != nil {
-			ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
 		asks = append(asks, ask)
 	}
@@ -305,4 +290,32 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		reads[index] = inboxAskRead{ask: asks[index], thread: parts[asks[index].ID]}
 	}
 	return reads, nil
+}
+
+// scanInboxAsk reads one row of the Inbox's ask read (readInboxAsks): the ask, its newest reply,
+// its issue's key, title, assignee and priorities, its document's project, slug and name, and the
+// caller's snooze; extra receives the columns after them, as GET /api/v2/me/inbox's ask records
+// carry its identity event and its priority rank.
+func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
+	var ask inboxAsk
+	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+	var snoozedUntil *time.Time
+	row, reply, err := scanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueAssignee, &ask.Priority,
+		&ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil}, extra...)...)
+	if err != nil {
+		return inboxAsk{}, err
+	}
+	ask.Ask = row
+	ask.LastReply = reply
+	if snoozedUntil != nil {
+		stamp := timestampValue(*snoozedUntil)
+		ask.SnoozedUntil = &stamp
+	}
+	if issueKey != nil {
+		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+	}
+	if documentProject != nil {
+		ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
+	}
+	return ask, nil
 }

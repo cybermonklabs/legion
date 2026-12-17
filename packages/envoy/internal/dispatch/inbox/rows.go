@@ -155,9 +155,10 @@ type Page struct {
 	Absent []string
 }
 
-// AbsentAtACut is what a read at a cut leaves out: every thread and agent entry, which
-// user_threads and the agent marks keep no history of, and the counts made of them.
-var AbsentAtACut = []string{"items[kind=thread]", "counts.threads_unread", "counts.needs_you", "counts.by_type.thread"}
+// AbsentAtACut is what a read at a cut leaves out, as members of GET /api/v2/me/inbox's answer
+// (asof.AbsentFields): every thread and agent entry, which user_threads and the agent marks keep
+// no history of, and the counts made of them.
+var AbsentAtACut = []string{"/items/*/thread", "/counts/threads_unread", "/counts/needs_you", "/counts/by_type/thread"}
 
 // Record is one composite record a column of the read's statement holds, read as a row of the
 // statement it was spliced from (pgx.Row), so that statement's own scanner reads it: the field

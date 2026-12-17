@@ -62,6 +62,7 @@ var thePlansAnswersRows = []string{
 	"GET /api/v1/agents/{session_id}/answers",
 	"GET /api/v1/asks/open",
 	"GET /api/v1/inbox",
+	"GET /api/v2/me/inbox",
 }
 
 // asOfKindName is kind as a failure names it.

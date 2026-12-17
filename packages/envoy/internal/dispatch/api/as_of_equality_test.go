@@ -561,6 +561,7 @@ var asOfEqualityRows = []asOfRow{
 	})},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+	{route: "GET /api/v2/me/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v2/me/inbox" })},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the

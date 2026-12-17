@@ -79,6 +79,11 @@ const (
 	// H, for a result of a check that reads the program's deploy: the plan's list predates the
 	// deploys (api/results_deploys.go), and this is a read now as a GitHub read is.
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
+	// A person's thread marks (user_threads) and agent conversation marks are rows of the present,
+	// rewritten in place, so no record gives a thread entry or its unread count at a cut.
+	reasonThreadMarks = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	// An issue's priority membership (priority_members) is rewritten in place.
+	reasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -170,6 +175,18 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
 	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),
+	// The one Inbox read answers each ask entry as GET /api/v1/inbox answers it, under
+	// /items/<n>/ask, and no thread entry at a cut: user_threads and the agent marks keep no history
+	// (inbox.AbsentAtACut).
+	"GET /api/v2/me/inbox": slices.Concat([]AbsentField{
+		{"/items/*/ask/snoozed_until", reasonNoEvent},
+		{"/items/*/priority_rank", reasonPriorityRank},
+		{"/items/*/thread", reasonThreadMarks},
+		{"/counts/threads_unread", reasonThreadMarks},
+		{"/counts/needs_you", reasonThreadMarks},
+		{"/counts/by_type/thread", reasonThreadMarks},
+	}, askFields("/items/*/ask"), routeReachFields("/items/*/ask/thread"), commentFields("/items/*/ask/thread/replies/*"),
+		documentFields("/items/*/ask/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},
