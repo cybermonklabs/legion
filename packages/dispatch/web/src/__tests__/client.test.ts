@@ -28,7 +28,7 @@ import {
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
-import { observedSince, readsInFlight } from "../lib/read-observation";
+import { observedSince } from "../lib/read-observation";
 import { onFakeClock, settle } from "./fake-clock";
 
 interface RecordedRequest {
@@ -2361,25 +2361,26 @@ test("each answer's decoded body is observed, a repeated path each time and a re
   const issue = JSON.stringify({ key: "CORE-1", title: "Review the spec" });
   const refusal = JSON.stringify({ code: "NOT_FOUND", error: "no issue" });
   const stub = stubFetch((request) =>
-    request.path.endsWith("/CORE-404")
+    request.path.endsWith("/OBSERVED-404")
       ? new Response(refusal, { headers: { "Content-Type": "application/json" }, status: 404 })
       : new Response(issue, { headers: { "Content-Type": "application/json" } })
   );
   const api = createApiClient(stub.fetch);
-  // A time no other case's reads ended at, so the window holds this case's reads alone.
+  // A time and paths no other case's reads use: a read another case left in flight can end while
+  // this case holds the clock, so the window is read for this case's own paths alone.
   const mark = 9_000_000_000;
   const now = spyOn(performance, "now").mockReturnValue(mark);
   try {
-    await api.get("/api/v1/issues/{key}", { key: "CORE-1" });
-    await api.get("/api/v1/issues/{key}", { key: "CORE-1" }, undefined, { trees: false });
-    await api.get("/api/v1/issues/{key}", { key: "CORE-404" }).catch(() => undefined);
+    await api.get("/api/v1/issues/{key}", { key: "OBSERVED-1" });
+    await api.get("/api/v1/issues/{key}", { key: "OBSERVED-1" }, undefined, { trees: false });
+    await api.get("/api/v1/issues/{key}", { key: "OBSERVED-404" }).catch(() => undefined);
 
-    expect(observedSince(mark).reads.map((read) => [read.path, read.bytes])).toEqual([
-      ["/api/v1/issues/CORE-1", issue.length],
-      ["/api/v1/issues/CORE-1", issue.length],
-      ["/api/v1/issues/CORE-404", refusal.length],
+    const own = observedSince(mark).reads.filter((read) => read.path.includes("/OBSERVED-"));
+    expect(own.map((read) => [read.path, read.bytes])).toEqual([
+      ["/api/v1/issues/OBSERVED-1", issue.length],
+      ["/api/v1/issues/OBSERVED-1", issue.length],
+      ["/api/v1/issues/OBSERVED-404", refusal.length],
     ]);
-    expect(readsInFlight()).toBe(0);
     const trees = stub.requests.map((request) =>
       new Headers(request.init?.headers).get("Dispatch-Trees")
     );

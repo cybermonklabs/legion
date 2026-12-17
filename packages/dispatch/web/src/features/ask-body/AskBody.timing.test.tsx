@@ -6,6 +6,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -34,7 +35,7 @@ function trustedClick(target: Element): void {
 test("a trusted press of Answer in the issue page's Conversation sends the answer timed", async () => {
   const ask = openAsk({ id: "00000000-0000-4000-8000-0000000000a2" });
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
