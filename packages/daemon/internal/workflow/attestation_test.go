@@ -1086,6 +1086,125 @@ func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
 	}
 }
 
+// C implements, passed at head-c, and the read of head-c found that head lacks A. The head cannot
+// change, so C goes back to its last implementation step through the ordinary start, one pass
+// counted, and the start names the input head-c lacks. C's own pull request did not merge.
+//
+// The fault it catches is a read that lacks an input leaving C passed: not done and not returned,
+// with nothing that can change the answer.
+func TestAPassedTaskWhoseReadLacksAnInputReturnsToItsImplementation(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(2)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	read, queued := f.queuedRead("c")
+	if !queued {
+		t.Fatal("no ancestry read of C's passed head was queued")
+	}
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"head:c": "head-c"})
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.State != record.TaskRunning || c.Place != stepPlace(1) || c.Counts.Pass != 1 {
+		t.Fatalf("C after its read lacked A = %+v, want it running at its implementation step, one pass counted", c)
+	}
+	if starts := taskStarts(t, f.pool, f.issue.Key, "c"); len(starts) != 1 || starts[0].Role != claim.RoleImplementer ||
+		!strings.Contains(starts[0].Task, "a=head-a") || !strings.Contains(starts[0].Task, "head-c") {
+		t.Fatalf("C's starts after its return = %+v, want one implementer start naming head-c and the input it lacks", starts)
+	}
+}
+
+// D merges and waits at the merge's gate at head-d, its passed head, and the read of head-d found
+// that head lacks A. The gate cannot open on that read, so D leaves the gate for its last
+// implementation step through the ordinary start, one pass counted, and the start names the input
+// head-d lacks.
+//
+// The fault it catches is a task that merges waiting at the gate on a read no later read of the
+// same head can change.
+func TestATaskThatMergesWhoseReadLacksAnInputLeavesTheGateForItsImplementation(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
+			return err
+		}
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
+	})
+	pr := f.pulls["d"]
+	onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
+	})
+	read, queued := f.queuedRead("d")
+	if !queued {
+		t.Fatal("no ancestry read of D's head was queued at the merge's gate")
+	}
+	f.answerRead(read, "head-d", map[string]string{"a": "head-a"}, map[string]string{"head:d": "head-d"})
+	d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]
+	if d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitNone || d.Counts.Pass != 1 {
+		t.Fatalf("D after its read lacked A = %+v, want it running at its implementation step, one pass counted", d)
+	}
+	if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "d"); len(starts) != 1 ||
+		!strings.Contains(starts[0].Task, "a=head-a") || !strings.Contains(starts[0].Task, "head-d") {
+		t.Fatalf("D's implementer starts after its return = %+v, want one naming head-d and the input it lacks", starts)
+	}
+}
+
+// C's own pull request merged at head-c, its passed head, and the read of head-c found that head
+// lacks A. C's work is on main, so no return can bring A in: C stands as on main. It is not
+// returned and not done, its head is not read again, and it holds no task that needs it: E, which
+// needs C, has its own head read and is done on that read.
+//
+// The faults it catches are a return of merged work, a read of C's head asked again after the one
+// that stands, and a C that holds E because C is not done.
+func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
+	t.Parallel()
+	// Z keeps the issue in the workflow once E is done.
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"e"}, state: record.TaskWaiting})
+	pr := f.pulls["c"]
+	pr.State = record.PullRequestMerged
+	seedPR(t, f.pool, pr)
+	settle := func() {
+		t.Helper()
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+		})
+	}
+	settle()
+	read, queued := f.queuedRead("c")
+	if !queued {
+		t.Fatal("no ancestry read of C's merged head was queued")
+	}
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"head:c": "head-c"})
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.State != record.TaskPassed || c.Place != stepPlace(1) || c.Counts.Pass != 0 || len(taskStarts(t, f.pool, f.issue.Key, "c")) != 0 {
+		t.Fatalf("C, merged at a head that lacks A, = %+v, want it standing passed and not returned", c)
+	}
+	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskBranch)); err != nil {
+		t.Fatal(err)
+	}
+	settle()
+	if again, queued := f.queuedRead("c"); queued {
+		t.Fatalf("C's head was asked a second read after the one that stands: %+v", again)
+	}
+	readE, queued := f.queuedRead("e")
+	if !queued {
+		t.Fatal("no ancestry read of E's head was queued: C, which stands as on main, holds E")
+	}
+	f.answerRead(readE, "head-e", map[string]string{"c": "head-c"}, map[string]string{"c": "head-c", "head:e": "head-e"})
+	if e := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"]; e.State != record.TaskDone {
+		t.Fatalf("E after its read found C at head-e = %+v, want done though C is not", e)
+	}
+}
+
 // queuedRead is the ancestry read the engine queued for task id, and whether it queued one.
 func (f *attestationFixture) queuedRead(id string) (record.TaskBranch, bool) {
 	f.t.Helper()
