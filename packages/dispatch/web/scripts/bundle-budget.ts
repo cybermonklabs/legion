@@ -7,22 +7,23 @@
  * transitively: the chunks Vite preloads with the page. It leaves out the entry chunk's static
  * closure, which a cold load has fetched before the route, so an eager route, whose page is in
  * that closure, counts 0 and the entry line holds it. The entry line counts that closure itself.
- * The `other` line counts, once each, every JavaScript chunk of the manifest that neither the
- * entry line nor a route's line counts: what a page loads later, through a dynamic import, so code
- * moved behind `lazy()` leaves its route's line for this one. It prints
+ * The `other` line counts, once each, every JavaScript file the build writes under `assets/` that
+ * neither the entry line nor a route's line counts, whether or not the manifest names it: what a
+ * page loads later through a dynamic import, and the workers and the chunks they load, so code
+ * moved behind `lazy()` or into a worker leaves its route's line for this one. It prints
  * `route=<id> bytes=<n> budget=<n>` for each route it counted, then `route=entry …` and
  * `route=other …`, then the entry's gzip -9 bytes, and compares each count with its line in
  * `web/route-budgets.json`.
  *
  * It exits 1 naming the route on a route, the entry or `other` over its budget, a route with no
  * line, a line for no route, a route whose page module no chunk holds and a route whose id is
- * `entry` or `other`, after it has printed every line it counted and every error, and, after a
- * count over or without its budget, how to set its line; a route table with no route or a
- * manifest with no HTML entry chunk is UNKNOWN. `--init` prints the JSON of every line at its
- * count plus 20,000 bytes and writes nothing.
+ * `entry` or `other`, after it has printed every line it counted, without `--init`, and every
+ * error, and, after a count over or without its budget, how to set its line; a route table with
+ * no route or a manifest with no HTML entry chunk is UNKNOWN. `--init` prints the JSON of every
+ * line at its count plus 20,000 bytes and writes nothing.
  */
-import { readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { ROUTES, type RouteEntry } from "../src/route-data";
 import {
@@ -40,14 +41,12 @@ const OTHER = "other";
 const HEADROOM_BYTES = 20_000;
 const BUDGETS_PATH = join(WEB_DIR, "route-budgets.json");
 
-/** Each counted route's bytes by its id, in the routes' order, the entry's and the other chunks'. */
 export interface Counts {
   readonly routes: ReadonlyMap<string, number>;
   readonly entry: number;
   readonly other: number;
 }
 
-/** Every line's id and count, in the order the command prints them. */
 const lineCounts = (counts: Counts): (readonly [string, number])[] => [
   ...counts.routes,
   [ENTRY, counts.entry],
@@ -55,15 +54,18 @@ const lineCounts = (counts: Counts): (readonly [string, number])[] => [
 ];
 
 /**
- * The counts of `routes`, of the entry and of the other chunks, with the keys of the entry's static
+ * The counts of `routes`, of the entry and of the other files, with the keys of the entry's static
  * closure, where `modulesOf(key)` gives the modules the chunk at `key` holds and `bytesOf(key)` its
- * raw bytes, or no counts where nothing could be counted. A route that gets no count has a break.
+ * raw bytes, and `written` gives each JavaScript file the build wrote, by its path below the build
+ * directory, with its bytes; or no counts where nothing could be counted. A route that gets no
+ * count has a break.
  */
 export function routeCounts(
   manifest: ReadonlyMap<string, ManifestChunk>,
   routes: readonly RouteEntry[],
   modulesOf: (key: string) => readonly string[],
-  bytesOf: (key: string) => number
+  bytesOf: (key: string) => number,
+  written: ReadonlyMap<string, number>
 ): { counts: Counts | undefined; entryKeys: string[]; breaks: string[] } {
   if (routes.length === 0) {
     return {
@@ -99,11 +101,11 @@ export function routeCounts(
       counted.set(id, sum(keys));
     }
   }
-  const other = [...manifest]
-    .filter(([key, entry]) => entry.file.endsWith(".js") && !lined.has(key))
-    .map(([key]) => key);
+  const linedFiles = new Set([...lined].map((key) => manifest.get(key)?.file));
+  let other = 0;
+  for (const [file, bytes] of written) if (!linedFiles.has(file)) other += bytes;
   return {
-    counts: { routes: counted, entry: sum(staticKeys), other: sum(other) },
+    counts: { routes: counted, entry: sum(staticKeys), other },
     entryKeys: staticKeys,
     breaks,
   };
@@ -151,9 +153,10 @@ export function initialBudgets(counts: Counts): Record<string, number> {
 }
 
 function readBudgets(): Record<string, number> {
+  const text = readFileSync(BUDGETS_PATH, "utf8");
   let budgets: unknown;
   try {
-    budgets = JSON.parse(readFileSync(BUDGETS_PATH, "utf8"));
+    budgets = JSON.parse(text);
   } catch (error) {
     throw new Error(
       `${BUDGETS_PATH} is not JSON: ${error instanceof Error ? error.message : String(error)}`
@@ -177,11 +180,20 @@ function main(outDir: string, init: boolean): number {
     if (entry === undefined) throw new Error(`the manifest holds no ${key}`);
     return entry.file;
   };
+  const written = new Map(
+    readdirSync(join(outDir, "assets"), { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".js"))
+      .map((name) => {
+        const file = `assets/${name.split(sep).join("/")}`;
+        return [file, statSync(join(outDir, file)).size] as const;
+      })
+  );
   const { counts, entryKeys, breaks } = routeCounts(
     manifest,
     ROUTES,
     (key) => mapSources(outDir, fileOf(key)).map(repoPath),
-    (key) => statSync(join(outDir, fileOf(key))).size
+    (key) => statSync(join(outDir, fileOf(key))).size,
+    written
   );
   if (counts !== undefined && init && breaks.length === 0) {
     console.log(JSON.stringify(initialBudgets(counts), null, 2));

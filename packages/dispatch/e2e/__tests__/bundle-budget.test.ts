@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -10,6 +10,7 @@ import {
   RAISE_ADVICE,
   routeCounts,
 } from "../../web/scripts/bundle-budget";
+import type { ManifestChunk } from "../../web/scripts/route-chunks";
 import { ROUTES as APP_ROUTES, type RouteEntry } from "../../web/src/route-data";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { ANSWERS, ANSWERS_SRC, chunk, INBOX, ISSUE, lookup, WEB } from "./route-chunk-fixtures";
@@ -84,19 +85,25 @@ const bytesOf = lookup(
 );
 const BUDGETS = { answers: 400, inbox: 0, issue: 300, entry: 1600, other: 0 };
 
+/** The JavaScript files a build of `pages` writes: each chunk's file, with its bytes. */
+const writtenBy = (pages: ReadonlyMap<string, ManifestChunk>, bytes: (key: string) => number) =>
+  new Map([...pages].map(([key, entry]) => [entry.file, bytes(key)]));
+
 /** The counts of `routes` over the fixture manifest, which every row here expects to exist. */
 function counted(routes: readonly RouteEntry[] = ROUTES, entryImports?: string[]) {
+  const pages = manifest(entryImports);
   const { counts, breaks, entryKeys } = routeCounts(
-    manifest(entryImports),
+    pages,
     routes,
     modulesOf,
-    bytesOf
+    bytesOf,
+    writtenBy(pages, bytesOf)
   );
   if (counts === undefined) throw new Error(`nothing was counted: ${breaks.join("; ")}`);
   return { counts, breaks, entryKeys };
 }
 
-test("a table within its budgets passes and prints one line per route, then the entry, each with its bytes and budget", () => {
+test("a table within its budgets passes and prints one line per route, then the entry and other, each with its bytes and budget", () => {
   const { counts, breaks, entryKeys } = counted();
   expect(breaks).toEqual([]);
   expect(entryKeys).toEqual(["_vendor.js", "index.html"]);
@@ -204,7 +211,7 @@ test("a chunk that a route's page imports only dynamically counts in other and i
     { "index.html": 1000, "_IssuePage.js": 200, "_tree.js": 20, "_chart.js": 9000 },
     "bytes"
   );
-  const { counts, breaks } = routeCounts(pages, [ISSUE], modules, bytes);
+  const { counts, breaks } = routeCounts(pages, [ISSUE], modules, bytes, writtenBy(pages, bytes));
   expect(breaks).toEqual([]);
   expect(counts?.routes.get("issue")).toBe(220);
   expect(counts?.other).toBe(9000);
@@ -242,7 +249,7 @@ test("the entry counts a chunk two static imports below it, and a route that imp
     { "index.html": 1000, "_vendor.js": 500, "_react.js": 70, "_AnswersPage.js": 300 },
     "bytes"
   );
-  const { counts, breaks } = routeCounts(pages, [ANSWERS], modules, bytes);
+  const { counts, breaks } = routeCounts(pages, [ANSWERS], modules, bytes, writtenBy(pages, bytes));
   expect(breaks).toEqual([]);
   expect(counts?.entry).toBe(1570);
   expect(counts?.routes.get("answers")).toBe(300);
@@ -289,7 +296,13 @@ test("a chunk two lazy routes import statically counts in each route's cold load
     { "index.html": 1000, "_PrioritiesPage.js": 100, "_PriorityPage.js": 10, "_shared.js": 5000 },
     "bytes"
   );
-  const { counts, breaks } = routeCounts(pages, [priorities, priority], modules, bytes);
+  const { counts, breaks } = routeCounts(
+    pages,
+    [priorities, priority],
+    modules,
+    bytes,
+    writtenBy(pages, bytes)
+  );
   expect(breaks).toEqual([]);
   expect(counts?.routes.get("priorities")).toBe(5100);
   expect(counts?.routes.get("priority")).toBe(5010);
@@ -321,8 +334,10 @@ test("a page module moved behind lazy() lowers its route's count and raises othe
     { "index.html": 1000, "_IssuePage.js": 100, "_IssueBody.js": 5000 },
     "bytes"
   );
-  const before = routeCounts(pages("imports"), [ISSUE], modules, bytes).counts;
-  const after = routeCounts(pages("dynamicImports"), [ISSUE], modules, bytes).counts;
+  const counts = (body: "imports" | "dynamicImports") =>
+    routeCounts(pages(body), [ISSUE], modules, bytes, writtenBy(pages(body), bytes)).counts;
+  const before = counts("imports");
+  const after = counts("dynamicImports");
   expect([before?.routes.get("issue"), before?.other]).toEqual([5100, 0]);
   expect([after?.routes.get("issue"), after?.other]).toEqual([100, 5000]);
 });
@@ -339,6 +354,21 @@ test("a route whose page module no chunk the entry reaches holds by its source m
   );
 });
 
+test("a JavaScript file the build writes that no manifest chunk names, such as a worker's, counts in other", () => {
+  const pages = manifest();
+  const written = new Map([...writtenBy(pages, bytesOf), ["assets/markdown-parse.worker.js", 777]]);
+  const { counts } = routeCounts(pages, ROUTES, modulesOf, bytesOf, written);
+  expect(counts?.other).toBe(777);
+  expect(counts?.entry).toBe(1500);
+});
+
+test("a route whose id is the other line's fails, naming it", () => {
+  const named: RouteEntry = { ...ANSWERS, id: "other" };
+  const { counts, breaks } = counted([named, INBOX, ISSUE]);
+  expect(breaks).toEqual(["route other: the id names a line of its own, so the route has no line"]);
+  expect([...counts.routes.keys()]).toEqual(["inbox", "issue"]);
+});
+
 test("a route whose id is the entry's line fails, naming it, leaves the entry's count whole, and its chunks count in other", () => {
   const named: RouteEntry = { ...ANSWERS, id: "entry" };
   const { counts, breaks } = counted([named, INBOX, ISSUE]);
@@ -349,14 +379,14 @@ test("a route whose id is the entry's line fails, naming it, leaves the entry's 
 });
 
 test("an empty route table is UNKNOWN and fails, and counts nothing", () => {
-  const { counts, breaks } = routeCounts(manifest(), [], modulesOf, bytesOf);
+  const { counts, breaks } = routeCounts(manifest(), [], modulesOf, bytesOf, new Map());
   expect(breaks).toEqual(["UNKNOWN: the route table holds no route, so nothing was counted"]);
   expect(counts).toBeUndefined();
 });
 
 test("a manifest with no HTML entry chunk is UNKNOWN and fails, and counts nothing", () => {
   const noEntry = new Map([["_vendor.js", chunk("assets/vendor.js")]]);
-  const { counts, breaks } = routeCounts(noEntry, ROUTES, modulesOf, bytesOf);
+  const { counts, breaks } = routeCounts(noEntry, ROUTES, modulesOf, bytesOf, new Map());
   expect(breaks).toEqual([
     "UNKNOWN: the manifest names no HTML entry chunk, so nothing was counted",
   ]);
@@ -374,8 +404,13 @@ test("--init sets each line, the entry's included, at its count plus 20,000 byte
 });
 
 /** A `--manifest` build of one HTML entry chunk of `entryBytes` bytes whose source map lists the
- *  page of every route of `routes`, so each of them counts 0 and the entry's line alone decides. */
-function entryOnlyBuild(entryBytes: number, routes: readonly RouteEntry[] = APP_ROUTES): string {
+ *  page of every route of `routes`, so each of them counts 0 and the entry's line alone decides,
+ *  and the files below `assets/` that `more` names, of its bytes, which no manifest chunk names. */
+function entryOnlyBuild(
+  entryBytes: number,
+  routes: readonly RouteEntry[] = APP_ROUTES,
+  more: Readonly<Record<string, number>> = {}
+): string {
   const out = scratch();
   mkdirSync(join(out, ".vite"));
   mkdirSync(join(out, "assets"));
@@ -385,6 +420,10 @@ function entryOnlyBuild(entryBytes: number, routes: readonly RouteEntry[] = APP_
     JSON.stringify({ "index.html": { file: "assets/index.js", src: "index.html", isEntry: true } })
   );
   writeFileSync(join(out, "assets", "index.js"), "x".repeat(entryBytes));
+  for (const [name, bytes] of Object.entries(more)) {
+    mkdirSync(dirname(join(out, "assets", name)), { recursive: true });
+    writeFileSync(join(out, "assets", name), "x".repeat(bytes));
+  }
   writeFileSync(
     join(out, "source-maps", "index.js.map"),
     JSON.stringify({
@@ -426,6 +465,18 @@ test(
     expect(usage.code).toBe(2);
   },
   rowLimit("short", "short", "short")
+);
+
+test(
+  "other counts the build's JavaScript files that no manifest chunk names, and no stylesheet",
+  async () => {
+    const { code, stdout } = await budgetCommand([
+      entryOnlyBuild(ENTRY_BUDGET, APP_ROUTES, { "index.css": 123, "worker/parse.js": 456 }),
+    ]);
+    expect(stdout).toContain("route=other bytes=456 budget=");
+    expect(code).toBe(0);
+  },
+  rowLimit("short")
 );
 
 test(
