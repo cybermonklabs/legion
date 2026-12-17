@@ -151,6 +151,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Project:              p.project,
 		DispatchProject:      cfg.Project,
 		OperatorToken:        p.operatorToken,
+		StateToken:           p.stateToken,
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),

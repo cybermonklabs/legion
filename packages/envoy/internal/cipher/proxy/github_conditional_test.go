@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/alonetest"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -1490,20 +1491,37 @@ func TestGitHubConditionalKeyEncodingRevalidation(t *testing.T) {
 	}
 }
 
+// heldMemoryAloneEnv marks the run of TestGitHubConditionalStoreHeldMemory alone (alonetest).
+const heldMemoryAloneEnv = "ENVOY_TEST_GITHUB_CACHE_HELD_MEMORY_ALONE"
+
 // One 64 MiB bound covers every entry's body, stored headers, request digests,
 // Vary digests and fixed overhead. The heap retained by entries must not exceed
 // their charge. Each row stores entries until the first eviction or its count,
 // then measures the heap released when the cache lets them go. Callers choose
 // how many header fields a request carries, so neither many fields nor many
 // small entries may exceed the charge.
+//
+// The heap is the whole process's, and the rows before this one leave memory the
+// process can still reach: an earlier rig's cache, which a collection between the
+// two reads below can free, and which would read as the cache's. So the test runs
+// the test binary again, for this test alone (alonetest), and the measurements are
+// that run's; it fails unless that run reports one for each row.
 func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
-	for _, row := range []struct {
+	rows := []struct {
 		name         string
 		fields, most int
 	}{
 		{name: "answers with an ETag and an empty body", fields: 0, most: 1 << 20},
 		{name: "requests with 449 header fields", fields: 449, most: 2000},
-	} {
+	}
+	if !alonetest.Child(heldMemoryAloneEnv) {
+		// The run alone is of this run's protocol only: the rows read no protocol, and the
+		// run counts one measurement for each row.
+		t.Setenv("AIRLOCK_PROXY_TEST_PROTOCOL", suiteProtocol)
+		alonetest.Run(t, heldMemoryAloneEnv, len(rows))
+		return
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			request := http.Header{
 				"Authorization":        {"token " + workerValue},
@@ -1557,7 +1575,9 @@ func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&empty)
 			held := int64(full.HeapAlloc) - int64(empty.HeapAlloc)
-			// One MiB of slack covers what the rest of the test binary frees between the two reads.
+			alonetest.Measured(t, "%d entries hold %d bytes of heap; the cache charged %d", count, held, charged)
+			// One MiB of slack covers what the runtime and the testing package free between
+			// the two reads of the run alone.
 			if held > int64(charged)+1<<20 {
 				t.Fatalf("the cache's %d entries hold %d bytes (%.1f MiB) of heap while it charged %d bytes (%.1f MiB) against its 64 MiB bound",
 					count, held, float64(held)/(1<<20), charged, float64(charged)/(1<<20))
