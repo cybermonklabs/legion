@@ -1693,8 +1693,8 @@ export function markFamilyTexts(): TextSpec[] {
     for (const [callName, call] of Object.entries(MARK_CALLS)) {
       const nesting = { glues: ["w" as const, "w" as const], levels };
       add(rotation++, `call-${callName}-after-${levels.join(".")}`, `${markWords(nesting)}${call}`, true);
-      // The editor holds no mark or link over a footnote call, so one inside marks would load
-      // otherwise than GFM reads it, and the comparison could not judge its cases.
+      // A footnote call inside marks or a link comes after the family's other texts (below), so
+      // the ids before it stay.
       if (callName !== "footnote" || levels.at(-1) === "code") add(rotation++, `call-${callName}-inside-${levels.join(".")}`, markWords({ ...nesting, between: `${call} ` }), true);
     }
   }
@@ -1704,6 +1704,12 @@ export function markFamilyTexts(): TextSpec[] {
     const nesting = count < 2 ? { glues: ["w" as const, "w" as const], levels: count === 0 ? ["star2", "star"] : ["tilde2", "tilde2"] } : sampled(2 + (count % 2));
     add(rotation, `break-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels), "");
     add(rotation++, `nbsp-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels), "\u00a0");
+  }
+  // Footnote calls inside marks and inside a link, which the editor holds with no mark over them,
+  // a mark lost on load (`marksLostOnLoad`).
+  for (const levels of [["star", "under"], ["star2", "link"], ["star2"], ["link"]]) {
+    const nesting = { glues: levels.map(() => "w" as const), levels };
+    add(rotation++, `call-footnote-inside-${levels.join(".")}`, markWords({ ...nesting, between: `${MARK_CALLS.footnote} ` }), true);
   }
   return texts;
 }

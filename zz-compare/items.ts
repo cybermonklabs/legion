@@ -1534,9 +1534,9 @@ export function unitInterior(
 }
 
 /** A construct the editor holds as one unit (R7): a picture, an HTML tag, an autolink, a bare web
- *  address, a collapsed or shortcut reference link, an escape or a character reference, from
- *  `start` to `end` of the source; or a code span, a unit only where its split would change its
- *  code (`code`). */
+ *  address, a collapsed or shortcut reference link, a footnote call, an escape or a character
+ *  reference, from `start` to `end` of the source; or a code span, a unit only where its split
+ *  would change its code (`code`). */
 export interface Unit {
   readonly start: number;
   readonly end: number;
@@ -1579,6 +1579,7 @@ export function unitsOf(text: string, nodes: readonly MdNode[], isReference: (na
       node.type === "image" ||
       node.type === "imageReference" ||
       node.type === "html" ||
+      node.type === "footnoteReference" ||
       (node.type === "linkReference" && node.referenceType !== "full") ||
       (node.type === "link" && text[start] !== "[")
     ) {
