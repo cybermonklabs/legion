@@ -8,8 +8,8 @@ import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { decisionChangeComments } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
-import { treeContext } from "../target-naming";
 import { changeDocumentIds, decisionChanges } from "../review-rules";
+import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
 import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import {

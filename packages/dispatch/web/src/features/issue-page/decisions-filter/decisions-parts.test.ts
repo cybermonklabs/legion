@@ -9,8 +9,8 @@ import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { NODE_TYPE_NAMES } from "../page-words";
 import { presetView } from "../presets";
 import { parentLinkWords } from "../projection-fixture";
-import { nodeIdOf as issueNodeIdOf } from "../statement-rules";
 import { type ChangeComment, decisionChanges, inReviewList } from "../review-rules";
+import { nodeIdOf as issueNodeIdOf } from "../statement-rules";
 import {
   AGENT,
   answeredAsk,

@@ -21,8 +21,8 @@ import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** The reading view's way to the rows beside the open one, in the order the list draws them:
  *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */

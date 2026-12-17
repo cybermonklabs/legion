@@ -7,7 +7,14 @@ import { pressHeld } from "../__tests__/held-press";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { PAGE_FILLED, RefusableButton, refusableLook } from "./RefusableButton";
 
-const LOOK_NAMES = ["card", "card-secondary", "page-send", "primary", "secondary", "secondary-compact"] as const;
+const LOOK_NAMES = [
+  "card",
+  "card-secondary",
+  "page-send",
+  "primary",
+  "secondary",
+  "secondary-compact",
+] as const;
 
 // Each look has its own classes in each palette: outside `NoTooltips` the app's, inside it the
 // issue page's. The card's pair stands on the design language's one control height.

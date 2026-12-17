@@ -197,12 +197,12 @@ import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import { ReadingView } from "./ReadingView";
+import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import {
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
   useReadingViewLanding,
 } from "./reading-view-landing";
-import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import {
   BulkSnoozingContext,
   ROW_SNOOZE_SELECTOR,

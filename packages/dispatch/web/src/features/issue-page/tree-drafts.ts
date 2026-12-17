@@ -29,7 +29,6 @@ import type {
   NodeOption,
   TreeAsk,
 } from "./issue-tree";
-import { type ChangeComment, decisionChanges, inReviewList } from "./review-rules";
 import {
   type AskState,
   blockAttributeLabel,
@@ -41,6 +40,7 @@ import {
   type NodeState,
   type NodeType,
 } from "./page-words";
+import { type ChangeComment, decisionChanges, inReviewList } from "./review-rules";
 import { blockNodeId, checkStanding, coverageStatements } from "./statement-rules";
 import { ACTOR, documentReading, type TreeContext } from "./target-naming";
 
