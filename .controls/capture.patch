@@ -1,0 +1,48 @@
+diff --git a/packages/dispatch/e2e/inbox-thread-parity-seed.ts b/packages/dispatch/e2e/inbox-thread-parity-seed.ts
+index 6b127fa96e..0fcea2a2f5 100644
+--- a/packages/dispatch/e2e/inbox-thread-parity-seed.ts
++++ b/packages/dispatch/e2e/inbox-thread-parity-seed.ts
+@@ -139,6 +139,12 @@ export async function seedThreadParity(
+         : null;
+     const issue = artifact === null && kind !== "agent" ? press.issue : null;
+     aliases[id] = `${kind}/root`;
++    // The kind's other press row is an ask of the same document, whose id the server makes at
++    // random in each run, so its name is aliased wherever a capture reads it.
++    if (storage === "ask") {
++      const other = press.rows[kind][1].row.replace(/^(reply|agent):/, "");
++      if (other !== id) aliases[other] ??= `${kind}/second`;
++    }
+     const table = storage === "message" ? "messages" : "comments";
+     const parentColumn = storage === "message" ? "in_reply_to" : "reply_to";
+     const prior = JSON.parse(
+diff --git a/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts b/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts
+index 74e7b4dd18..a7cd1b670c 100644
+--- a/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts
++++ b/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts
+@@ -294,6 +294,17 @@ async function watchThreadSurface(
+             }
+           );
+         }
++        // A control outside the result counts only in a header of the pane's own, its head, or
++        // in the header of the block or item that holds the result: the open's result is the
++        // selected item, so another block's or item's header in the drawn document is not.
++        const items =
++          '[data-dispatch-ask-block], [data-inbox-decision], [data-inbox-thread], [data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-testid^="thread-"]';
++        const counted = (node: Element): boolean => {
++          if (owns(node)) return true;
++          const holder = node.closest("header")?.closest(items);
++          if (holder === undefined) return false;
++          return holder === null || owns(holder) || bodies.some((body) => holder.contains(body));
++        };
+         // A decision's answer and reply boxes are part of its footer's census; a box anywhere
+         // else is a composer the buttons beside it already name.
+         const controls = [
+@@ -301,7 +312,7 @@ async function watchThreadSurface(
+             "button, [role=button], input[type=radio], input[type=checkbox], textarea"
+           ),
+         ].filter((node) => {
+-          if (!owns(node) && node.closest("header") === null) return false;
++          if (!counted(node)) return false;
+           if (
+             node instanceof HTMLTextAreaElement &&
+             node.closest("[data-inbox-decision], [data-dispatch-ask-block]") === null
