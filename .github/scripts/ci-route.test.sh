@@ -1635,22 +1635,24 @@ class Gate(unittest.TestCase):
         case = next(case for case in CASES if case.name == "pull request")
         self.assertEqual(started_jobs(load(CI_TEXT), case, MOST, "none"), 4)
 
-    def test_a_cancelled_pull_request_run_fails_its_ci_ok(self):
-        # ci-ok runs on always(), so after a newer head's or a hold's cancel it still judges; its
-        # last step fails a cancelled pull_request run, on that event alone, whatever the judge said.
-        steps = load(CI_TEXT)["jobs"]["ci-ok"]["steps"]
-        last = steps[-1]
-        self.assertEqual(last["if"], "cancelled() && github.event_name == 'pull_request'")
-        ran = subprocess.run(["bash", "-c", last["run"]], capture_output=True, text=True)
-        self.assertEqual(ran.returncode, 1)
-        self.assertIn("::error title=Not tested: cancelled::", ran.stdout)
-        for event, cancelled, expected in (("pull_request", True, True), ("pull_request", False, False),
-                                           ("merge_group", True, False)):
-            with self.subTest(event=event, cancelled=cancelled):
-                case = next(case for case in CASES if case.event == event and not case.refusal)
-                evaluator = Evaluator({**case.context(load(CI_TEXT)), "needs": {}})
-                evaluator.status["cancelled"] = cancelled
-                self.assertEqual(truthy(evaluator.evaluate(last["if"])), expected)
+    def test_a_cancelled_pull_request_run_starts_no_ci_ok(self):
+        # A run that a newer head or a hold cancelled is no verdict of its head, so on a pull
+        # request ci-ok starts only while the run is not cancelled; a job always() starts after the
+        # cancel reads cancelled() false in its steps, so no step could fail it. Every other route
+        # keeps always(), so a cancelled merge group still posts its failed verdict.
+        prefix = "(github.event_name == 'pull_request' && !cancelled() || github.event_name != 'pull_request' && always())"
+
+        def starts(document, event, cancelled):
+            case = next(case for case in CASES if case.event == event and not case.refusal and not case.draft)
+            return runs(document["jobs"]["ci-ok"], Evaluator({**case.context(document), "needs": {}}, cancelled=cancelled), "ci-ok")
+
+        document = load(CI_TEXT)
+        self.assertEqual({(event, cancelled): starts(document, event, cancelled)
+                          for event in ("pull_request", "merge_group") for cancelled in (False, True)},
+                         {("pull_request", False): True, ("pull_request", True): False,
+                          ("merge_group", False): True, ("merge_group", True): True})
+        # The control: ci-ok on always() alone starts on a cancelled pull request's run.
+        self.assertTrue(starts(mutate((prefix, "always()")), "pull_request", True))
 
     def test_the_trigger_starts_a_run_on_each_event_the_gate_decides(self):
         def types(document):
