@@ -89,6 +89,7 @@ go_test(
         "proxy_test.go",
         "refusal_record_test.go",
         "rig_test.go",
+        "scope_token_test.go",
         "slack_test.go",
         "trailer_test.go",
         "upgrade_test.go",

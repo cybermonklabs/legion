@@ -1,0 +1,181 @@
+// packages/envoy/internal/cipher/proxy/scope_token_test.go
+// The proxy in front of grants of one GitHub scope: two agent sessions' grants of one value-token
+// profile for one target, read through the profile rig's real requests.Machine, whose github-app
+// minter mints at the GitHub stand-in. The broker holds one token for the scope and serves every
+// release of it from that token, while each grant's read at the proxy is still a release of its
+// own, with every check a release makes.
+package proxy
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+)
+
+const scopeAllow = `[{"method": "GET", "pathPrefix": "/repos/"}]`
+
+// airlockReleases is how many grant.used rows the proxy's releases of grantID wrote
+// (AirlockValues marks its row airlock=true), one for each read of the grant that ran the release
+// checks and handed values to the proxy.
+func (pr *profileRig) airlockReleases(t *testing.T, grantID string) int {
+	t.Helper()
+	var rows int
+	if err := pr.st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind = 'grant.used' and grant_id = $1 and detail->>'airlock' = 'true'`, grantID).Scan(&rows); err != nil {
+		t.Fatalf("count the proxy's releases of grant %s: %v", grantID, err)
+	}
+	return rows
+}
+
+func carriedToken(t *testing.T, seen seenRequest) string {
+	t.Helper()
+	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
+	if !bearer || token == "" {
+		t.Fatalf("%s %s reached the service with Authorization %q; want a bearer token", seen.Method, seen.Path, seen.Header.Get("Authorization"))
+	}
+	return token
+}
+
+// TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations: two agent sessions' grants of
+// GITHUB_READ for one repository are one scope, so the broker mints one installation token for
+// both: the first session's release mints it, and the second session's release and both grants'
+// reads at the proxy are served it. Each grant's first read at the proxy is still a release of its
+// own (AirlockValues), which writes that grant's grant.used row. Both reads go out under the one
+// token, so the second grant's read of the path the first one read sends the first read's ETag,
+// and GitHub, which answers 304 only to the token it gave that ETag, answers it 304: a read GitHub
+// counts against no rate limit.
+//
+// The named revert: mint for every release, as each did before the scope's token was kept, and
+// four tokens are minted, the two reads carry two tokens, and the second carries no ETag.
+func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
+	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{GitHubAPIHost: boundHost})
+	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
+	before := len(pr.mintsAsked(t))
+	firstGrant, first := pr.grant(t, profileName, profileTarget)
+	secondGrant, second := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, nil)
+	commits := "https://" + boundHost + profileRepository + "/commits"
+	from := len(pr.requests())
+
+	answer, body := pr.get(pr.client(first.ProxyPassword), commits, "Authorization", "Bearer "+placeholderOf(t, first, profileName, requests.SlotValue))
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("the first grant's GET %s = %d %s; want 200", commits, answer.StatusCode, body)
+	}
+	etag := answer.Header.Get("ETag")
+	pr.logs.callsAtLeast(t, 1)
+	answer, body = pr.get(pr.client(second.ProxyPassword), commits, "Authorization", "Bearer "+placeholderOf(t, second, profileName, requests.SlotValue))
+	if answer.StatusCode != http.StatusOK || !strings.Contains(body, proxyrulestest.GitHubCommitSHA) {
+		t.Fatalf("the second grant's GET %s = %d %s; want 200 and the commits the first read stored", commits, answer.StatusCode, body)
+	}
+	lines := pr.logs.callsAtLeast(t, 2)
+
+	if minted := pr.mintsAsked(t)[before:]; len(minted) != 1 {
+		t.Errorf("two releases and two reads of one scope minted %d tokens: %+v; want one", len(minted), minted)
+	}
+	carried := pr.upstream(from)
+	if len(carried) != 2 {
+		t.Fatalf("the service was sent %d requests: %+v; want the two reads", len(carried), carried)
+	}
+	if token := carriedToken(t, carried[0]); carriedToken(t, carried[1]) != token {
+		t.Errorf("the two grants' reads carried two tokens; want the scope's one token in both")
+	}
+	if etag == "" || carried[1].Header.Get("If-None-Match") != etag {
+		t.Errorf("the second read sent If-None-Match %q; want the ETag %q GitHub gave the first read", carried[1].Header.Get("If-None-Match"), etag)
+	}
+	var secondLine map[string]any
+	for _, line := range lines {
+		if line.fields["grant"] == secondGrant {
+			secondLine = line.fields
+		}
+	}
+	if secondLine["upstream_status"] != int64(http.StatusNotModified) || secondLine["cache"] != "revalidated" {
+		t.Errorf("the second grant's call line = %v; want upstream_status 304 and cache revalidated", secondLine)
+	}
+	for _, grantID := range []string{firstGrant, secondGrant} {
+		if rows := pr.airlockReleases(t, grantID); rows != 1 {
+			t.Errorf("grant %s has %d grant.used rows of the proxy's release; want one, its own read's", grantID, rows)
+		}
+	}
+}
+
+// TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken: two grants of one
+// scope, of 30 minutes and of two hours, read through the proxy under the scope's one token. The
+// source's max-grant is then lowered to an hour, which moves the policy version, so the proxy
+// reads each grant again, and each read is that grant's own release with every check of it: the
+// two-hour grant is refused 407 and ended for good, and the 30-minute grant goes on, served the
+// token the scope already holds, with nothing minted.
+//
+// The named revert: hold a grant's values by the names it releases rather than by the grant, so
+// one grant's read serves another of the same names without its release, and the two-hour grant's
+// call is carried after the lower max-grant.
+func TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken(t *testing.T) {
+	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{})
+	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
+	shorterLife, longerLife := 30*60, 2*60*60
+	shorterGrant, shorter := pr.grantAs(t, pr.enrollmentID, pr.key, profileName, profileTarget, &shorterLife)
+	longerGrant, longer := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, &longerLife)
+	repository := "https://" + boundHost + profileRepository
+	read := func(released *requests.AirlockRelease) (*http.Response, string) {
+		t.Helper()
+		return pr.get(pr.client(released.ProxyPassword), repository, "Authorization", "Bearer "+placeholderOf(t, released, profileName, requests.SlotValue))
+	}
+	from := len(pr.requests())
+	for _, released := range []*requests.AirlockRelease{shorter, longer} {
+		if answer, body := read(released); answer.StatusCode != http.StatusOK {
+			t.Fatalf("a read before the max-grant was lowered = %d %s; want 200", answer.StatusCode, body)
+		}
+	}
+	carried := pr.upstream(from)
+	if len(carried) != 2 || carriedToken(t, carried[0]) != carriedToken(t, carried[1]) {
+		t.Fatalf("the two grants' reads reached the service as %+v; want two, under the scope's one token", carried)
+	}
+	token := carriedToken(t, carried[0])
+
+	source, held := pr.local.Get(policytest.ID(profileSource))
+	if !held {
+		t.Fatalf("the store holds no %s", profileSource)
+	}
+	source.Tags[policy.TagMaxGrant] = "1h"
+	pr.local.Put(source)
+	if err := pr.grants.machine.Load().Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("read the lowered max-grant: %v", err)
+	}
+	minted, from := len(pr.mintsAsked(t)), len(pr.requests())
+	if answer, body := read(shorter); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the 30-minute grant's read after the lowered max-grant = %d %s; want 200", answer.StatusCode, body)
+	}
+	if answer, body := read(longer); answer.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("the two-hour grant's read after the lowered max-grant = %d %s; want 407, the grant ended", answer.StatusCode, body)
+	}
+	if carried := pr.upstream(from); len(carried) != 1 || carriedToken(t, carried[0]) != token {
+		t.Errorf("after the lowered max-grant the service was sent %+v; want the 30-minute grant's read alone, under the scope's token", carried)
+	}
+	if got := len(pr.mintsAsked(t)) - minted; got != 0 {
+		t.Errorf("the reads after the lowered max-grant minted %d tokens; want none", got)
+	}
+	for _, row := range []struct {
+		grantID, described string
+		// endedBy is who the grant's revoked_by names, "" for a grant still live.
+		endedBy  string
+		releases int
+	}{
+		{shorterGrant, "the 30-minute grant", "", 2},
+		{longerGrant, "the two-hour grant", requests.GrantEndedActor, 1},
+	} {
+		var endedBy string
+		if err := pr.st.Pool.QueryRow(t.Context(), `select coalesce(revoked_by, '') from grants where id = $1`, row.grantID).Scan(&endedBy); err != nil {
+			t.Fatalf("read %s: %v", row.described, err)
+		}
+		if endedBy != row.endedBy {
+			t.Errorf("%s's revoked_by = %q; want %q", row.described, endedBy, row.endedBy)
+		}
+		if got := pr.airlockReleases(t, row.grantID); got != row.releases {
+			t.Errorf("%s has %d grant.used rows of the proxy's release; want %d, one for each read its release checks passed", row.described, got, row.releases)
+		}
+	}
+}
