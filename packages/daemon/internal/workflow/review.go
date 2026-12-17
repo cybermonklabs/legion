@@ -2176,6 +2176,21 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	return e.fireWorkBackHooks(ctx, tx, s, from, to, counts.BackwardMoves, pr)
 }
 
+// countRerunPass counts the pass of s's task for a failed step's rerun of itself (Walk.reruns): the
+// pass alone, as returnAttested counts it, with no move pair, no round, no hook and no notice. The
+// pass tells each attempt of the step from the last in the completion's key (api/handoff.go): a
+// rerun runs at the commit of the attempt before it, since no step of the type implementation
+// stands before the failed step, and a step that runs as step keeps no handoff record, so without
+// the pass its fail would take the last attempt's key and be answered as already received.
+func (e *Engine) countRerunPass(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	counts, err := e.store.ReturnCounts(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task)
+	if err != nil {
+		return err
+	}
+	counts.Pass++
+	return e.store.PutReturnCounts(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, counts)
+}
+
 // An open, unwithdrawn request at the current head excuses the move from both counters.
 func openMergeForHead(pr *record.PullRequest) bool {
 	if pr == nil {

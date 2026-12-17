@@ -13,7 +13,7 @@ body: |-
     stand in any order.
   - A failed step whose report names no step goes back to the first step of the type
     implementation before it, and runs again itself where none stands before it. The rerun counts
-    no pass, round or move pair and tells no owner.
+    the task's pass, which keys each attempt's completion, and no round, move pair, hook or notice.
   - A step that attests the tasks its task needs, whose run attests none of them, records its fail
     as a defect of the issue, which the issue's next change carries, and counts as passed.
   - A deployment that lost a role, or the model of a plan's role, boots. A step of that role

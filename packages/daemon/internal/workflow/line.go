@@ -341,7 +341,8 @@ func (w Walk) MovesBack(row Row) bool {
 
 // reruns says whether row is a failed step's rerun of itself: the return of its work to its own
 // place (StoredTableOf, Walk.returnTarget), which a step with no step of the type implementation
-// before it takes. The rerun counts nothing and tells no owner (Engine.transition).
+// before it takes. The rerun counts the task's pass, and no round, pair, hook or notice
+// (Engine.transition, countRerunPass).
 func (w Walk) reruns(row Row) bool {
 	return row.ToPlace.Kind != "" && returnsWork(row.Trigger) && row.ToPlace == row.FromPlace
 }
