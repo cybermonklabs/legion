@@ -124,6 +124,10 @@ var keySeeds = []keySeed{
 		update: `update issue_external_links set kind = 'url' where url = 'https://example.test/seed'`,
 	},
 	{
+		// main has no update writer of issue_links: writeBlockedBy (api/issue_parent.go) deletes
+		// an issue's links and inserts the new set, as the insert here does. The update stands for
+		// any update a release could make of a column that is no key, so the test still shows an
+		// unkeyed link takes one.
 		table: "issue_links", keys: []string{"project_key", "target_project_key"}, want: []string{"PUB", "PRIV"},
 		insert: `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PRIV-1')`,
 		where:  `issue_key = 'PUB-1'`,
@@ -137,6 +141,10 @@ var keySeeds = []keySeed{
 		update: `update issue_resolved set repo_too_deep = not repo_too_deep where issue_key = 'PUB-1'`,
 	},
 	{
+		// daemon_proven true is a pair an older release stored when the daemon's own token wrote
+		// it (20261125002856); the current route leaves it false (api/issue_role_holders.go:48-50).
+		// The agent_sessions fill reads such stored pairs as a proven record of the session's
+		// project, so the seed writes one to give that fill a row to place.
 		table: "issue_role_holders", keys: []string{"project_key"}, want: []string{"PUB"},
 		insert: `insert into issue_role_holders (issue_key, role, session, daemon_proven) values ('PUB-1', 'implementer', 'ses_holder', true)`,
 		where:  `issue_key = 'PUB-1'`,
@@ -423,7 +431,7 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 			assignments[column] = key + " = null"
 		}
 		if _, err := database.Pool.Exec(ctx, "update "+seed.table+" set "+strings.Join(assignments, ", ")+" where "+seed.where); err != nil {
-			t.Errorf("%s: write the seeded row's keys null as the owner: %v", seed.table, err)
+			t.Errorf("%s: a row could not be left unkeyed, as a row stored before its key migration is: a check or foreign key a key migration adds refuses it, and would refuse the release before's writes of such a row: %v", seed.table, err)
 			continue
 		}
 		if _, err := database.Pool.Exec(ctx, seed.update); err != nil {
