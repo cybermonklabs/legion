@@ -199,11 +199,13 @@ func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
 // reached at once) and the waiting signal, and takes them in an order Go's select picks at random.
 // When it takes the timer first, the round it runs counts the issue and the signal is left for the
 // pass after it, whose round would read nothing new. Each turn waits for the loop's first rest after
-// the round that counted its issue: RunWoken reports a rest only once no wake waits, so the pass a
-// left signal earns runs before that rest, and the worker must read one round for each turn there.
+// the round that counted its issue, and requires one round for each turn there: RunWoken reports a
+// rest only once no wake waits in the merged wake. A signal still inside a forwarding goroutine at
+// that rest earns its pass later, so the test also holds the real clock after the last turn and
+// requires one round for each turn once more.
 //
-// Control: with every pass after the boot running a round, the first turn whose timer is taken
-// before its signal ends a round more, and the test fails at that turn.
+// Control: with every pass after the boot running a round, a turn whose timer is taken before its
+// signal ends a round more, which the test finds at that turn's rest, at a later turn, or at its end.
 func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -237,6 +239,9 @@ func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 			"the real clock long past the first statement of any round after the last rest")
 	if made := counter.Count() - before; made != 0 {
 		t.Errorf("the loop made %d statements after its last rest, with nothing owed, want none", made)
+	}
+	if rounds := readWorker(t, service).Rounds; rounds != 1+turns {
+		t.Errorf("after the last turn the worker has ended %d rounds, want %d: its boot round and one for each wake", rounds, 1+turns)
 	}
 }
 

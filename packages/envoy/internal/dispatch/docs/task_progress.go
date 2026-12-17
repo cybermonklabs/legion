@@ -182,15 +182,14 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 }
 
 // runTaskProgressReconciliation is the loop on owed, the wake of TaskProgressOwedChannel, and
-// membership, that of processes.MembershipChannel. worked is fresh work: a signal of either channel
-// that no round has begun after; changed is an owe step owed, by a membership signal or by a failed
-// owe step's retry. A pass runs a round at boot, for fresh work, or at the due time the last round
-// asked for. A signal still in transit to the merged wake when a round begins arrives after that
-// round cleared worked, and the pass it earns runs none: that round either served its work or kept
-// a due time for the retry. Under the test hooks (taskProgressWorker) the loop records each round
-// it ends, and a pause a test asks of it holds it between two rounds; a pause and a notification
-// that arrive together are one signal of the merged wake, so fresh work taken with a pause runs at
-// once when the pause ends, while a retry keeps its due time.
+// membership, that of processes.MembershipChannel. worked records a signal of either channel that
+// no round has begun after, and only such a signal, the boot or a due time runs a round: a signal
+// whose flag a round already cleared before its forwarding reached the merged wake earns no second
+// round. changed records an owe step owed, by a membership signal or by a failed owe step, and a
+// retry it leaves runs at its due time, which neither a pause nor a stale signal brings forward.
+// Under the test hooks (taskProgressWorker) the loop records each round it ends, and a pause a test
+// asks of it holds it between two rounds; a pause and a notification that arrive together are one
+// signal of the merged wake, so a signal taken with a pause still runs its round once it ends.
 func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membership <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
 	worker := s.hooks.taskProgressWorker()

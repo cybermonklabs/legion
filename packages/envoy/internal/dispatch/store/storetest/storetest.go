@@ -602,9 +602,10 @@ func DropListenerHub(t testing.TB, database *store.Store) (release func()) {
 }
 
 // HoldListenerHubDial holds the next dial of database's listener hub until the returned release is
-// called, so a loop the test starts runs its boot pass before the hub has listened and signalled
-// its wakes: the hub dials once a wake is first taken from the pool. The hold is released at t's
-// end at the latest.
+// called. Called before any wake or handler is registered on the pool, it holds the hub's first
+// dial, which the first registration starts, so a loop the test then starts runs its boot pass
+// before the hub has listened and signalled its wakes. On a hub already listening it holds only a
+// later redial. The hold is released at t's end at the latest.
 func HoldListenerHubDial(t testing.TB, database *store.Store) (release func()) {
 	t.Helper()
 	release, _ = holdHubDial(t, database, "HoldListenerHubDial")
