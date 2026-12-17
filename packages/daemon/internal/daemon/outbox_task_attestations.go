@@ -124,7 +124,10 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	// Its prefix is one no release before this one wrote: such a release kept a read's answer under
 	// task-attestations: as an addition to the inputs a pass carried, the upgrade drops the marker
 	// that answer wrote, and the same read asked again must be applied, not dropped as a duplicate.
-	key := fmt.Sprintf("task-head-read:%s:%d:%s:%d:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, payload.AttestationEntry, starts, head, sha256.Sum256(snapshot))
+	// It names the digest of the read that stands too, so inputs that change and change back at one
+	// head are read again rather than dropped as the first read's duplicate.
+	key := fmt.Sprintf("task-head-read:%s:%d:%s:%d:%d:%d:%d:%s:%x:%s", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position,
+		payload.AttestationEntry, starts, head, sha256.Sum256(snapshot), task.JoinedInputs[record.ReadInputsKey(task.Task)])
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", key, intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation,
 		Task: task.Task, Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: task.JoinAttempt,
 		Head: head, Inputs: covered, SourceHeads: inputs, ReadAttestations: true,

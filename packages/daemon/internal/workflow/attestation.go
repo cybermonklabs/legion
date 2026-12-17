@@ -408,6 +408,13 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		joinedText = text.String()
 	}
 	for _, id := range failedOrder {
+		// Merged work stands and is not returned below, so its dependents have no head to decide on.
+		input, _ := s.plan.TaskOf(id)
+		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil {
+			return err
+		} else if merged {
+			continue
+		}
 		a := failed[id].evidence
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
 			return err
@@ -516,8 +523,9 @@ func (e *Engine) onMainFailure(ctx context.Context, tx pgx.Tx, s TaskScope, fact
 	}
 	slices.Sort(failed)
 	return refused("FAILED_INPUTS_ON_MAIN", fmt.Sprintf("task %s fails only implementation inputs %s, and the own pull request of each is merged, "+
-		"so its work is already merged: the failure is main's, and no return can take that work back. Pass this step, and tell "+
-		"the architect what fails on main. Nothing was recorded.", w.Task, strings.Join(failed, ", "))).Refusal, nil
+		"so its work is already merged: the failure is main's, and no return can take that work back. Pass this step (a reviewer "+
+		"approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails "+
+		"on main. Nothing was recorded.", w.Task, strings.Join(failed, ", "))).Refusal, nil
 }
 
 func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
@@ -949,7 +957,7 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	sorted := slices.Sorted(slices.Values(failed))
 	body := fmt.Sprintf("Your review of task %s at head %s requested changes, and every implementation input it fails, %s, is "+
 		"merged as that input's own work, so no return can take that work back: the failure is main's. No input returned. "+
-		"Pass this step, and tell the architect what fails on main.", s.walk.Task, row.Decision.Head, strings.Join(sorted, ", "))
+		"Approve the pull request, then pass this step, and tell the architect what fails on main.", s.walk.Task, row.Decision.Head, strings.Join(sorted, ", "))
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
