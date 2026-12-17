@@ -22,8 +22,9 @@
 //
 // A call waits in the line of each of its limiters. Each limiter gives the call its tokens as soon
 // as it serves the call and every call before it in its line, and keeps them for the call while it
-// waits for its other limiter, so a call held back by its own caller's ceiling holds no other
-// caller of its deployment back.
+// waits for its other limiter. So a call held back by its own caller's ceiling no longer holds the
+// other callers of its deployment back by its place in the deployment's line; the charge it took
+// there still counts against them until it settles.
 package modelpace
 
 import (
@@ -198,18 +199,20 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 		// longest is when the last limiter serves the call, and soonest when the next one does,
 		// at which the call wakes to take that one's tokens.
 		var longest, soonest time.Duration
-		w.owed = slices.DeleteFunc(w.owed, func(b *bucket) bool {
+		var owed []*bucket
+		for _, b := range w.owed {
 			delay := b.wait(now, w)
 			if delay == 0 {
 				b.take(w)
-				return true
+				continue
 			}
+			owed = append(owed, b)
 			longest = max(longest, delay)
 			if soonest == 0 || delay < soonest {
 				soonest = delay
 			}
-			return false
-		})
+		}
+		w.owed = owed
 		if len(w.owed) == 0 {
 			return &Reservation{caller: c, tokens: tokens, waited: now.Sub(start)}, nil
 		}

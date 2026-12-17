@@ -546,13 +546,14 @@ func TestAnAbandonedWaitHoldsNoCallBehindIt(t *testing.T) {
 	})
 }
 
-// A caller held back by its own ceiling holds back no other caller of its deployment: the
-// answerer, with the deployment's quota as its own, beside Rewrite and Define's group under a
-// lower ceiling, as the server joins the two, goes once the deployment has refilled what the calls
-// before it took, however long the group's calls wait on the group's ceiling; and a call the
-// deployment cannot serve inside its deadline is refused when it asks, not after it has waited.
-// Each group call is charged a rewrite's 34,000 tokens and each answerer call 10,000.
-func TestACallHeldByItsCeilingHoldsBackNoOtherCallerOfItsDeployment(t *testing.T) {
+// A caller held back by its own ceiling holds no other caller of its deployment back by its place
+// in the deployment's line: the answerer, with the deployment's quota as its own, beside Rewrite
+// and Define's group under a lower ceiling, as the server joins the two, goes once the deployment
+// has refilled what the calls before it took, however long the group's calls wait on the group's
+// ceiling; and a call the deployment cannot serve inside its deadline is refused when it asks, not
+// after it has waited. Each group call is charged a rewrite's 34,000 tokens and each answerer call
+// 10,000.
+func TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine(t *testing.T) {
 	const groupCall, answererCall = 34_000, 10_000
 	for _, row := range []struct {
 		name                    string
