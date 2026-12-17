@@ -559,8 +559,8 @@ func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byControlle
 			"To have it resumed or stopped, ask a person. %s ", strings.Join(byOperator, ", "), askOnRootIssue)
 	}
 	if len(byController) > 0 {
-		held += fmt.Sprintf("The controller suspended %s. You can resume that claim yourself with the `legion` tool's `resume_agent`. "+
-			"Give it issue %s and the role of that claim. To have it stopped instead, ask the controller with the `legion` tool's `escalate`. "+
+		held += fmt.Sprintf("The controller suspended %s. The controller's suspension stands against your resume. "+
+			"To have it resumed or stopped, ask the controller with the `legion` tool's `escalate`, naming issue %s and the role of that claim. "+
 			"Name issue %s in the reason. ",
 			strings.Join(byController, ", "), issue, issue)
 	}

@@ -135,7 +135,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 			t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 		}
 		if !strings.Contains(notices[0], "The controller suspended implementer (suspended).") || strings.Contains(notices[0], "The operator suspended") ||
-			!strings.Contains(notices[0], "You can resume that claim yourself with the `legion` tool's `resume_agent`. Give it issue "+rig.issue.Key+" and the role of that claim.") ||
+			!strings.Contains(notices[0], "The controller's suspension stands against your resume.") ||
 			strings.Contains(notices[0], "Ask the controller to resume") {
 			t.Errorf("the notice's reason %q, want it to name the controller's suspension of the implementer, no operator, and the architect's own resume", notices[0])
 		}

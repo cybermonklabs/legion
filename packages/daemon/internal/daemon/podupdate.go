@@ -2334,7 +2334,7 @@ var holdWords = []struct {
 }{
 	{supervise.SuspendedByOperator, "An operator suspended", "Only the operator can resume", "an operator's suspension",
 		func(string) string { return askAPersonSteps }},
-	{supervise.SuspendedByController, "The controller suspended", "The controller or you can resume", "the controller's suspension",
+	{supervise.SuspendedByController, "The controller suspended", "Only the controller can resume", "the controller's suspension",
 		func(them string) string {
 			return "If your tree needs that work now, resume " + them + " yourself with the `legion` tool's `resume_agent`."
 		}},
