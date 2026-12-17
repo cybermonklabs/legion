@@ -229,9 +229,9 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
-	// admits it). The fills that pause on answersLatency take nothing and write nothing before, since
-	// a process that does not serve times no answers read, so it is made here, before
-	// startStoreLoops and prepareServer start them.
+	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
+	// before, since a process that does not serve times no answers read, so it is made here, before
+	// prepareServer starts it.
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
