@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -3516,15 +3515,13 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 // refused, 409 CHECK_PROVED_BY_CI naming the block and the check run, and nothing is stored. The
 // refusal comes before the commit is asked of GitHub: the commit here is one the repository does
 // not hold, which would otherwise be refused as RESULT_COMMIT_UNKNOWN. The same call against an
-// ordinary check of the same document is recorded, and so is one against c2, whose ci_check names
-// the merge bot's run: that run proves no check, so c2 is an ordinary one.
+// ordinary check of the same document is recorded.
 func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
 		map[string]bool{headCommit: true}, func(string, string) string { return "diverged" })
 	issue := issueInRepository(t, handler, "RESCI", "acme/widgets", "Proved by CI")
-	selfDependent := `negative_control="` + ciCheckNegativeControl + `" ci_check="` + contracts.MergeBotCheck + `"`
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+ciCheckBlock("c2", selfDependent)+"\n"+twoChecks)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
 
 	want := `check c1 is proved by CI run "` + ciCheckRun + `": dispatch results reads its result from that run, and no role records one`
 	for _, role := range []string{"tester", "implementer"} {
@@ -3542,9 +3539,6 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 
 	if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, map[string]any{"role": "tester"})); recorded.Code != http.StatusCreated {
 		t.Fatalf("the same call against an ordinary check: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
-	}
-	if recorded := recordResult(t, handler, issue.Key, resultBody("c2", "pass", headCommit, map[string]any{"role": "tester"})); recorded.Code != http.StatusCreated {
-		t.Fatalf("the same call against c2, whose ci_check names the merge bot's run: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
 	}
 }
 

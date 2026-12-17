@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1045,25 +1044,21 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the four rules of such a check, the three of
+// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
-// from the rows the read loaded, and its ci_check names a run that can prove a check
-// (contracts.SelfDependentCheck). Only such a check is CI's to the results routes; any other is
+// from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.
 func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
-	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult &&
-		!contracts.SelfDependentCheck(attributes.CICheck)
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
 
 // refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
 // CHECK_PROVED_BY_CI, naming the block and the check run that answers for it. Whether a result
 // is recorded against the block is read through q, the pool before the transaction opens and the
-// transaction itself under the locks, and only for a check that would otherwise be CI's. A check
-// whose ci_check names a run that proves no check (contracts.SelfDependentCheck) is an ordinary
-// one to the results routes (validCICheck), so it takes a role's result.
+// transaction itself under the locks, and only for a check that would otherwise be CI's.
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
-	if !docs.CarriesCICheck(check.Attributes) || contracts.SelfDependentCheck(check.Attributes.CICheck) {
+	if !docs.CarriesCICheck(check.Attributes) {
 		return nil
 	}
 	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)

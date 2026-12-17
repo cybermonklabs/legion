@@ -476,11 +476,11 @@ const MergeWindowCheck = "merge-window"
 // the CI runs of the head.
 const MergeBotCheck = "merge-bot"
 
-// SelfDependentCheck reports whether a check run of this name passes on a head only after a
-// decision it would gate, so it proves no Verification check: the merge bot's run passes only
-// after the head's group passed, and a group takes only approved heads, so a reviewer who waited
-// for it would never approve; the merge window's run posts a verdict about the head's CI, not a
-// part of it. Names compare exactly, as GitHub's check runs are named.
+// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
+// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
+// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// only after the head's group passed, and a group takes only approved heads, so a reviewer who
+// waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
 func SelfDependentCheck(name string) bool {
 	return name == MergeBotCheck || name == MergeWindowCheck
 }

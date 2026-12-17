@@ -1607,8 +1607,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The run passes on a head only after the head's group passed, and a group takes only approved heads, so no settlement waits on it: a marked run is left out of the snapshot, takes no claim away, writes no request, and settles no settled head again (`cistore.Store.applyCheckRun`).
   A settlement published for another change still names it.
   With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run, and every writer preserves the stored mark for the same `CheckRunID`, as for the window's.
-  A Dispatch release before this one drops `merge_bot` at its next write, after which the run counts as ordinary, so Dispatch runs this release before any listener sets `ENVOY_MERGE_BOT_APP_ID`.
-  Dispatch's results routes and check states settler take no run named `merge-bot` or `merge-window` as a Verification check's CI proof (`contracts.SelfDependentCheck`): a check whose `ci_check` names one is an ordinary check, which takes a role's result.
+  A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary: it re-arms a settled head, which is published again naming the run.
+  So set `ENVOY_MERGE_BOT_APP_ID` in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling Dispatch or the listener below this release.
+  A Verification check cannot take a run named `merge-bot` or `merge-window` as its CI proof: Dispatch refuses such a `ci_check` with `400 INVALID_CI_CHECK` on every API write, and settlement removes it from a browser's write and from a stored document with a `block.invalid` event (`docs.CICheckRule`, `contracts.SelfDependentCheck`); until then the check is an ordinary one, never proved by that run.
 
 - The listener writes one request for each verify claim's ID and generation and never writes it again, so Dispatch's answer counts however long it takes without the listener adding GitHub reads by rewriting a waiting request.
   A claim that runs out keeps its request only while its ID survives: refresh and takeover preserve that ID, and a restarted listener adopts a stored request only with the same nonempty ID and generation.
