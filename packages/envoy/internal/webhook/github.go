@@ -61,6 +61,11 @@ type CIRecorder interface {
 // each text an envelope copies from it is capped (contracts' maxEnvelopeTextRunes).
 const githubMaxBody = 25 << 20
 
+// githubPublishAction names a GitHub delivery's publish in its failure line (failureLine): the
+// listener's `publish-failure` and `webhook-refused` alarms take `github publish` as the source and
+// verb of the lines they count, the CI lane's publish included.
+const githubPublishAction = "github publish"
+
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
 // budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
 // delivery that gets room late still has the other half to be read and answered. A delivery that
@@ -177,8 +182,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
-		if event == contracts.GithubWorkflowJob && options.ciLane != nil && !options.publishCILane(answer, w, delivery, action, payload, body) {
-			return
+		laneStored := false
+		if event == contracts.GithubWorkflowJob && options.ciLane != nil {
+			goOn, stored := options.publishCILane(answer, w, failures, delivery, action, payload, body)
+			if !goOn {
+				return
+			}
+			laneStored = stored
 		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
@@ -259,12 +269,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
 			})
 			if err != nil {
-				failures.deliveryFailed(w, delivery, "github publish", err)
+				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
 		}
 		effect := "ignored"
-		if len(items) > 0 {
+		if len(items) > 0 || laneStored {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
