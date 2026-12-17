@@ -6,7 +6,7 @@
  *  cannot read ends it with exit 2. Each case lays the evidence down as the test legs upload it,
  *  one directory per leg artifact, in a temporary directory, and reads it with the reader. */
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -170,6 +170,21 @@ test("a record's attempts in one leg are one record, not a duplicate", () => {
     const attempt = JSON.stringify({ id: { label: full2, attempt: 2 }, status: "PASSED" });
     writeFileSync(results, `${JSON.stringify({ id: { label: full2, attempt: 1 } })}\n${attempt}\n`);
     expect(targetRowFaults(expected, readRecords(dir)).faults).toEqual([]);
+  });
+});
+
+test("a scheduled run's daily fresh pass of a leg is that leg's run, not a second record", () => {
+  withEvidence(complete, (dir) => {
+    // ci-leg.sh's daily step reruns the leg's targets uncached and keeps their evidence beside
+    // the ordinary run's, in the same artifact: fresh/test-results.jsonl and fresh/testlogs/.
+    for (const leg of ["bazel-bep-test-browser-1", "bazel-bep-test-browser-2"]) {
+      cpSync(join(dir, leg, "ordinary"), join(dir, leg, "fresh"), { recursive: true });
+    }
+    expect(targetRowFaults(expected, readRecords(dir))).toEqual({
+      faults: [],
+      lanes: ["full"],
+      slow: [],
+    });
   });
 });
 
