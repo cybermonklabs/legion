@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // countingLimiter is a write limiter that counts the slots taken of it and the slots held now,
@@ -51,7 +53,7 @@ func TestAPoolTransactionOnACallersContextHoldsAWriteSlot(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	caller := func(limiter WriteLimiter) context.Context {
-		marked := WithCallerWriteDeadline(WithTransactionTracking(context.Background()), time.Now().Add(time.Minute))
+		marked := WithCallerWriteDeadline(poolguard.WithTransactionTracking(context.Background()), time.Now().Add(time.Minute))
 		return WithWriteLimiter(marked, limiter)
 	}
 	refused := errors.New("every slot of the write limit is held")
@@ -199,7 +201,7 @@ func TestAPoolTransactionOnACallersContextHoldsAWriteSlot(t *testing.T) {
 			if err != refused {
 				t.Fatalf("an acquire the limiter refused answered %v, want the limiter's refusal as it is", err)
 			}
-			if HoldsPooledConnection(ctx) {
+			if poolguard.HoldsPooledConnection(ctx) {
 				t.Fatal("the refused request is marked as holding a connection")
 			}
 		}},
