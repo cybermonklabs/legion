@@ -90,3 +90,22 @@ test("a block that cannot be parsed makes its day document unreadable, named, ne
   expect(r.output).toContain("questions/a.md: listed 2026-12-10T00:05:00.000Z, verdict close at");
   expect(r.code).toBe(2);
 });
+
+test("a day document Dispatch cannot answer is unread, so the check reads UNKNOWN, never PASS", async () => {
+  // The window runs into 2026-12-11; that day's read fails where Dispatch would say no document.
+  class FailingDay extends DispatchDocuments {
+    override answer(path: string): { status: number; body: unknown } | undefined {
+      if (path.includes(recordSlug("2026-12-11"))) {
+        return { status: 500, body: { error: "INTERNAL: the store did not answer" } };
+      }
+      return super.answer(path);
+    }
+  }
+  const records = new FailingDay();
+  const day = recordsOf(SHADOW);
+  records.put("REC", RECORD, day.markdown("REC", recordSlug("2026-12-10")) as string);
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { records });
+  expect(r.output).toContain("check-shadow: UNKNOWN");
+  expect(r.output).toMatch(/^UNKNOWN: .*owner-proxy-record-2026-12-11/m);
+  expect(r.code).toBe(2);
+});

@@ -6,7 +6,13 @@ import { answerOf } from "./judge.ts";
 /** The searches and issue reads a judge may ask for, as its reference promises. */
 const MAX_SEARCHES = 3;
 export const MAX_NEEDED_ISSUES = 5;
-
+/**
+ * The longest answer an entry takes. Text a record's cited sources fed the judge reaches the day's
+ * record document, which Dispatch holds to 1 MiB, and a reason is written there twice (the line
+ * and its JSON). The shadow pass's longest answer was an ask of 4,000 characters.
+ */
+const MAX_REASON = 2_000;
+const MAX_ANSWER = 12_000;
 /** One Dispatch search a judge asks for in its first round. */
 export interface Search {
   query: string;
@@ -45,6 +51,14 @@ function searchesOf(value: unknown): Search[] | null {
 export function readJudgeAnswer(text: string, item: string, recordsProject: string): JudgeReading {
   const answer = answerOf(text);
   if (answer === null) return { kind: "refused", reason: "the judge gave no JSON answer" };
+  const reasonLength = stringField(answer, "reason").length;
+  const answerLength = JSON.stringify(answer).length;
+  if (reasonLength > MAX_REASON || answerLength > MAX_ANSWER) {
+    return {
+      kind: "refused",
+      reason: `the judge's answer is too long: a reason of ${reasonLength} characters (at most ${MAX_REASON}) in an answer of ${answerLength} (at most ${MAX_ANSWER})`,
+    };
+  }
   const verdict = answer.verdict ?? null;
   const needs = answer.needs;
   const searches = searchesOf(field(needs, "search"));

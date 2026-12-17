@@ -150,7 +150,7 @@ test("a version manager's shim named omp, a link to the manager's own binary, is
   expect(() => resolveJudgeOmp(join(shimDir, "omp"), "")).toThrow("is a launcher or a shim");
 });
 
-function fakeOmp(name: string, advisor: string, declared: string): string {
+function fakeOmp(name: string, advisor: string, declared: string, memory = "off"): string {
   const stream = NO_TOOLS.replace('"declared":[]', `"declared":${declared}`)
     .trim()
     .replaceAll("'", "'\\''");
@@ -159,7 +159,7 @@ function fakeOmp(name: string, advisor: string, declared: string): string {
     `#!/bin/sh
 for a in "$@"; do case "$a" in config) mode=config;; esac; done
 if [ "$mode" = config ]; then
-  for a in "$@"; do case "$a" in advisor.enabled) printf '{"key":"advisor.enabled","value":${advisor}}';; memory.backend) printf '{"key":"memory.backend","value":"off"}';; esac; done
+  for a in "$@"; do case "$a" in advisor.enabled) printf '{"key":"advisor.enabled","value":${advisor}}';; memory.backend) printf '{"key":"memory.backend","value":"${memory}"}';; esac; done
   exit 0
 fi
 cat >/dev/null
@@ -186,6 +186,13 @@ test("the isolation probe reads the judge's effective settings and offered tools
     "the judge was offered read, write; a judge has no tools, so its answer is not used"
   );
   expect(await checkJudge({ ...request, omp: fakeOmp("clean-omp-2", "false", "[]") })).toBeNull();
+  // The operator's memory reaching a judge would put recalled facts in its packet's place.
+  const remembering = await checkJudge({
+    ...request,
+    omp: fakeOmp("memory-omp", "false", "[]", "local"),
+  });
+  expect(remembering).toMatch(/memory\.backend/);
+  expect(remembering).toContain("local");
 });
 
 test("the settings check runs in the directory it is given, where the judges run", async () => {

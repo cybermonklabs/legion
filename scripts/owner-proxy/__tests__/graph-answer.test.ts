@@ -32,6 +32,48 @@ test("a reply with no JSON answer is refused", () => {
 });
 
 test.each([
+  // A reason is written twice, on the record line and in its JSON, so it has the tighter limit.
+  ["a reason past 2,000 characters", { verdict: null, reason: "x".repeat(2_001) }],
+  [
+    "a reversal whose reason is past 2,000 characters",
+    { verdict: null, reversed: true, reason: "x".repeat(2_001) },
+  ],
+  ["an act whose reason is past 2,000 characters", { ...CLOSE, reason: "x".repeat(2_001) }],
+  [
+    "an ask past 12,000 characters",
+    {
+      verdict: "ask",
+      act: {
+        type: "ask",
+        question: "Send it?",
+        options: [{ label: "Done", description: "Sent." }],
+        drafts: ["y".repeat(12_001)],
+      },
+      evidence: [],
+      reason: "Only the owner can send it.",
+    },
+  ],
+])(
+  "%s is refused, so text a cited source fed the judge cannot fill the day's record",
+  (_name, answer) => {
+    const reading = read(answer);
+    expect(reading.kind).toBe("refused");
+    expect(reading.kind === "refused" && reading.reason).toMatch(/too long/);
+    // The refusal's own reason is short, so its retry entry is small.
+    expect(reading.kind === "refused" && reading.reason.length).toBeLessThan(200);
+  }
+);
+
+test("an answer at the limits is read", () => {
+  // Control for the limits above: the largest answer the shadow pass saw was an ask of 4,000.
+  expect(read({ verdict: null, reason: "x".repeat(2_000) })).toEqual({
+    kind: "none",
+    reason: "x".repeat(2_000),
+  });
+  expect(read({ ...CLOSE, reason: "x".repeat(2_000) }).kind).toBe("act");
+});
+
+test.each([
   ["needs that are no object", { needs: "search everything" }],
   ["searches that are no list", { needs: { search: "renew contract" } }],
   ["an empty search", { needs: { search: [" "] } }],

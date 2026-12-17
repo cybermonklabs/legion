@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   auditHarness,
@@ -179,6 +180,15 @@ test.each([
     expect(r.code).toBe(2);
   }
 );
+
+test("check-shadow reads the runner's Dispatch writes as unknown when wakes.jsonl cannot be read", async () => {
+  const state = writeRuns(RUNS);
+  rmSync(join(state, "wakes.jsonl"));
+  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
+  expect(r.output).toContain("check-shadow: UNKNOWN");
+  expect(r.output).toContain(`UNKNOWN: ${join(state, "wakes.jsonl")} cannot be read`);
+  expect(r.code).toBe(2);
+});
 
 test("check-shadow reads the actor of each wake from the last one before the window to its end", async () => {
   const second = "019a0000-0000-7000-8000-0000000000e2";

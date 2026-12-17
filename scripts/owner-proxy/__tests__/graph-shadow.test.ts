@@ -1036,18 +1036,24 @@ test("the report does not count an obsolete verdict while its changed record is 
   expect(h.output.join("\n")).toContain("## Would ask the owner (0)");
 });
 
-test("concurrent judges append complete large JSON lines to the same log", async () => {
-  const reasonA = "A".repeat(2_000_000);
-  const reasonB = "B".repeat(2_000_000);
+test("concurrent judges append complete lines to the same log, at the largest an answer may make", async () => {
+  // 2,000 is the longest reason an answer may give, and the evidence brings each answer near 12,000.
+  const reasonA = "A".repeat(2_000);
+  const reasonB = "B".repeat(2_000);
+  const evidence = Array.from(
+    { length: 9 },
+    (_, i) => `https://example.org/${String(i).repeat(990)}`
+  );
   const h = harness({
     answers: {
-      [A]: [() => ({ text: fenced({ ...CLOSE, reason: reasonA }) })],
-      [B]: [() => ({ text: fenced({ ...CLOSE, reason: reasonB }) })],
+      [A]: [() => ({ text: fenced({ ...CLOSE, evidence, reason: reasonA }) })],
+      [B]: [() => ({ text: fenced({ ...CLOSE, evidence, reason: reasonB }) })],
     },
   });
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
   const finals = byItem(entries().filter((e) => e.state === "final"));
   expect(finals.map((e) => e.reason)).toEqual([reasonA, reasonB]);
+  expect(finals.every((e) => e.evidence.length === 9)).toBe(true);
 });
 
 test("overlapping wakes cannot both reserve the same two judge slots", async () => {
