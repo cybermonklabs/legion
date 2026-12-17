@@ -1,8 +1,13 @@
 package delivery
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // commit_pull_reads.go bounds when a writer may apply a commit's read-through answer, and tells a
@@ -12,6 +17,12 @@ import (
 // and only reads the writers' holds (Held, Refuses, CompletedSince), since it stores nothing after
 // its request.
 // Speculative fetches can run before a claim, so this cache does not bound their total cost.
+//
+// The claims live in one process's memory (CommitPullReads). What a writer's Complete and Settle
+// hold, its read also records for every process on the database (RecordCommitPullAnswered, the
+// table commit_pull_reads), and every results read reads those records before it reads any bases
+// (AnsweredCommitPulls): Dispatch runs several processes behind one load balancer, and a caller's
+// asks land on any of them, so an answer one process stored holds the others off GitHub too.
 
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
 // claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for
@@ -292,4 +303,54 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) {
 	}
 	c.completions++
 	c.holds[key] = commitPullEntry{hold: CommitPullCompleted, claimed: now, until: now.Add(CommitPullSettledFor), ended: c.completions}
+}
+
+// RecordCommitPullAnswered records, for every process on the database, that a writer stored
+// GitHub's answer about sha's pull requests in repoFull and that the answer holds every read of
+// the pair off GitHub before notBefore: the commit_pull_reads row of the pair, answered. It is what
+// a writer's Complete or Settle holds in its own process, with the same moment (the claim's span,
+// or CommitPullSettledFor past the claim), and the writer records it once its store has returned,
+// so a read that finds the row finds the stored rows too. A row already holding the pair keeps the
+// later of its moment and notBefore, as a settle outlasts a claim's span in the process's own map.
+// The same statement drops every other row whose moment had passed at now, which refuses nothing,
+// so the table holds no more than the pairs read within the last CommitPullSettledFor.
+func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time) error {
+	if _, err := pool.Exec(ctx, `
+		with passed as (
+			delete from commit_pull_reads where not_before <= $4 and not (repo = $1 and sha = $2)
+		)
+		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
+		on conflict (repo, sha) do update
+			set not_before = greatest(commit_pull_reads.not_before, excluded.not_before), answered = true
+	`, repoFull, sha, notBefore, now); err != nil {
+		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
+	}
+	return nil
+}
+
+// AnsweredCommitPulls is each pair, at one of shas, whose commit_pull_reads row holds a stored
+// answer of GitHub's that still stands at now (RecordCommitPullAnswered), by its repository
+// lowercased and its commit: GitHub compares a repository's name without case, and a process
+// records the pair under the spelling its own read resolved. A results read reads it before it
+// reads any bases, so every store such a row stands for is already in those bases.
+func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
+	rows, err := q.Query(ctx, `
+		select repo, sha from commit_pull_reads where answered and not_before > $1 and sha = any($2)
+	`, now, shas)
+	if err != nil {
+		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
+	}
+	defer rows.Close()
+	answered := map[[2]string]bool{}
+	for rows.Next() {
+		var repo, sha string
+		if err := rows.Scan(&repo, &sha); err != nil {
+			return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
+		}
+		answered[[2]string{strings.ToLower(repo), sha}] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
+	}
+	return answered, nil
 }
