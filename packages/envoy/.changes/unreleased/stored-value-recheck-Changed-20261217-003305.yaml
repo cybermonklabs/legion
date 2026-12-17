@@ -3,13 +3,13 @@ body: |-
   The airlock proxy now holds a stored value, one with no expiry of its own such as a person's
   `gh` or GitLab token, for ten minutes from the read that took it, and then reads the grant
   again, which runs the release checks again. Before, it held such a value until a reread of the
-  secret, a policy change or the grant's end, so a grant the release checks came to refuse while
-  its connection still read as live, as when its person became a restricted member, went on
-  carrying the value. Now the first call ten minutes after the read of such a grant is refused,
-  a call the proxy carries is ended at its watcher's next check, and the pod drops the value. A
-  read that fails leaves the grant holding no values, so the next request reads it again. A
-  minted value keeps its own rule, and a minted capability's value is still held to its grant's
-  end.
+  secret, a policy change or the grant's end, so a grant that only the release checks came to
+  refuse, as when its person left a Google group the secret's `requesters` tag names, went on
+  carrying the value while its connection still read as live. Now the first call ten minutes
+  after the read of such a grant is refused, a call the proxy carries is ended at its watcher's
+  next check (at most 15 seconds later), and the pod drops the value. A read that fails leaves
+  the grant holding no values, so the next request reads it again. A minted value keeps its own
+  rule, and a minted capability's value is still held to its grant's end.
 time: 2026-12-17T00:33:05Z
 custom:
     Issue: stored-value-recheck

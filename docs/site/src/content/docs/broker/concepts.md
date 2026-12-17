@@ -2375,9 +2375,12 @@ tracks, so each reread of it counts as a new value; a type secret's reread does 
 finds a new version of the value, so a reread that finds the same one leaves the proxy spending
 the tokens it minted from it. A stored value, such as a person's `gh` or GitLab token, has no
 expiry of its own, so the proxy reads its grant again ten minutes after the read that took it,
-which runs the release checks again: once they refuse the grant, the first call after those ten
-minutes is refused, a call the proxy carries is ended, and the pod drops the value. A minted
-capability's value ends with its grant instead.
+which runs the release checks again. Only those checks see some refusals, such as a person
+leaving a Google group the secret's `requesters` tag names; the check the proxy makes of the
+connection on each call does not. Once the release checks refuse the grant, the first call after
+those ten minutes is refused, a call the proxy carries is ended at its next check (at most 15
+seconds later), and the pod drops the value. A minted capability's value ends with its grant
+instead.
 
 What the airlock does not stop is as much of the design as what it does:
 

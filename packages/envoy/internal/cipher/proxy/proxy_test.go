@@ -1397,14 +1397,15 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 }
 
 // TestAStoredValueIsReadAgainWithinTenMinutes: a stored value, such as a person's gh or GitLab
-// token, carries no expiry of its own, and the release checks can come to refuse its grant while
-// its connection still reads as live: its person leaves their group or becomes a restricted
-// member, which moves no policy version and rereads no name. So the proxy holds such a value for
-// ten minutes from the read that took it at most. A grant still live is read again then and its
-// calls keep their value; a grant the release checks refuse is refused at the first call ten
-// minutes after the read, the service is sent nothing, and the pod no longer holds the value. A
-// minted capability's value ends with its grant, whose end every request's connection read
-// checks, so it is held to that end and minted no second time.
+// token, carries no expiry of its own, and the full release checks can come to refuse its grant
+// while its connection still reads as live: its person leaves a Google group the secret's
+// requesters tag names, which moves no policy version and rereads no name, and which only the
+// release checks read. So the proxy holds such a value for ten minutes from the read that took it
+// at most. A grant still live is read again then and its calls keep their value; a grant the
+// release checks refuse is refused at the first call ten minutes after the read, the service is
+// sent nothing, and the pod no longer holds the value. A minted capability's value ends with its
+// grant, whose end every request's connection read checks, so it is held to that end and minted
+// no second time.
 //
 // The rows move the clock by a literal ten minutes, not by the constant the proxy holds, so a
 // longer hold fails them. The named revert: proxy-stored-value-held-past-ten-minutes, which holds
@@ -1413,10 +1414,7 @@ func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 	const tenMinutes = 10 * time.Minute
 	carried := func(t *testing.T, r *rig, path string) {
 		t.Helper()
-		answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+path, "Authorization", "Bearer "+workerPlaceholder)
-		if answer.StatusCode != http.StatusOK {
-			t.Fatalf("the call to %s answered %d %q; want 200", path, answer.StatusCode, body)
-		}
+		r.getWatchEnded(t, r.client(workerPlaceholder), "https://"+boundHost+path, "Authorization", "Bearer "+workerPlaceholder)
 		seen := r.requests()
 		if got, want := seen[len(seen)-1].Header.Get("Authorization"), "Bearer "+workerValue; got != want {
 			t.Fatalf("the service saw Authorization %q on %s; want %q", got, path, want)
@@ -1515,10 +1513,7 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	}
 	call := func(g storedGrant) {
 		t.Helper()
-		answer, body := r.get(r.client(g.placeholder), "https://"+boundHost+"/v1/call", "Authorization", "Bearer "+g.placeholder)
-		if answer.StatusCode != http.StatusOK {
-			t.Fatalf("the call of grant %s = %d %s, want 200", g.id, answer.StatusCode, body)
-		}
+		r.getWatchEnded(t, r.client(g.placeholder), "https://"+boundHost+"/v1/call", "Authorization", "Bearer "+g.placeholder)
 	}
 	holds := func(g storedGrant) bool {
 		r.proxy.valuesMu.Lock()

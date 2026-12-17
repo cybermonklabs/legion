@@ -40,9 +40,11 @@ const mintAgainBefore = 5 * time.Minute
 
 // storedRecheck is how long the proxy holds a stored value - one with no expiry of its own, such
 // as a person's gh or GitLab token - from the read that took it before it reads the grant again.
-// The release checks can come to refuse a grant whose connection still reads as live: its person
-// leaves their group or becomes a restricted member, which moves no policy version and rereads no
-// name. Ten minutes is how long a stored credential may outlive the broker's refusal of its person.
+// The full release checks can come to refuse a grant whose connection still reads as live: its
+// person leaves a Google group the secret's requesters tag names, which moves no policy version,
+// rereads no name and is no part of the connection read. Ten minutes is how long a stored
+// credential may outlive the broker's refusal of its person on a new call; a call the proxy
+// carries ends at its watcher's first check after that, at most watchInterval later.
 const storedRecheck = 10 * time.Minute
 
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
@@ -1110,13 +1112,16 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // whose password every request on it is read by, and the one whose value it carries, whose names
 // and values the checks after the reads are about. The second read is the one every other
 // request makes for the values it is handled for (valuesFor): it answers from what this pod holds
-// unless the live policy version has moved or the name has been reread, which is a pointer read,
-// so it costs a carried call nothing on the common path and reads the grant again exactly when a
-// policy change could have ended it - a retag, a raised tier, a narrowed requesters list - which
-// the connection read never sees. Any error of either read that is no refusal of this grant
-// leaves the call alone, with the error logged where grantRefusal logs one: a read that failed
-// says nothing about the grant, and a database failover must cut no WebSocket and no stream the
-// airlock carries.
+// unless the live policy version has moved, the name has been reread, a minted value nears its
+// expiry or a stored value was read storedRecheck ago, which is a pointer read and a clock read,
+// so it costs a carried call nothing on the common path. It reads the grant again when a policy
+// change could have ended it - a retag, a raised tier, a narrowed requesters list - and, for a
+// stored value, ten minutes after the last read, so a refusal only the release checks make, such
+// as a requesters group its person left, ends the call within storedRecheck and one watch
+// interval of that read. The connection read sees none of these. Any error of either read that is
+// no refusal of this grant leaves the call alone, with the error logged where grantRefusal logs
+// one: a read that failed says nothing about the grant, and a database failover must cut no
+// WebSocket and no stream the airlock carries.
 //
 // The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
 // the person ends the call, a held answer the broker could not keep among them (hold.HeldUnkept),

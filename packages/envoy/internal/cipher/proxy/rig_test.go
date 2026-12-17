@@ -943,6 +943,25 @@ func (r *rig) get(client *http.Client, target string, headers ...string) (*http.
 	return r.do(client, http.MethodGet, target, "", headers...)
 }
 
+// getWatchEnded is get for a call the proxy forwards, on a rig whose proxy runs on a fake clock:
+// it fails t unless the call answers 200, and returns once that call's watcher has armed its timer
+// and stopped it. get returns once the client has read the answer, which can be before serveBound
+// returns and its watcher stops, so a row that then moves the clock past the watch interval would
+// wake that watcher, and its read of the grant's values would be one the row did not make. Each
+// forwarded call arms one watch timer, and a rig with no idle limit arms nothing else while the
+// clock stands still.
+func (r *rig) getWatchEnded(t *testing.T, client *http.Client, target string, headers ...string) {
+	t.Helper()
+	fake := r.fake(t)
+	arms, due := fake.Arms(), fake.Now().Add(r.proxy.watch)
+	if answer, body := r.get(client, target, headers...); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the call to %s answered %d %q; want 200, a call the proxy forwarded and watched", target, answer.StatusCode, body)
+	}
+	fake.AwaitArmedWhere(t, "the watch of the call to "+target+" to stop", func(armed []time.Time) bool {
+		return fake.Arms() > arms && !slices.ContainsFunc(armed, due.Equal)
+	})
+}
+
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.
 // The request carries the shared wait's context (testwait.Context), so an answer that never comes
 // fails the row at the shared give-up, naming the request.
