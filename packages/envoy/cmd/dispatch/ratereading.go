@@ -157,10 +157,8 @@ type rateReading struct {
 	appSlug       string
 	repositories  map[int64]repositoryName
 	installations map[int64]readingHeld
-	// listed is how many installations the App's last answered list that held a live one named,
-	// suspended ones included, the installations of the lines a refused list writes (refusedList).
-	listed    int
-	suspended map[int64]struct{}
+	listed        int
+	suspended     map[int64]struct{}
 }
 
 // readingHeld is what the reading holds of one installation the App's last answered list held:
