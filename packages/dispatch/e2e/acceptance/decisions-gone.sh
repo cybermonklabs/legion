@@ -39,9 +39,11 @@
 # `decisions-step` is admitted. Before it reads the checkout, the sweep reads a planted instance
 # through the same search and the same classification: a scratch git repository under the run's
 # own directory holding a copy of the first inventoried file the sweep counts as production, neither
-# a kept path nor a research record, with one line spelling decisions.md added. It prints each hit
-# there as `planted hit <path>:<n>: <line>` and fails unless the added line is one of them, so a
-# zero over the checkout is never the reading of a search that cannot find a production line.
+# a kept path nor a research record, with one line spelling decisions.md added, and a copy of the
+# skill-scenario rig's role mirror (skill-scenarios/dispatch-model.ts) with the retired slug's entry
+# put back. It prints each hit there as `planted hit <path>:<n>: <line>` and fails unless both added
+# lines are among them, so a zero over the checkout is never the reading of a search that cannot
+# find a production line, and a role mirror that names the retired document again is a hit.
 #
 # The third sweep is R11's: `git grep -n` for the word decisions in double quotes over
 # packages/contracts/src, packages/dispatch/web/src and packages/dispatch/e2e. It admits a line by
@@ -55,7 +57,9 @@
 # `queryKey: [<the word>, …]` member and the key a react-query cache call takes first
 # (`setQueryData([<the word>, …])`, `getQueryData<T>([<the word>, …])`), and only where every
 # spelling of the word on the line is such a key; a line holding the word in an array beside the
-# word query is no key by that alone. Any other line is admitted by its file and its text. A line
+# word query is no key by that alone. Any other line is admitted by its file and its text; in
+# issue-page-q.e2e.ts and dispatch-api-history.ts only where every spelling of the word on the
+# line is inside an admitted text (`word_only_in`). A line
 # that is the word alone, in a list or a union, is admitted by the declaration it stands in as well
 # (PRESET_ORDER, PLAIN_ISSUE_TABS, IssueTab and TIMED_VIEWS, and a test's TreeRead and TREE_READS). A test's line
 # is admitted only where it exercises one of those, or feeds the client a stored step or a document
@@ -66,15 +70,19 @@
 # Before it reads the checkout it reads a planted instance through the same search and the same
 # admission, as the first sweep does: a scratch git repository under the run's own directory
 # holding a copy of gated-steps.ts, of each file it admits lines of the view, its tab or its route
-# from (DecisionsPanel.tsx, issue-tab-list.ts, IssuePage.tsx, page-words.ts and page-routes.ts) and of a
-# web test (gated-steps.test.ts), each with one line sending the step added; a copy of
-# event-refresh.ts, whose four query keys it admits, with two lines added, one holding the word in
-# an array beside the word query and one holding a query key beside a step list; and a scratch file
-# no admission names, holding the text of each line admitted by its file and its exact text alone
-# (in event-feed-socket.test.tsx, event-feed.test.ts, page-routes.ts, DecisionsPanel.tsx,
-# DecisionsPanel.test.tsx and DecisionsFilterBody.drawn.test.tsx). Each added line is printed as
-# `planted hit …` and must be reported as a hit, and the copy of event-refresh.ts must read no other
-# hit. It then reads the daemon's
+# from (DecisionsPanel.tsx, issue-tab-list.ts, IssuePage.tsx, page-words.ts and page-routes.ts), of
+# a web test (gated-steps.test.ts) and of the three files the Decisions view's name is admitted in
+# (dispatch-api-history.ts, issue-page-q.e2e.ts and issue-page-view-ack.ts), each with one line
+# sending the step added; in issue-page-q.e2e.ts and dispatch-api-history.ts also a line holding
+# the admitted text beside a step list, and in issue-page-view-ack.ts the word alone under the
+# file's last declaration rather than TIMED_VIEWS; a copy of event-refresh.ts, whose four query
+# keys it admits, with two lines added, one holding the word in an array beside the word query and
+# one holding a query key beside a step list; and a scratch file no admission names, holding the
+# text of each line admitted by its file and its exact text alone (in event-feed-socket.test.tsx,
+# event-feed.test.ts, page-routes.ts, DecisionsPanel.tsx, DecisionsPanel.test.tsx,
+# DecisionsFilterBody.drawn.test.tsx, dispatch-api-history.ts and issue-page-q.e2e.ts). Each added
+# line is printed as `planted hit …` and must be reported as a hit, and the copy of
+# event-refresh.ts must read no other hit. It then reads the daemon's
 # contract, which narrows now: legionDesignStep in packages/contracts/src/legion-api.ts (through
 # the two schemas that export it, LegionGateRegisterRequest's step and
 # LegionControllerSecretResponse's designGateSteps, which bun parses) and the `register_gate` step
