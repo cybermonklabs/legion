@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -2698,9 +2697,10 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 // (leaveUnreadIfOvertaken), and the row is left unread where a change in Dispatch, such as a
 // link, overtook the read's attribution, so the next read applies it. A refused commit read stays
 // refused in this check while commits could still decide, so a provisional title or body mention
-// does not force another read. Its reads wait between their tries on the real clock
-// (readGitHubPage), as the results route that calls it needs; the reconcile's own refresh and the
-// merge window reconcile's head reads wait on that reconcile's clock (refreshPullRequestHead).
+// does not force another read. Its reads wait between their tries on the Attributor's page clock
+// (readGitHubPage, Attributor.WithPageWaits: the real clock NewAttributor gives it), as the
+// results route that calls it needs; the reconcile's own refresh and the merge window reconcile's
+// head reads wait on that reconcile's clock (refreshPullRequestHead).
 //
 // messages is the results read's memo of its commit-message reads, so a merge-time refresh and a
 // discovery of the same read page one pull request's commits once (CommitMessageReads), and nil
@@ -2709,7 +2709,7 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, _, err := a.freshPullRequestHead(ctx, clock.Real(), pool, client, broker, messages, repoFull, number, now, false)
+	_, _, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
 	return err
 }
 
@@ -2735,12 +2735,12 @@ func (h FreshHead) FromFork() bool { return !headInOwnRepository(h.Repo, h.HeadR
 // FreshPullRequestHead reads and stores a pull request with the App's read token.
 // If it only stamps an existing row, it returns no head and false.
 // Callers can recognize rate limits with githubapp.AsRateLimit. Its reads wait between their
-// tries on the real clock, as RefreshPullRequestHead's do.
+// tries on the Attributor's page clock, as RefreshPullRequestHead's do.
 func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	return a.freshPullRequestHead(ctx, clock.Real(), pool, client, broker, nil, repoFull, number, now, false)
+	return a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
@@ -2754,7 +2754,7 @@ func (a *Attributor) servesWindow(repo string) bool {
 // Its reads wait between their tries on waits, the caller's clock: the reconcile's
 // (Reconcile.clock) or the merge window reconcile's (WindowReconcile.clock). Neither shares a
 // commit-message memo; RefreshPullRequestHead, the results route's, reads through
-// freshPullRequestHead on the real clock with the read's own.
+// freshPullRequestHead on the Attributor's page clock with the read's own.
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
@@ -2876,13 +2876,13 @@ func (a *Attributor) readPullRequestHead(
 
 // ReadPullRequestHead reads exactly what RefreshPullRequestHead reads, but writes nothing.
 // Its caller adds the answer to its request's HeadAnswers instead of the shared store. Its reads
-// wait between their tries on the real clock, as RefreshPullRequestHead's do, and its
+// wait between their tries on the Attributor's page clock, as RefreshPullRequestHead's do, and its
 // commit-message read goes through messages, the results read's memo, as RefreshPullRequestHead's.
 func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, clock.Real(), pool, client, messages, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err
@@ -2987,8 +2987,8 @@ type CommitPulls struct {
 // this read-through standing as the last word. A complete row is stamped read at now.
 //
 // repoFull comes from outside — the repository the check's issue resolves to — and every row is
-// keyed under it as it is given. Its reads wait between their tries on the real clock
-// (readGitHubPage): the results routes, its callers, pass none.
+// keyed under it as it is given. Its reads wait between their tries on the Attributor's page
+// clock (readGitHubPage, Attributor.WithPageWaits): the results routes, its callers, pass none.
 //
 // messages is the results read's memo of the commit-message reads its attributions make, which a
 // read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
@@ -3000,7 +3000,7 @@ func (a *Attributor) ReadCommitPulls(
 	if err != nil {
 		return CommitPulls{}, err
 	}
-	payloads, err := fetchCommitPullPayloads(ctx, clock.Real(), client, owner, repo, sha)
+	payloads, err := fetchCommitPullPayloads(ctx, a.waits, client, owner, repo, sha)
 	if err != nil {
 		return CommitPulls{}, err
 	}
@@ -3009,7 +3009,7 @@ func (a *Attributor) ReadCommitPulls(
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
-		attributed, err := a.attributePayload(ctx, clock.Real(), pool, client, messages, token, repoFull, payload)
+		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, token, repoFull, payload)
 		if err != nil {
 			return pulls, err
 		}

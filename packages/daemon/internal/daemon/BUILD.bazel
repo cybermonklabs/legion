@@ -412,6 +412,7 @@ go_test(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -701,9 +702,9 @@ deadline_test(
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
-        ":all_files",
         ":commands_go_srcs",
         ":daemon_step_models_chain_test_inner",
+        ":test_files",
         "//:.bun-version",
         "//:bazel_pins",
         "//packages/claude-envoy:tree",

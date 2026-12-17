@@ -126,7 +126,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -202,6 +202,10 @@ YAML
   cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
+YAML
+  cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the tar builder packages
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -1244,8 +1248,8 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,
-# which the test job runs, is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which
+# //scripts:stage1_skeleton_test runs in ci.yaml's test-x86_64 job, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash

@@ -170,23 +170,17 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
-    # The store-form row whose passes envoy-go's skips unit counts is api_backend_count_test's.
+    # The store-form row whose passes are counted on each backend is api_backend_count_test's.
     args = [
         "-test.skip",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],  # keep
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
     embed = [":api"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
@@ -249,8 +243,8 @@ go_test(
     ],
 )
 
-# After its tests pass, envoy-go skips's store-form count over this run's log: the test must pass
-# on every store of the registry (check).
+# After its tests pass, the store-form count over this run's log: the test must pass on every store
+# of the registry (check).
 # keep
 go_test_part(
     name = "api_backend_count_test",
@@ -261,9 +255,8 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:backend_count_check",  # keep
     deadline = 900,
-    # Its own tags, none: its tests read no server, so it may be reused, and it does not take
-    # native-envoy-go from api_test, since the native envoy-go legs skip its tests.
-    tags = [],
+    # Its tests read no server, so it starts none of api_test's.
+    services = [],
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the

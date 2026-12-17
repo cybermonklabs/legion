@@ -53,7 +53,7 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         deadline = 65,
-        tags = ["daily-compare", "no-sandbox"],
+        tags = ["no-sandbox"],
     )
     go_test_part(
         name = "part_test",
@@ -250,6 +250,9 @@ def wrapper_contract_tests():
         _require("ci-service-inner" not in public["tags"], name + " public test is excluded from CI selection")
         _require("manual" in service["tags"], name + " service owner is selectable")
         _require(any([str(dep).endswith(":" + name + "_inner") for dep in public["data"]]), name + " lost its direct Go dependency")
+        inner_data = [str(label) for label in inner["data"]]
+        _require([label for label in inner_data if label.endswith(":test_files")], name + " inner lost its package's test_files")
+        _require(not [label for label in inner_data if label.endswith(":all_files")], name + " inner holds all_files, which it does not declare")
     for name, external, why in [
         ("service_pipeline_test", True, "its local says it reads what no key holds, and an owner without no-sandbox still runs in the sandbox"),
         ("service_part_test", True, "a part takes its owner's external"),
@@ -281,8 +284,6 @@ def wrapper_contract_tests():
         _require(public["visibility"] == inner["visibility"], name + " inner lost visibility for source collectors")
         if name not in ["explicit_external_test", "pipeline_test"]:
             _require("external" not in public["tags"], name + " lost its cacheable opt-out")
-        if name != "pipeline_test":
-            _require("daily-compare" not in public["tags"], name + " inherited its parent's pairing")
         if name in ["pipeline_test", "part_tools_test"]:
             _require(public["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath //bazel/go:wrapper.sh)", name + " bypasses its check")
             _require("LEGION_TOOL_PATH" in public["env"], name + " lost its declared Go tool")

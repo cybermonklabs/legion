@@ -61,23 +61,24 @@ import (
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage,
 // VMHubImage and LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1
-// (.github/ci-images.yaml), the release the VM hub runs. The envoy-go CI job reads this
-// declaration and pulls the image before its first test step, so no test reaches the registry
-// mid-run; keep it a single-line string constant.
+// (.github/ci-images.yaml), the release the VM hub runs. CI's test-arm64 and test-x86_64 jobs read
+// this declaration and pull the image before each leg's bazel test (.github/workflows/ci.yaml,
+// "Pull the test container images"), so no test reaches the registry mid-run; keep it a
+// single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.3-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read
-// this declaration and pull the image before their tests run; keep it a single-line string
+// copy of nats:2.15.3-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
+// this declaration and pull the image before each leg's bazel test; keep it a single-line string
 // constant.
 const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
 
 // VMHubImage is the NATS server image the VM hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
 // nats:2.15.1-alpine (.github/ci-images.yaml). That server answers a JetStream reply aimed at
 // $JS.API., which nats-server 2.15.3 refuses, so the natsgrant rows that pin those reaches run on
-// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. The
-// envoy-go CI job reads this declaration and pulls the image before its tests run; keep it a
-// single-line string constant.
+// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. CI's
+// test-arm64 job reads this declaration and pulls the image before each leg's bazel test; keep it
+// a single-line string constant.
 const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
 
 // LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
@@ -86,8 +87,8 @@ const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fec
 // of that server itself: the listener's refusal of it and that refusal's control
 // (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
 // consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
-// change of MaxConsumers on a stream it already holds. The envoy-go CI job reads this declaration
-// and pulls the image before its first test step; keep it a single-line string constant.
+// change of MaxConsumers on a stream it already holds. CI's test-arm64 job reads this declaration
+// and pulls the image before each leg's bazel test; keep it a single-line string constant.
 const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
 // Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
@@ -608,6 +609,29 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 	return info.State.Subjects[subject]
 }
 
+// ConsumersOn is how many consumers stream has, read beside the relay as StoredOn reads, so it
+// answers while the relay holds the server's replies (FreezeReplies): a consumer the server made
+// for a create whose answer the relay holds is counted here before the client hears of it. ctx
+// bounds the read, as StoredOn's does, and a read that fails fails t.
+func (s *Server) ConsumersOn(t testing.TB, ctx context.Context, stream string) int {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("read stream %s of a NATS server that is not running", stream)
+	}
+	conn := Connect(t, srv.ClientURL())
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the NATS server in this process: %v", err)
+	}
+	info, err := js.StreamInfo(stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the consumers of stream %s in the NATS server itself: %v", stream, err)
+	}
+	return info.State.Consumers
+}
+
 // Reload has the running server take config as its whole configuration, as an operator signalling
 // a reload does: the server keeps its connections and applies the new configuration to them. It
 // returns the server's own refusal when the server would not take the configuration, and nil when
@@ -1090,10 +1114,11 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 // connections and has logged no fatal error (awaitReady), answering how long each part of the
 // launch took (startTimes), which startIn writes for the server's first launch. It runs again at
 // each Start, Restart and member restart, on the same log, so what an earlier run logged that a
-// launch reads, a fatal error among it, is forgotten first. A launch that ends before the server
-// is set on s shuts that server down, however it ends: by its own t.Fatalf, or by awaitReady's
-// end, which fails t inside the wait (until). Otherwise the server would go on running while
-// start's cleanup removes its store.
+// launch reads, a fatal error among it, is forgotten first. Each launch primes the new server's
+// reply prefix (primeReplyPrefix) before any client can reach it. A launch that ends before the
+// server is set on s shuts that server down, however it ends: by its own t.Fatalf, or by
+// awaitReady's end, which fails t inside the wait (until). Otherwise the server would go on
+// running while start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	began := observeBegin()
@@ -1142,6 +1167,11 @@ func (s *Server) launch(t testing.TB) startTimes {
 		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
 		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
 		timing.withJetStream = opts.JetStream
+	}
+	// The relay still refuses every connection, so no client's first request can race the prime
+	// (primeReplyPrefix). It runs after outliveResponseTimers: its request arms an export's timer.
+	if err := primeReplyPrefix(srv, opts, boundOf(t)); err != nil {
+		t.Fatalf("prime the NATS server's reply prefix before any client reaches it: %v", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

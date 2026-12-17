@@ -34,7 +34,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
 3. **REQUIRED: review the finished plan with `skill://legion-plan-review`,** for each version that you submit. Record its pass with `dispatch plan-approve` at the version that it approved. Each later version needs this step again.
 4. **REQUIRED: complete** when step 3 approved a version. Write your `plan` handoff, then call `handoff_complete`. A plan waits on no merge of another pull request: write that need in the plan.
 
-After the third review round that sends work back, agree a revised plan with the tester on Envoy. The plan answers every finding. Write it as a new plan version, and review it as step 3 says. Tell the implementer, the tester and the reviewer.
+After the third round that sends the work back, a tester's fail or a reviewer's request for changes, no round starts again. With the tester and the reviewer, talk on Envoy and find the root cause, the architectural problem behind all the findings. Write one new plan version that fixes it and answers every finding. Review it as step 3 says. Then tell the implementer, the tester and the reviewer, who work through it together on Envoy in one pass.
 
 ## Working with Legion
 
