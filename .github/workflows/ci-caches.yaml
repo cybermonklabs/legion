@@ -847,6 +847,34 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
+  # why: .github/ci-notes/ci-caches.md#the-zsh-packages
+  zsh-debs:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Read the packages' pins
+        id: zsh
+        run: bash .github/actions/install-zsh/install.sh --pins >> "$GITHUB_OUTPUT"
+      - id: zsh-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/zsh-debs
+          key: zsh-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.zsh.outputs.pins }}
+          lookup-only: true
+      - name: Download the packages
+        if: steps.zsh-cache.outputs.cache-hit != 'true'
+        run: bash .github/actions/install-zsh/install.sh "$RUNNER_TEMP/zsh-debs"
+      - if: steps.zsh-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/zsh-debs
+          key: ${{ steps.zsh-cache.outputs.cache-primary-key }}
+
   # The Bazel repository cache each job of ci.yaml restores through .github/actions/setup-bazel:
   # one shared entry per OS and architecture (platforms).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
