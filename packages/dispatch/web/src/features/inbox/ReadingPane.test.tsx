@@ -4569,6 +4569,51 @@ test("a decision in a retired document is placed at its block in the document's 
   }
 });
 
+// The text after the decision's block waits for the column's view before the browser lays it out,
+// so a long document's open lays out its text down to the block only. Everything the placement
+// measures - the block and what stands above it - is laid out as it is drawn. A block holding
+// preformatted text is laid out too: its lines do not wrap, and the containment that waiting
+// brings would cut what stands past the column's edge out of the column's horizontal scroll.
+test("a retired document's current text past the decision's block waits for the column's view before it is laid out, and nothing up to the block waits", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+    retiredText(
+      `# Plan\n\nBefore the question.\n\n${SHIP_IT_BLOCK}\nAfter the question.\n\n\`\`\`\nconst wide = "a line that does not wrap";\n\`\`\`\n\n- A list after it\n`
+    )
+  );
+  const asks = mockAskReads([ask]);
+  const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const block = await waitFor(() => {
+      const placed = view.container.querySelector<HTMLElement>(
+        `[data-inbox-retired-context] [data-block-id="ship_it"]:has([data-inbox-placed="${ask.id}"])`
+      );
+      if (placed === null) throw new Error("the decision is not placed in the current text");
+      return placed;
+    });
+    const blocks = [...(block.parentElement?.children ?? [])].map((each) => [
+      each === block ? "the decision's block" : (each.textContent ?? "").trim(),
+      getComputedStyle(each).contentVisibility === "auto",
+    ]);
+    expect(blocks).toEqual([
+      ["Plan", false],
+      ["Before the question.", false],
+      ["the decision's block", false],
+      ["After the question.", true],
+      ['const wide = "a line that does not wrap";', false],
+      ["A list after it", true],
+    ]);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 test("a retired document's current text that cannot be read, or holds no such block, says so and keeps the question", async () => {
   for (const answer of ["failed", "missing"] as const) {
     const ask = decisionAsk();

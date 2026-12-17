@@ -1865,6 +1865,34 @@ function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
 }
 
 /**
+ * Leaves each block of `root` after the one holding `block` out of layout until it nears the view
+ * (`content-visibility: auto`), so a long text's open lays out its text down to the block only.
+ *
+ * Nothing up to the block waits: the column's placement measures the section's heading and the
+ * block, and the section bar stands at the heading's place in the column's content, so a block
+ * above them that came into layout at its own height later would move the heading under a bar
+ * already drawn. What comes into layout after the block moves nothing the placement measured.
+ *
+ * A block of text is at least one line tall, so the height it stands at while it waits, one line,
+ * is never above its own: a block shorter than that would pull a block the browser judged far from
+ * view into the column, unpainted in the frame that opens it. The containment that waiting brings
+ * clips what a block paints to its box, which would cut a focus ring round a link that starts a
+ * line, so the clip edge stands clear of the box; and it keeps a block's overflow out of the
+ * column's scroll, so a block holding preformatted text, whose lines do not wrap, never waits.
+ */
+function waitForViewPast(root: HTMLElement, block: HTMLElement): void {
+  let top: HTMLElement = block;
+  while (top.parentElement !== null && top.parentElement !== root) top = top.parentElement;
+  for (let next = top.nextElementSibling; next !== null; next = next.nextElementSibling) {
+    if (next instanceof HTMLElement && !next.matches("pre") && next.querySelector("pre") === null) {
+      next.style.setProperty("content-visibility", "auto");
+      next.style.setProperty("contain-intrinsic-block-size", "auto 1lh");
+      next.style.setProperty("overflow-clip-margin", "8px");
+    }
+  }
+}
+
+/**
  * A retired document's current text, which no live room opens: drawn read-only by proof-editor's
  * display entry, with no editor or collaboration, from the text read's display tree and its block
  * reading. The selected decision's header is drawn into its block's header slot and its footer's
@@ -1930,6 +1958,7 @@ function RetiredContext({
     block.setAttribute("data-inbox-decision", item);
     // The pane's own question stands in the header slot, so the block's source copy of it hides.
     block.querySelector<HTMLElement>("[data-proof-block-content]")?.setAttribute("hidden", "");
+    waitForViewPast(element, block);
     setSlots({ footer: footerSlot, header: headerSlot });
   }, [blockId, item, text.data]);
   return (
