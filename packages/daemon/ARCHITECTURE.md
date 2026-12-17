@@ -129,6 +129,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
+  A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.
+  So launches before a push has been heard since a launch first read the branch read the head and the file, the first launch of each role after a following push reads the file once and the controller walks its skills again at the new commit, and launches between pushes read nothing.
+  A head read naming another commit within that hour is GitHub's lag behind the push: the launch reads the head once more a few seconds later, and the daemon learns nothing from a read that still lags; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
+  A push that does not follow the held commit, a deletion of the branch, or an hour since the daemon last learned the commit sends the next launch back to the head and the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 ## Build and deploy

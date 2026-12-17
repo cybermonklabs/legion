@@ -501,7 +501,10 @@ type plan struct {
 	tools         map[string]string
 	project       string
 	operatorToken string
-	secrets       map[string]string
+	// stateToken is the read-only bearer the state route admits beside the operator's
+	// (bootReads.stateToken, api.Options.StateToken), "" for none.
+	stateToken string
+	secrets    map[string]string
 	// privateNameRules is the deployment's private-name rule file as boot compiled it
 	// (bootReads.privateNameRules), which the outbox's branch create runs (ghbranch.Create); nil
 	// when the deployment names none, and the create then runs no private-name rule.
@@ -734,7 +737,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
-		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,

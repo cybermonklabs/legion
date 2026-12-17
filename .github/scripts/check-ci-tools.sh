@@ -43,10 +43,11 @@
 #      version while the row and its URLs move names a path the new archive does not hold, so
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
-#      breaks the install that reads the primary, which for the one row that names one, uv, is
-#      .github/actions/install-uv in the test-x86_64 legs of ci.yaml, on every pull request; a
-#      stale member on the second side is read only where that source is, which is the
-#      `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of about five minutes
+#      breaks the install that reads the primary, which for the rows that name one is
+#      .github/actions/install-uv in the test-x86_64 legs of ci.yaml for uv and
+#      .github/actions/install-jj in every test leg of ci.yaml for the two jj rows, on every
+#      pull request; a stale member on the second side is read only where that source is, which is
+#      the `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of about five minutes
 #      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
 #      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
@@ -64,15 +65,12 @@
 #
 #   2. Each row agrees with the pin that decides which version a job installs.
 #      Every `bun-*` row's `version` is the content of .bun-version.
-#      The `mise` row's `version` is `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` without its leading `v`, and its `digest` is that
-#      file's `ARG MISE_SHA256`, so the copy this repository fills and the mise the worker image
-#      builds with are one set of bytes.
-#      The `jj` row's `version` is the part of that file's `ARG JJ_TOOL` after the `@`, and its
+#      The `jj` row's `version` is the part of `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` after the `@`, and its
 #      `primary_digest` is that file's `ARG JJ_SHA256`: the image's tools stage holds the release
-#      tarball to that ARG, and bazel/ci_tools.bzl holds the same tarball to this row's
-#      `primary_digest` before it takes `mirror_member` out of it.
+#      tarball to that ARG, and .github/actions/install-jj and bazel/ci_tools.bzl hold the same
+#      tarball to this row's `primary_digest` before they take `primary_member` out of it.
 #      The `uv` row's `version` is that file's `ARG UV_VERSION` and its `primary_digest` is that
-#      file's `ARG UV_SHA256`, the same pair the mise row answers to and for the same reason:
+#      file's `ARG UV_SHA256`, the same pair the jj row answers to, and for the same reason:
 #      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
 #      install one tool and check one archive.
 #      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
@@ -316,7 +314,7 @@ SECOND_FIELDS = {
 # A field whose value may be empty: `primary` on a row whose bytes a third party fetches,
 # `mirror_member` on a row that pushes an archive whole, `second_member` on a row whose second
 # source serves the pinned bytes themselves, and the three `primary_*` fields on a row whose
-# primary serves exactly what the row pins, which is every row but uv.
+# primary serves exactly what the row pins, which is every row but uv and jj.
 MAY_BE_EMPTY = {
     "primary",
     "mirror_member",
@@ -426,8 +424,6 @@ class Found(NamedTuple):
     built_remedy: str
 
 
-ARG_MISE_VERSION = re.compile(r"^ARG\s+MISE_VERSION=(\S+)\s*$")
-ARG_MISE_SHA256 = re.compile(r"^ARG\s+MISE_SHA256=(\S+)\s*$")
 ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
 ARG_JJ_SHA256 = re.compile(r"^ARG\s+JJ_SHA256=(\S+)\s*$")
 ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
@@ -813,9 +809,9 @@ else:
 worker_text = read_text(WORKER_DOCKERFILE)
 if worker_text is None:
     problems.append(
-        f"{WORKER_DOCKERFILE}:1: this file is missing or is not readable as text, and the mise, "
-        f"jj, uv, bazelisk and bazel rows of {CI_TOOLS} carry the versions its ARG MISE_VERSION, "
-        f"ARG JJ_TOOL, ARG UV_VERSION, ARG BAZELISK_VERSION and ARG BAZEL_VERSION pin"
+        f"{WORKER_DOCKERFILE}:1: this file is missing or is not readable as text, and the jj, "
+        f"uv, bazelisk and bazel rows of {CI_TOOLS} carry the versions its ARG JJ_TOOL, "
+        f"ARG UV_VERSION, ARG BAZELISK_VERSION and ARG BAZEL_VERSION pin"
     )
 pulumitest_text = read_text(PULUMITEST)
 if pulumitest_text is None:
@@ -846,11 +842,9 @@ def is_dockerfile(path: Path) -> bool:
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
 
-mise_version = mise_sha256 = jj_tool = jj_sha256 = uv_version = uv_sha256 = ""
+jj_tool = jj_sha256 = uv_version = uv_sha256 = ""
 bazelisk_version = bazelisk_sha256 = bazel_version = bazel_sha256 = ""
 if worker_text is not None:
-    mise_version = last_arg(ARG_MISE_VERSION, worker_text)
-    mise_sha256 = last_arg(ARG_MISE_SHA256, worker_text)
     jj_tool = last_arg(ARG_JJ_TOOL, worker_text)
     jj_sha256 = last_arg(ARG_JJ_SHA256, worker_text)
     uv_version = last_arg(ARG_UV_VERSION, worker_text)
@@ -860,8 +854,6 @@ if worker_text is not None:
     bazel_version = last_arg(ARG_BAZEL_VERSION, worker_text)
     bazel_sha256 = last_arg(ARG_BAZEL_SHA256, worker_text)
     for declared, name in (
-        (mise_version, "ARG MISE_VERSION"),
-        (mise_sha256, "ARG MISE_SHA256"),
         (jj_tool, "ARG JJ_TOOL"),
         (uv_version, "ARG UV_VERSION"),
         (uv_sha256, "ARG UV_SHA256"),
@@ -967,29 +959,14 @@ for row in readable:
             f"rather than a version; that is also why a second row of this tool would have no "
             f"name one could use."
         )
-    if name == "mise" and mise_version:
-        wanted = mise_version[1:] if mise_version.startswith("v") else mise_version
-        if version != wanted:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the mise row's version is {version} and "
-                f"{WORKER_DOCKERFILE} pins ARG MISE_VERSION={mise_version}, which is {wanted} "
-                f"without its leading v. .github/actions/install-jj installs the row's mise and "
-                f"the worker image installs the ARG's, and they are one tool."
-            )
-    if name == "mise" and mise_sha256 and digest != mise_sha256:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'digest')}: the mise row's digest is {digest} and "
-            f"{WORKER_DOCKERFILE} pins ARG MISE_SHA256={mise_sha256}. Both check the same "
-            f"archive, so one of the two admits bytes the other refuses."
-        )
     if name == "jj" and jj_tool:
         wanted = jj_tool.rpartition("@")[2]
         if version != wanted:
             problems.append(
                 f"{CI_TOOLS}:{key_line(row, 'version')}: the jj row's version is {version} and "
                 f"{WORKER_DOCKERFILE} pins ARG JJ_TOOL={jj_tool}, whose version is {wanted}. "
-                f".github/actions/install-jj installs the tool spec that ARG names and checks it "
-                f"against this row."
+                f".github/actions/install-jj installs this row and the worker image installs the "
+                f"ARG's, and they are one tool."
             )
     if name == "jj" and jj_sha256:
         primary_digest = str(row.get("primary_digest") or "").strip()
@@ -1087,7 +1064,7 @@ for row in readable:
 # is taken out of that call's environment on purpose: this gate reads the tree alone, so the name
 # it compares against is the one the tree carries (repo-paths.sh's own default), not the one the
 # runner was handed. A fork's run carries its own GITHUB_REPOSITORY, and reading it here would
-# turn ci.yaml's deliberately pinned cybermonklabs/legion URL into a refusal on every fork.
+# turn a deliberately pinned cybermonklabs/legion URL into a refusal on every fork.
 environment = {key: value for key, value in os.environ.items() if key != "GITHUB_REPOSITORY"}
 try:
     own_url = subprocess.run(

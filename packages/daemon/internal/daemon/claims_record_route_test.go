@@ -57,11 +57,11 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	}
 	var log testlog.Buffer
 	server := api.NewServer("127.0.0.1", 0, api.Options{
-		State: r.src, StateTransactions: r.claims.Pool(), Log: slog.New(slog.NewJSONHandler(&log, nil)),
+		State: r.src, StateTransactions: r.claims.Pool(), OperatorToken: testOperatorToken, Log: slog.New(slog.NewJSONHandler(&log, nil)),
 	})
 	requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	req := httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-174/record", nil).WithContext(requestCtx)
+	req := operatorStateRequest("/legion/v1/issues/LEGION-174/record").WithContext(requestCtx)
 	answer := httptest.NewRecorder()
 	started := time.Now()
 	server.Handler.ServeHTTP(answer, req)
@@ -70,13 +70,13 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 		t.Fatalf("record route with %d issues: HTTP %d, body %s, log %s", issueCount, answer.Code, answer.Body, log.String())
 	}
 	t.Logf("record route: HTTP %d in %s with %d issues and %d added pull requests; no record-source failure", answer.Code, elapsed, issueCount, n)
-	missingRequest := httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-999999/record", nil).WithContext(ctx)
+	missingRequest := operatorStateRequest("/legion/v1/issues/LEGION-999999/record").WithContext(ctx)
 	missing := httptest.NewRecorder()
 	server.Handler.ServeHTTP(missing, missingRequest)
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing record = HTTP %d, want 404: %s", missing.Code, missing.Body)
 	}
-	wholeRequest := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil).WithContext(ctx)
+	wholeRequest := operatorStateRequest("/legion/v1/state").WithContext(ctx)
 	whole := httptest.NewRecorder()
 	server.Handler.ServeHTTP(whole, wholeRequest)
 	if whole.Code != http.StatusOK {

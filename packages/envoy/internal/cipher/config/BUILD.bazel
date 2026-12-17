@@ -57,11 +57,11 @@ go_test(
         "result_entry_test.go",
         "role_settings_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],
     embed = [":config"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",

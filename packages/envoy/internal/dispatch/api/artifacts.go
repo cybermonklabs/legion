@@ -146,6 +146,24 @@ func (target artifactTarget) refPrefix() string {
 	return target.Project
 }
 
+// atSlug is the predicate, over artifacts' own columns, of target's artifact at slug, and its
+// values: the ref_key the unique index finds the row by, and the owner the target names. A ref_key
+// does not say which kind of owner stands before its `/<slug>`, so under an issue's path a
+// project's key spells the ref_key of that project's own document, and under a project's path an
+// issue's key spells that of the issue's document. With the owner held too, an issue's path reads
+// only an issue's artifact, a project's path only one no issue holds and a conversation's only its
+// own, and a key of the other kind reads as one no row holds.
+func (target artifactTarget) atSlug(slug string) (where string, args []any) {
+	refKey := target.refPrefix() + "/" + slug
+	switch {
+	case target.Session != "":
+		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
+	case target.IssueKey != nil:
+		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
+	}
+	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
+}
+
 type jsonArtifactUpload struct {
 	Name string `json:"name" required:"true"`
 	// Content is what a JSON upload stores, which is always a markdown document. A body with
@@ -2569,25 +2587,26 @@ const documentHintLimit = 8
 // the one document whose filename it is.
 func (s *server) loadArtifactByDocumentReference(ctx context.Context, q queryer, target artifactTarget, reference string) (model.Artifact, error) {
 	return resolveDocumentReference(ctx, s, q, target, reference,
-		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
+		func(slug string) (model.Artifact, error) { return s.loadArtifactAtSlug(ctx, q, target, slug) },
 		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
 	)
 }
 
 // resolveDocumentReference is the one resolution of an issue's or a project's document reference,
-// shared by the full read and the summary: the artifact at slug reference (byRefKey, given the
-// ref_key), else the one document whose filename it is (byID, given its id). Each reader answers
-// ARTIFACT_NOT_FOUND for no row, and reads only the shape its route serves.
+// shared by the full read and the summary: target's artifact at slug reference (bySlug, which
+// reads it as artifactTarget.atSlug names it), else the one document whose filename it is (byID,
+// given its id). Each reader answers ARTIFACT_NOT_FOUND for no row, and reads only the shape its
+// route serves.
 func resolveDocumentReference[T any](
 	ctx context.Context,
 	s *server,
 	q queryer,
 	target artifactTarget,
 	reference string,
-	byRefKey func(refKey string) (T, error),
+	bySlug func(slug string) (T, error),
 	byID func(id string) (T, error),
 ) (T, error) {
-	found, err := byRefKey(target.refPrefix() + "/" + reference)
+	found, err := bySlug(reference)
 	if err == nil || !isArtifactNotFound(err) {
 		return found, err
 	}
@@ -2818,14 +2837,15 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 	return artifact, nil
 }
 
-func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+// loadArtifactAtSlug reads target's artifact at slug (artifactTarget.atSlug).
+func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
+	where, args := target.atSlug(slug)
 	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where ref_key = $1
-	`, refKey))
+		from artifacts`+docs.ArtifactDeletionJoin+` where `+where, args...))
 }
 
-// loadArtifactRow reads one artifact from the row a lookup by ref_key or by any other column
+// loadArtifactRow reads one artifact from the row a lookup by slug or by any other column
 // returns, with the details every artifact read carries - its versions, and its approval when it
 // is a document - in one batch (loadArtifactDetails), so the read costs that lookup and one
 // round trip more.
