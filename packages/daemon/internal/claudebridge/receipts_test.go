@@ -1060,8 +1060,11 @@ func TestALineWhoseClientSawARowNoSyncCoversIsAnsweredTranscriptUnread(t *testin
 
 // A Send answered undecided whose late take waits only for its row's sync is reported held
 // awaiting_take until its settled line goes out, as one answered take_unrecorded for that wait
-// is: Dispatch shows it waiting, with no held line. A bridge without this rule reports no hold of
-// it while its row's fsync is held.
+// is: Dispatch shows it waiting, with no held line. It goes there straight from its hold as the
+// undecided input, with no none between its take and that hold, and none comes before its settled
+// line. A bridge without this rule reports no hold of it while its row's fsync is held; one that
+// clears its hold at the take and holds it again for the settled line has a reader that loads the
+// attempt in between see it held by nothing.
 func TestASendAnsweredBeforeItsTakeIsHeldAwaitingTakeUntilItsSettledLine(t *testing.T) {
 	reports, files, loss := &fakeHeld{}, &journalFiles{}, &powerLoss{hold: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(loss.hold) })
@@ -1076,11 +1079,53 @@ func TestASendAnsweredBeforeItsTakeIsHeldAwaitingTakeUntilItsSettledLine(t *test
 	inbox.undecidedAnswer("send")
 	receipts := r.receiptsReading("receipts")
 	r.release("late")
-	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake})
+	want := []HeldReason{HeldUndecidedInput, HeldAwaitingTake}
+	calls := r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake})
+	if reasons := attemptReasons(calls, attempt); !slices.Equal(reasons, want) {
+		t.Fatalf("by its late take, its row unsynced, the Send was reported %v, want %v, with no none between:\n%s", reasons, want, heldCallsString(calls))
+	}
 	receipts.noAnswer()
-	if slices.Contains(reports.taken()[slices.Index(reports.taken(), heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake}):],
-		heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}) {
-		t.Fatalf("the hold was cleared before the settled line went out:\n%s", heldCallsString(reports.taken()))
+	if calls := reports.taken(); !slices.Equal(attemptReasons(calls, attempt), want) {
+		t.Fatalf("the hold changed before the settled line went out:\n%s", heldCallsString(calls))
+	}
+	release()
+	receipts.receiptsOf(JournalAckSettled, "send")
+	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
+}
+
+// A marked Send whose take the journal cannot record at once is answered take_unrecorded, which
+// owes it a settled line, and held record_unsaved. Once the journal records the take, its row
+// still unsynced, the Send goes from that hold straight to awaiting_take, with no none between,
+// though the owed mark that makes the journal owe that line is not durable yet, and none comes
+// before its settled line. A bridge that clears the hold at the take and holds it again only once
+// the mark is durable has a reader that loads the attempt in between see it held by nothing.
+func TestASendTakenWhileTheJournalCannotRecordGoesStraightToAwaitingTakeOnceItCan(t *testing.T) {
+	reports, loss := &fakeHeld{}, &powerLoss{hold: make(chan struct{})}
+	files := &journalFiles{failSyncOf: `"kind":"take"`}
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript, cfg.Held = files.open, loss.sync, reports
+	}, "-p", "--resume", sessionID)
+	line, attempt := guardedSend(t, "send", "dispatch-send", 1, sendScript)
+	uuid := line["uuid"].(string)
+	inbox := r.dialInbox()
+	inbox.writeLine(line)
+	inbox.refusedAs("send", codeTakeUnrecorded)
+	if !files.failedOnce() {
+		t.Fatalf("the Send was answered %s, but no sync of its take failed; the bridge logged:\n%s", codeTakeUnrecorded, r.log)
+	}
+	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
+	receipts := r.receiptsReading("receipts")
+	want := []HeldReason{HeldRecordUnsaved, HeldAwaitingTake}
+	calls := r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake})
+	if reasons := attemptReasons(calls, attempt); !slices.Equal(reasons, want) {
+		t.Fatalf("once the journal recorded its take, its row unsynced, the Send was reported %v, want %v, with no none between:\n%s", reasons, want, heldCallsString(calls))
+	}
+	r.waitFor("the take's owed mark", func() bool { return r.journalHolds(JournalOwed, uuid) != nil })
+	receipts.noAnswer()
+	if calls := reports.taken(); !slices.Equal(attemptReasons(calls, attempt), want) {
+		t.Fatalf("the hold changed before the settled line went out:\n%s", heldCallsString(calls))
 	}
 	release()
 	receipts.receiptsOf(JournalAckSettled, "send")

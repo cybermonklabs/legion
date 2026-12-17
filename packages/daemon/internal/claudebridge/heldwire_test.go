@@ -994,8 +994,8 @@ func TestARefusedSendsHoldAwaitsItsTakeOnceTheJournalRecordsAgain(t *testing.T) 
 	b.hold(agent, HeldRecordUnsaved)
 	b.journalOutageSince = time.Now()
 	b.journaled(nil)
-	b.unhold(agent)
-	b.unhold(send)
+	b.unhold(agent, false)
+	b.unhold(send, false)
 	want := []heldCall{
 		{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved},
 		{method: "Session", count: 1, reason: HeldRecordUnsaved},
