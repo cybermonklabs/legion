@@ -49,11 +49,11 @@ func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 // that computes k1 there is refused by check_states_head_sha_check: it answers no failure and
 // nothing owed, stores nothing, deletes every mark it read, and logs at ERROR the issue, the head,
 // the check and the constraint. The next pass finds nothing due, so no write is tried again until
-// another write marks the issue. It fails at main, whose settle answers the refusal as a failure
-// and keeps the marks, so every later pass computes and is refused again.
-//
-// Not parallel: it reads the default logger's records, which the settler writes to.
+// another write marks the issue. A mark written after the round read its marks is left for the next
+// round. It fails at main, whose settle answers the refusal as a failure and keeps the marks, so
+// every later pass computes and is refused again.
 func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the settler's records.
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	settleOwed(t, rig)
 	refusedHead := strings.ToUpper(eachHeadH1)
@@ -87,6 +87,24 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	settleOwed(t, rig)
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.issue)
+	}
+
+	// A refused round deletes the marks it read and no other: a mark written after the read stays.
+	rig.owe(t, rig.issue)
+	wroteAfter := false
+	rig.settler.hooks.afterMarks = func(issue string) {
+		if !wroteAfter {
+			wroteAfter = true
+			rig.owe(t, issue)
+		}
+	}
+	more, err := rig.settler.settleRound(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	rig.settler.hooks.afterMarks = nil
+	if err != nil || !more {
+		t.Fatalf("the refused round answered more=%v, %v; want the mark written after its read left due", more, err)
+	}
+	if left := marksOf(t, rig.database, rig.issue); left != 1 {
+		t.Fatalf("%d marks of %s are left after the refused round, want the one written after its read", left, rig.issue)
 	}
 }
 

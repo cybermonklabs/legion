@@ -259,7 +259,8 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 // never a range of ids, and a mark it did not read stays for the next round. Where Postgres
 // refuses a row the compute made for good (checkStateRefusal), the next compute makes the same row
 // and is refused again, so the round deletes the marks it read, logs the refused row at ERROR, and
-// stores nothing: no pass computes the issue again until a write marks it anew.
+// stores nothing: no pass computes the issue again until a write marks it anew or a mark left due
+// later falls due.
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil || len(marks) == 0 {
