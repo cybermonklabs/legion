@@ -2147,16 +2147,23 @@ is the consumer's to delete.
 
 `oidcAudience` (plain) turns on the other direction, Dispatch verifying a caller's own projected
 ServiceAccount token: `DISPATCH_OIDC_AUDIENCE` is the audience such a token must carry and
-`DISPATCH_OIDC_ISSUER` the issuer that signed it, which is this component's cluster
+`DISPATCH_OIDC_ISSUER` the issuers that sign one, which is this component's cluster
 (`https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster name>`,
-the `serviceAccountIssuer` output) unless `oidcIssuer` names another cluster's. Dispatch refuses
+the `serviceAccountIssuer` output) unless `oidcIssuer` replaces it: one https issuer URL, another
+cluster's, or comma-separated `<name>=<https issuer URL>` entries, one for each cluster Dispatch
+trusts, which render as given. Beside named entries, each entry of Dispatch's
+`DISPATCH_PROJECT_REPOSITORY_READERS` names its issuer, `<subject>=<issuer name>`, so a service
+account of a listed name in another trusted cluster is refused. The resolver refuses an
+`oidcIssuer` Dispatch would refuse at boot (a name that is not lowercase letters, digits and
+hyphens, at most 64; two entries of one name or one URL; a bare URL beside named entries) and an
+issuer URL that is not https or holds a user, a query or a fragment. Dispatch refuses
 to boot holding one of the pair alone, so the component renders both or neither, and an
 `oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
 Dispatch with its own pod's token. Turning it on opens Dispatch to every workload that can get a
-token for that audience under that issuer — such a caller reaches every one of Dispatch's
-`authAny` routes as a service actor, the writes among them (an issue's create and status, a
-message), and that actor holds no scope and has a subject Dispatch does not check against any
-list, so the audience is the whole of the bound. Pick one no other workload of the cluster asks the
+token for that audience under those issuers — while no subject list names an entry, such a caller
+reaches every one of Dispatch's `authAny` routes as a service actor, the writes among them (an
+issue's create and status, a message), and that actor holds no scope, so the audience is the
+whole of the bound. Pick one no other workload of the cluster asks the
 kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
 behaves today: neither variable renders and no token is verified.
 
@@ -2330,10 +2337,11 @@ token minted for one would be spendable at the other, or to `oidcIssuer`, whose 
 server of its cluster takes as an audience on GKE, each naming `natsAudience`, the second also
 naming the other: `agentSecretsAudience`, the
 listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`),
-`oidcAudience`, `oidcIssuer`, or the keyless Azure form's (`azureFederationAudience`, or
-`api://AzureADTokenExchange` while that is unset); it
+`oidcAudience`, `oidcIssuer` or any issuer URL of its named entries, or the keyless Azure form's
+(`azureFederationAudience`, or `api://AzureADTokenExchange` while that is unset); it
 refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, an
-`oidcIssuer` with no `oidcAudience`, an `outsideOrigin` that breaks the rule the paragraph on it
+`oidcIssuer` with no `oidcAudience`, an `oidcIssuer` that is neither one https issuer URL nor
+named entries of such URLs that Dispatch reads, an `outsideOrigin` that breaks the rule the paragraph on it
 above states, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
 tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),

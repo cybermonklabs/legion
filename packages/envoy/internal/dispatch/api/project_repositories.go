@@ -4,11 +4,11 @@ package api
 // alone: the repositories every issue of a project and its pull requests resolve to
 // (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
 // credential to (its client is internal/cipher/projectrepos). The list names a private project's
-// repositories, so only a verified service-account token whose subject
-// DISPATCH_PROJECT_REPOSITORY_READERS lists reads it (readsProjectRepositories). While the
-// setting lists any subject, a verified service-account token is accepted as a listed subject on
-// this route and nowhere else: every route of the table, and the live socket, refuses any other
-// as a credential Dispatch does not know (serviceTokenActor, decideServiceToken).
+// repositories, so only a verified service-account token whose subject and issuer an entry of
+// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). While the setting
+// lists any entry, a verified service-account token is accepted as a listed entry on this route and
+// nowhere else: every route of the table, and the live socket, refuses any other as a credential
+// Dispatch does not know (serviceTokenActor, decideServiceToken).
 
 import (
 	"context"
@@ -34,17 +34,27 @@ const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
 
 // errServiceTokenOffItsRoute is serviceTokenActor's refusal, while a reader is listed, of a
-// verified service-account token that is not a listed subject on projectRepositoriesRoute: the
+// verified service-account token that is not a listed entry on projectRepositoriesRoute: the
 // answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It is
 // one value, which decideServiceToken knows it by.
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
-// servesServiceToken reports whether a verified service-account token of subject is accepted on
-// ctx's request under readers: every one where none is listed, as before the setting; and, where
-// one is, a listed subject's at projectRepositoriesRoute alone. A request no mount served, a
-// websocket's, is at no route.
-func servesServiceToken(ctx context.Context, readers []string, subject string) bool {
-	return len(readers) == 0 || slices.Contains(readers, subject) && routeName(ctx) == projectRepositoriesRoute
+// ServiceSubject is one entry of a list of the verified service-account tokens a route admits, as
+// cmd/dispatch reads DISPATCH_PROJECT_REPOSITORY_READERS: the subject a token carries, and the name
+// DISPATCH_OIDC_ISSUER gives the issuer that signed it, empty for its one bare issuer URL. A
+// subject is one service account only beside its issuer: two trusted clusters can each run a
+// service account of one name, and a token matches the entry only when both are its own.
+type ServiceSubject struct {
+	Issuer, Subject string
+}
+
+// servesServiceToken reports whether a verified service-account token of subject, which issuer
+// signed, is accepted on ctx's request under readers: every one where none is listed, as before the
+// setting; and, where one is, a listed entry's at projectRepositoriesRoute alone. A request no mount
+// served, a websocket's, is at no route.
+func servesServiceToken(ctx context.Context, readers []ServiceSubject, issuer, subject string) bool {
+	return len(readers) == 0 ||
+		slices.Contains(readers, ServiceSubject{Issuer: issuer, Subject: subject}) && routeName(ctx) == projectRepositoriesRoute
 }
 
 // decideServiceToken resolves a request's service-account token before its route does anything,
@@ -106,8 +116,8 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !readsProjectRepositories(caller, s.deps.ProjectRepositoryReaders) {
-		writeError(w, r, apicode.ProjectRepositoryReaderRequired, "only a verified service-account token whose subject "+
-			"DISPATCH_PROJECT_REPOSITORY_READERS lists reads a project's repositories")
+		writeError(w, r, apicode.ProjectRepositoryReaderRequired, "only a verified service-account token whose subject and issuer "+
+			"an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories")
 		return
 	}
 	pool, err := s.readyPool()
@@ -142,14 +152,15 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 
 // readsProjectRepositories is the route's caller rule: a verified service-account token, as
 // serviceTokenActor resolves it (a Service, no Owner and model.Credential.ServiceAccount set),
-// whose subject readers lists. Every other caller is refused whatever service it names: a
-// person's sign-in, a personal token, the shared agent token, a session's broker token, and the
-// broker token of an account entry that names no person and no project, which the covered
-// repositories admit (provesServiceAlone) and whose service is the account the entry lists, a
-// subject readers may hold for its verified token.
-func readsProjectRepositories(caller model.Actor, readers []string) bool {
+// whose subject and issuer (model.Credential.ServiceAccountIssuer) an entry of readers names.
+// Every other caller is refused whatever service it names: a person's sign-in, a personal token,
+// the shared agent token, a session's broker token, the broker token of an account entry that
+// names no person and no project, which the covered repositories admit (provesServiceAlone) and
+// whose service is the account the entry lists, a subject readers may hold for its verified token,
+// and the token of a listed subject that another trusted issuer signed.
+func readsProjectRepositories(caller model.Actor, readers []ServiceSubject) bool {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
 		return false
 	}
-	return slices.Contains(readers, *caller.Service)
+	return slices.Contains(readers, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }

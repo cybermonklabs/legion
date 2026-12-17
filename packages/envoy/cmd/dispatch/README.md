@@ -25,14 +25,16 @@ Dispatch logs a warning if the variable is set and ignores its value.
 Agents normally authenticate with a personal `dsp_` token minted in Settings, sent as `Authorization: Bearer <token>`.
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 
-With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, a Kubernetes pod's projected service-account token is a third bearer credential:
-the server reads the issuer's discovery document in the background from boot, retrying after one second and doubling to thirty while it fails (each failure logged at ERROR at most once a minute), and an issuer that cannot be reached refuses nothing;
-it verifies a JWT-shaped bearer against the issuer's published keys, the configured audience, and the token's expiry.
-Until the document has been read, a JWT-shaped bearer is `503 OIDC_ISSUER_UNAVAILABLE`, never a 401, and every other credential is served.
+With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, a Kubernetes pod's projected service-account token is a third bearer credential.
+`DISPATCH_OIDC_ISSUER` is one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each cluster Dispatch trusts, in the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`.
+The server reads each issuer's discovery document in the background from boot, retrying after one second and doubling to thirty while it fails (each failure logged at ERROR at most once a minute), and an issuer that cannot be reached refuses nothing;
+it verifies a JWT-shaped bearer against the published keys of the issuer its `iss` names, the configured audience, and the token's expiry.
+Until that issuer's document has been read, its JWT-shaped bearer is `503 OIDC_ISSUER_UNAVAILABLE`, never a 401, and every other credential is served.
 Half the pair refuses to boot, naming the missing variable; neither leaves bearer handling exactly as it is without them.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
-A JWT the verifier rejects is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+Two trusted clusters can each run a service account of one name, so beside named issuers each entry of a subject list (`DISPATCH_PROJECT_REPOSITORY_READERS`) is `<subject>=<issuer name>` and matches only that issuer's token, and the access-log line names such a caller `<issuer name>/<subject>`.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, an access token the secrets broker issued is a fifth credential, and the only one that proves a session of its own.
 It is presented under RFC 9449's DPoP scheme

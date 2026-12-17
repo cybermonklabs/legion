@@ -23,9 +23,9 @@ func walkTarget(pattern string) string {
 }
 
 // While DISPATCH_PROJECT_REPOSITORY_READERS lists a subject, a verified service-account token is
-// accepted only as that subject, and only on the project repositories route. Sent to every route
-// the table mounts, test hooks and public routes included, and to the live socket, the listed
-// subject's token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not know gets, before
+// accepted only as that subject of its issuer, and only on the project repositories route. Sent to
+// every route the table mounts, test hooks and public routes included, and to the live socket, the
+// listed subject's token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not know gets, before
 // the route reads anything, but at GET /api/v2/access/projects/{key}/repositories, whose handler
 // answers a key no project has 404 PROJECT_NOT_FOUND; an unlisted subject's token is that 401 on
 // every route, the project repositories route and the live socket included. The control: with the
@@ -35,7 +35,7 @@ func TestAListedReadersTokenIsRefusedOnEveryOtherRoute(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []string{projectRepositoryReader},
+		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 	})
 	const readerRoute = "GET /api/v2/access/projects/{key}/repositories"
 	for _, caller := range []struct {
