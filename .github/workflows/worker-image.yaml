@@ -241,15 +241,17 @@ jobs:
       # BuildKit's own report of the registry cache manifest it pushed (`cache.manifest` in the
       # build's metadata), saved under main's Actions cache scope: the image target reads that
       # digest, never the tag, which any workflow that holds packages: write can move. No record
-      # when the export failed (ignore-error), and the target keeps reading the last one.
+      # when the export failed (ignore-error), and the target keeps reading the last one. The step
+      # takes that one key: the whole metadata holds the build checks' copy of the Dockerfile, over
+      # the 128 KiB one environment value may hold, and the runner then cannot start the step.
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
       - name: Record the registry cache's digest
         id: cache_record
         if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'
         env:
-          METADATA: ${{ steps.build.outputs.metadata }}
+          MANIFEST: ${{ fromJSON(steps.build.outputs.metadata || '{}')['cache.manifest'] }}
         run: |
-          digest=$(jq -r '."cache.manifest" // "{}" | fromjson | .digest // ""' <<< "$METADATA") || digest=''
+          digest=$(jq -r '.digest // ""' <<< "$MANIFEST") || digest=''
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::warning::the build reported no registry cache manifest, so this run saves no digest and the image target reads the one an earlier build of main saved"
             exit 0
