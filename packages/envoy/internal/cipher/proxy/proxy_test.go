@@ -1408,8 +1408,9 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 // no second time.
 //
 // The rows move the clock by a literal ten minutes, not by the constant the proxy holds, so a
-// longer hold fails them. The named revert: proxy-stored-value-held-past-ten-minutes, which holds
-// a stored value one second longer.
+// longer hold fails them. The named reverts: proxy-stored-value-held-past-ten-minutes, which holds
+// a stored value one second longer, and proxy-stored-hold-from-first-read, which measures the hold
+// from the first read alone.
 func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 	const tenMinutes = 10 * time.Minute
 	carried := func(t *testing.T, r *rig, path string) {

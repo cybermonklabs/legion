@@ -632,6 +632,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// budget it is held against is given back when the round trip below has ended and
 		// not when the signature was made.
 		defer release()
+		if !s.valuesAfterBody(w, r, info, chosen) {
+			return
+		}
 		header, rawQuery = signed, signedQuery
 	} else {
 		// The swap first, and the decision only to explain a refusal. Decide and Rewrite take
@@ -664,6 +667,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			if !s.valuesAfterBody(w, r, info, chosen) {
+				return
+			}
 		}
 	}
 	// Headers of the proxy itself, which belong to this connection and not to the service. The
@@ -1023,6 +1029,30 @@ var dpopDroppedHeaders = []string{"X-Real-IP", "Via"}
 // httputil.ReverseProxy themselves read one.
 func upgrading(r *http.Request) bool {
 	return httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade") && r.Header.Get("Upgrade") != ""
+}
+
+// valuesAfterBody reads the values of the grant a request is handled for again once the proxy has
+// read the request's body and before anything of the request leaves, and refuses the request when
+// that read refuses or no longer releases its name's slot, in the answers the first read gives.
+// The AWS sign path and a Limited post read the whole body before they send, for as long as the
+// command holds it open, and no watcher runs until they have: so the values the request started
+// with can have passed their hold (storedRecheck, mintAgainBefore) by then, and a grant the release
+// checks refused meanwhile would otherwise sign an action the command chose after the refusal. A
+// read whose values are still held reads nothing. It answers whether the request may go on.
+func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info connInfo, chosen pair) bool {
+	reads, endReads := s.grantReads(r.Context())
+	defer endReads()
+	values, err := s.valuesFor(reads, info.grant)
+	if err != nil {
+		status, code, why := s.grantRefusal(reads, "values", err)
+		s.refuse(w, r, info.callFor(chosen), status, code, why)
+		return false
+	}
+	if secret, ok := values[chosen.name]; !ok || !slotReleased(secret, chosen.slot) {
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, noSlotValue(chosen))
+		return false
+	}
+	return true
 }
 
 // joinMessage is the message of the line the close of a joined connection logs. The call itself

@@ -2379,8 +2379,16 @@ which runs the release checks again. Only those checks see some refusals, such a
 leaving a Google group the secret's `requesters` tag names; the check the proxy makes of the
 connection on each call does not. Once the release checks refuse the grant, the first call after
 those ten minutes is refused, a call the proxy carries is ended at its next check (at most 15
-seconds later), and the pod drops the value. A minted capability's value ends with its grant
-instead.
+seconds and one read later), and the pod drops the value. The AWS calls the proxy signs and the
+posts of a Limited Slack grant are read in whole before anything of them leaves, so the proxy
+reads the grant's values again once such a body has come, and refuses the call if the release
+checks refuse the grant by then. A minted value whose answer carries no expiry is held the same
+ten minutes. A minted capability's value ends with its grant instead.
+
+The read is of the whole grant, so in a grant that holds a stored value beside minted ones, such
+as a GitHub App's installation tokens or a Google token, continued use mints each of those again
+every ten minutes, and each read writes a `grant.used` row and a `broker: released a grant` line.
+Request a stored secret in a grant of its own.
 
 What the airlock does not stop is as much of the design as what it does:
 

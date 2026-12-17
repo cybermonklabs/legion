@@ -284,7 +284,8 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	}
 	minted := Minted{Value: token.AccessToken}
 	// An expireTime this cannot read is no reason to refuse a token Google answered: the value
-	// works, and a Minted with no expiry is one the proxy holds until a reread ends it.
+	// works, and the proxy holds a Minted with no expiry as it holds a stored value, for ten
+	// minutes from its read, and then reads the grant again, which mints it again.
 	if expires, err := time.Parse(time.RFC3339, token.ExpireTime); err == nil {
 		minted.Expires = expires
 	}
