@@ -873,6 +873,8 @@ async function secondRefusalAndDiscard(
     "Discard removed the entry's rows from the store, and only those"
   ).toEqual(storedBefore.filter((row) => row.key[1] !== x).map((row) => row.key));
   await storedSetAside(page, document.id, [rows.b, second]);
+  // What the page must not do after the Discard is send a row it still sets aside, which only a
+  // watch of this length shows.
   await sleep(QUIET_MS);
   for (const row of setAside) {
     expect(

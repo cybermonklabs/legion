@@ -257,26 +257,43 @@ function newRow(
   };
 }
 
-/** Asks `store` to mark each row `keys` names that is still stored as one that parks, moving each
- *  such row of the old form to the new form. */
-function parkRows(store: IDBObjectStore, keys: readonly PendingKey[]): void {
-  for (const key of keys) {
+/** Reads each row `keys` names in `store`'s transaction, and hands each one still stored, with its
+ *  key and its place in `keys`, to `each`. */
+function eachStoredRow(
+  store: IDBObjectStore,
+  keys: readonly PendingKey[],
+  each: (row: PendingRow, key: PendingKey, index: number) => void
+): void {
+  keys.forEach((key, index) => {
     const found = store.get(key);
     found.onsuccess = () => {
       const row = found.result as PendingRow | undefined;
-      if (row === undefined) {
-        return;
+      if (row !== undefined) {
+        each(row, key, index);
       }
-      if (row.artifactId.startsWith(NEW_FORM)) {
-        store.put({ ...row, parked: true });
-        return;
-      }
-      store.delete(key);
-      // `add`, never `put`: a key of the new form already taken aborts the move and leaves the row
-      // where it was, rather than overwrite another row.
-      store.add({ ...row, artifactId: NEW_FORM + row.artifactId, parked: true });
     };
-  }
+  });
+}
+
+/** Moves `row`, stored under `key` in the old form, to the new form, and answers its new key. */
+function moveToNewForm(store: IDBObjectStore, key: PendingKey, row: PendingRow): PendingKey {
+  store.delete(key);
+  // `add`, never `put`: a key of the new form already taken aborts the move and leaves the row
+  // where it was, rather than overwrite another row.
+  store.add({ ...row, artifactId: NEW_FORM + row.artifactId });
+  return newFormKey(row.artifactId, row.clientId, row.seq);
+}
+
+/** Asks `store` to mark each row `keys` names that is still stored as one that parks, moving each
+ *  such row of the old form to the new form. */
+function parkRows(store: IDBObjectStore, keys: readonly PendingKey[]): void {
+  eachStoredRow(store, keys, (row, key) => {
+    if (row.artifactId.startsWith(NEW_FORM)) {
+      store.put({ ...row, parked: true });
+      return;
+    }
+    moveToNewForm(store, key, { ...row, parked: true });
+  });
 }
 
 /** Every row of one document, both forms, in one read-only transaction, in key order. */
@@ -525,25 +542,16 @@ export async function openPendingEdits(
       forget();
       const held: (PendingKey | undefined)[] = keys.map(() => undefined);
       await written(
-        write((store) => {
-          keys.forEach((key, index) => {
-            const found = store.get(key);
-            found.onsuccess = () => {
-              const row = found.result as PendingRow | undefined;
-              if (row === undefined || rowParks(row)) {
-                return;
-              }
-              if (row.artifactId.startsWith(NEW_FORM)) {
-                held[index] = key;
-                return;
-              }
-              store.delete(key);
-              // `add`, never `put`, as `park` moves a row.
-              store.add({ ...row, artifactId: NEW_FORM + row.artifactId });
-              held[index] = newFormKey(row.artifactId, row.clientId, row.seq);
-            };
-          });
-        })
+        write((store) =>
+          eachStoredRow(store, keys, (row, key, index) => {
+            if (rowParks(row)) {
+              return;
+            }
+            held[index] = row.artifactId.startsWith(NEW_FORM)
+              ? key
+              : moveToNewForm(store, key, row);
+          })
+        )
       );
       return held;
     },
