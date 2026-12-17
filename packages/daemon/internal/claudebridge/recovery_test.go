@@ -533,9 +533,18 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 				}
 				return
 			}
-			syncedAnswer(t, second, again, row.ownRow)
+			// The first life's client acked the take's settled line durably, after the attempt's
+			// newest handover, so the restart answers taken from that ack and owes no second line.
+			if row.rowBeforeKill {
+				second.takenAlone(again, "send")
+			} else {
+				syncedAnswer(t, second, again, row.ownRow)
+			}
 			second.logged(row.why)
 			second.quiet()
+			if row.rowBeforeKill {
+				second.receiptsReading("after the first life's durable ack").noAnswer()
+			}
 			if n := second.writes(dispatchUUID); n != 0 {
 				t.Fatalf("the second restart handed the replayed frame over %d more times; the bridge logged:\n%s", n, second.log)
 			}
