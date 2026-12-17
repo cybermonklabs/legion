@@ -91,15 +91,16 @@ func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 }
 
 // Every writer that renders the room's state stores the room's queued updates ahead of its own
-// (Ledger.flushThrough), the restore's among them: it writes the restored document's ask blocks
-// in a live write of its own transaction (WriteDocumentAskStates), which forks the resident room.
-// So the room's persistence is not the one path to the store a keystroke queued behind the
-// refused one has: a restore on this process that read the room stored that keystroke in its own
-// transaction, which reads the document live. Here the room's appends are held
-// (HoldRoomPersistence) while alice types once more, so her keystroke is queued and its append
-// waits; the restore then commits with a live write in its transaction, as api.restoreArtifact
-// writes the ask states, under the owner-verified lifecycle context it gives that write; and once
-// the hold has passed, nothing alice typed may be stored.
+// (Ledger.flushThrough), an earlier build's restore among them: it wrote the restored document's
+// ask blocks in a live write of its own transaction, which forks the resident room. No route of
+// this build restores a document; the test stands in for that restore with the mark's clear and a
+// live write in one transaction. So the room's persistence is not the one path to the store a
+// keystroke queued behind the refused one has: a restore on a process that read the room stored
+// that keystroke in its own transaction, which reads the document live. Here the room's appends
+// are held (HoldRoomPersistence) while alice types once more, so her keystroke is queued and its
+// append waits; the restore then commits with a live write in its transaction, as that build's
+// restore wrote the ask states, under the owner-verified lifecycle context it gave that write; and
+// once the hold has passed, nothing alice typed may be stored.
 func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T) {
 	t.Parallel()
 	parked := parkRefusal(t, deletedDocumentRefusal)

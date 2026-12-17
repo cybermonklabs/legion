@@ -122,7 +122,9 @@ function describe(error: unknown): string {
 }
 
 /** The commit the checkout this run builds from is at: `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` where a
- *  Job names it, otherwise `git rev-parse HEAD` of the repository. */
+ *  Job names it, otherwise `git rev-parse HEAD` of the repository. It is this run's checkout, not
+ *  the run that later reads the record: a result Bazel serves from its cache brings this record
+ *  back unchanged, from a commit that declared the same inputs. */
 async function sourceCommit(): Promise<string | null> {
   const named = process.env.DISPATCH_E2E_WITNESS_SOURCE_COMMIT;
   if (named) return named;

@@ -119,12 +119,6 @@ jobs:
       contents: read
       # The cancel act (.github/scripts/cancel-started-act.sh) cancels the runs the queue replaced.
       actions: write
-      # priority-conflicts.sh reads the open pull requests labelled priority.
-      pull-requests: read
-      # The remote cache serves the tools the selection runs (ci-executed and the Go builder),
-      # which a cold job built from nothing on every run, before any leg could start.
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache
-      id-token: write
     outputs:
       # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
       # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
@@ -190,13 +184,6 @@ jobs:
           else
             .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
           fi
-      # A staging dispatch is checked like a merge group, from the run's base.
-      # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
-      - name: Check this change against every approved or queued priority pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BOT_STAGING: ${{ inputs.merge-bot-staging }}
-        run: MIGRATION_BASE=$(cat "$RUNNER_TEMP/ci-targets/base.txt") .github/scripts/priority-conflicts.sh
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -209,13 +196,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The remote cache serves the tools the selection runs (ci-executed and the Go builder), so
+      # a run that uses the cache does not build them from nothing before any leg can start.
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache
       - name: Set up Bazel and bazel-diff
         uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: true
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
@@ -439,12 +426,11 @@ jobs:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
     permissions: &leg-permissions
       contents: read
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache
-      id-token: write
     services:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -466,8 +452,6 @@ jobs:
       # The runner is discarded after the job, so testcontainers' reaper has nothing to clean up.
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
-      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
-      MIGRATION_BASE: ${{ inputs.migration-base }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -613,9 +597,6 @@ jobs:
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bazel
         with:
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
@@ -665,17 +646,25 @@ jobs:
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
       # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact. It keeps 90
       # days, as the selection does, so a group run's evidence stays readable after the week ends.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
+        id: upload
         if: always()
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
+        with: &upload-with
           name: bazel-bep-${{ github.job }}-${{ matrix.leg }}
           path: ${{ runner.temp }}/leg
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 90
           overwrite: true
+      - &upload-warning
+        name: Warn that this leg's evidence was not kept
+        if: always() && steps.upload.outcome != 'success'
+        run: echo "::warning::bazel-bep-${{ github.job }}-${{ matrix.leg }} was not kept, its upload ended ${{ steps.upload.outcome }}"
       - &verdict
         name: Judge this leg
         if: always()
@@ -697,9 +686,6 @@ jobs:
         if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' }}
         uses: ./.github/actions/setup-bazel
         with:
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
@@ -734,8 +720,9 @@ jobs:
         # default nats-server.conf opens the client port 4222 and the HTTP monitor port 8222, so
         # the job publishes both and names them as the pair JOB_URLS expects (bazel/go/services.bzl):
         # a test that inherits one inherits the other, and the daemon's Go NATS fixtures, which
-        # refuse a half-named server, meet a complete one or none (testnats.external).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
+        # refuse a half-named server, meet a complete one or none (testnats.external). ghcr.io:443,
+        # so the runner pulls it with no login (check-ci-images.sh rule 4).
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222", "8222:8222"]
     env:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -746,8 +733,6 @@ jobs:
       LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
-      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
-      MIGRATION_BASE: ${{ inputs.migration-base }}
       # The release route's previous build (the two-build wrappers' PREVIOUS); empty elsewhere.
       TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
     steps:
@@ -881,12 +866,11 @@ jobs:
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/daemon/internal/testnats/nats.go Image
-            packages/daemon/internal/testnats/nats.go SkippingImage
             packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
             packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
       # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
       # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
       # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
@@ -905,6 +889,7 @@ jobs:
       - *evidence
       - *daily
       - *upload
+      - *upload-warning
       - *verdict
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
@@ -914,8 +899,9 @@ jobs:
     needs: targets
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser' }}
     runs-on: ubuntu-24.04
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser-image ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
+      image: &browser-image ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: &browser-options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-browser-{0}', matrix.leg)] }}
     strategy:
@@ -925,8 +911,6 @@ jobs:
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
-      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
-      MIGRATION_BASE: ${{ inputs.migration-base }}
       # The container's image and options, which every test of this class runs in: the service step
       # keys them in its LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS (a Playwright leg through
       # `runtime-inputs browser`, which reads them with the shards' other runtime inputs), so a
@@ -947,7 +931,11 @@ jobs:
       - *ordinary
       - *evidence
       - *daily
-      - *upload
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
+      - name: Keep this leg's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: *upload-with
       - *verdict
 
   # The five native envoy-go legs, kept native until their port lands. Its display name keeps the

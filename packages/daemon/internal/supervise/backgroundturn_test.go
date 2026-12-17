@@ -15,6 +15,7 @@ import (
 // result says so: without that, the ordering alone would decide whether a role's background
 // result could take its task.
 func TestAnAcknowledgementThatLandsInsideItsOwnTurnStillAwaitsItsResult(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
@@ -62,6 +63,7 @@ func TestAnAcknowledgementThatLandsInsideItsOwnTurnStillAwaitsItsResult(t *testi
 // "Mode semantics"). Either way the role is prompted exactly once, works the task in a turn that
 // serves its run and its entry, and the task is retired only when its prompt's work is over.
 func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// start brings the claim to the moment the background result's turn begins, and answers
@@ -149,6 +151,7 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 // that beats its turn's end — the two are milliseconds apart on one stream — retires it just the
 // same, from the end that follows.
 func TestATasksTurnRetiresItOnceWhicheverOfItsEndAndItsResultComesFirst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// finish ends the task's turn and its prompt, in this case's order.
@@ -190,6 +193,7 @@ func TestATasksTurnRetiresItOnceWhicheverOfItsEndAndItsResultComesFirst(t *testi
 // the turn otherwise only times out on: the task goes back to waiting, keeping its read mark,
 // and the prompt is charged like any other that came to nothing.
 func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7})
@@ -220,6 +224,7 @@ func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
 // full session resume per cycle, five of them in three minutes on one root. The task waits
 // unread, charged nothing, and the turn's end sends it.
 func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsTheTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
@@ -265,6 +270,7 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 // turn began — so each is charged, and the budget ends in the retirement and the relaunch it
 // always did.
 func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	unresponsive := h.locator()
@@ -298,6 +304,7 @@ func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *test
 // back. providererror_test.go holds the ladder, the decision and the notice at
 // providerErrorRunTold; this case holds the one line of promptResulted that stopped retiring.
 func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
