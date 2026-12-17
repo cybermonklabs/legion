@@ -112,6 +112,21 @@ func (p *heldPublisher) sentAgain() []string {
 	return slices.Clone(p.again)
 }
 
+// waitFor waits until condition holds, as the package's waitFor does, for a step of the batch.
+// A window that sent after the batch means the batch ended before the step: its outcome write
+// passed recordTimeout before the row's sends were done, and the outbox read the events again.
+// The step can then never come, so the wait fails at once, naming that, rather than at the test
+// binary's deadline.
+func (p *heldPublisher) waitFor(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	waitFor(t, what, func() bool {
+		if again := p.sentAgain(); len(again) > 0 {
+			t.Fatalf("the batch ended before %s: a later batch read the events again and sent %v, as one does when the batch's outcome write passes recordTimeout", what, again)
+		}
+		return condition()
+	})
+}
+
 // answeredBefore records how many answers had been given when each send was made.
 func (p *heldPublisher) answeredBefore() []int {
 	p.mu.Lock()
@@ -160,29 +175,29 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	defer stop()
 
 	firstTopics := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-	waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
+	publisher.waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
 	if got := publisher.sent()[:3]; !slices.Equal(got, firstTopics) {
 		t.Fatalf("sent %v first, want the first event's destinations %v", got, firstTopics)
 	}
 
 	publisher.accept(0, 1)
 	firstProjectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
-	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[3] != firstProjectTopic || after[3] != 1 {
 		t.Fatalf("sent %v with %v answers before each, want the first event's project subject fourth after the legacy answer", got, after)
 	}
 	publisher.accept(3, 4)
-	waitFor(t, "the second event's legacy subject sent", func() bool { return len(publisher.sent()) >= 5 })
+	publisher.waitFor(t, "the second event's legacy subject sent", func() bool { return len(publisher.sent()) >= 5 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[4] != "notifications.dispatch.issue.T-1.message.created" || after[4] != 2 {
 		t.Fatalf("sent %v with %v answers before each, want the second event's legacy subject after both first-event issue answers", got, after)
 	}
 	publisher.accept(1, 3)
-	waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 6 })
+	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 6 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[5] != roleTopic || after[5] != 4 {
 		t.Fatalf("sent %v with %v answers before each, want the second event's role route after the first role's answer", got, after)
 	}
 	publisher.accept(4, 5)
-	waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 7 })
+	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 7 })
 	if got := publisher.sent(); got[6] != contracts.DispatchIssueSubject("TT", "T-1", second.Type) {
 		t.Fatalf("sent %v, want the second event's project subject after its legacy answer", got)
 	}
@@ -226,12 +241,12 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	publisher := &heldPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
-	waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
+	publisher.waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
 	publisher.accept(0, 3)
-	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
 	publisher.accept(3, 4)
-	waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
-	waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
+	publisher.waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
+	publisher.waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
 	stop()
 
 	if publishedAt(t, database, first.ID) == nil {
