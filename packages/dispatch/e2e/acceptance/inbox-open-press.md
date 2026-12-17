@@ -94,6 +94,8 @@ The collector reads queued response bodies after the endpoint and profile stop, 
 `bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>` prints original and final judgements without replacing `report.json`;
 it exits zero only when judgement fields are unchanged.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs the report's gates over made-up runs.
+`bun scripts/inbox-open-causes.ts <out>/press...`, given each gate Job's `out/press` directory, prints `c-causes`' tables: for each build and sequence, each layout and kind's presses with a figure, at the bound and without a figure, and the medians of the press to the open's own read, that read, its decoded bytes, the read to the mark and the mark.
+`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-causes.test.ts` runs it over made-up records.
 
 `e2e/inbox-ask-view-moves.multiprocess.e2e.ts` runs three rows: an answered ask, issue comment thread and Agent conversation, each with 335 replies.
 Each opens beside the Inbox list at 1440 px and runs End, PageDown and one wheel turn, each from a fresh context.
@@ -161,7 +163,7 @@ The hook forwards the app's original name and context unchanged, including its o
 Only measured completed-result marks count; an over-bound mark is a candidate failure.
 
 At the mark, only a missing decision action named `Skip to the answer` is exempt.
-In `ReadingPane.tsx` at both `d6e679c8b8210c99e2533c72925dae37894c6559` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+In `ReadingPane.tsx` at both `0096ac27da0812ebbe69bfb84bf7f13944dba999` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
 `PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
 The source-named exemption is in `inbox-thread-parity-stage-rules.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
@@ -179,6 +181,8 @@ Two controls must fail it.
 A candidate that draws no snippet figure fails at the first open's figures.
 A candidate whose snippet drawing does not give its parts the replaced holder's tag (`drawGitHubSnippets` copying no `elementtiming`) fails at the mark, which a frame estimate times: the list item keeps the tag, and Chromium credits the words to the figure's own boxes, so it never times the item.
 The paragraph reply alone would not catch that control, since the figure's lines then replace the tagged paragraph whole and Chromium times another holder in view.
+
+The `issue-comment: a session's reply whose byline is named only after its body painted opens with that name at the completed-result mark, as the base completes it` row adds a reply from a session no seeded turn names and holds the registry read that names it until the reply's body has painted, so the candidate's record at its mark (`issue-comment/late-byline@mark`) must name the byline as the base's completed result does.
 
 The agent conversation exercises a live session reply and separately probes the issue-only `PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author.
 Their observed refusals must preserve both stored and drawn content.
@@ -524,7 +528,7 @@ SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for document readiness, failed document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
 Build and run in CI or a build Job, never in an issue pod.
-Run the same spec and fixture at the frozen base, `d6e679c8b8210c99e2533c72925dae37894c6559` plus only this harness and test-only hooks, and at the candidate.
+Run the same spec and fixture at the frozen base, `0096ac27da0812ebbe69bfb84bf7f13944dba999` plus only this harness and test-only hooks, and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
 Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
 The base records only completed results, while the candidate records both open stages.
@@ -599,7 +603,7 @@ A checkout without that tag fetches it from the GitHub remote before the build: 
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit d6e679c8b8210c99e2533c72925dae37894c6559 --out /work/base-dispatch
+  --commit 0096ac27da0812ebbe69bfb84bf7f13944dba999 --out /work/base-dispatch
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \

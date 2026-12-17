@@ -4,12 +4,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { shortSessionId } from "@legion/contracts";
 import type { Route } from "@playwright/test";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import { anchoredOpenDifferences, type Json } from "./acceptance/inbox-thread-parity-compare";
+import {
+  anchoredOpenDifferences,
+  type Json,
+  threadRegistryHasTitle,
+} from "./acceptance/inbox-thread-parity-compare";
 import {
   placedRecord,
   pressRecords,
@@ -67,7 +72,13 @@ import {
   watchUpdate,
   writeParity,
 } from "./inbox-thread-parity-snapshot";
-import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  holdReadMarks,
+  OTHER_SESSION,
+  replyRowId,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -421,6 +432,154 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
         ).toContain(lines.join(" "));
       }
     }
+  } finally {
+    await writeParity(info, records);
+  }
+});
+
+/** The late-byline row's reply, written by a session no seeded turn names, so that only its
+ *  byline reads that session's registry entry. */
+const LATE_BYLINE_REPLY =
+  "The reviewer's reply, whose byline is named only once its words painted.";
+
+/** Holds each read of the agent registry that names `session` until `release`, as the open
+ *  completion rows hold it, so a byline naming that session stands unnamed meanwhile. `seen`
+ *  counts the reads held or let through. */
+async function holdRegistryReads(
+  page: Page,
+  session: string
+): Promise<{ release: () => void; seen: () => number }> {
+  const gate = Promise.withResolvers<void>();
+  let seen = 0;
+  await page.route(
+    (url) =>
+      url.pathname === "/api/v1/agents/states" && url.searchParams.getAll("id").includes(session),
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      seen += 1;
+      await gate.promise;
+      return route.fallback();
+    }
+  );
+  return { release: gate.resolve, seen: () => seen };
+}
+
+/** From the page's first script on, keeps each element Element Timing reports painted, and
+ *  answers a wait until each of `scopes` holds such an element still in the page. Chromium hands
+ *  an entry to every observer in one task, so the page's own open watch has judged it by the
+ *  time the wait sees it. */
+async function recordPaintedElements(
+  page: Page
+): Promise<(scopes: readonly string[]) => Promise<void>> {
+  await page.addInitScript(() => {
+    const painted = new WeakSet<Element>();
+    Reflect.set(window, "__paintedElements", painted);
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        const element: unknown = Reflect.get(entry, "element");
+        if (element instanceof Element) painted.add(element);
+      }
+    }).observe({ buffered: true, type: "element" });
+  });
+  return async (scopes) => {
+    await page.waitForFunction((scopes) => {
+      const painted = Reflect.get(window, "__paintedElements") as WeakSet<Element>;
+      return scopes.every((scope) => {
+        const host = document.querySelector(scope);
+        return (
+          host !== null &&
+          [host, ...host.querySelectorAll("*")].some((element) => painted.has(element))
+        );
+      });
+    }, scopes);
+  };
+}
+
+// SLOW(>=2s): the thread fixtures are seeded, and the open waits on a registry read held until the reply's body painted.
+test("issue-comment: a session's reply whose byline is named only after its body painted opens with that name at the completed-result mark, as the base completes it", async ({
+  page,
+  context,
+}, info) => {
+  const seed = await seedThreadParity(context, baseUrl);
+  const thread = seed.threads["issue-comment"];
+  const key = "issue-comment/late-byline";
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  // The byline settles on the registry's title, which must differ from the name it shows unread.
+  await expect
+    .poll(
+      async () => {
+        const answer = await context.request.get(
+          `/api/v1/agents/states?id=${OTHER_SESSION.session_id}`
+        );
+        return threadRegistryHasTitle(
+          await answer.json(),
+          OTHER_SESSION.session_id,
+          OTHER_SESSION.title
+        );
+      },
+      { message: "cannot decide: the agent registry never names the byline's session" }
+    )
+    .toBe(true);
+  const reply = await createComment(
+    seed.press.issue,
+    { body: LATE_BYLINE_REPLY, reply_to: thread.id },
+    asSession(OTHER_SESSION)
+  );
+  seed.aliases[reply.id] = `${key}/reply`;
+  // After every seeded reply, and the only one Alice has not read, so the open places it in view.
+  await sql(
+    `update comments set created_at = '2026-01-01T00:11:00Z' where id = ${sqlLiteral(reply.id)}::uuid`,
+    `update user_threads set read_through = '2026-01-01T00:10:30Z', replied_at = '2026-01-01T00:11:00Z', last_reply_id = ${sqlLiteral(reply.id)}::uuid where thread_id = ${sqlLiteral(thread.id)}::uuid and login = 'alice'`
+  );
+  const turn = `[data-inbox-thread-turn="${reply.id}"]`;
+  const byline = inboxPane(page).locator(`${turn} [data-agent-name="${OTHER_SESSION.session_id}"]`);
+  const records: StagedParityRecord[] = [];
+  try {
+    await holdReadMarks(page);
+    await enableOpenMarks(page);
+    const painted = PARITY_BUILD === "candidate" ? await recordPaintedElements(page) : undefined;
+    const registry = await holdRegistryReads(page, OTHER_SESSION.session_id);
+    // The page opens at the decoy, so the reply's byline is first drawn by the recorded open, whose
+    // watch then counts its registry read among the reads placement waits for.
+    await page.goto(`/?assignee=everyone&item=${encodeURIComponent(seed.press.decoy.row)}`);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.press.decoy.row);
+    await expect(page.locator(seed.press.decoy.drawn)).toBeVisible();
+    expect(
+      registry.seen(),
+      "cannot decide: the page read the byline's session before the open"
+    ).toBe(0);
+    const releaseOncePainted = async () => {
+      await expect(byline, "cannot decide: the byline never stood unnamed").toContainText(
+        shortSessionId(OTHER_SESSION.session_id)
+      );
+      await expect(inboxPane(page).locator(turn).getByText(LATE_BYLINE_REPLY)).toBeVisible();
+      await expect
+        .poll(registry.seen, { message: "cannot decide: the byline was named without its read" })
+        .toBeGreaterThan(0);
+      if (painted !== undefined) {
+        await expect(byline, "cannot decide: the byline stands out of view").toBeInViewport();
+        await expect(byline, "cannot decide: the byline never stood unsettled").toHaveAttribute(
+          "data-inbox-open-naming"
+        );
+        await painted([`${turn} [data-inbox-open-body]`, `${turn} [data-agent-name]`]);
+        // An open that takes no hold for the name ends in its entries' own task or at the sample of
+        // the frame after, so the name settles only once such an open has ended.
+        await nextFrames(page);
+      }
+      registry.release();
+    };
+    const [opened] = await Promise.all([
+      openThreadStages(page, seed, thread),
+      releaseOncePainted(),
+    ]);
+    records.push(...pressRecords(key, opened));
+    expectNoCandidateFailures(records);
+    expect(
+      (PARITY_BUILD === "candidate" ? opened.mark : opened.placed)?.surface?.turns.find(
+        (each) => each.id === `${key}/reply`
+      )?.text,
+      "the reply's turn in the result that ends the press"
+    ).toContain(OTHER_SESSION.title);
   } finally {
     await writeParity(info, records);
   }
