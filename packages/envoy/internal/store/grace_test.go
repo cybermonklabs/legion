@@ -33,12 +33,23 @@ func openGracePod(t *testing.T, startedAgo time.Duration, since func() time.Time
 
 func (p gracePod) advance(d time.Duration) { p.elapsed.Add(int64(d)) }
 
-// release asks the pod to release role's claim, whose holder is gone, and names the outcome.
+// release asks the pod to release role's claim, whose holder is gone, as the role claim reaper's
+// pass does once it has judged the holder gone (ReapRoleClaims): it reads the claim and hands it to
+// releaseReadExpiredRoleClaim while holder still holds it, and names the outcome.
 func (p gracePod) release(t *testing.T, role, holder string) string {
 	t.Helper()
-	release, err := p.ReleaseExpiredRoleClaim(context.Background(), role, holder, graceTestTTL)
+	claim, err := p.RoleClaim(context.Background(), role)
 	if err != nil {
-		t.Fatalf("release %s's expired claim: %v", role, err)
+		t.Fatalf("read %s's claim: %v", role, err)
+	}
+	release := ExpiredRoleClaimSuperseded
+	switch {
+	case claim.Revision == 0:
+		release = ExpiredRoleClaimMissing
+	case claim.HolderSessionID == holder:
+		if release, err = p.releaseReadExpiredRoleClaim(context.Background(), role, claim, graceTestTTL); err != nil {
+			t.Fatalf("release %s's expired claim: %v", role, err)
+		}
 	}
 	return map[ExpiredRoleClaimRelease]string{
 		ExpiredRoleClaimReleased:   "released",

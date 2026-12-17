@@ -251,11 +251,12 @@ func WithClock(now func() time.Time) OpenOption {
 }
 
 // WithServiceSince sets where the registry reads the machine's service start for a role claim's
-// grace (ReleaseExpiredRoleClaim): since a time from which this machine's listener pods have served
-// without a gap. The listener passes its delivery lease's service_since, which every pod of the
-// machine reads from one record, so every pod gives a claim the same grace. since answers the zero
-// time while there is no record to read it from (a standby that has not read the record yet), and
-// without this option it is never set: the registry then takes its own start as the service start.
+// grace (releaseReadExpiredRoleClaim): since a time from which this machine's listener pods have
+// served without a gap. The listener passes its delivery lease's service_since, which every pod of
+// the machine reads from one record, so every pod gives a claim the same grace. since answers the
+// zero time while there is no record to read it from (a standby that has not read the record yet),
+// and without this option it is never set: the registry then takes its own start as the service
+// start.
 func WithServiceSince(since func() time.Time) OpenOption {
 	return func(o *openOpts) { o.serviceSince = since }
 }
