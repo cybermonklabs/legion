@@ -52,20 +52,23 @@ func interruptRow(frameRow string) string {
 }
 
 // repairLabel marks a row a repair wrote as Legion's, not Claude Code's: Repair is the repair,
-// "stopped_turn" or "lost_row"; Row the row's part, "frame" or "interrupt" of a stopped turn, or
-// what the line Claude Code showed of a lost row shows (observedAssistant and its kin), or
-// "interrupted_tool", the result row of a call a kill cut (labelCutCall); Parent, for a lost row,
-// where its parentUuid comes from: "tool_use", the answer that holds the call a tool result
-// answers, as Claude Code links one, "observed", the newest row that chains from the row Claude
-// Code showed before it through rows it never shows (chainEnd), or "chain_end", the transcript's
-// own chain end where the row shown before it is in no source (ownChainEnd), neither of which is a
-// claim of the native parent; and DisplayID, for an answer whose line names no message id, the
-// stable identity a reader shows it by in place of one.
+// "stopped_turn" or "lost_row", or the row a lost-row repair writes so a resume holds its rows,
+// "gap_row" (labelGapRow) or "leaf" (labelLeaf); Row the row's part, "frame" or "interrupt" of a
+// stopped turn, or what the line Claude Code showed of a lost row shows (observedAssistant and its
+// kin), or "interrupted_tool", the result row of a call a kill cut (labelCutCall); Parent, for a
+// lost row, where its parentUuid comes from: "tool_use", the answer that holds the call a tool
+// result answers, as Claude Code links one, "observed", the newest row that chains from the row
+// Claude Code showed before it through rows it never shows (chainEnd), or "chain_end", the
+// transcript's own chain end where the row shown before it is in no source (ownChainEnd), neither
+// of which is a claim of the native parent; DisplayID, for an answer whose line names no message
+// id, the stable identity a reader shows it by in place of one; and Missing, for a gap row, the
+// parent no source keeps of the row it stands before.
 type repairLabel struct {
 	Repair    string `json:"repair"`
-	Row       string `json:"row"`
+	Row       string `json:"row,omitempty"`
 	Parent    string `json:"parent,omitempty"`
 	DisplayID string `json:"display_id,omitempty"`
+	Missing   string `json:"missing,omitempty"`
 }
 
 const (
@@ -192,16 +195,19 @@ func openRegular(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
-// repairRow is what the repair reads of a transcript row.
+// repairRow is what the repair reads of a transcript row; LeafUUID and Explicit are a last-prompt
+// row's, its leafUuid as the line holds it (nil where it has none) and whether it is explicit.
 type repairRow struct {
-	Type        string       `json:"type"`
-	UUID        string       `json:"uuid"`
-	ParentUUID  *string      `json:"parentUuid"`
-	IsSidechain bool         `json:"isSidechain"`
-	CWD         string       `json:"cwd"`
-	GitBranch   string       `json:"gitBranch"`
-	Timestamp   string       `json:"timestamp"`
-	Legion      *repairLabel `json:"legion"`
+	Type        string          `json:"type"`
+	UUID        string          `json:"uuid"`
+	ParentUUID  *string         `json:"parentUuid"`
+	IsSidechain bool            `json:"isSidechain"`
+	CWD         string          `json:"cwd"`
+	GitBranch   string          `json:"gitBranch"`
+	Timestamp   string          `json:"timestamp"`
+	Legion      *repairLabel    `json:"legion"`
+	LeafUUID    json.RawMessage `json:"leafUuid"`
+	Explicit    bool            `json:"explicit"`
 	Message     struct {
 		Role    string        `json:"role"`
 		Content repairContent `json:"content"`
@@ -225,13 +231,19 @@ func (r repairRow) ours(kind string) bool {
 }
 
 // chained is whether r is a row of the conversation's chain, which a resume follows from the last
-// one back by parent.
+// one back by parent. A gap row is not: a resume walks through it to its parent, and Claude Code
+// continues the conversation from the resumed leaf, never from it.
 func (r repairRow) chained() bool {
 	switch r.Type {
 	case "user", "assistant", "system", "attachment":
-		return r.UUID != "" && !r.IsSidechain
+		return r.UUID != "" && !r.IsSidechain && !r.gap()
 	}
 	return false
+}
+
+// gap is whether r is a gap row a lost-row repair wrote (gapRows).
+func (r repairRow) gap() bool {
+	return r.Legion != nil && r.Legion.Repair == labelGapRow
 }
 
 // parseRepairRow reads line's row: the object that ends it, past any fragment a killed append left
@@ -246,14 +258,26 @@ func parseRepairRow(line []byte) (repairRow, bool) {
 }
 
 // transcriptFileRows is one main transcript file as the repair reads it: its rows with a uuid, in
-// file order; whether it ends a line, so a write starts on a line of its own; and unread, for each
-// complete line that is neither blank nor a row, the count of rows before it.
+// file order; its last-prompt rows, each with the count of rows before it; whether it ends a line,
+// so a write starts on a line of its own; and unread, for each complete line that is neither blank
+// nor a row, the count of rows before it.
 type transcriptFileRows struct {
 	path     string
 	rows     []repairRow
+	prompts  []lastPrompt
 	lineEnds bool
 	size     int64
 	unread   []int
+}
+
+// lastPrompt is a last-prompt row as Claude Code's loader reads it: leaf, the row its leafUuid
+// names, "" where it names none; named, whether it has a leafUuid at all, a row's uuid or null;
+// withdrawn, whether that leafUuid is null; explicit; ours, whether a lost-row repair wrote it
+// (labelLeaf); and at, the count of rows before it.
+type lastPrompt struct {
+	leaf                             string
+	named, withdrawn, explicit, ours bool
+	at                               int
 }
 
 // leaf is the uuid of the file's last chain row, "" where it has none.
@@ -350,11 +374,22 @@ func readTranscriptFileRows(path string, file *os.File) (transcriptFileRows, err
 		switch {
 		case ok && r.UUID != "":
 			f.rows = append(f.rows, r)
+		case ok && r.Type == "last-prompt":
+			f.prompts = append(f.prompts, r.lastPrompt(len(f.rows)))
 		case !ok && line[len(line)-1] == '\n' && len(bytes.TrimSpace(line)) > 0:
 			f.unread = append(f.unread, len(f.rows))
 		}
 	}
 	return f, nil
+}
+
+// lastPrompt is r, a last-prompt row, after the count of rows at.
+func (r repairRow) lastPrompt(at int) lastPrompt {
+	p := lastPrompt{named: r.LeafUUID != nil, explicit: r.Explicit, ours: r.Legion != nil && r.Legion.Repair == labelLeaf, at: at}
+	if p.withdrawn = bytes.Equal(r.LeafUUID, []byte("null")); p.named && !p.withdrawn {
+		_ = json.Unmarshal(r.LeafUUID, &p.leaf)
+	}
+	return p
 }
 
 // mainTranscriptRows reads every main transcript file of the session (eachTranscriptFile).
@@ -380,6 +415,335 @@ func readTranscriptFileAt(path string) (transcriptFileRows, error) {
 	}
 	defer file.Close()
 	return readTranscriptFileRows(path, file)
+}
+
+// claudeResumeStep is how far back in time, in milliseconds, Claude Code 2.1.310 and 2.1.311 look
+// for the row a resume goes on from past a row whose parent the transcript lacks (vpo and ylo).
+const claudeResumeStep = 5000
+
+// claudeResume is a main transcript file as Claude Code 2.1.310 and 2.1.311 read it to resume a
+// session (their loaders, GMt and RAt): the message rows, user, assistant, attachment and system
+// rows with a uuid, sidechain rows among them, in file order; the row of each uuid the loader's map
+// holds, its last; the map's order, each uuid where its first row came; each row's time in
+// milliseconds where it parses; the rows naming each uuid as their parent; and the last-prompt
+// rows, each after the count of message rows before it.
+type claudeResume struct {
+	rows     []*repairRow
+	at       map[string]int
+	order    []int
+	ms       []int64
+	timed    []bool
+	children map[string][]int
+	prompts  []lastPrompt
+}
+
+// newClaudeResume is f as Claude Code reads it, with extra, rows written after it, at its end.
+func newClaudeResume(f transcriptFileRows, extra []repairRow) *claudeResume {
+	c := &claudeResume{at: make(map[string]int, len(f.rows)+len(extra)), children: make(map[string][]int)}
+	next := 0
+	prompts := func(upTo int) {
+		for ; next < len(f.prompts) && f.prompts[next].at <= upTo; next++ {
+			p := f.prompts[next]
+			p.at = len(c.rows)
+			c.prompts = append(c.prompts, p)
+		}
+	}
+	for i := range f.rows {
+		prompts(i)
+		c.add(&f.rows[i])
+	}
+	prompts(len(f.rows))
+	for i := range extra {
+		c.add(&extra[i])
+	}
+	return c
+}
+
+func (c *claudeResume) add(r *repairRow) {
+	switch r.Type {
+	case "user", "assistant", "attachment", "system":
+	default:
+		return
+	}
+	if r.UUID == "" {
+		return
+	}
+	i := len(c.rows)
+	c.rows = append(c.rows, r)
+	if _, seen := c.at[r.UUID]; !seen {
+		c.order = append(c.order, i)
+	}
+	c.at[r.UUID] = i
+	at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
+	c.ms, c.timed = append(c.ms, at.UnixMilli()), append(c.timed, err == nil)
+	if p := r.parent(); p != "" {
+		c.children[p] = append(c.children[p], i)
+	}
+}
+
+// held is the index of the row of uuid the loader's map holds.
+func (c *claudeResume) held(uuid string) (int, bool) {
+	if uuid == "" {
+		return 0, false
+	}
+	i, ok := c.at[uuid]
+	return i, ok
+}
+
+// leaf is the row Claude Code resumes from, as its loader chooses it (kr in 2.1.310, es in 2.1.311):
+// the last last-prompt row's leafUuid, moved on to the file's last main row where that row's
+// parents reach it, unless the last-prompt row is explicit and no main row follows it; with no
+// last-prompt row, the file's last main row, moved on to the newest main row whose parents reach
+// it; then the nearest user or assistant row at or above that. It is "" where a withdrawn
+// checkpoint ends the file or the climb finds no such row: the loader then falls back to rules
+// this does not follow, and a repair that needs to know names the leaf itself.
+func (c *claudeResume) leaf() string {
+	var last, newest, newestAt, checkpoint string
+	var named, explicit, withdrawn bool
+	next := 0
+	prompts := func(upTo int) {
+		for ; next < len(c.prompts) && c.prompts[next].at <= upTo; next++ {
+			p := c.prompts[next]
+			named = named || p.named
+			switch {
+			case p.leaf != "":
+				explicit = p.explicit || explicit && p.leaf == checkpoint
+				checkpoint, withdrawn = p.leaf, false
+			case p.withdrawn && p.explicit:
+				checkpoint, explicit, withdrawn = "", false, true
+			}
+		}
+	}
+	for i, r := range c.rows {
+		prompts(i)
+		if r.IsSidechain || r.Type == "attachment" && r.Attachment.Type == "fork_briefing" {
+			continue
+		}
+		last = r.UUID
+		if r.Timestamp > newestAt {
+			newest, newestAt = r.UUID, r.Timestamp
+		}
+		explicit, withdrawn = false, false
+	}
+	prompts(len(c.rows))
+	if withdrawn {
+		return ""
+	}
+	from := last
+	if !named && from != "" && newest != "" && newest != from {
+		from = c.newestReaching(from)
+	}
+	if _, ok := c.held(checkpoint); ok {
+		from = checkpoint
+		if !explicit && last != "" && last != checkpoint && c.reaches(last, checkpoint) {
+			from = last
+		}
+	}
+	seen := make(map[string]bool)
+	for i, ok := c.held(from); ok; i, ok = c.held(c.rows[i].parent()) {
+		r := c.rows[i]
+		if seen[r.UUID] {
+			return ""
+		}
+		seen[r.UUID] = true
+		if r.Type == "user" || r.Type == "assistant" {
+			return r.UUID
+		}
+	}
+	return ""
+}
+
+// reaches is whether the parents of from, from itself first, reach to.
+func (c *claudeResume) reaches(from, to string) bool {
+	seen := make(map[string]bool)
+	for u := from; u != "" && !seen[u]; {
+		if u == to {
+			return true
+		}
+		seen[u] = true
+		i, ok := c.held(u)
+		if !ok {
+			return false
+		}
+		u = c.rows[i].parent()
+	}
+	return false
+}
+
+// newestReaching is the main row of the newest time, the later in the map on a tie, other than to,
+// whose parents reach to; to where none does.
+func (c *claudeResume) newestReaching(to string) string {
+	known := map[string]bool{to: true}
+	reach := func(u string) bool {
+		var path []string
+		got := false
+		for u != "" {
+			if v, ok := known[u]; ok {
+				got = v
+				break
+			}
+			known[u] = false
+			path = append(path, u)
+			i, ok := c.held(u)
+			if !ok {
+				break
+			}
+			u = c.rows[i].parent()
+		}
+		for _, p := range path {
+			known[p] = got
+		}
+		return got
+	}
+	best, bestAt := to, ""
+	for _, first := range c.order {
+		r := c.rows[c.at[c.rows[first].UUID]]
+		if !r.IsSidechain && r.UUID != to && r.Timestamp != "" && r.Timestamp >= bestAt && reach(r.UUID) {
+			best, bestAt = r.UUID, r.Timestamp
+		}
+	}
+	return best
+}
+
+// walk is the rows a resume from leaf holds, leaf first, as Claude Code's chain walk takes them
+// (w$t in 2.1.310, dBt in 2.1.311): each row's parent, or, where the map lacks the parent or the
+// walk has taken it already, the row stepBack finds within claudeResumeStep; the walk ends at a
+// row with no parent, a row it took already, or where no row is found.
+func (c *claudeResume) walk(leaf string) []string {
+	var held []string
+	walked := make(map[string]bool)
+	for at, ok := c.held(leaf); ok; {
+		r := c.rows[at]
+		if walked[r.UUID] {
+			break
+		}
+		walked[r.UUID] = true
+		held = append(held, r.UUID)
+		p := r.parent()
+		if p == "" {
+			break
+		}
+		next, found := c.held(p)
+		if !found || walked[p] {
+			next, found = c.stepBack(at, walked, claudeResumeStep)
+		}
+		at, ok = next, found
+	}
+	return held
+}
+
+// stepBack is the row Claude Code's resume goes on from past the row at child (Epo in 2.1.310, _lo
+// in 2.1.311): of the rows of the map not in skip, on the child's side of the sidechain line, with
+// a time that parses, the one closest at or before the child's time, at most limit milliseconds
+// before it where limit is not negative, the first in the map of two as close.
+func (c *claudeResume) stepBack(child int, skip map[string]bool, limit int64) (int, bool) {
+	if !c.timed[child] {
+		return 0, false
+	}
+	found, best := -1, int64(0)
+	for _, first := range c.order {
+		i := c.at[c.rows[first].UUID]
+		r := c.rows[i]
+		if skip[r.UUID] || r.IsSidechain != c.rows[child].IsSidechain || !c.timed[i] {
+			continue
+		}
+		if d := c.ms[child] - c.ms[i]; d >= 0 && (limit < 0 || d <= limit) && (found < 0 || d < best) {
+			found, best = i, d
+		}
+	}
+	return found, found >= 0
+}
+
+// below is uuid and every row whose parents reach it.
+func (c *claudeResume) below(uuid string) map[string]bool {
+	rows := map[string]bool{uuid: true}
+	for stack := []string{uuid}; len(stack) > 0; {
+		u := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, i := range c.children[u] {
+			if v := c.rows[i].UUID; !rows[v] {
+				rows[v] = true
+				stack = append(stack, v)
+			}
+		}
+	}
+	return rows
+}
+
+// newer is whether the row of uuid a is newer than that of b: of a later time, or later in the file
+// at the same time; a row whose time does not parse is older than any that does.
+func (c *claudeResume) newer(a, b string) bool {
+	i, j := c.at[a], c.at[b]
+	if c.timed[i] != c.timed[j] {
+		return c.timed[i]
+	}
+	if c.ms[i] != c.ms[j] {
+		return c.ms[i] > c.ms[j]
+	}
+	return i > j
+}
+
+// rightLeaf is the newest main user or assistant row whose walk holds every row of need, "" where
+// none does. Each row's count of rows of need on its walk is found once, following the step each
+// row's walk takes from it; that skips only the row itself in a step back, not the rows before it
+// on the walk, which tells a different row only where two rows share a millisecond, so the row it
+// answers is walked again whole.
+func (c *claudeResume) rightLeaf(need map[string]bool) string {
+	var candidates []int
+	for i, r := range c.rows {
+		if c.at[r.UUID] == i && !r.IsSidechain && (r.Type == "user" || r.Type == "assistant") && c.timed[i] {
+			candidates = append(candidates, i)
+		}
+	}
+	slices.SortFunc(candidates, func(x, y int) int { return cmp.Or(cmp.Compare(c.ms[y], c.ms[x]), cmp.Compare(y, x)) })
+	step := func(i int) int {
+		p := c.rows[i].parent()
+		if p == "" {
+			return -1
+		}
+		if j, ok := c.held(p); ok && j != i {
+			return j
+		}
+		if j, ok := c.stepBack(i, map[string]bool{c.rows[i].UUID: true}, claudeResumeStep); ok {
+			return j
+		}
+		return -1
+	}
+	const unseen, open, counted = 0, 1, 2
+	state, count := make([]uint8, len(c.rows)), make([]int, len(c.rows))
+	var path []int
+	for _, i := range candidates {
+		path = path[:0]
+		j := i
+		for j >= 0 && state[j] == unseen {
+			state[j] = open
+			path = append(path, j)
+			j = step(j)
+		}
+		n := 0
+		if j >= 0 && state[j] == counted {
+			n = count[j]
+		}
+		for k := len(path) - 1; k >= 0; k-- {
+			if need[c.rows[path[k]].UUID] {
+				n++
+			}
+			count[path[k]], state[path[k]] = n, counted
+		}
+		if count[i] < len(need) {
+			continue
+		}
+		holds := 0
+		for _, u := range c.walk(c.rows[i].UUID) {
+			if need[u] {
+				holds++
+			}
+		}
+		if holds == len(need) {
+			return c.rows[i].UUID
+		}
+	}
+	return ""
 }
 
 // stoppedTurn is a stopped take that a start may write the stopped turn of

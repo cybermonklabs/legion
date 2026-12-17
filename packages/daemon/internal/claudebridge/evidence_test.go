@@ -1287,7 +1287,18 @@ func TestAFirstFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	r.logged("Envoy delivery frozen is taken: its echo")
 	r.stepEnds()
 	gUUID := gLine["uuid"].(string)
-	settledOnce(receipts, JournalAttempt{ID: "frozen", UUID: dispatchUUID}, JournalAttempt{ID: "g", UUID: gUUID})
+	// Each settled line goes out once its own row is synced (publishReceipts), so the two come in
+	// either order: each is checked once, whichever comes first.
+	want := map[JournalAttempt]bool{{ID: "frozen", UUID: dispatchUUID}: true, {ID: "g", UUID: gUUID}: true}
+	for range 2 {
+		var got receiptLine
+		receipts.readLine(&got)
+		if a := (JournalAttempt{ID: got.ID, UUID: got.UUID}); got.Kind != JournalAckSettled || got.Count != 0 || !want[a] {
+			t.Fatalf("receipt = %+v, want one settled line each of %v", got, want)
+		}
+		delete(want, JournalAttempt{ID: got.ID, UUID: got.UUID})
+	}
+	receipts.noAnswer()
 	frozen.noAnswer()
 	g.noAnswer()
 	writtenInOrder(t, r, dispatchUUID, gUUID)

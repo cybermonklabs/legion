@@ -19,17 +19,19 @@ import (
 // A frame is taken by its echo, its own row in the transcript, or a result that names it alone
 // with num_turns of 1 or more; where Claude Code writes lifecycle rows, as its version says or as it
 // has shown (lifecycleSeen), only an echo that follows a started state of the frame since its
-// hand-over takes it (echoTakes). It is not taken where a result names it with num_turns 0 and a
-// prompt_check error. Nothing else decides it: a read that succeeds and finds no row may have
-// passed a write still to come, and a result that names other inputs, several inputs or none may
-// be another turn's (Claude Code runs a background task's turn of its own while a frame waits in
-// its queue). It is undecided once the bridge holds a final state of it and a later result that
-// lists other inputs, in either order; or unreadBound after the newest of its hand-over, its final
-// state and such a result, where it then has a final state, has no state at all, or is still
-// queued with no turn running. While its step is open, only a frame with no state at all, or one
-// waiting queued-only, has a bound: a frame reported started is a running turn, which has none,
-// and a queued frame's bound starts when its queued-only wait starts, at its queued state or at
-// the end of a turn Claude Code runs ahead of it, and stops while such a turn runs (paceQueued).
+// hand-over takes it (echoTakes). Its row takes it whenever a read finds it: after its step, and
+// while its step is open once Claude Code is known to have started it (seekRow). It is not taken
+// where a result names it with num_turns 0 and a prompt_check error. Nothing else decides it: a
+// read that succeeds and finds no row may have passed a write still to come, and a result that
+// names other inputs, several inputs or none may be another turn's (Claude Code runs a background
+// task's turn of its own while a frame waits in its queue). It is undecided once the bridge holds a
+// final state of it and a later result that lists other inputs, in either order; or unreadBound
+// after the newest of its hand-over, its final state and such a result, where it then has a final
+// state, has no state at all, or is still queued with no turn running. While its step is open, only
+// a frame with no state at all, or one waiting queued-only, has a bound: a frame reported started
+// is a running turn, which has none, and a queued frame's bound starts when its queued-only wait
+// starts, at its queued state or at the end of a turn Claude Code runs ahead of it, and stops while
+// such a turn runs (paceQueued).
 // An undecided frame is owned: a marked line is answered codeUndecided, an unmarked line's request
 // stays pending, it is never written to this Claude Code again, and later evidence decides it: the
 // read its undecided mark starts looks for its row, and so does the read at its step's end where
@@ -645,6 +647,66 @@ func (b *bridge) readStepUndecided(reads uint64) {
 	if wanted && b.reads == reads {
 		b.readFromNow()
 	}
+}
+
+// seekRow has the transcript read for the row of the open step's frame once Claude Code is known to
+// have started it: by its started state (commandLifecycle), or by the capture's first model request
+// since its hand-over (modelRequested), which the capture sees on every version, lifecycle rows or
+// none. Claude Code 2.1.310 and 2.1.311 write that row within tens of milliseconds after the model
+// request, as they take the frame from their queue, but echo the frame only with the answer's first
+// assistant line, once its first content block has ended: a model answer that stalls would
+// otherwise hold back, for as long as it stalls, a take the row already proves. The transcript is
+// read rereadDelay from now, and again rereadDelay after each read that ends with the frame still
+// waiting (seeking): until its row, its echo or its step's end. The first read waits that gap too,
+// since the started state and the request come before the row: a read at once would find nothing
+// a read a gap later does not. A read any other wait starts takes the frame too where it finds the
+// row (takeSought). So a row written within rereadDelay of the trigger is found by a read that
+// starts at most rereadDelay after the trigger, and a later row by one that starts at most
+// rereadDelay after it was written, or after the end of a read then under way. No bound comes of
+// this, and nothing but the frame's own row decides it here.
+func (b *bridge) seekRow() {
+	if b.input.seek {
+		return
+	}
+	b.input.seek = true
+	if b.seeking() && b.retryRead == nil {
+		b.retryRead = b.cfg.clock().After(rereadDelay)
+	}
+}
+
+// modelRequested reads the capture's count of model requests: the first since the open step's
+// frame was handed over starts the read for its row (seekRow). It may be another turn's request,
+// a session title's or a tool's: the read decides on the frame's own row alone.
+func (b *bridge) modelRequested() {
+	if b.input.uuid != "" && b.captureHolds.modelRequests() > b.input.models {
+		b.seekRow()
+	}
+}
+
+// seeking is whether the open step's frame, known started (seekRow), waits for a read to find its
+// row: neither its echo nor any other evidence has taken it out of taking, so it is not decided or
+// undecided, and its step has not ended.
+func (b *bridge) seeking() bool {
+	uuid := b.input.uuid
+	return b.input.seek && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })
+}
+
+// takeSought takes the open step's frame that waits for its row (seeking) where the reads of the
+// transcript have found that row or a fold of it, by its UUID alone, as a read after its step would
+// (transcriptEvidence): its take is durable before any answer, and a person's Send whose client
+// takes receipts is answered taken only once a sync covers that row (answerTaken). Its echo, which
+// still comes, then decides nothing more (echoed).
+func (b *bridge) takeSought() {
+	if !b.seeking() {
+		return
+	}
+	uuid := b.input.uuid
+	if _, row := b.native[uuid]; !row {
+		return
+	}
+	b.input.rowTaken = b.taking[slices.IndexFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })]
+	b.log.Printf("Envoy frame %s is in the native transcript while its step is open, so Claude Code took it", uuid)
+	b.decideTaken(uuid, JournalEvidenceRow)
 }
 
 // holdUndecided keeps d, a delivery of an undecided frame, owned, records its undecided mark, and

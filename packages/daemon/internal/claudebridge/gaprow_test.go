@@ -1,0 +1,547 @@
+package claudebridge
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// The later Send after a turn a failed write lost: laterSend is Claude Code's user row of it, which
+// names as its parent neverPrinted, the turn's closing row, which Claude Code never shows on its
+// stdout and whose write failed while the later row's landed. Their first 24 characters differ from
+// every observed row's, so neither reads as a block of an answer Claude Code showed (blockRow).
+const (
+	laterSend    = "f7000000-0000-4000-8000-000000000001"
+	neverPrinted = "f8000000-0000-4000-8000-000000000001"
+)
+
+// The times of a later Send 4.8s and 30s after the answer of observed-rows-turn.jsonl, written at
+// 10:00:03, and of the gap row before the later one.
+const (
+	laterWithinStep = "2026-12-16T10:00:07.800Z"
+	laterPastStep   = "2026-12-16T10:00:33.000Z"
+	gapBeforeLater  = "2026-12-16T10:00:32.999Z"
+)
+
+// gapRowID is the uuid of the gap row a repair writes before row: the name-based UUID of row's uuid.
+func gapRowID(row string) string {
+	return uuid.NewSHA1(uuid.MustParse("ac30e1cd-f0c8-4d4b-b17e-33c77f2ee981"), []byte(row)).String()
+}
+
+// laterSendRow is Claude Code's user row of the later Send at time at, after neverPrinted.
+func laterSendRow(at string) string {
+	return `{"parentUuid":"` + neverPrinted + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
+		`","timestamp":"` + at + `"}` + "\n"
+}
+
+// claudeLastPrompt is a last-prompt row as Claude Code writes one with the session's metadata,
+// naming leaf.
+func claudeLastPrompt(leaf string) string {
+	return `{"type":"last-prompt","lastPrompt":"the later Send","leafUuid":"` + leaf + `","sessionId":"` + sessionID + `"}` + "\n"
+}
+
+// transcriptLine is what a test reads of a line of a transcript, a last-prompt row's among them.
+type transcriptLine struct {
+	Type        string            `json:"type"`
+	Subtype     string            `json:"subtype"`
+	UUID        string            `json:"uuid"`
+	ParentUUID  string            `json:"parentUuid"`
+	IsSidechain bool              `json:"isSidechain"`
+	SessionID   string            `json:"sessionId"`
+	CWD         string            `json:"cwd"`
+	GitBranch   string            `json:"gitBranch"`
+	Timestamp   string            `json:"timestamp"`
+	Content     json.RawMessage   `json:"content"`
+	Level       string            `json:"level"`
+	IsMeta      *bool             `json:"isMeta"`
+	LeafUUID    string            `json:"leafUuid"`
+	Explicit    bool              `json:"explicit"`
+	Legion      map[string]string `json:"legion"`
+}
+
+// linesAt is each whole line of the transcript file path that holds a row, in order.
+func linesAt(t *testing.T, path string) []transcriptLine {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []transcriptLine
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var l transcriptLine
+		if json.Unmarshal(line, &l) == nil && l.Type != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// leafLines is each last-prompt row of lines labelled as Legion's.
+func leafLines(lines []transcriptLine) []transcriptLine {
+	var rows []transcriptLine
+	for _, l := range lines {
+		if l.Type == "last-prompt" && l.Legion != nil {
+			rows = append(rows, l)
+		}
+	}
+	return rows
+}
+
+// gapLines is each row of lines labelled as a repair's gap row.
+func gapLines(lines []transcriptLine) []transcriptLine {
+	var rows []transcriptLine
+	for _, l := range lines {
+		if l.Legion["repair"] == "gap_row" {
+			rows = append(rows, l)
+		}
+	}
+	return rows
+}
+
+// requireGapRow fails t unless lines hold one gap row, before laterSend and after the rows the
+// repair wrote back: a system row of subtype informational and level info that is no meta row,
+// under the uuid gapRowID(laterSend), of the session and of its parent's working directory and
+// branch, after parent and 1ms before the later Send, with string content and labelled
+// as Legion's gap row for neverPrinted.
+func requireGapRow(t *testing.T, lines []transcriptLine, parent, log string) {
+	t.Helper()
+	gaps := gapLines(lines)
+	if len(gaps) != 1 {
+		t.Fatalf("the transcript holds %d gap rows, want one: %+v; the bridge logged:\n%s", len(gaps), lines, log)
+	}
+	g := gaps[0]
+	var content string
+	if err := json.Unmarshal(g.Content, &content); err != nil {
+		t.Fatalf("the gap row's content is not a string: %s", g.Content)
+	}
+	switch {
+	case g.UUID != gapRowID(laterSend) || g.Type != "system" || g.Subtype != "informational" || g.Level != "info" || g.IsMeta == nil || *g.IsMeta:
+		t.Fatalf("the gap row is %+v, want a system row %s of subtype informational and level info, no meta row", g, gapRowID(laterSend))
+	case g.ParentUUID != parent || g.Timestamp != gapBeforeLater || g.SessionID != sessionID || g.IsSidechain || g.CWD != "/work/repo" || g.GitBranch != "main":
+		t.Fatalf("the gap row is %+v, want it after %s at %s, 1ms before the later Send, in the session's main chain, its parent's working directory and branch", g, parent, gapBeforeLater)
+	case !maps.Equal(g.Legion, map[string]string{"repair": "gap_row", "missing": neverPrinted}):
+		t.Fatalf("the gap row is labelled %v, want Legion's gap row for the missing row %s", g.Legion, neverPrinted)
+	}
+	at := slices.IndexFunc(lines, func(l transcriptLine) bool { return l.UUID == g.UUID })
+	if answer := slices.IndexFunc(lines, func(l transcriptLine) bool { return l.UUID == observedAnswer }); answer < 0 || at < answer {
+		t.Fatalf("the gap row is line %d, before the answer the repair wrote back (line %d)", at, answer)
+	}
+}
+
+// requireLeafRow fails t unless lines end with one last-prompt row labelled as Legion's, naming
+// leaf, of the session, written as Claude Code writes one with no prompt and no explicit mark.
+func requireLeafRow(t *testing.T, lines []transcriptLine, leaf, log string) {
+	t.Helper()
+	rows := leafLines(lines)
+	switch {
+	case len(rows) != 1:
+		t.Fatalf("the transcript holds %d last-prompt rows of Legion's, want one: %+v; the bridge logged:\n%s", len(rows), lines, log)
+	case rows[0].LeafUUID != leaf || rows[0].SessionID != sessionID || rows[0].Explicit || !maps.Equal(rows[0].Legion, map[string]string{"repair": "leaf"}):
+		t.Fatalf("Legion's last-prompt row is %+v, want one naming %s of the session, labelled as Legion's leaf row", rows[0], leaf)
+	case lines[len(lines)-1].Type != "last-prompt" || lines[len(lines)-1].Legion == nil:
+		t.Fatalf("the file's last line is %+v, want Legion's last-prompt row", lines[len(lines)-1])
+	}
+}
+
+// requireDone fails t unless the journal of r holds one done repair, naming rows among the rows it
+// wrote.
+func requireDone(t *testing.T, r *rig, rows ...string) {
+	t.Helper()
+	done := r.journalOf(repairDoneKind)
+	if len(done) != 1 {
+		t.Fatalf("the journal holds done repairs %+v, want one; the bridge logged:\n%s", done, r.log)
+	}
+	for _, row := range rows {
+		if !slices.Contains(done[0].Rows, row) {
+			t.Fatalf("the done repair names rows %q, want %s among them", done[0].Rows, row)
+		}
+	}
+}
+
+// A failed write lost a turn's rows while Claude Code lived, its closing row, which Claude Code never
+// shows on its stdout, among them, and the row of a later Send landed 30s after the turn's answer,
+// naming that closing row as its parent; Claude Code then wrote a last-prompt row naming the later
+// Send. Claude Code's resume goes on past a missing parent only to a row at most 5s before it, so
+// past the later Send it would hold none of the repaired rows. The start writes the turn back and,
+// after it, one gap row before the later Send, labelled as Legion's under a uuid of Legion's own:
+// a system row of subtype informational resting on the repaired answer, the row the step back would
+// find with no limit in time, 1ms before the later Send. It writes no last-prompt row: Claude Code
+// resumes from the later Send already.
+func TestAStartWritesAGapRowBeforeALaterRowWhoseParentNoSourceKeeps(t *testing.T) {
+	restored := claudeRow(repairParent, "") + laterSendRow(laterPastStep) + claudeLastPrompt(laterSend)
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	started := startedOn(r)
+	want := append([]string{repairParent + " - -", laterSend + " " + neverPrinted + " -"}, startedOnTurn...)
+	want = append(want, gapRowID(laterSend)+" "+observedAnswer+" -")
+	if !slices.Equal(started, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+	}
+	repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 2, r.log.String())
+	lines := linesAt(t, rigTranscript(r))
+	requireGapRow(t, lines, observedAnswer, r.log.String())
+	if last := lines[len(lines)-1]; last.UUID != gapRowID(laterSend) {
+		t.Fatalf("the file's last line is %+v, want the gap row after the repaired rows", last)
+	}
+	if rows := leafLines(lines); len(rows) != 0 {
+		t.Fatalf("the start wrote last-prompt rows %+v, though Claude Code's own names the later Send", rows)
+	}
+	requireDone(t, r, dispatchUUID, observedAnswer, gapRowID(laterSend))
+}
+
+// Where the later Send's row lands 4.8s after the turn's answer, Claude Code's resume steps from it
+// to the repaired answer by itself: the start writes the turn back, and neither a gap row nor a
+// last-prompt row, Claude Code's own naming the later Send.
+func TestAStartWritesNoGapRowWhereClaudeCodesStepReachesTheRepairedRows(t *testing.T) {
+	restored := claudeRow(repairParent, "") + laterSendRow(laterWithinStep) + claudeLastPrompt(laterSend)
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	want := append([]string{repairParent + " - -", laterSend + " " + neverPrinted + " -"}, startedOnTurn...)
+	if started := startedOn(r); !slices.Equal(started, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+	}
+	repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 2, r.log.String())
+	lines := linesAt(t, rigTranscript(r))
+	if gaps, leaves := gapLines(lines), leafLines(lines); len(gaps) != 0 || len(leaves) != 0 {
+		t.Fatalf("the start wrote gap rows %+v and last-prompt rows %+v, though Claude Code's resume steps to the repaired answer 4.8s before the later Send; the bridge logged:\n%s", gaps, leaves, r.log)
+	}
+	requireDone(t, r, dispatchUUID, observedAnswer)
+}
+
+// Claude Code resumes from its last last-prompt row's leaf, moved on to the file's last row where
+// that row descends from it by parent, and writes such a row only as it writes the session's
+// metadata. Where the last one names a row before the lost turn and no later row comes after it,
+// the repaired rows descend from it, and Claude Code resumes from them: the start writes no
+// last-prompt row. Where a later Send's row names a missing parent, it descends from no row the
+// leaf rule follows, and Claude Code would resume from the repaired answer and drop the later Send:
+// the start writes one last-prompt row, labelled as Legion's, naming the later Send, as the file's
+// last line, after the gap row where the later Send came 30s after. With no last-prompt row
+// Claude Code resumes from the file's last row, where the repair writes, and the start writes one
+// too.
+func TestTheStartWritesALastPromptRowOnlyWhereClaudeCodeWouldResumeBeforeTheLaterSend(t *testing.T) {
+	for _, row := range []struct {
+		name, restored string
+		leaf, gap      bool
+	}{
+		{name: "a stale last-prompt row and no later row", restored: claudeRow(repairParent, "") + claudeLastPrompt(repairParent)},
+		{name: "a stale last-prompt row and a later row 4.8s after", restored: claudeRow(repairParent, "") + claudeLastPrompt(repairParent) + laterSendRow(laterWithinStep), leaf: true},
+		{name: "a stale last-prompt row and a later row 30s after", restored: claudeRow(repairParent, "") + claudeLastPrompt(repairParent) + laterSendRow(laterPastStep), leaf: true, gap: true},
+		{name: "no last-prompt row and a later row 30s after", restored: claudeRow(repairParent, "") + laterSendRow(laterPastStep), leaf: true, gap: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })
+			startedOn(r)
+			restoredRows := 1
+			if row.leaf {
+				restoredRows = 2
+			}
+			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), restoredRows, r.log.String())
+			lines := linesAt(t, rigTranscript(r))
+			if row.leaf {
+				requireLeafRow(t, lines, laterSend, r.log.String())
+			} else if rows := leafLines(lines); len(rows) != 0 {
+				t.Fatalf("the start wrote last-prompt rows %+v, though Claude Code resumes from the repaired answer; the bridge logged:\n%s", rows, r.log)
+			}
+			if row.gap {
+				requireGapRow(t, lines, observedAnswer, r.log.String())
+			} else if gaps := gapLines(lines); len(gaps) != 0 {
+				t.Fatalf("the start wrote gap rows %+v; the bridge logged:\n%s", gaps, r.log)
+			}
+			requireDone(t, r, dispatchUUID, observedAnswer)
+		})
+	}
+}
+
+// A crash after the start wrote the turn back with its gap row or its last-prompt row, before the
+// repair's record was durable, or within the gap row, leaves the next start to finish the repair
+// from the file: it writes no row the file holds again, writes the gap row cut short whole on a
+// line of its own, once, writes no second last-prompt row, and records the repair done.
+func TestTheGapRowAndTheLastPromptRowAreWrittenOnceAcrossARepeat(t *testing.T) {
+	gapped := claudeRow(repairParent, "") + laterSendRow(laterPastStep) + claudeLastPrompt(laterSend)
+	stale := claudeRow(repairParent, "") + claudeLastPrompt(repairParent) + laterSendRow(laterWithinStep)
+	for _, row := range []struct {
+		name, restored string
+		gap, cut       bool
+	}{
+		{name: "the gap row written and the repair's record not", restored: gapped, gap: true},
+		{name: "the gap row cut short", restored: gapped, gap: true, cut: true},
+		{name: "the last-prompt row written and the repair's record not", restored: stale},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			first := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })
+			startedOn(first)
+			written, err := os.ReadFile(rigTranscript(first))
+			if err != nil {
+				t.Fatal(err)
+			}
+			due := []string{dispatchUUID, observedCall, observedResult, observedAnswer}
+			if row.gap {
+				due = append(due, gapRowID(laterSend))
+			}
+			if row.cut {
+				at := bytes.Index(written, []byte(`"uuid":"`+gapRowID(laterSend)+`"`))
+				if at < 0 {
+					t.Fatalf("the first start wrote no gap row to cut:\n%s\nthe bridge logged:\n%s", written, first.log)
+				}
+				written = written[:bytes.LastIndexByte(written[:at], '\n')+40]
+			}
+			owed := rawRecord{"kind": repairOwedKind, "rows": due}
+			second := lostRig(t, nil, append(observedSeed(t), owed), func(config string) {
+				owed["path"] = restoredTranscript(config)
+				writeRestored(t, restoredTranscript(config), string(written))
+			})
+			startedOn(second)
+			again, err := os.ReadFile(rigTranscript(second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !row.cut && !bytes.Equal(again, written) {
+				t.Fatalf("the next start changed the file:\n%s\nwant it as the first start left it:\n%s\nthe bridge logged:\n%s", again, written, second.log)
+			}
+			lines := linesAt(t, rigTranscript(second))
+			want := []string{repairParent, laterSend, dispatchUUID, observedCall, observedResult, observedAnswer}
+			if row.gap {
+				want = append(want, gapRowID(laterSend))
+			}
+			var got []string
+			for _, l := range lines {
+				if l.UUID != "" {
+					got = append(got, l.UUID)
+				}
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("the transcript holds rows %q, want each of %q once; the bridge logged:\n%s", got, want, second.log)
+			}
+			if row.gap {
+				requireGapRow(t, lines, observedAnswer, second.log.String())
+			} else {
+				requireLeafRow(t, lines, laterSend, second.log.String())
+			}
+			if wrote := strings.Contains(second.log.String(), "writes Legion's gap row"); wrote != row.cut {
+				t.Fatalf("the next start wrote the gap row %t, want %t; the bridge logged:\n%s", wrote, row.cut, second.log)
+			}
+			if strings.Contains(second.log.String(), "lost rows into") || strings.Contains(second.log.String(), "writes Legion's last-prompt row") {
+				t.Fatalf("the next start wrote a row the file holds again; the bridge logged:\n%s", second.log)
+			}
+			requireDone(t, second)
+		})
+	}
+}
+
+// Claude Code's resume rules as the bridge reads them (claudeResume), against transcripts in the
+// shape a lost-row repair leaves: a first question and its answer, then a later Send whose parent no
+// row holds, then a turn written back after them, LOST and REPAIRED, which the first answer is the
+// parent of. Each is checked against the conversation Claude Code 2.1.310 and 2.1.311 resumed from
+// the same file, which both resumed alike.
+const (
+	probeSession  = "0c3b6f6e-0000-4000-8000-000000000001"
+	probeQuestion = "11111111-0000-4000-8000-000000000001"
+	probeAnswer   = "11111111-0000-4000-8000-000000000002"
+	probeLost     = "11111111-0000-4000-8000-000000000003"
+	probeRepaired = "11111111-0000-4000-8000-000000000004"
+	probeLater    = "11111111-0000-4000-8000-000000000005"
+	probeAbsent   = "5f5f5f5f-0000-4000-8000-0000000000ff"
+	probeGap      = "6a6a6a6a-0000-4000-8000-0000000000aa"
+)
+
+// probeNames names each row of the probe transcripts.
+var probeNames = map[string]string{probeQuestion: "Q", probeAnswer: "A", probeLost: "LOST", probeRepaired: "REPAIRED", probeLater: "LATER"}
+
+// probeLine is a row of the probe transcripts: of kind, uuid, after parent ("" for none), ms
+// milliseconds after the first, with extra fields.
+func probeLine(t *testing.T, kind, uuid, parent string, ms int, extra map[string]any) string {
+	t.Helper()
+	row := map[string]any{"type": kind, "uuid": uuid, "parentUuid": nil, "isSidechain": false, "sessionId": probeSession, "userType": "external", "cwd": "/work/repo",
+		"timestamp": time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(ms) * time.Millisecond).Format("2006-01-02T15:04:05.000Z")}
+	if parent != "" {
+		row["parentUuid"] = parent
+	}
+	if kind == "user" || kind == "assistant" {
+		row["message"] = map[string]any{"role": kind, "content": []map[string]string{{"type": "text", "text": probeNames[uuid]}}}
+	}
+	maps.Copy(row, extra)
+	data, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data) + "\n"
+}
+
+// probeHead is the first question and its answer; probeLostTurn the turn a repair wrote back, LOST at
+// 5000ms and REPAIRED at 5100ms; probeLaterAt the later Send at ms, after the absent row.
+func probeHead(t *testing.T) string {
+	return probeLine(t, "user", probeQuestion, "", 0, nil) + probeLine(t, "assistant", probeAnswer, probeQuestion, 100, nil)
+}
+
+func probeLostTurn(t *testing.T) string {
+	label := func(row string) map[string]any {
+		return map[string]any{"legion": map[string]string{"parent": "observed", "repair": "lost_row", "row": row}}
+	}
+	return probeLine(t, "user", probeLost, probeAnswer, 5000, label("echo")) + probeLine(t, "assistant", probeRepaired, probeLost, 5100, label("assistant"))
+}
+
+func probeLaterAt(t *testing.T, ms int) string {
+	return probeLine(t, "user", probeLater, probeAbsent, ms, nil)
+}
+
+// probeLastPrompt is a last-prompt row naming leaf, explicit where set, labelled as Legion's leaf
+// row where ours is set.
+func probeLastPrompt(leaf string, explicit, ours bool) string {
+	row := map[string]any{"type": "last-prompt", "lastPrompt": "words", "leafUuid": leaf, "sessionId": probeSession}
+	if explicit {
+		row["explicit"] = true
+	}
+	if ours {
+		row["legion"] = map[string]string{"repair": "leaf"}
+	}
+	data, _ := json.Marshal(row)
+	return string(data) + "\n"
+}
+
+// probeGapRow is a gap row of kind before the later Send at ms, after REPAIRED.
+func probeGapRow(t *testing.T, kind string, ms int) string {
+	label := map[string]any{"legion": map[string]string{"repair": "gap_row", "missing": probeAbsent}}
+	switch kind {
+	case "informational":
+		maps.Copy(label, map[string]any{"subtype": "informational", "content": "gap", "level": "info", "isMeta": false})
+		return probeLine(t, "system", probeGap, probeRepaired, ms-1, label)
+	case "stop_hook_summary":
+		maps.Copy(label, map[string]any{"subtype": "stop_hook_summary", "hookCount": 0, "hookErrors": []string{"gap"}, "hasOutput": false, "preventedContinuation": false, "level": "suggestion"})
+		return probeLine(t, "system", probeGap, probeRepaired, ms-1, label)
+	case "attachment":
+		label["attachment"] = map[string]string{"type": "legion_gap", "content": "gap"}
+		return probeLine(t, "attachment", probeGap, probeRepaired, ms-1, label)
+	}
+	label["content"] = "gap"
+	return probeLine(t, "legion-gap", probeGap, probeRepaired, ms-1, label)
+}
+
+// resumeOf is the transcript of lines as the bridge reads Claude Code's resume of it.
+func resumeOf(t *testing.T, lines string) *claudeResume {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := readTranscriptFileAt(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newClaudeResume(f, nil)
+}
+
+// resumedConversation is the user and assistant rows of c's resume, by names, in conversation
+// order: the walk from Claude Code's leaf, reversed.
+func resumedConversation(c *claudeResume, names map[string]string) []string {
+	held := c.walk(c.leaf())
+	var rows []string
+	for i := len(held) - 1; i >= 0; i-- {
+		if r := c.rows[c.at[held[i]]]; r.Type == "user" || r.Type == "assistant" {
+			rows = append(rows, cmpOr(names[held[i]], held[i]))
+		}
+	}
+	return rows
+}
+
+// The leaf rule and the chain walk give the conversation Claude Code resumed from each transcript:
+// the later Send 4.8s, 5s and 5.001s after REPAIRED with a last-prompt row naming it, and 4.8s
+// after with none; 30s after with a gap row of each kind before it, and with a row of a type that
+// is no message; and a last-prompt row older than the repaired turn, explicit or not, with no later
+// Send, with one 4.8s after, and with one 30s after behind a gap row, then each with a last-prompt
+// row of Legion's after the repaired turn.
+func TestTheResumeRuleHoldsTheConversationClaudeCodeResumed(t *testing.T) {
+	all := []string{"Q", "A", "LOST", "REPAIRED", "LATER"}
+	repaired := []string{"Q", "A", "LOST", "REPAIRED"}
+	later := []string{"LATER"}
+	head, turn := probeHead(t), probeLostTurn(t)
+	stale := probeLastPrompt(probeAnswer, false, false)
+	for _, row := range []struct {
+		name, lines string
+		want        []string
+	}{
+		{"the later Send 4.8s after, named by a last-prompt row", head + probeLaterAt(t, 9900) + probeLastPrompt(probeLater, false, false) + turn, all},
+		{"the later Send 5s after, named by a last-prompt row", head + probeLaterAt(t, 10100) + probeLastPrompt(probeLater, false, false) + turn, all},
+		{"the later Send 5.001s after, named by a last-prompt row", head + probeLaterAt(t, 10101) + probeLastPrompt(probeLater, false, false) + turn, later},
+		{"the later Send 4.8s after and no last-prompt row", head + probeLaterAt(t, 9900) + turn, repaired},
+		{"the later Send 30s after and no gap row", head + probeLaterAt(t, 35100) + probeLastPrompt(probeLater, false, false) + turn, later},
+		{"the later Send 30s after an informational gap row", head + probeLaterAt(t, 35100) + probeLastPrompt(probeLater, false, false) + turn + probeGapRow(t, "informational", 35100), all},
+		{"the later Send 30s after a stop-hook summary gap row", head + probeLaterAt(t, 35100) + probeLastPrompt(probeLater, false, false) + turn + probeGapRow(t, "stop_hook_summary", 35100), all},
+		{"the later Send 30s after an attachment gap row", head + probeLaterAt(t, 35100) + probeLastPrompt(probeLater, false, false) + turn + probeGapRow(t, "attachment", 35100), all},
+		{"the later Send 30s after a gap row that is no message", head + probeLaterAt(t, 35100) + probeLastPrompt(probeLater, false, false) + turn + probeGapRow(t, "none", 35100), later},
+		{"a stale last-prompt row and no later Send", head + stale + turn, repaired},
+		{"a stale explicit last-prompt row and no later Send", head + probeLastPrompt(probeAnswer, true, false) + turn, repaired},
+		{"a stale last-prompt row and the later Send 4.8s after", head + stale + probeLaterAt(t, 9900) + turn, repaired},
+		{"a stale last-prompt row and the later Send 30s after a gap row", head + stale + probeLaterAt(t, 35100) + turn + probeGapRow(t, "informational", 35100), repaired},
+		{"a stale explicit last-prompt row and Legion's naming REPAIRED", head + probeLastPrompt(probeAnswer, true, false) + turn + probeLastPrompt(probeRepaired, false, true), repaired},
+		{"a stale last-prompt row, the later Send 4.8s after and Legion's naming it", head + stale + probeLaterAt(t, 9900) + turn + probeLastPrompt(probeLater, false, true), all},
+		{"a stale last-prompt row, the later Send 30s after a gap row and Legion's naming it", head + stale + probeLaterAt(t, 35100) + turn + probeGapRow(t, "informational", 35100) + probeLastPrompt(probeLater, false, true), all},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := resumedConversation(resumeOf(t, row.lines), probeNames); !slices.Equal(got, row.want) {
+				t.Fatalf("the resume rule holds %q, want %q, the conversation Claude Code resumed", got, row.want)
+			}
+		})
+	}
+}
+
+// From a last-prompt row older than the repaired turn and a later Send 4.8s after REPAIRED whose
+// parent no row holds, Claude Code resumed from REPAIRED and dropped the later Send: the leaf rule
+// gives REPAIRED, and the newest row whose resume holds the repaired rows is the later Send.
+func TestTheLeafRuleGivesTheRowClaudeCodeResumedFromBehindAStaleLastPromptRow(t *testing.T) {
+	c := resumeOf(t, probeHead(t)+probeLastPrompt(probeAnswer, false, false)+probeLaterAt(t, 9900)+probeLostTurn(t))
+	if got := c.leaf(); got != probeRepaired {
+		t.Fatalf("the leaf rule resumes from %s, want REPAIRED %s, the row Claude Code resumed from", cmpOr(probeNames[got], got), probeRepaired)
+	}
+	if got := c.rightLeaf(map[string]bool{probeLost: true, probeRepaired: true}); got != probeLater {
+		t.Fatalf("the newest row whose resume holds LOST and REPAIRED is %s, want LATER %s", cmpOr(probeNames[got], got), probeLater)
+	}
+}
+
+// A last-prompt row of Legion's naming REPAIRED, the row a leaf rule that takes the repaired rows'
+// end picks, resumes from REPAIRED and drops the later Send, as Claude Code did from a stale one;
+// one naming the later Send holds every row.
+func TestALastPromptRowNamingTheRepairedAnswerDropsTheLaterSend(t *testing.T) {
+	file := probeHead(t) + probeLastPrompt(probeAnswer, false, false) + probeLaterAt(t, 9900) + probeLostTurn(t)
+	if got := resumedConversation(resumeOf(t, file+probeLastPrompt(probeRepaired, false, true)), probeNames); slices.Contains(got, "LATER") {
+		t.Fatalf("a resume from Legion's last-prompt row naming REPAIRED holds %q, want the later Send dropped", got)
+	}
+	if got, want := resumedConversation(resumeOf(t, file+probeLastPrompt(probeLater, false, true)), probeNames), []string{"Q", "A", "LOST", "REPAIRED", "LATER"}; !slices.Equal(got, want) {
+		t.Fatalf("a resume from Legion's last-prompt row naming the later Send holds %q, want %q", got, want)
+	}
+}
+
+// Each transcript the start repairs, with the later Send 30s after the repaired answer behind a
+// last-prompt row of Claude Code's naming it, 4.8s after behind one, and 4.8s and 30s after a stale
+// one or none, resumes by Claude Code's rules with the row before the turn, the turn and the later
+// Send once, in order.
+func TestAResumeOfTheRepairedTranscriptHoldsTheTurnAndTheLaterSend(t *testing.T) {
+	for _, row := range []struct{ name, restored string }{
+		{"the later Send 30s after, named by Claude Code's last-prompt row", claudeRow(repairParent, "") + laterSendRow(laterPastStep) + claudeLastPrompt(laterSend)},
+		{"the later Send 4.8s after, named by Claude Code's last-prompt row", claudeRow(repairParent, "") + laterSendRow(laterWithinStep) + claudeLastPrompt(laterSend)},
+		{"a stale last-prompt row and the later Send 4.8s after", claudeRow(repairParent, "") + claudeLastPrompt(repairParent) + laterSendRow(laterWithinStep)},
+		{"a stale last-prompt row and the later Send 30s after", claudeRow(repairParent, "") + claudeLastPrompt(repairParent) + laterSendRow(laterPastStep)},
+		{"no last-prompt row and the later Send 30s after", claudeRow(repairParent, "") + laterSendRow(laterPastStep)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })
+			startedOn(r)
+			f, err := readTranscriptFileAt(rigTranscript(r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{repairParent, dispatchUUID, observedCall, observedResult, observedAnswer, laterSend}
+			if got := resumedConversation(newClaudeResume(f, nil), nil); !slices.Equal(got, want) {
+				t.Fatalf("a resume of the repaired transcript holds rows %q, want %q; the bridge logged:\n%s", got, want, r.log)
+			}
+		})
+	}
+}

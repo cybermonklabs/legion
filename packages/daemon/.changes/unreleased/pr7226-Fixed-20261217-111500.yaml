@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Claude Code session resumed after the bridge wrote back rows a failed write lost now holds those rows and a later Send whose row landed after the failure. Where the later Send's row names a row Claude Code never printed and no source keeps, and no row lies within 5 s before it, the repair writes a gap row of Legion's own before it: a system row of subtype `informational` labelled `legion: {repair: "gap_row"}`, resting on the closest earlier row and timed 1 ms before the later Send, which Claude Code resumes through and leaves out of the next model request. Where Claude Code's own last-prompt row, or the file's last row with none, would resume from an older row than the newest whose resume holds the repaired rows, the repair also writes a last-prompt row labelled `legion: {repair: "leaf"}` naming that row. Both are written once, with the repair, and a start after an interrupted repair writes neither again. Before, Claude Code resumed from the later Send alone when it came more than 5 s after the repaired rows, or from the repaired answer without the later Send behind an older last-prompt row.
+time: 2026-12-17T11:15:00Z
+custom:
+  Issue: pr7226
