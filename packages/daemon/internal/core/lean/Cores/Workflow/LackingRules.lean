@@ -14,7 +14,9 @@ its new head finds every input. At 22:42Z: a task whose own pull request merged 
 on main (`standsOnMain`), the issue reaches verifying, and the checks there raise the defect; the shell refuses such a
 read's answer (tested in Go). On 2026-12-17 (the spec's R7 and R24 at v104 and v105): a task that merges and whose own
 pull request merged to main stands as merged at its gate (`MergedGate.lean`), and a merge into another issue's branch
-is no merge of the task's work, so such a task returns as one whose pull request did not merge.
+is no merge of the task's work, so such a task returns as one whose pull request did not merge. At 06:33Z: a passed
+task that cannot be read, because its place has no run in the current generation, returns the same way through the
+ordinary start (`unreadable`; `UnreadRules.lean` states the case and that the pass is otherwise as before).
 
 - `returnLacking_spec`: the settle's last pass (`returnLacking`) returns each task `returnsLacking` names to its last
   implementation step, its count of returns raised, entered with its start owed or held, and leaves every other task
@@ -211,14 +213,23 @@ theorem contract_congr {a b : State} (hc : Contract a) (hl : b.tasks.length = a.
     rw [hline]
     exact hN a.tasks[j] (List.getElem_mem hj')
 
+/-- Each task the settle's last pass returns implements: both of its cases read it (`readLacksInput`, `unreadable`). -/
+theorem implements_of_returnsLacking {s : State} {t : Task} (h : returnsLacking s t = true) : implements t = true := by
+  unfold returnsLacking readLacksInput unreadable at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at h
+  rcases h.2 with h | h
+  · exact h.1.1.1.1.1
+  · exact h.1.1.1.1
+
 /-- `Y` is `X` returned by the settle's last pass: at its last implementation step, its count of returns raised, on
 its line (`Returned`), entered there with its passed head (`InputEntered`), its start owed or held. -/
 def ReturnedBy (st out : Stepping) (X Y : Task) : Prop :=
   Returned X Y ∧ Rows.starts X.id st < Rows.starts X.id out ∧ InputEntered X Y
 
 /-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: each task it returns
-(`returnsLacking`) stands returned to its last implementation step, its start owed or held; every other task is as it
-was; no start is removed. -/
+(`returnsLacking`: its own head's read lacks an input, or, passed, it cannot be read in the current generation) stands
+returned to its last implementation step, its start owed or held; every other task is as it was; no start is removed.
+-/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
@@ -270,14 +281,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       rw [hkk, hxn]
     by_cases hr : returnsLacking st.s (X n) = true
     · -- the pass returns the task at `n`
-      have hrl : readLacksInput st.s (X n) = true := by
-        unfold returnsLacking at hr
-        simp only [Bool.and_eq_true] at hr
-        exact hr.1.1.2
-      have himp : implements (X n) = true := by
-        unfold readLacksInput at hrl
-        simp only [Bool.and_eq_true] at hrl
-        exact hrl.1.1.1.1
+      have himp : implements (X n) = true := implements_of_returnsLacking hr
       have hXmem : X n ∈ st.s.tasks := getD_mem hn
       have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
       have hstep := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
@@ -352,14 +356,15 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
         · exact (hall j hj).2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
 /-- The statement over a settle pass `pass` (the copy's `returnLacking`, or a planted one): from every stepping whose
-tasks keep the rows' contract, each task the pass's case names (`returnsLacking`: its own head's read lacks an input,
-its own pull request did not merge, and it passed or waits for attestation at the merge's gate) is returned to its
-last implementation step, its start owed or held: no such task is left neither done nor returned. -/
+tasks keep the rows' contract, each task the pass's cases name (`returnsLacking`: its own pull request did not merge to
+main, and its own head's read lacks an input and it passed or waits for attestation at the merge's gate, or it passed
+and no run of it at its place stands in the current generation, LEGION's decision of 2026-12-17 06:33Z) is returned to
+its last implementation step, its start owed or held: no such task is left neither done nor returned. -/
 def ReturnsLacking (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, returnsLacking st.s (st.s.tasks.getD j default) = true →
     ReturnedBy st (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
-/-- The copy's settle returns each task whose own head's read lacks an input. -/
+/-- The copy's settle returns each task whose own head's read lacks an input, and each passed task it cannot read. -/
 theorem returnLacking_returns : ReturnsLacking returnLacking := fun st hc j hj hr =>
   ((returnLacking_spec st hc).2.1 j hj).1 hr
 

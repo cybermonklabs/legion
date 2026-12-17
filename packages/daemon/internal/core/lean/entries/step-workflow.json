@@ -819,6 +819,51 @@
       "test": "TestLean_Witnesses_MergedGate_issue_base_passed_returns"
     },
     {
+      "name": "Workflow.UnreadRules.unread_returns",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_unread_returns"
+    },
+    {
+      "name": "Workflow.UnreadRules.returnsLacking_iff",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_returnsLacking_iff"
+    },
+    {
+      "name": "Workflow.UnreadRules.cases_disjoint",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_cases_disjoint"
+    },
+    {
+      "name": "Workflow.UnreadRules.returnLacking_frame",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_returnLacking_frame"
+    },
+    {
+      "name": "Workflow.UnreadRules.merged_unread_stands",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_merged_unread_stands"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.no_run_returns",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_no_run_returns"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.run_complete_read_finishes",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_run_complete_read_finishes"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.merged_no_run_stands",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_merged_no_run_stands"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.no_run_input_running_waits",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_no_run_input_running_waits"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
@@ -5881,6 +5926,16 @@
       "test": "TestLean_Faults_MergedGateUnloaded_refutes",
       "valid": "Workflow.Faults.MergedGateUnloaded.control",
       "valid_test": "TestLean_Faults_MergedGateUnloaded_control"
+    },
+    {
+      "id": "unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnreadWaits",
+      "refutes": "Workflow.UnreadRules.unread_returns",
+      "witness": "Workflow.Faults.UnreadWaits.refutes",
+      "test": "TestLean_Faults_UnreadWaits_refutes",
+      "valid": "Workflow.Faults.UnreadWaits.control",
+      "valid_test": "TestLean_Faults_UnreadWaits_control"
     },
     {
       "id": "mr-review-report-bad-input",

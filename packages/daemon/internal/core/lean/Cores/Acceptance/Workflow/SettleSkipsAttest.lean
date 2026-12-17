@@ -8,7 +8,9 @@ attestation settle at all, satisfied the shape `settle_passes` states for `settl
 the chain of the pass's steps (`SettleAttest.SettleChain`), which is the copy's settle (`chain_is_the_copy`). On the
 attesting `soloCase` its one task waits for attestation at its last place, its row completed, so the rule moves it
 past its last place and it waits for nothing; the later passes keep its wait. `skipAttest` leaves it waiting
-(`skip_differs`, the control), so `skip_fails_settle_passes` states that it fails the statement.
+(`skip_differs`, the control), so `skip_fails_settle_passes` states that it fails the statement. `soloCase` holds no
+run of the task, so once it passed the settle's last pass returns it to its implementation step, as a passed task no
+run of which stands in the current generation (LEGION's decision of 2026-12-17 06:33Z).
 -/
 
 namespace AccWf.SettleSkipsAttest
@@ -22,10 +24,14 @@ def skipAttest (s : State) (at_ : Core.Time) : State × List Effect :=
   (st.s, st.effects)
 
 /-- On the attesting `soloCase` (one task waiting for its attestation, its row completed), the copy's `settle` moves
-the task on (passed, with its `end_step`), and `skipAttest` leaves it waiting and emits nothing. -/
+the task on (its `end_step`), and, as no run of it stands, returns it to its implementation step, running, its count of
+returns raised, waiting for nothing (LEGION's decision of 2026-12-17 06:33Z); `skipAttest` leaves it waiting and emits
+nothing. -/
 theorem skip_differs :
     SettleFrame.soloCase.s.attests = true ∧
-    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).state = TaskPassed ∧
+    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).state = TaskRunning ∧
+    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).pass = 1 ∧
+    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).wait = "" ∧
     (settle SettleFrame.soloCase.s 300).2.any (fun f => f.kind == EffectEndStep) = true ∧
     ((skipAttest SettleFrame.soloCase.s 300).1.tasks.getD 0 default).wait = WaitAttestation ∧
     (skipAttest SettleFrame.soloCase.s 300).2 = [] := by
@@ -76,7 +82,7 @@ theorem skip_fails_settle_passes :
     show ((C.s.tasks.map joinedTask).getD 0 default).wait = ""
     rw [getD_map_task _ _ (by rw [hCB, hBlen]; decide), joinedTask_wait, hCB, hBt]
     exact hAw
-  have hT := skip_differs.2.2.2.1
+  have hT := skip_differs.2.2.2.2.2.1
   rw [hS] at hT
   rw [hDw] at hT
   exact absurd hT (by decide)

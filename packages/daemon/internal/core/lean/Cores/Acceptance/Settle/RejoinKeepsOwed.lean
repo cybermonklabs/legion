@@ -36,10 +36,12 @@ theorem rejoin_facts :
     keepOut.s.owed.length = 1 ∧ keepOut.effects.map (·.kind) = [EffectJoin] := by
   decide +kernel
 
-/-- The planted `settle` ends with the task still owed for `a`; the copy's with none. -/
+/-- The planted `settle` ends with the task still owed for `a`; the copy's with none. (Both owe `i`'s start too: `i`
+passed and no run of it stands, so the settle's last pass returns it, LEGION's decision of 2026-12-17 06:33Z.) -/
 theorem keepOut_settle_differs :
-    (settleWith (patched rejoinOwedCase keepOut) rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.length = 1 ∧
-    (settle rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.length = 0 := by
+    ((settleWith (patched rejoinOwedCase keepOut) rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter
+      (·.task == "a")).length = 1 ∧
+    ((settle rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter (·.task == "a")).length = 0 := by
   rw [settleWith_patched_at _ _ rfl]
   decide +kernel
 

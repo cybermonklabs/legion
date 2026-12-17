@@ -424,9 +424,10 @@ doc.go "A Settle at time t": the attestations settle (`AttestationsSettled`: wha
 event's time, `OpenRuns` and the settings); then each open run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input returns to
-its last implementation step (`returnLacking`, whose rule `LackingRules.returnLacking_spec` states). Each pass works
-on the stepping the pass before it left, and the `Settle`'s state and effects are the last one's.
+is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
+passed task no run of which stands at its place in the current generation (LEGION's decision of 2026-12-17 06:33Z),
+returns to its last implementation step (`returnLacking`, whose rule `LackingRules.returnLacking_spec` states). Each
+pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
@@ -489,10 +490,16 @@ theorem returnsLacking_state {s : State} {t : Task} (hp : t.state ≠ TaskPassed
   unfold returnsLacking
   simp [h1, h2]
 
-/-- The return pass takes no task no read of whose own current head stands. -/
-theorem returnsLacking_unread {s : State} {t : Task} (h : ownHeadCovered t = false) : returnsLacking s t = false := by
-  unfold returnsLacking readLacksInput
-  simp [h]
+/-- The return pass takes no task no read of whose own current head stands, but a passed one no run of which stands
+at its place in the current generation (`unreadable`, LEGION's decision of 2026-12-17 06:33Z). -/
+theorem returnsLacking_unread {s : State} {t : Task} (h : ownHeadCovered t = false)
+    (hu : t.state ≠ TaskPassed ∨ (latestRunAt s.runs t.id t.«at»).2 = true) : returnsLacking s t = false := by
+  have hp : (t.state == TaskPassed) = false ∨ (latestRunAt s.runs t.id t.«at»).2 = true := by
+    rcases hu with hu | hu
+    · exact Or.inl (by simpa using hu)
+    · exact Or.inr hu
+  unfold returnsLacking readLacksInput unreadable
+  rcases hp with hp | hp <;> simp [h, hp]
 
 /-- The return pass changes nothing where it returns no task. -/
 theorem returnLacking_none {st : Stepping} (h : ∀ t ∈ st.s.tasks, returnsLacking st.s t = false) :
@@ -506,10 +513,11 @@ theorem returnLacking_none {st : Stepping} (h : ∀ t ∈ st.s.tasks, returnsLac
     simp only [lackingStep, h t ht, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     rfl
 
-/-- The return pass changes nothing where no read of a task's own current head stands. -/
-theorem returnLacking_unread {st : Stepping} (h : ∀ t ∈ st.s.tasks, ownHeadCovered t = false) :
+/-- The return pass changes nothing where no read of a task's own current head stands and no task passed (a passed
+task no run of which stands at its place is returned, LEGION's decision of 2026-12-17 06:33Z). -/
+theorem returnLacking_unread {st : Stepping} (h : ∀ t ∈ st.s.tasks, ownHeadCovered t = false ∧ t.state ≠ TaskPassed) :
     returnLacking st = st :=
-  returnLacking_none fun t ht => returnsLacking_unread (h t ht)
+  returnLacking_none fun t ht => returnsLacking_unread (h t ht).1 (Or.inl (h t ht).2)
 
 /-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
 over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro

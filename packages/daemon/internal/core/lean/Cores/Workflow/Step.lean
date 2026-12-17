@@ -810,14 +810,17 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
-/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests and the tree does not
-linger, `t`'s own head's read stands and lacks an input (`readLacksInput`), its own pull request did not merge to main
-(it would stand as on main, `standsOnMain`, or as merged at the merge's gate, `mergeAttested`; a merge into another
-issue's branch is no merge of its work, spec v105), and `t` passed, or `t` merges and waits for attestation at the
-merge's gate, which has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z, INFRA-3570). -/
+/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
+`t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
+gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), and `t` is in one of
+the pass's cases: its own head's read stands and lacks an input (`readLacksInput`) and it passed, or merges and waits
+for attestation at the merge's gate, which has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or
+it passed and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
+decision of 2026-12-17 06:33Z). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
-    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
+  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+    (readLacksInput s t && (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) ||
+      unreadable s t && t.state == TaskPassed)
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/
@@ -826,10 +829,10 @@ def lackingWhy (t u : Task) : FailedInput :=
 
 /-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
-it runs again, its count of returns raised, and its start is owed or held carrying its own head as the one that
-failed, so its implementer brings the input in, and a task that merges reaches the merge's gate again only through a
-read of its new head. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
-stands as merged at the merge's gate. -/
+it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
+its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
+can read; a task that merges reaches the merge's gate again only through a read of its new head. A task whose own pull
+request merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's gate. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
