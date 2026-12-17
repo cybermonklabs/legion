@@ -87,7 +87,7 @@ The minute sweep has a teller of its own beside the stale-plugin pass, never ins
 The sweep's teller tells no claim the lane would not take: one with no session, no process or no capability, nor, until its round ends, one in a pod update round, which has its own bound and its own telling.
 
 Past `worker_background_hours` (4 hours by default; at exactly the limit nothing is told), the daemon queues one `refresh-held` notice on the held role's issue, for the architect the notice routing names from that issue, so a held architect is told itself.
-It queues it once for each launch, through the once-only queue, with the told time written to `stale_refresh_holds` in the same transaction, so a later sweep or a restart tells nobody twice.
+It queues it once for each launch, with the told time written to `stale_refresh_holds` in the same transaction, so a later sweep or a restart tells nobody twice.
 A task that waits for the refresh, has waited past the limit itself and was named by no telling is told once more, by name; the telling marks each task it names, in the same transaction, so a restart tells it no second time.
 The notice's reason names the held role and its issue, when the hold began, the limit, the hold's class, the last report of the process, the waiting task or that none waits, and the acts that end the hold for that kind of role: the work's end in the role's own session; a stop (never offered for a tree's root architect), a suspension and resumption, or a fresh session (only outside a turn), each asked of the controller; and a move of the issue to `backlog` or `icebox` where the issue's leave would not keep the role.
 The telling changes no credit, no pacing, no task and no session, and the hold goes on.

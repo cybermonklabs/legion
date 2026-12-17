@@ -37,7 +37,7 @@ The arms run in this order.
 
 | arm | its fixed side | must fail at |
 | :--- | :--- | :--- |
-| `m-limit-silent` | the teller builds each telling and queues none: the once-only enqueue's decision in `internal/daemon`'s `refreshHeld` returns no notice where it returned the telling, so the hold's start is still kept and nothing is told | `limit-told`: no `refresh-held` telling reaches L's owner or B's |
+| `m-limit-silent` | the teller builds each telling and queues none: the decision in `internal/daemon`'s `refreshHeld` returns no notice where it returned the telling, so the hold's start is still kept and nothing is told | `limit-told`: no `refresh-held` telling reaches L's owner or B's |
 | `m-limit-kill` | a hold that has stood past `worker_background_hours` since its launch was first held lets the replacement through in place of the telling: `supervise.Machine.holdsReplacement` answers no hold for it, keeping each launch's first hold in memory (`limitHeldSince`, a `sync.Map` the change adds to `supervise/plugin.go` with the `sync` and `time` imports it needs), so the next sweep's post or the parked wake's recheck replaces L | `limit-child-alive`: L is relaunched after the limit, and the original child L0 is observed ended before its marker and before teardown, with the limit witness below |
 | `m-limit-repeat` | a hold past its limit is told at every decision and every sweep: `internal/daemon`'s `heldRefreshDue` answers a mark of its own for each call (the hold's mark and the moment) wherever the hold has stood past the limit, whether it was told or not | `limit-told-once`: L's owner is told more than once over two pass lines |
 
