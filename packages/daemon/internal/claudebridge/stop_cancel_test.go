@@ -313,7 +313,8 @@ func TestASendClaudeCodeStartsAfterTheStopsCancelStaysWithItsEvidence(t *testing
 
 // Claude Code answers the cancel only after the stop's bound. The aborted result names no input
 // before F started, so it is another turn's and leaves F's step open (anotherTurnsResult), with F
-// waiting only on the stop's cancel: at its bound the stop settles as at that result
+// waiting only on the stop's cancel: once the stop waits no more for that answer
+// (cancelAnswerBound, which the stop's bound passes too), it settles as at that result
 // (stoppedAnotherTurn), answered stopped, naming G alone, which it captured and which never runs.
 // The late answer that Claude Code removed F ends F's step and still withdraws F: its line is
 // answered withdrawn, a claude-envoy 7.3.0 Send's withdrawal is posted to Dispatch, since no stop's
@@ -353,6 +354,48 @@ func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 			}
 			if !legacy && slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
 				t.Fatalf("the bridge posted a withdrawal of a marked line, whose plugin keeps its own:\n%s", heldCallsString(held.taken()))
+			}
+		})
+	}
+}
+
+// A Claude Code whose version the probe could not tell and that reports no lifecycle state gets a
+// stop's cancel of the frame its turn runs, since that frame may still be queued (unstarted). Such
+// a Claude Code answers the cancel false, as for an input it started, whose own result the
+// interrupt aborts; or it never answers it, and the interrupt aborts a turn whose result names no
+// input, so the frame's step stays open with only the cancel's answer left to wait for. Either way
+// the stop answers stopped within 2 s of its press on the clock, withdrawing nothing, since Claude
+// Code dropped nothing at the cancel: one never answered waits only cancelAnswerBound, not the
+// stop's whole bound, and the frame is answered as its own evidence decides, never withdrawn.
+func TestAStopsCancelOfAClaudeCodeOfUnknownVersionWithdrawsNothingAndEndsTheTurnWithin2s(t *testing.T) {
+	for _, row := range []struct {
+		name, steps string
+		waits       bool
+	}{
+		{name: "answered false", steps: "cancel:false,waitinterrupt,aborted:self"},
+		{name: "never answered", steps: "cancel:hold,waitinterrupt,aborted", waits: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) { answerVersion(t, cfg, "") }, "-p", "--resume", sessionID)
+			r.logged("the Claude Code version is unknown")
+			w := r.idleWatch()
+			f := r.dialInbox()
+			f.writeLine(marked("f", cancelF, "cancelscript init,line:F-read,"+row.steps))
+			turn := w.turnState("watch", true)
+			r.logged(notJSONLogged("F-read"))
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			cancelledBeforeInterrupt(t, r, cancelF)
+			if row.waits {
+				r.logged("another turn's result")
+				stop.noAnswer()
+				// What is left of the 2 s once the press may have waited pressBound for its records.
+				clock.raise(2*time.Second - pressBound)
+			}
+			stop.stopAnswer("stop", "stopped")
+			if got, answered := f.answerWithin(2 * time.Second); answered && got.Code == "withdrawn" {
+				t.Fatalf("the frame whose cancel Claude Code did not answer true was answered %+v, withdrawn; the bridge logged:\n%s", got, r.log)
 			}
 		})
 	}
