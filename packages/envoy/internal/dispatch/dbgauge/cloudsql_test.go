@@ -207,7 +207,7 @@ func editCopy(t *testing.T, capture, file, old, new string) string {
 // TestReservedCoresComeFromEachSample: with the instance's tier made db-custom-16-106496 while each
 // sample still reports 32 reserved cores, the busy cores stay each sample's utilization times its
 // own 32 cores, 6.87, and the current cores are the tier's 16, so at the default bar (0.6 × 16 =
-// 9.6) a parallel rebuild's 3 cores beside them are refused by load. A gauge that took the cores
+// 9.6) a 4-worker rebuild's 5 cores beside them are refused by load. A gauge that took the cores
 // from the tier would read 3.43 busy cores and admit it.
 func TestReservedCoresComeFromEachSample(t *testing.T) {
 	t.Parallel()

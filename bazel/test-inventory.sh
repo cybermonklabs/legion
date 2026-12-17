@@ -335,6 +335,10 @@ if not bun:
     problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
                     f"{BUN_RUNNER}, so no Bun test target exists")
 else:
+    for name in bun:
+        if graph.rules[name].kind in ("service_test", "timed_service_test"):
+            problems.append(f"{name}: a {graph.rules[name].kind} carries the tag {BUN_TAG}, which belongs on "
+                            f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
 for name in ("go-sum.txt", "module-bazel-lock.txt"):

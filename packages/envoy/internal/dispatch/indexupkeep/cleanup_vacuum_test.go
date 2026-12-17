@@ -90,7 +90,7 @@ func (h *harness) connect() *pgx.Conn {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	h.t.Cleanup(func() { conn.Close(context.Background()) })
+	h.t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
 }
 
@@ -106,7 +106,8 @@ func (h *harness) slow(name string) (release func()) {
 	if _, err := tx.Exec(h.ctx, `lock table `+pgx.Identifier{name}.Sanitize()+` in share update exclusive mode`); err != nil {
 		h.t.Fatal(err)
 	}
-	return func() { tx.Rollback(context.Background()) }
+	// A release called twice, as a deferred one after an explicit one, has nothing left to end.
+	return func() { _ = tx.Rollback(context.Background()) }
 }
 
 // called is what one CleanupVacuum call answered.
@@ -525,7 +526,7 @@ func TestCleanupVacuumSetsItsSessionBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	if _, err := conn.Exec(h.ctx, `set lock_timeout = '1s'; set statement_timeout = '3s'; set transaction_timeout = '5s'; set client_connection_check_interval = '1s'`); err != nil {
 		t.Fatal(err)
 	}

@@ -67,13 +67,19 @@ const (
 
 // The defaults of the settings whose values R9's measurements give.
 const (
-	DefaultCPUBar       = 0.6
-	DefaultBuildWorkers = 2
+	DefaultCPUBar = 0.6
+	// DefaultBuildWorkers and DefaultBuildMemory are the build setting: at 44 GiB the copy's cycle
+	// took 97.1 min with 4 workers and 117.6 min with 2, and 5 statement cores beside production's
+	// mean of 3.1 busy ones stay under 60% of its 32.
+	DefaultBuildWorkers = 4
 	DefaultBuildMemory  = "44GB"
 	// DefaultDiskFactor covers a rebuild's measured disk: the new index (1.0 times the old), the
 	// write-ahead log its build writes (0.87) and the table's growth over the build (0.1).
-	DefaultDiskFactor    = 2.0
-	DefaultRestartWindow = 12 * time.Hour
+	DefaultDiskFactor = 2.0
+	// DefaultRestartWindow is the delay after a cycle's last rebuild at which a delayed cleanup's
+	// extra repair, about 0.41 h for each hour of delay, passes one rebuild window (2.4 h for the
+	// copy's 60.3 min), rounded up.
+	DefaultRestartWindow = 3 * time.Hour
 	DefaultCycleDeadline = 20 * time.Hour
 	DefaultFailingAge    = time.Hour
 )

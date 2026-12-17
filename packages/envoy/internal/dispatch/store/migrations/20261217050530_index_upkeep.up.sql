@@ -4,15 +4,19 @@
 --
 -- index_upkeep keeps, for each HNSW index of a named table, its OID, size, population (the
 -- planner's estimate of the rows its predicate matches) and its table's update and delete counters
--- at its last rebuild or first sight, from which a rebuild falls due; and the start, the instance's
--- start time and the backend (pid and backend_start, since a pid alone can be reused) of a rebuild
--- whose end is not decided, so a later pass decides it from the catalog when its process stopped.
+-- at its last rebuild or first sight, from which a rebuild falls due; the start and the instance's
+-- start time of a rebuild whose end is not decided, so a later pass decides it from the catalog
+-- when its process stopped; and the backend (pid and backend_start, since a pid alone can be
+-- reused) of its last rebuild, which stays after that rebuild's end is decided: a lock watch can
+-- tell the server of a backend it cancelled after that backend's own process has already recorded
+-- the cancel, and the backend is how that give-way finds the cycle it held (indexupkeep.GiveWays).
 --
 -- index_upkeep_tables keeps, for each named table, whether the server owns its vacuum_index_cleanup
 -- option, when its current cycle became due and what last held it, the indexes the cycle rebuilt,
--- and the start, instance start and backend of a cleanup vacuum whose end is not decided, with the
--- table's vacuum_count at that start, from which a later pass finds a cleanup whose process stopped
--- completed once the count has risen; and the last progress sample of that cleanup.
+-- and the start and instance start of a cleanup vacuum whose end is not decided, with the table's
+-- vacuum_count at that start, from which a later pass finds a cleanup whose process stopped
+-- completed once the count has risen; the backend of its last cleanup, which stays after that
+-- cleanup's end as a rebuild's does; and the last progress sample of that cleanup.
 --
 -- index_upkeep_state keeps one row: the gauge's configuration and its health, and the operator's
 -- pause, which `update public.index_upkeep_state set paused = true;` sets and
