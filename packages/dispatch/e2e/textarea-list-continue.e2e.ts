@@ -31,12 +31,12 @@ declare global {
 /** The eight boxes and the new issue page's line, which sends on Enter as the live composer does. */
 const BOXES = [...boxes, "issue page composer"] as const;
 
-/** A made-up text of the box's size that repeats a block of lines, its last line `\t1)` an empty
- *  list item: the key on it reads that line alone, however much text stands above it. */
-const LONG_BLOCK = "  *\n   > - -\n\ta\n\t1)";
-const LONG_TEXT = `${LONG_BLOCK}\n`
-  .repeat(Math.floor(31_990 / (LONG_BLOCK.length + 1)))
-  .slice(0, -1);
+/** A made-up text of 31,990 characters, which leaves room under the boxes' 32,000 for what the key
+ *  writes: an item `* a…` and then a block of lines again and again, its last line `\t1)` an empty
+ *  list item. The key on that line reads it alone, however much text stands above it. */
+const LONG_BLOCK = "\n  *\n   > - -\n\ta\n\t1)";
+const LONG_BLOCKS = LONG_BLOCK.repeat(Math.floor((31_990 - "* a".length) / LONG_BLOCK.length));
+const LONG_TEXT = `* ${"a".repeat(31_990 - "* ".length - LONG_BLOCKS.length)}${LONG_BLOCKS}`;
 
 /** The key answers within this long at the ninth-fastest of `PRESSES` presses. */
 const ANSWER_MS = 200;

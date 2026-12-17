@@ -154,9 +154,15 @@ test("the newline key acts from the start of the words, at each place of the lin
 // The key reads the caret's line alone, so a text that repeats a block of lines up to the box's
 // limit costs it no more than that line: the press ends the list on the last line at once.
 test("the newline key on the last line of a long made-up text reads that line alone", () => {
-  const block = "  *\n   > - -\n\ta\n\t1)";
-  const text = `${block}\n`.repeat(Math.floor(31_990 / (block.length + 1))).slice(0, -1);
+  const block = "\n  *\n   > - -\n\ta\n\t1)";
+  const blocks = block.repeat(Math.floor((31_990 - "* a".length) / block.length));
+  const text = `* ${"a".repeat(31_990 - "* ".length - blocks.length)}${blocks}`;
+  expect(text.length).toBe(31_990);
   const edit = listLineNewline(text, text.length, text.length);
-  expect(edit).toEqual({ caret: text.length - 2, end: text.length, start: text.length - 3, text: "\n" });
+  expect(edit).toEqual({
+    caret: text.length - 2,
+    end: text.length,
+    start: text.length - 3,
+    text: "\n",
+  });
 });
-
