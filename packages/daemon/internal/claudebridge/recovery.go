@@ -626,7 +626,9 @@ func (b *bridge) confirmStanding() {
 }
 
 // restoreHeld queues, at the queue's head in record order, each line an earlier bridge saved
-// behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew. Its
+// behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew, or
+// handed over only before a decision that Claude Code did not take it (notTaken): such a line
+// came again after that decision and is owned once more. Its
 // line was answered, refused or undecided, so its client sends no other line of it, and only the
 // bridge still delivers it. The hold behind that input lasts until the next start, and this Claude
 // Code holds none of it, so each is handed over once, its exact frame, also where the input it
@@ -641,7 +643,7 @@ func (b *bridge) restoreHeld() []delivery {
 	var saved []*JournalRecord
 	for _, s := range b.attempts {
 		h := s.held
-		if h == nil || s.handover != nil {
+		if h == nil || s.handover != nil && !(s.notTaken && h.Seq > s.handover.Seq) {
 			continue
 		}
 		w, withdrawn := b.withdrawnSends[h.DispatchMessageID]

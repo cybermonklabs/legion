@@ -220,6 +220,37 @@ func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	}
 }
 
+// A not-taken decision settles its attempt only up to the frame's next save: a marked frame
+// offered again after that decision, its refused line acknowledged, and saved behind input
+// Claude Code had not decided is owned once more, so a rewrite keeps its held record and its
+// handover until a take or a withdrawal ends it. A rewrite that still reads the attempt as
+// decided not taken drops the saved frame, and no later bridge can hand it over.
+func TestJournalHeldRecordSavedAfterANotTakenDecisionStays(t *testing.T) {
+	t.Parallel()
+	line := []byte("stdin again\n")
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
+	j := journalOpen(t, opts)
+	journalAppend(t, j,
+		JournalRecord{Kind: JournalHandover, ID: "again", UUID: "attempt-again", Line: line, ReceiptRequired: true},
+		JournalRecord{Kind: JournalDecided, ID: "again", UUID: "attempt-again", Outcome: JournalOutcomeNotTaken},
+		JournalRecord{Kind: JournalRefused, ID: "again", UUID: "attempt-again", Count: 1, Reason: errNotTaken.Error()},
+		JournalRecord{Kind: JournalAck, ID: "again", UUID: "attempt-again", Of: JournalAckRefused, Count: 1},
+		JournalRecord{Kind: JournalHeld, ID: "again", UUID: "attempt-again", Line: line, ReceiptRequired: true},
+		journalRow(JournalUndecided, "again"))
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, r := range journalRead(t, opts.Path) {
+		if r.Kind != JournalCheckpoint {
+			kept = append(kept, string(r.Kind))
+		}
+	}
+	if !slices.Contains(kept, string(JournalHeld)) {
+		t.Fatalf("the rewrite kept %q, want the held record of the frame saved after its not-taken decision", kept)
+	}
+}
+
 func TestJournalFailingPredicateDropsNothing(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
