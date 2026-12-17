@@ -221,20 +221,21 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 	if len(route.ApproveStates) == 0 {
 		return next
 	}
+	method, pattern, states := route.Method, route.Pattern, route.ApproveStates
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, ok := decodedV2(r)
 		if !ok {
 			// register wraps this gate inside the decoder's layers, so a request that
 			// reaches it undecoded is the server's own fault, and it is refused rather than let
 			// past a rule nothing could judge.
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", route.Method, route.Pattern))
+			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
 			return
 		}
 		if approveOnlyRequest(r) {
-			if state, outside := decoded.stateOutside(route.ApproveStates); outside {
+			if state, outside := decoded.stateOutside(states); outside {
 				writeError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
 					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
-					route.Method, route.Pattern, strings.Join(route.ApproveStates, " or "), state))
+					method, pattern, strings.Join(states, " or "), state))
 				return
 			}
 		}
@@ -248,14 +249,15 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 	if len(route.CreatesCredentialStates) == 0 {
 		return next
 	}
+	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
 	return func(w http.ResponseWriter, r *http.Request) {
 		if signInApproveRequest(r) {
 			decoded, ok := decodedV2(r)
 			if !ok || !decoded.bodyRead {
-				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern))
+				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
 				return
 			}
-			if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
+			if slices.ContainsFunc(states, func(state string) bool {
 				return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
 			}) {
 				writeCredentialNeedsBrowser(w, r)

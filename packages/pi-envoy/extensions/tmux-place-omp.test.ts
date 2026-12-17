@@ -28,7 +28,7 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
 // card-delivery-omp.test.ts (`ompNatsGuard`); a tmux on PATH is the third thing this file needs,
 // since the session runs the one it finds there itself, and it is guarded the same way. A run
-// without all three skips, except on GitHub Actions, where the pi-envoy job supplies them.
+// without all three skips, except on GitHub Actions, where ci.yaml's test-x86_64 leg supplies them.
 // This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
 // its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();

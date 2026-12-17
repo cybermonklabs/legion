@@ -54,7 +54,7 @@
 # An unknown mode, or none, prints one usage line and exits 2.
 #
 # Run from anywhere: CI_RESULTS_CONFIG=... .github/scripts/ci-results-private-forms.sh --check
-# Its tests are in ci-results-private-forms.test.sh, which ci.yaml's test job runs.
+# Its tests are in ci-results-private-forms.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit lastpipe
 

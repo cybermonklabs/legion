@@ -51,7 +51,7 @@ fail() {
 }
 
 # nats-server is a `go install` away and lands in GOPATH's bin, which is often off PATH. The
-# listener refuses a nats-server below natsversion's floor, so install v2.15.1, the version
+# listener refuses a nats-server below natsversion's floor, so install v2.15.4, the version
 # packages/envoy/go.mod pins.
 if ! command -v nats-server >/dev/null 2>&1; then
   PATH="$(go env GOPATH 2>/dev/null)/bin:${PATH}"
@@ -59,7 +59,7 @@ if ! command -v nats-server >/dev/null 2>&1; then
 fi
 for tool in bun curl jq go nats-server; do
   command -v "$tool" >/dev/null 2>&1 ||
-    fail "$tool is required (nats-server: go install github.com/nats-io/nats-server/v2@v2.15.1)"
+    fail "$tool is required (nats-server: go install github.com/nats-io/nats-server/v2@v2.15.4)"
 done
 # Whether the listener takes this nats-server is natsversion's own rule, which natsfloor answers
 # (packages/envoy/natsversion/cmd/natsfloor), so this smoke holds no copy of it.
@@ -68,7 +68,7 @@ nats_version=$(nats-server --version 2>/dev/null | sed -n 's/^nats-server: \(v\{
 floor_verdict=$(go run -C "${repo_root}/packages/envoy" ./natsversion/cmd/natsfloor "$nats_version") ||
   fail "could not ask natsversion whether the listener takes nats-server ${nats_version}"
 [[ "$floor_verdict" == taken$'\t'* ]] ||
-  fail "$(command -v nats-server): ${floor_verdict##*$'\t'}: go install github.com/nats-io/nats-server/v2@v2.15.1"
+  fail "$(command -v nats-server): ${floor_verdict##*$'\t'}: go install github.com/nats-io/nats-server/v2@v2.15.4"
 
 workdir="$(mktemp -d /tmp/claude-session-title.XXXXXX)"
 readonly workdir
@@ -111,8 +111,13 @@ nats_port="$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "
 readonly nats_port
 [[ -n "$nats_port" ]] || fail "nats-server logged no client port: $(cat "${workdir}/nats.log")"
 
-(cd "${repo_root}/packages/envoy" && go build -o "${workdir}/envoy-listener" ./cmd/listener) ||
-  fail "the Envoy listener did not build"
+(cd "${repo_root}/packages/envoy" && go build -o "${workdir}/envoy-listener" ./cmd/listener &&
+  go build -o "${workdir}/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) ||
+  fail "the Envoy listener or fixturebuckets did not build"
+# No listener creates a bucket it copies: the smoke provisions its own server with
+# them before the listener starts.
+"${workdir}/fixturebuckets" -url "nats://${nats_host}:${nats_port}" >"${workdir}/fixturebuckets.log" 2>&1 ||
+  fail "fixturebuckets could not provision the smoke's nats-server: $(cat "${workdir}/fixturebuckets.log")"
 env PORT=0 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=session-title-smoke \
   NATS_URLS="nats://${nats_host}:${nats_port}" \
   "${workdir}/envoy-listener" >"${workdir}/listener.log" 2>&1 &

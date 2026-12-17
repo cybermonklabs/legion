@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -164,6 +165,10 @@ func (d *leftDispatch) ReleaseClaim(_ context.Context, key string) error {
 	delete(d.holders, key)
 	d.released = append(d.released, leftRelease{issue: key, holder: holder.Holder(), row: row})
 	return nil
+}
+
+func (d *leftDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
@@ -390,7 +395,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
-	sup.deps.PhaseHolds = w.phaseHolds
+	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.terminal)
@@ -406,9 +411,9 @@ func newLeftRig(t *testing.T) *leftRig {
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", project: "legion",
 		records: records, supervisor: sup, dispatch: client, notices: &outboxPublisher{}, handlers: handlers,
 		tokens: outboxTokens{}, stateDir: t.TempDir(), now: clock.Now, trees: st, githubAPI: newBranchGitHub(t, rt, branchExists).url,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
-		}}
+		}}}
 	// The routes as the daemon wires them: the operator's `legion claims`, the controller's agent
 	// door, and the record route a role's read_record reads, over the daemon's own state source.
 	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
@@ -688,10 +693,10 @@ func (r *leftRig) releases() {
 }
 
 // later moves the rig's clock past the longest backoff a waiting release takes
-// (record.RetryBackoffMost) and runs every release due then.
+// (fault.BackoffMost) and runs every release due then.
 func (r *leftRig) later() {
 	r.t.Helper()
-	r.clock.advance(record.RetryBackoffMost + time.Second)
+	r.clock.advance(fault.BackoffMost + time.Second)
 	r.releases()
 }
 
@@ -839,7 +844,7 @@ func (r *leftRig) controllerFreshSession(issue string, role claim.Role) {
 // role's read_record reads the body: plain JSON. It is nil where the record names none.
 func (r *leftRig) claimLeft(key string) map[string]any {
 	r.t.Helper()
-	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, "")
+	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, leftOperatorToken)
 	if recorder.Code != http.StatusOK {
 		r.t.Fatalf("the record of %s = %d, want 200; body %s", key, recorder.Code, recorder.Body)
 	}

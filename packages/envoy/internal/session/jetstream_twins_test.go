@@ -119,6 +119,21 @@ func (j losingUpdateJS) Update(_ context.Context, key string, value []byte, revi
 	return j.kv.Update(key, value, revision)
 }
 
+func (kv advancingLossKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return advancingLossJS{KeyValue: inner, kv: kv}
+}
+
+// advancingLossJS is advancingLossKV's jetstream twin: every conditional update moves the clock on
+// and loses, counted with the wrapper's.
+type advancingLossJS struct {
+	jetstream.KeyValue
+	kv advancingLossKV
+}
+
+func (j advancingLossJS) Update(_ context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	return j.kv.Update(key, value, revision)
+}
+
 func (kv *faultyDeleteKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &faultyDeleteJS{KeyValue: inner, kv: kv}
 }
@@ -135,6 +150,26 @@ func (j *faultyDeleteJS) Delete(ctx context.Context, key string, opts ...jetstre
 		return err
 	}
 	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
+func (kv *deliveringDeleteKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &deliveringDeleteJS{KeyValue: inner, kv: kv}
+}
+
+// deliveringDeleteJS is deliveringDeleteKV's jetstream twin: once its delete of the wrapper's key
+// has stored the marker, it hands that marker to the registry's copy and sends it on delivered
+// (deliveringDeleteKV.deliver), and only then answers.
+type deliveringDeleteJS struct {
+	jetstream.KeyValue
+	kv *deliveringDeleteKV
+}
+
+func (j *deliveringDeleteJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if err := j.KeyValue.Delete(ctx, key, opts...); err != nil || key != j.kv.key {
+		return err
+	}
+	j.kv.deliver(key)
+	return nil
 }
 
 func (kv *raceOnFirstUpdate) watching(inner jetstream.KeyValue) jetstream.KeyValue {

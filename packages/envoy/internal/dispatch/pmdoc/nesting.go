@@ -293,7 +293,7 @@ func textblockLine(node ast.Node, source []byte) int {
 // nestingError is markdown nested past a bound: a block nestingGuard refused, opened inside
 // maxNesting blocks or, typed, a typed block opened inside maxTypedNesting typed blocks; or a
 // textblock's inline marks past maxInlineNesting (inlineNesting). line counts from 0 in the source
-// the parser read, and parseUnstamped moves it to count from 0 in what the caller wrote.
+// the parser read, and parseMarkdown moves it to count from 0 in what the caller wrote.
 type nestingError struct {
 	line   int
 	inline bool

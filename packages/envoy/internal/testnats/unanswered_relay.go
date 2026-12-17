@@ -35,16 +35,19 @@ type UnansweredRelay struct {
 	pass     int
 	drops    int
 	sends    int
+	to       string
 	// links holds both ends of every link the relay has joined, under mu, for Drop.
 	links []net.Conn
 	// pings counts the PINGs the client sent and the relay passed on, pongs the PONGs the server
 	// answered and the relay handed the client, both under mu; pingsAtDrop is pings when the last
 	// drop was made. The server answers PINGs in order, so on a link where every PING passed on got
 	// its PONG, the PONG that takes pongs past pingsAtDrop answers the first PING sent after the
-	// dropped request: the flush behind it (FlushedSinceDrop). Both counts run across every link
-	// and nothing resets them, so a PING a Drop cut off before its PONG came back leaves pongs one
-	// behind on every later link: after a later drop, the PONG that takes pongs past pingsAtDrop
-	// answers a later PING. The answer comes late then, never early.
+	// dropped request (FlushedSinceDrop). That PING is the flush behind the request only when the
+	// client sends no periodic PING (nats.go's PingInterval) between the request and its flush;
+	// otherwise it can be that keepalive, and the flush may still be pending. Both counts run across
+	// every link and nothing resets them, so a PING a Drop cut off before its PONG came back leaves
+	// pongs one behind on every later link: after a later drop, the PONG that takes pongs past
+	// pingsAtDrop answers a later PING. The answer comes late then, never early.
 	pings, pongs, pingsAtDrop int
 	// release, when not nil, holds the next send of the subject until it is closed (HoldNext),
 	// under mu.
@@ -102,6 +105,18 @@ func (r *UnansweredRelay) PassThenDrop(pass, drops int) {
 	r.pass = pass
 	r.drops = drops
 	r.sends = 0
+	r.to = ""
+}
+
+// Misdirect passes the next pass sends of the subject, then sends the next count to target
+// without changing the reply subject or payload. It counts sends from now.
+func (r *UnansweredRelay) Misdirect(pass, count int, target string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pass = pass
+	r.drops = count
+	r.sends = 0
+	r.to = target
 }
 
 // Sent is how many sends of its subject the client has made since the relay was armed.
@@ -120,31 +135,33 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.pass = 0
 	r.drops = 0
 	r.sends = 0
+	r.to = ""
 	r.release = release
 }
 
-// send records one send of subject and reports whether it is dropped, and the release a held send
-// waits for (HoldNext), nil for a send relayed now. A send of another subject is not recorded,
-// never dropped and never held. A send of subject is passed while passes are left, spending one,
-// dropped while drops are left, spending one, and otherwise held when HoldNext asked for it.
-func (r *UnansweredRelay) send(subject string) (dropped bool, release <-chan struct{}) {
+// send records a send of the armed subject and decides whether to drop, redirect or hold it.
+// A send of another subject passes through unchanged and is not counted.
+func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
 	if subject != r.subject {
-		return false, nil
+		return false, "", nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sends++
 	if r.pass > 0 {
 		r.pass--
-		return false, nil
+		return false, "", nil
 	}
 	if r.drops > 0 {
 		r.drops--
+		if r.to != "" {
+			return false, r.to, nil
+		}
 		r.pingsAtDrop = r.pings
-		return true, nil
+		return true, "", nil
 	}
 	release, r.release = r.release, nil
-	return false, release
+	return false, "", release
 }
 
 // write relays line and payload, which may be empty, to server, under writes.
@@ -160,8 +177,10 @@ func (r *UnansweredRelay) write(server net.Conn, line string, payload []byte) er
 
 // FlushedSinceDrop reports whether pongs has passed pingsAtDrop: whether the server has answered,
 // and the relay handed the client, the first PING the client sent after the request the relay
-// last dropped, on a link where every PING passed on got its PONG. A flush behind that request
-// then has its answer in the client's socket, ahead of anything the relay does after. After a
+// last dropped, on a link where every PING passed on got its PONG. When the client sent no
+// periodic PING (nats.go's PingInterval) between that request and its flush, that PING is the
+// flush's, and the flush then has its answer in the client's socket, ahead of anything the relay
+// does after; a keepalive in between makes it true while the flush may still be pending. After a
 // Drop that cut a PING off before its PONG, it answers true only at a later PING, never sooner;
 // before any drop, pingsAtDrop is 0 and it answers true at the first PONG.
 func (r *UnansweredRelay) FlushedSinceDrop() bool {
@@ -203,10 +222,8 @@ func (r *UnansweredRelay) serve(target string) {
 	}
 }
 
-// filter relays what the client sends to the server, a protocol message at a time, leaving out the
-// publishes the relay drops and writing a held one once it is released. A client sends only
-// CONNECT, SUB, UNSUB, PING, PONG and publishes, so every line that is not a publish is passed on
-// as it is, and a publish is passed on with the payload its header counts.
+// filter relays what the client sends to the server. It can drop or redirect selected publishes,
+// or hold one until released. It passes every other message unchanged.
 func (r *UnansweredRelay) filter(server, client net.Conn) {
 	defer func() {
 		_ = client.Close()
@@ -241,9 +258,13 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return
 		}
-		dropped, release := r.send(fields[1])
+		dropped, to, release := r.send(fields[1])
 		if dropped {
 			continue
+		}
+		if to != "" {
+			fields[1] = to
+			line = strings.Join(fields, " ") + "\r\n"
 		}
 		if release != nil {
 			go func() {

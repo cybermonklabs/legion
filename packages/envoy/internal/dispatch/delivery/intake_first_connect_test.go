@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // firstConnectNumber is the pull request the row below publishes once the first-connect callback
@@ -45,9 +46,9 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	// line, so both take the test's logger.
 	logs, logger := captureTestLogs(t)
 	_, uri := testnats.Start(t)
-	// A client that connects in the foreground creates the stream before the intake's client
-	// exists: the intake's client ensures nothing until its held callback runs. It also reads the
+	// Provision before the intake's first-connect callback is held. The observer reads the
 	// durable and publishes for the row.
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	observer := reconnectTestClient(t, uri)
 
 	gate := make(chan struct{})
@@ -78,7 +79,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	seedDeliverySettings(t, ctx, pool)
 	fetches, github := countingGitHub(t)
 	tuning := tuningFor(t)
-	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The run loop's tries, its checks of the durable and the hold's renewals and loss run on the
 	// hold's clock, a fake the row moves; it stands where the run began until then, so every one of
 	// them is armed relative to that moment.
