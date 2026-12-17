@@ -22,6 +22,9 @@ func TestARootThatLeavesDropsThePendingBasisSeedItsStepWaitedOn(t *testing.T) {
 	r := newPersonHandoverRig(t, 16)
 	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
 	r.boot()
+	// The record of what the daemon writes to the outbox (writtenNotices, which pendingRegistered
+	// reads) starts before any issue of the proof exists.
+	recordOutboxWrites(t, r.pool)
 
 	run := r.pendingWorld([]string{"Harbour crane scheduler", "Port logistics overhaul"}, pendingOptions{place: ancestorLive})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)

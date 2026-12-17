@@ -928,7 +928,8 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 }
 
 // A pending-basis seed no step waits on reads nothing of Dispatch (workflow.PendingBasisSeedWaits):
-// with no step of the root pending on the request, the row finishes before its first call; and the
+// with no step of the root pending on the request, or a step pending on it at another generation or
+// under a registration that replaced the seed's, the row finishes before its first call; and the
 // row a runner holds when its root leaves, whose leave ends the wait, finishes once the read in
 // flight fails, rather than retry for ever a read no event waits on. A wait that stands is read
 // whatever the root's state: a root out of the workflow whose wait its leave did not end, as a
@@ -950,10 +951,10 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 		rig.runner.dispatch, rig.runner.log = client, jsonLogger(logs)
 		return rig, client
 	}
-	// runSeed queues the seed of the root's step pending on ask-100 and drains the outbox once.
-	runSeed := func(t *testing.T, rig *basisSeedRig) {
+	// runSeed queues seed, of the root's step on ask-100, and drains the outbox once.
+	runSeed := func(t *testing.T, rig *basisSeedRig, seed record.PendingBasisSeed) {
 		t.Helper()
-		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, basisSeedRoot, basisSeedPending(1), time.Now()))
+		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, basisSeedRoot, seed, time.Now()))
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the outbox: %v", err)
 		}
@@ -966,22 +967,42 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 		})
 	}
 
-	t.Run("no step waits", func(t *testing.T) {
-		var logs syncBuffer
-		rig, client := seedRig(t, &logs)
+	replaced := basisSeedPending(1)
+	replaced.RegisteredAt = replaced.RegisteredAt.Add(-time.Minute)
+	for _, tc := range []struct {
+		name    string
+		pending bool
+		seed    record.PendingBasisSeed
+	}{
+		{name: "no step waits", seed: basisSeedPending(1)},
+		{name: "a seed of another generation", pending: true, seed: basisSeedPending(2)},
+		{name: "a seed of a registration the wait was replaced since", pending: true, seed: replaced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs syncBuffer
+			rig, client := seedRig(t, &logs)
+			if tc.pending {
+				rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
+			}
 
-		runSeed(t, rig)
+			runSeed(t, rig, tc.seed)
 
-		if reads := client.approvalReads[basisSeedDoc]; reads != 0 {
-			t.Fatalf("Dispatch was read for the ancestor's document %d times, want none: no step of %s waits on ask-100", reads, basisSeedRoot)
-		}
-		if seeds := pendingBasisSeedsOf(t, rig.pool, basisSeedRoot); len(seeds) != 0 {
-			t.Fatalf("pending-basis seeds of %s after the run = %#v, want none: the row finishes", basisSeedRoot, seeds)
-		}
-		if lines := named(t, &logs, unread); len(lines) != 1 {
-			t.Fatalf("the outbox logged %v, want one %q naming %s and ask-100", lines, unread, basisSeedRoot)
-		}
-	})
+			if reads := client.approvalReads[basisSeedDoc]; reads != 0 {
+				t.Fatalf("Dispatch was read for the ancestor's document %d times, want none: no step of %s waits on ask-100 at the seed's generation and registration", reads, basisSeedRoot)
+			}
+			if seeds := pendingBasisSeedsOf(t, rig.pool, basisSeedRoot); len(seeds) != 0 {
+				t.Fatalf("pending-basis seeds of %s after the run = %#v, want none: the row finishes", basisSeedRoot, seeds)
+			}
+			if lines := named(t, &logs, unread); len(lines) != 1 {
+				t.Fatalf("the outbox logged %v, want one %q naming %s and ask-100", lines, unread, basisSeedRoot)
+			}
+			if tc.pending {
+				if gate := rig.gate(); !gate.PendingOnBasis() || record.GateOpen(gate) {
+					t.Fatalf("the spec step after the run = %#v, want it still pending: a seed it does not wait on changes nothing", gate)
+				}
+			}
+		})
+	}
 
 	t.Run("the root left under a release that ended no wait", func(t *testing.T) {
 		var logs syncBuffer
@@ -991,7 +1012,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 			Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets"})
 
-		runSeed(t, rig)
+		runSeed(t, rig, basisSeedPending(1))
 
 		if reads := client.approvalReads[basisSeedDoc]; reads != 1 {
 			t.Fatalf("Dispatch was read for the ancestor's document %d times, want once: the step of %s, out of the workflow, still waits on ask-100, and this read is what ends such a wait",
@@ -1014,7 +1035,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 				Status: "backlog", Title: "root", Rank: "U", ResolvedRepo: "acme/widgets"}, rig.runner.handlers...)
 		}
 
-		runSeed(t, rig)
+		runSeed(t, rig, basisSeedPending(1))
 
 		if left != nil {
 			t.Fatalf("apply the root's backlog while the seed's read was on the wire: %v", left)
