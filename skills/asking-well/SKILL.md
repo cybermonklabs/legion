@@ -15,7 +15,7 @@ They triage many issues and may remember none of this one's context.
 Research what the code, commands, approved request and established practice can settle.
 Use your own access before asking for an act you can do yourself.
 Do not ask again a question a person answered while its underlying facts and factors remain unchanged.
-Quote and link their own words, never a spec's or a proxy's restatement of them, and never call them a rule: their answer settles only the question it answered.
+Their answer settles only that question: cite it as `skill://using-dispatch` says, and never call their words a rule unless they did.
 Read `skill://using-dispatch` to find existing work and answers.
 
 Make routine implementation choices within the approved request yourself.
