@@ -41,7 +41,7 @@ func readInTransaction(t *testing.T, ctx context.Context, conn *pgx.Conn, versio
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	sum := pmdoc.TextSum("A text nobody stored.")
 	rows, err := tx.Query(ctx, readKeysQuery, version, [][]byte{sum[:]}, []int16{int16(pmdoc.DisplayLatest)})
 	if err != nil {
@@ -75,7 +75,7 @@ func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Close(context.Background())
+	defer func() { _ = reader.Close(context.Background()) }()
 
 	// The control: before the detach, the generic plan locks every partition, the detaching one
 	// among them.
@@ -89,7 +89,7 @@ func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Close(context.Background())
+	defer func() { _ = holder.Close(context.Background()) }()
 	held, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer detacher.Close(context.Background())
+	defer func() { _ = detacher.Close(context.Background()) }()
 	detached := make(chan error, 1)
 	go func() {
 		_, err := detacher.Exec(ctx, `alter table public.text_trees detach partition public.`+detaching+` concurrently`)

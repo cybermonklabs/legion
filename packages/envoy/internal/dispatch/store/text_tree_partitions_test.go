@@ -264,7 +264,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { snapshot.Rollback(context.Background()) })
+	t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
 	if _, err := snapshot.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
@@ -676,7 +676,7 @@ func explainJSON(t *testing.T, store *Store, statement string, settings ...strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, `set local `+setting); err != nil {
 			t.Fatal(err)

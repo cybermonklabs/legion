@@ -38,7 +38,7 @@ func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { holder.Close(context.Background()) })
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
 	held, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
