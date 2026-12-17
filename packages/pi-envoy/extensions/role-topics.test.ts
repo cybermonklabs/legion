@@ -45,8 +45,10 @@ const ROLE_TOPICS = JSON.stringify({
 });
 // How long a registration keeps a claim renewed: a relaunched process under the same session id
 // is granted the role once the killed one's claim lapses, so seconds rather than the deployment's
-// five minutes.
-const LIVE_WINDOW = "5s";
+// five minutes. It is also the budget of the steps a row takes while a claim must still stand, and
+// on a loaded machine those passed 5 s: the last row read the relaunched process's claim where it
+// needed the killed one's.
+const LIVE_WINDOW = "15s";
 const RUN = randomUUID().replaceAll("-", "").slice(0, 12);
 
 /** One line a client answered on its stdout: what every answer carries, and the rest kept. */
@@ -638,9 +640,13 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     expect(await registeredTopics(live, owner)).toContain(ALERTS_TOPIC);
     const transcript = await first.branch();
     const killedClaim = await first.claimRecordedFor(CONTROLLER_ROLE);
+    // The relaunched process is started before the kill, and the killed one registers last
+    // before it goes, so the steps the precondition below needs inside the live window are the
+    // resume and the post alone.
+    const second = await start("standing-2", env);
+    await first.send({ op: "heartbeat" });
     await first.kill();
 
-    const second = await start("standing-2", env);
     await second.send({ op: "start", session: owner, branch: transcript });
     // Posted at once, while the killed process's claim still stands under this id: a resumed
     // process that closed the role's topics at that refusal would drop it.
