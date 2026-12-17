@@ -89,7 +89,16 @@ func (f *servedFile) Sync() error {
 	if err := f.seams.wait(f.seam, f.Name()); err != nil {
 		return err
 	}
-	return f.File.Sync()
+	return f.seams.timed(f.seam, f.Name(), f.File.Sync)
+}
+
+// timed runs sync, a sync the seam let through, and records how long it took, which the Clock
+// row reports as a diagnosis.
+func (s *servedSeams) timed(seam, file string, sync func() error) error {
+	began := time.Now()
+	err := sync()
+	s.event("synced", map[string]any{"seam": seam, "file": file, "us": time.Since(began).Microseconds(), "failed": err != nil})
+	return err
 }
 
 // servedBearer presents the token DISPATCH_TOKEN_FILE names, read again for every request, as
@@ -189,7 +198,7 @@ func TestServedRowsSeamBridge(t *testing.T) {
 		if err := s.wait("transcript", file.Name()); err != nil {
 			return err
 		}
-		return file.Sync()
+		return s.timed("transcript", file.Name(), file.Sync)
 	}
 	if every := os.Getenv("SERVED_ROWS_REWRITE_EVERY"); every != "" {
 		var n int

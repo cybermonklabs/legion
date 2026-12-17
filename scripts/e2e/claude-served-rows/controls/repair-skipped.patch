@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/lostrows.go b/packages/daemon/internal/claudebridge/lostrows.go
+--- a/packages/daemon/internal/claudebridge/lostrows.go
++++ b/packages/daemon/internal/claudebridge/lostrows.go
+@@ -299,7 +299,7 @@
+ // another row than the newest that holds them.
+ // Resume across a never-printed parent depends on Claude Code's loader, which the coverage run exercises for listed versions.
+ func (b *bridge) repairLostRows(j *Journal) {
+-	if j == nil {
++	if j == nil || j != nil {
+ 		return
+ 	}
+ 	records := j.Records()

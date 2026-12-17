@@ -1,9 +1,11 @@
 // c-output-durability's served rows.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { BEHIND_LINE } from "./served-rows-held";
+import { loadEarlier } from "./served-rows-answer";
+import { OUTPUT_HELD, UNDECIDED_LINE } from "./served-rows-held";
 import { RECORD_LINE, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
+import type { Session } from "./served-rows-session";
 import {
   check,
   field,
@@ -14,6 +16,7 @@ import {
   token,
   waitFor,
 } from "./served-rows-stack";
+import type { LiveView } from "./served-rows-view";
 import type { OwnedProcess } from "./session-recovery-host";
 
 /** A Go duration as time.Duration.String prints it ("1.5s", "250ms", "1m2.5s"), in milliseconds. */
@@ -118,8 +121,11 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
       ? goDurationMs(/recorded in Dispatch (\S+) after/.exec(mark.line)?.[1] ?? "")
       : undefined;
     const handoverAt = handover ? Date.parse(String(handover.at)) : undefined;
-    const echoAt = session.lines(new RegExp(`Envoy delivery ${delivery} is taken: its echo`))[0]
-      ?.at;
+    // The take's first evidence, its echo or its transcript row, comes after Claude Code read the
+    // line, so it bounds the write from above.
+    const echoAt = session.lines(
+      new RegExp(`Envoy delivery ${delivery} is taken: its (echo|row|result)`)
+    )[0]?.at;
     const rise =
       handoverAt === undefined
         ? undefined
@@ -286,11 +292,12 @@ export async function idleControls(ctx: RowContext): Promise<void> {
 }
 
 /**
- * Idle controls' undecided variant: Claude Code is frozen with its transcript unreadable, F is
- * handed over and G is sent behind it. At F's 30 s evidence bound F's turn ends and G may go past
- * F, but no read of the transcript makes G sendable, so no turn runs while G is held. Then no Stop
- * is offered, a Stop that names F's ended turn is answered nothing_to_stop, and G stays held, never
- * handed over and never withdrawn.
+ * Idle controls' undecided variant, in the window after F's 30 s bound and before any turn: Claude
+ * Code is frozen with its transcript unreadable, and F is handed over. At F's bound F is undecided
+ * and later frames go past it (decision 6(b)), so the bridge's turn ends with F owned and held
+ * undecided_input, and nothing waits behind F. Then no Stop is offered, a Stop that names F's
+ * ended turn is answered nothing_to_stop, F keeps its held line and is neither withdrawn nor
+ * written again, and no turn starts.
  */
 export async function idleUndecided(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -299,56 +306,74 @@ export async function idleUndecided(ctx: RowContext): Promise<void> {
   let claude: OwnedProcess | undefined;
   try {
     claude = session.freeze();
-    const [f, g] = [token("F"), token("G")];
+    const f = token("F");
     const sentF = await view.send(`Idle undecided row F: reply with ${f}.`);
     const running = await waitFor(
       "the turns watch to report F's turn running",
       () => turns.find((report) => report.running && report.at >= sentF.clickedAt && report.turn),
       30_000
     );
-    await sleep(1000);
-    const sentG = await view.send(`Idle undecided row G: reply with ${g}.`);
-    await view.until(
-      "G's row to show that it waits behind the unconfirmed F",
-      async () =>
-        ((await view.rowOf(sentG.id))?.notices ?? []).some((n) => n.includes(BEHIND_LINE)),
-      60_000
+    const passed = await waitFor(
+      "F to pass its 30 s bound undecided",
+      () =>
+        session.lines(
+          /Envoy frame \S+ is undecided \S+ from its hand-over: later frames go past it/,
+          sentF.clickedAt
+        )[0],
+      60_000,
+      200
     );
     const ended = await waitFor(
       "the turns watch to report F's turn over",
       () => turns.find((report) => !report.running && report.at > running.at),
-      45_000
+      30_000
     );
+    const heldF = await view
+      .until(
+        "F's row to show the undecided input's held line",
+        async () => {
+          const row = await view.rowOf(sentF.id);
+          return (row?.notices ?? []).some((n) => n.includes(UNDECIDED_LINE)) ? row : undefined;
+        },
+        30_000
+      )
+      .catch(() => undefined);
     await sleep(3000);
     const offered = await view.stopOffered();
-    const rowBefore = await view.rowOf(sentG.id);
     await view.shot("idle-undecided-held");
     const stop = await ctx.dispatch.interrupt(session.id, running.turn as string);
     await sleep(5000);
     const idle = turns.filter((report) => report.at > ended.at);
-    const after = { attempt: await ctx.dispatch.latest(sentG.id), row: await view.rowOf(sentG.id) };
+    const after = { attempt: await ctx.dispatch.latest(sentF.id), row: await view.rowOf(sentF.id) };
     const journal = session.journalFile();
-    const handoverG = journal.find(
-      (record) => record.kind === "handover" && record.message === sentG.id
+    const handoversF = journal.filter(
+      (record) => record.kind === "handover" && record.message === sentF.id
     );
     const withdrawn = journal.filter(
       (record) => record.kind === "withdrawn" || record.kind === "stop_target"
     );
     await view.shot("idle-undecided-after-stop");
     ctx.facts.turns = turns;
+    ctx.facts.passed = passed;
     ctx.facts.ended = ended;
-    ctx.facts.boundAfterMs = ended.at - running.at;
+    ctx.facts.endedAfterMs = ended.at - running.at;
     ctx.facts.idle = idle;
+    ctx.facts.heldF = heldF;
     ctx.facts.offered = offered;
-    ctx.facts.rowBefore = rowBefore;
     ctx.facts.stop = stop;
     ctx.facts.after = after;
-    check(ended.at - running.at <= 35_000, "F's turn ends at its 30 s evidence bound", {
-      boundAfterMs: ended.at - running.at,
+    ctx.facts.handoversF = handoversF.length;
+    check(
+      ended.at - running.at <= 35_000,
+      "F's turn ends at its 30 s bound, with nothing behind F",
+      { endedAfterMs: ended.at - running.at }
+    );
+    check(heldF !== undefined, "F's row shows the undecided input's held line once idle", {
+      row: await view.rowOf(sentF.id),
     });
     check(
       idle.every((report) => !report.running),
-      "no turn runs while G is held",
+      "no turn runs while F is held",
       { idle }
     );
     check(!offered, "with no turn running, no Stop is offered while a Send is held", { offered });
@@ -358,9 +383,13 @@ export async function idleUndecided(ctx: RowContext): Promise<void> {
       stop
     );
     check(
-      handoverG === undefined && withdrawn.length === 0 && after.attempt?.withdrawn_at == null,
-      "that Stop changes nothing: G stays held, never handed over and never withdrawn",
-      { handoverG, withdrawn, after }
+      handoversF.length === 1 &&
+        withdrawn.length === 0 &&
+        after.attempt?.withdrawn_at == null &&
+        after.attempt?.held_reason === "undecided_input" &&
+        (after.row?.notices ?? []).some((n) => n.includes(UNDECIDED_LINE)),
+      "that Stop changes nothing: F stays held undecided, never withdrawn and never handed over again",
+      { handoversF: handoversF.length, withdrawn, after }
     );
   } finally {
     readable();
@@ -386,8 +415,10 @@ const CLOCK_COHORTS: ClockCohort[] = [
  * the stand-in's handoff of the answer (its first text bytes entering the response stream) to
  * the browser's draw of it (the animation frame after the page first held its token in an
  * assistant row). Every expected sample is counted; each cohort's p90 is at most 1 s. As
- * diagnosis: the stand-in to Claude Code's own assistant row, by its p50 and p95. The journal's
- * per-line sync and the transcript's fsync are not visible on the release bridge.
+ * diagnosis: the stand-in to Claude Code's own assistant row, by its p50 and p95, and, from a
+ * fourth cohort of 20 on the seam bridge with every sync let through, the journal's per-line sync
+ * and the transcript's fsync by their p50 and p95, which the release bridge does not show. The
+ * fourth cohort is judged on nothing.
  */
 export async function clock(ctx: RowContext): Promise<void> {
   const cohorts: Record<string, unknown> = {};
@@ -443,6 +474,7 @@ export async function clock(ctx: RowContext): Promise<void> {
     await session.close();
   }
   ctx.facts.cohorts = cohorts;
+  ctx.facts.syncDiagnosis = await syncDiagnosis(ctx);
   check(
     failures.length === 0,
     "every Clock sample is counted and each cohort's p90 is at most 1 s",
@@ -450,38 +482,119 @@ export async function clock(ctx: RowContext): Promise<void> {
   );
 }
 
-export const OUTPUT_HELD = "Output held: the session record cannot be saved yet";
+/** The seam bridge's record of how long each sync it let through took, in microseconds, by seam. */
+function syncTimes(seams: Record<string, unknown>[]): Record<string, number[]> {
+  const bySeam: Record<string, number[]> = {};
+  for (const event of seams)
+    if (event.event === "synced" && event.failed !== true)
+      (bySeam[String(event.seam)] ??= []).push(Number(event.us));
+  return bySeam;
+}
+
+/** The Clock row's diagnosis cohort: 20 Sends on the seam bridge with every sync let through, the
+ *  capture on and the journal in file and store, and each seam's sync p50 and p95. */
+async function syncDiagnosis(ctx: RowContext): Promise<Record<string, unknown>> {
+  const session = await ctx.session({
+    seam: { name: "none: every sync passes, and the seam bridge records how long each took" },
+  });
+  const view = await ctx.view(session);
+  for (let i = 1; i <= 20; i++) {
+    const t = token(`syncdiag${i}`);
+    await view.send(`Clock sync diagnosis ${i}: reply with ${t}.`);
+    await ctx.answeredAndDrawn(view, t).catch(() => undefined);
+  }
+  const times = syncTimes(jsonLines(join(session.seamDir, "seams.jsonl")));
+  await session.close();
+  return Object.fromEntries(
+    Object.entries(times).map(([seam, us]) => [
+      seam,
+      { count: us.length, p50Us: percentile(us, 50), p95Us: percentile(us, 95) },
+    ])
+  );
+}
 
 /** Whether any assistant row of the transcript carries `text`. */
 function assistantCarries(rows: Record<string, unknown>[], text: string): boolean {
   return rows.some((row) => row.type === "assistant" && JSON.stringify(row).includes(text));
 }
 
+/** How many characters of text the assistant rows of the transcript that carry `text` hold. */
+function assistantChars(rows: Record<string, unknown>[], text: string): number {
+  return rows
+    .filter((row) => row.type === "assistant" && JSON.stringify(row).includes(text))
+    .reduce((sum, row) => sum + JSON.stringify(field(row, "message") ?? "").length, 0);
+}
+
+/** A fault of the journal's writes: the session store stopped or blocked (the store proxy), the
+ *  journal's local sync failing (the seam bridge's journal seam), or both. */
+export type HoldFault = "store-down" | "store-stall" | "local-sync" | "local-and-store";
+
+const SEAM_FAULTS: readonly HoldFault[] = ["local-sync", "local-and-store"];
+
+async function faultOn(ctx: RowContext, session: Session, fault: HoldFault): Promise<void> {
+  if (SEAM_FAULTS.includes(fault)) await session.seamMode("journal", "fail");
+  if (fault === "store-down" || fault === "local-and-store") ctx.store.set("down");
+  if (fault === "store-stall") ctx.store.set("stall");
+}
+
+async function faultOff(ctx: RowContext, session: Session, fault: HoldFault): Promise<void> {
+  ctx.store.set("pass");
+  if (SEAM_FAULTS.includes(fault)) await session.seamMode("journal", "pass");
+}
+
+/** The capture's records of the model answer whose exact bytes carry `token`: every response
+ *  record of that request, in seq order, its bytes joined, as length and sha256. */
+export function capturedAnswer(
+  journal: Record<string, unknown>[],
+  token: string
+): { request?: number; records: number; bytes: number; sha256: string } {
+  const data = (record: Record<string, unknown>) =>
+    typeof record.data === "string" ? Buffer.from(record.data, "base64") : Buffer.alloc(0);
+  const responses = journal.filter((record) => record.kind === "response");
+  const carrying = responses.find((record) => data(record).includes(token));
+  if (!carrying) return { records: 0, bytes: 0, sha256: "" };
+  const parts = responses
+    .filter(
+      (record) =>
+        record.request === carrying.request && record.capture_id === carrying.capture_id
+    )
+    .sort((a, b) => Number(a.seq) - Number(b.seq))
+    .map(data);
+  const whole = Buffer.concat(parts);
+  return {
+    request: Number(carrying.request),
+    records: parts.length,
+    bytes: whole.length,
+    sha256: new Bun.CryptoHasher("sha256").update(whole).digest("hex"),
+  };
+}
+
 /**
- * Holds, decision 7(c), with the session store as the fault. Before the answer's handoff: F is
- * handed over with the store up (a handover record the store refuses would hold F itself), the
- * stand-in holds its answer, the store goes down, and the answer, a Bash tool call that leaves a
- * marker file, is released. During the fault that answer is not at Claude Code (no assistant row
- * carries it), it is not drawn, the marker is absent (the bridge acted on no tool call of it), and
- * the session line reads "Output held: the session record cannot be saved yet" within 30 s of the
- * stand-in's answer. After the store returns, the tool runs and F's answer is drawn. After the
- * first answer: G's first answer, a tool call that sleeps 6 s, reaches Claude Code with the store
- * up; the store goes down while it runs, and the later answer, to the request that carries its
- * result, is drawn during the fault, and the capture logs the outage and that answer as
- * unrecorded.
+ * Holds' first part, decision 7(c), under `fault`: F is handed over with the journal writable (a
+ * handover record the journal refuses would hold F itself), the stand-in holds its answer, the
+ * fault starts, and the answer, a Bash tool call that leaves a marker file, is released. During
+ * the fault that answer is not at Claude Code (no assistant row carries it), it is not drawn, the
+ * marker is absent (the bridge acted on no tool call of it), and the session line reads "Output
+ * held: the session record cannot be saved yet" within 30 s of the stand-in's answer and at every
+ * read through the fault. Once the fault ends, the line clears only after it, the tool runs, F's
+ * answer is drawn, and the bytes the stand-in sent equal the capture's records of them.
  */
-export async function holds(ctx: RowContext): Promise<void> {
-  const { session, view } = await ctx.anchored();
+async function holdBeforeHandoff(
+  ctx: RowContext,
+  session: Session,
+  view: LiveView,
+  fault: HoldFault
+): Promise<void> {
   const f = token("F");
   const marker = join(ctx.dir, `holds-${f}`);
   ctx.provider.plan(f, {
     kind: "hold",
     after: { kind: "tool", command: `touch ${marker} # ${f}` },
   });
-  const sentF = await view.send(`Holds row F: reply with ${f}.`);
+  const sentF = await view.send(`Holds row F (${fault}): reply with ${f}.`);
   await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f), 60_000);
-  ctx.store.set("down");
-  const downAt = Date.now();
+  await faultOn(ctx, session, fault);
+  const faultAt = Date.now();
   ctx.provider.release(f);
   const answeredF = await waitFor(
     "the stand-in to answer F's first request",
@@ -495,54 +608,93 @@ export async function holds(ctx: RowContext): Promise<void> {
       40_000
     )
     .catch(() => undefined);
-  await sleep(Math.max(0, answeredF + 10_000 - Date.now()));
+  const lapses: { at: number; line: string | null }[] = [];
+  while (Date.now() < answeredF + 12_000) {
+    const line = await view.sessionLine();
+    if (heldLineAt !== undefined && !line?.includes(OUTPUT_HELD)) lapses.push({ at: Date.now(), line });
+    await sleep(1000);
+  }
   const during = {
     drawn: await view.drawn(f),
     atClaude: assistantCarries(session.transcript(), f),
     ran: existsSync(marker),
     line: await view.sessionLine(),
-    holding: session.lines(/holding the answer, since the journal did not record its batch/, downAt)
-      .length,
+    lapses,
+    holding: session.lines(
+      /holding the answer, since the journal did not record its batch/,
+      faultAt
+    ).length,
   };
-  await view.shot("holds-before");
-  ctx.store.set("pass");
-  const returnedAt = Date.now();
+  await view.shot(`holds-${fault}-during`);
+  await faultOff(ctx, session, fault);
+  const endedAt = Date.now();
   const drawnF = await view
-    .until("F's answer to be drawn after the store returns", () => view.drawn(f), 60_000)
+    .until("F's answer to be drawn after the fault ends", () => view.drawn(f), 60_000)
     .catch(() => undefined);
-  ctx.facts.before = {
+  const clearedAt = await view
+    .until(
+      "the Output held line to clear",
+      async () => (!(await view.sessionLine())?.includes(OUTPUT_HELD) ? Date.now() : undefined),
+      60_000
+    )
+    .catch(() => undefined);
+  await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 60_000, 100).catch(() => {});
+  const sent = ctx.provider.carrying(f).find((r) => r.main && !r.toolResult);
+  const captured = capturedAnswer(session.journalFile(), f);
+  ctx.facts[fault] = {
     sent: sentF,
-    downAt,
+    faultAt,
     answeredAt: answeredF,
     heldLineAt,
     heldLineAfterMs: heldLineAt === undefined ? undefined : heldLineAt - answeredF,
     during,
-    returnedAt,
+    endedAt,
     drawnAt: drawnF,
+    clearedAt,
     ranAfter: existsSync(marker),
+    provider: { bytes: sent?.bodyBytes, sha256: sent?.bodySha256 },
+    captured,
   };
   check(
     !during.atClaude && during.drawn === undefined,
-    "before a handoff: the first answer is not at Claude Code and not drawn during the fault",
+    `${fault}: the first answer after a handoff is not at Claude Code and not drawn during the fault`,
     during
   );
+  check(!during.ran, `${fault}: the bridge acts on no tool call of the held answer`, during);
   check(
-    !during.ran,
-    "before a handoff: the bridge acts on no tool call of the held answer",
-    during
+    heldLineAt !== undefined && heldLineAt - answeredF <= 30_000 && lapses.length === 0,
+    `${fault}: the session line reads "${OUTPUT_HELD}" within 30 s and through the fault`,
+    ctx.facts[fault]
   );
   check(
-    heldLineAt !== undefined && heldLineAt - answeredF <= 30_000,
-    `before a handoff: the session line reads "${OUTPUT_HELD}" within 30 s`,
-    ctx.facts.before
+    clearedAt !== undefined && clearedAt >= endedAt,
+    `${fault}: the Output held line clears only once the fault has ended and the answer's record is durable`,
+    { endedAt, clearedAt }
   );
   check(
     drawnF !== undefined && existsSync(marker),
-    "before a handoff: after the store returns the tool runs and F's answer is drawn",
-    ctx.facts.before
+    `${fault}: once the fault ends the tool runs and F's answer is drawn`,
+    ctx.facts[fault]
   );
-  await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 60_000, 100);
+  check(
+    sent?.bodyBytes !== undefined &&
+      captured.bytes === sent.bodyBytes &&
+      captured.sha256 === sent.bodySha256,
+    `${fault}: the bytes the stand-in sent equal the capture's records of them`,
+    { provider: { bytes: sent?.bodyBytes, sha256: sent?.bodySha256 }, captured }
+  );
+}
 
+/**
+ * Holds with the session store stopped: the first part (holdBeforeHandoff), then, after the first
+ * answer, G's first answer, a tool call that sleeps 6 s, reaches Claude Code with the store up; the
+ * store goes down while it runs, and the later answer, to the request that carries its result, is
+ * drawn during the fault, and the capture logs the outage and that answer as unrecorded.
+ */
+export async function holds(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  await holdBeforeHandoff(ctx, session, view, "store-down");
+  const ended = session.turnsEnded();
   const g = token("G");
   ctx.provider.plan(g, { kind: "tool", command: `sleep 6 # ${g}` });
   const sentG = await view.send(`Holds row G: reply with ${g}.`);
@@ -567,7 +719,7 @@ export async function holds(ctx: RowContext): Promise<void> {
       .length,
   };
   ctx.store.set("pass");
-  ctx.facts.after = { sent: sentG, downAt: downG, drawnAt: drawnG, stillDown, logged };
+  ctx.facts.after = { sent: sentG, downAt: downG, drawnAt: drawnG, stillDown, logged, ended };
   check(
     drawnG !== undefined && stillDown,
     "after the first answer: the later answer is drawn during the fault",
@@ -578,4 +730,407 @@ export async function holds(ctx: RowContext): Promise<void> {
     "after the first answer: the capture logs the fault and the answer it passed unrecorded",
     logged
   );
+}
+
+/** Holds with the session store blocked: it keeps each connection and forwards nothing. */
+export async function holdsStall(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  await holdBeforeHandoff(ctx, session, view, "store-stall");
+}
+
+/** Holds with the journal's local sync failing, on the seam bridge's journal seam. */
+export async function holdsLocal(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored({
+    seam: { name: "journal: each sync of the journal's local file fails" },
+  });
+  await holdBeforeHandoff(ctx, session, view, "local-sync");
+}
+
+/** Holds with the journal's local sync failing and the session store stopped at once. */
+export async function holdsLocalStore(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored({
+    seam: { name: "journal: each sync of the journal's local file fails, beside the store stopped" },
+  });
+  await holdBeforeHandoff(ctx, session, view, "local-and-store");
+}
+
+/**
+ * Holds with the capture off (two project settings that name different ANTHROPIC_BASE_URLs) and
+ * the store stopped after F's handover: the session line reads "Output held: the session record
+ * cannot be saved yet" within 30 s and clears once the store returns. Recorded, not judged: whether
+ * the view drew F's answer during the fault and whether the transcript holds its row.
+ */
+export async function holdsCaptureOff(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored({ capture: false });
+  const f = token("F");
+  ctx.provider.plan(f, { kind: "hold" });
+  await view.send(`Holds row F, capture off: reply with ${f}.`);
+  await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f), 60_000);
+  ctx.store.set("down");
+  ctx.provider.release(f);
+  const answeredF = await waitFor(
+    "the stand-in to answer F",
+    () => ctx.provider.carrying(f).find((r) => r.main && r.answeredAt)?.answeredAt,
+    60_000
+  );
+  const heldLineAt = await view
+    .until(
+      "the Output held line",
+      async () => ((await view.sessionLine())?.includes(OUTPUT_HELD) ? Date.now() : undefined),
+      40_000
+    )
+    .catch(() => undefined);
+  await sleep(Math.max(0, answeredF + 10_000 - Date.now()));
+  const during = {
+    drawn: await view.drawn(f),
+    transcriptRow: assistantCarries(session.transcript(), f),
+    captureOff: session.lines(/the capture cannot start/).length > 0,
+  };
+  await view.shot("holds-capture-off-during");
+  ctx.store.set("pass");
+  const endedAt = Date.now();
+  const clearedAt = await view
+    .until(
+      "the Output held line to clear",
+      async () => (!(await view.sessionLine())?.includes(OUTPUT_HELD) ? Date.now() : undefined),
+      60_000
+    )
+    .catch(() => undefined);
+  ctx.facts.captureOff = { answeredAt: answeredF, heldLineAt, during, endedAt, clearedAt };
+  check(during.captureOff, "the capture is off: the bridge says it cannot start", during);
+  check(
+    heldLineAt !== undefined && heldLineAt - answeredF <= 30_000,
+    `with the capture off, the session line reads "${OUTPUT_HELD}" within 30 s`,
+    ctx.facts.captureOff
+  );
+  check(
+    clearedAt !== undefined && clearedAt >= endedAt,
+    "with the capture off, the Output held line clears once the store returns",
+    ctx.facts.captureOff
+  );
+}
+
+const NINE_MIB = 9 * 1024 * 1024;
+
+/** The records of the journal's local file and of its store row, once they hold the same ones. */
+async function fileMatchesStore(
+  session: Session
+): Promise<{ same: boolean; file: number; store: number; firstDiff?: number }> {
+  const compare = async () => {
+    const file = session.journalFile().map((record) => JSON.stringify(record));
+    const store = (await session.journalStore()).map((record) => JSON.stringify(record));
+    const firstDiff = file.findIndex((line, at) => store[at] !== line);
+    return {
+      same: file.length === store.length && firstDiff < 0,
+      file: file.length,
+      store: store.length,
+      ...(firstDiff >= 0 ? { firstDiff } : {}),
+    };
+  };
+  return (await waitFor("the store row to match the local file", async () => {
+    const read = await compare();
+    return read.same ? read : undefined;
+  }, 60_000, 1000).catch(() => undefined)) ?? compare();
+}
+
+/** Records of `id`'s attempt that would claim a take, settlement or recovery from no evidence. */
+function unprovedTakes(journal: Record<string, unknown>[], id: string): Record<string, unknown>[] {
+  return journal.filter(
+    (record) =>
+      (record.id === id || record.message === id) &&
+      ((record.kind === "take" && !["echo", "row", "result"].includes(String(record.evidence))) ||
+        record.kind === "decided" ||
+        record.kind === "recovery_repaired" ||
+        record.kind === "repair_done")
+  );
+}
+
+/**
+ * 8 MiB: G's first answer, a tool call that sleeps 8 s, reaches Claude Code with the store up;
+ * the store stops while the tool runs, and the later answer, over 8 MiB of text, runs through the
+ * capture (decision 7(c)), so Claude Code writes more than 8 MiB of stdout lines the bridge cannot
+ * record: its reader stops at the cap and Claude Code's writes wait. Once the store returns, no
+ * line is lost (the journal's local file and its store row hold the same records, in order), the
+ * answer reaches Claude Code whole, G runs once, and no take, settlement or recovery is recorded
+ * from the bound hit.
+ */
+export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const g = token("G");
+  ctx.provider.plan(g, {
+    kind: "tool",
+    command: `sleep 8 # ${g}`,
+    then: { kind: "large", bytes: NINE_MIB },
+  });
+  const sentG = await view.send(`8 MiB row G: reply with ${g}.`);
+  await waitFor(
+    "G's first answer at Claude Code",
+    () => assistantCarries(session.transcript(), `sleep 8 # ${g}`),
+    60_000,
+    100
+  );
+  ctx.store.set("down");
+  const downAt = Date.now();
+  const capped = await waitFor(
+    "the bridge's reader to stop at its cap",
+    () =>
+      session.lines(
+        /Claude Code's output waits: (unconfirmed native bytes reached its cap|the bridge holds \d+ bytes of it not acted on, its cap)/,
+        downAt
+      )[0],
+    90_000,
+    200
+  ).catch(() => undefined);
+  await sleep(5000);
+  await view.shot("8mib-capped");
+  ctx.store.set("pass");
+  const returnedAt = Date.now();
+  await waitFor("G's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
+  const drawn = await view.until("G's answer to be drawn", () => view.drawn(g), 60_000).catch(() => undefined);
+  const matched = await fileMatchesStore(session);
+  const journal = session.journalFile();
+  ctx.facts.output = {
+    sent: sentG,
+    downAt,
+    capped,
+    returnedAt,
+    drawn,
+    matched,
+    answerChars: assistantChars(session.transcript(), g),
+    userRows: session.userRows(g).length,
+    requests: ctx.provider.carrying(g).filter((r) => !r.toolResult).length,
+    unproved: unprovedTakes(journal, sentG.id),
+  };
+  const facts = ctx.facts.output as Record<string, unknown>;
+  check(capped !== undefined, "8 MiB: the bridge's reader stops at its cap while the store is stopped", facts);
+  check(matched.same, "8 MiB: no line is lost: the local file and the store row hold the same records once the store returns", matched);
+  check(
+    Number(facts.answerChars) >= NINE_MIB && drawn !== undefined,
+    "8 MiB: the answer over 8 MiB reaches Claude Code whole and is drawn",
+    facts
+  );
+  check(
+    facts.userRows === 1 && facts.requests === 1,
+    "8 MiB: G is handed over once and runs once",
+    facts
+  );
+  check(
+    (facts.unproved as unknown[]).length === 0,
+    "8 MiB: no take, settlement or recovery is recorded from the bound hit",
+    facts.unproved
+  );
+}
+
+/**
+ * 8 MiB at the capture: F's first answer after its handoff, over 8 MiB, comes while the store is
+ * stopped, so the capture holds it, reading no more of it than its own hold. During the fault it
+ * is not at Claude Code and not drawn; once the store returns it reaches Claude Code whole, the
+ * bytes the stand-in sent equal the capture's records, F runs once, and no take, settlement or
+ * recovery is recorded from the bound hit.
+ */
+export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const f = token("F");
+  ctx.provider.plan(f, { kind: "hold", after: { kind: "large", bytes: NINE_MIB } });
+  const sentF = await view.send(`8 MiB capture row F: reply with ${f}.`);
+  await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f), 60_000);
+  ctx.store.set("down");
+  const downAt = Date.now();
+  ctx.provider.release(f);
+  const holding = await waitFor(
+    "the capture to hold F's answer",
+    () => session.lines(/holding the answer, since the journal did not record its batch/, downAt)[0],
+    60_000,
+    200
+  ).catch(() => undefined);
+  await sleep(8000);
+  const sent = ctx.provider.carrying(f).find((r) => r.main && !r.toolResult);
+  const during = {
+    drawn: await view.drawn(f),
+    atClaude: assistantCarries(session.transcript(), f),
+    providerEnded: sent?.endedAt !== undefined,
+  };
+  await view.shot("8mib-capture-held");
+  ctx.store.set("pass");
+  await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
+  const drawn = await view.until("F's answer to be drawn", () => view.drawn(f), 60_000).catch(() => undefined);
+  const journal = session.journalFile();
+  const captured = capturedAnswer(journal, f);
+  ctx.facts.capture = {
+    sent: sentF,
+    holding,
+    during,
+    drawn,
+    provider: { bytes: sent?.bodyBytes, sha256: sent?.bodySha256 },
+    captured,
+    answerChars: assistantChars(session.transcript(), f),
+    userRows: session.userRows(f).length,
+    requests: ctx.provider.carrying(f).filter((r) => !r.toolResult).length,
+    unproved: unprovedTakes(journal, sentF.id),
+  };
+  const facts = ctx.facts.capture as Record<string, unknown>;
+  check(
+    holding !== undefined && !during.atClaude && during.drawn === undefined,
+    "8 MiB at the capture: the answer is held, not at Claude Code and not drawn, while the store is stopped",
+    facts
+  );
+  check(
+    Number(facts.answerChars) >= NINE_MIB && drawn !== undefined,
+    "8 MiB at the capture: once the store returns the answer reaches Claude Code whole and is drawn",
+    facts
+  );
+  check(
+    sent?.bodyBytes !== undefined && captured.bytes === sent.bodyBytes && captured.sha256 === sent.bodySha256,
+    "8 MiB at the capture: the bytes the stand-in sent equal the capture's records of them",
+    { provider: facts.provider, captured }
+  );
+  check(facts.userRows === 1 && facts.requests === 1, "8 MiB at the capture: F runs once", facts);
+  check(
+    (facts.unproved as unknown[]).length === 0,
+    "8 MiB at the capture: no take, settlement or recovery is recorded from the bound hit",
+    facts.unproved
+  );
+}
+
+/** Each assistant row of the page whose text holds `token`, by the identity the page gives it. */
+async function assistantRowsOf(view: LiveView, t: string): Promise<(string | null)[]> {
+  return view.page.evaluate(
+    (t) =>
+      [...document.querySelectorAll('[data-testid="agent-message-assistant"]')]
+        .filter((row) => (row.textContent ?? "").includes(t))
+        .map((row) => row.getAttribute("data-message-id")),
+    t
+  );
+}
+
+/**
+ * View-before-row: every append Claude Code makes to its transcript fails while V's turn runs, so
+ * the view draws V's answer from the plugin's events while no transcript row of the turn is
+ * written; the session is then killed whole and restarted. Nothing is replayed (the stand-in gets
+ * one request that carries V), and the next start's repair writes the turn's rows back from the
+ * bridge's observed-row records (decision 10(a)), labelled as Legion's, so a reload and a fetch of
+ * earlier history show V's answer once.
+ */
+export async function viewBeforeRow(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const kept = session.failTranscriptWrites();
+  const v = token("V");
+  let restored = false;
+  try {
+    await view.send(`View-before-row V: reply with ${v}.`);
+    await ctx.answeredAndDrawn(view, v);
+    await waitFor("V's turn to end", () => session.turnsEnded() >= 2, 60_000, 100).catch(() => {});
+    await sleep(3000);
+    const before = { userRows: session.userRows(v).length, answer: assistantCarries(session.transcript(), v) };
+    ctx.facts.before = before;
+    await session.crash();
+    kept();
+    restored = true;
+    check(before.userRows === 0 && !before.answer, "V's turn reached no transcript row before the kill", before);
+  } finally {
+    if (!restored) kept();
+  }
+  const restartedAt = Date.now();
+  session.launch();
+  await session.registered(120_000, restartedAt);
+  const repaired = await waitFor(
+    "the start's repair of the lost rows",
+    () => session.journalFile().find((record) => record.kind === "repair_done"),
+    60_000,
+    250
+  ).catch(() => undefined);
+  const histories: string[] = [];
+  const keep = async (response: { url(): string; text(): Promise<string> }) => {
+    if (response.url().includes("/stream/history")) histories.push(await response.text().catch(() => ""));
+  };
+  view.page.on("response", keep);
+  await view.reload();
+  await loadEarlier(view, [v]);
+  const reloaded = await assistantRowsOf(view, v);
+  await view.shot("view-before-row-reloaded");
+  view.page.off("response", keep);
+  const rows = session.transcript().filter((row) => JSON.stringify(row).includes(v));
+  ctx.facts.after = {
+    repaired,
+    reloaded,
+    historyHolds: histories.some((body) => body.includes(v)),
+    rows: rows.map((row) => ({ type: row.type, uuid: row.uuid, legion: row.legion !== undefined })),
+    requests: ctx.provider.carrying(v).filter((r) => !r.toolResult).length,
+  };
+  const after = ctx.facts.after as Record<string, unknown>;
+  check(after.requests === 1, "nothing is replayed: the stand-in gets one request that carries V", after);
+  check(
+    repaired !== undefined && rows.length > 0 && rows.every((row) => row.legion !== undefined),
+    "the next start's repair writes V's rows back, labelled as Legion's",
+    after
+  );
+  check(
+    reloaded.length === 1 && after.historyHolds === true,
+    "a reload and a fetch of earlier history show V's answer once",
+    after
+  );
+}
+
+/**
+ * Transcript: T is handed over and Claude Code writes T's row; the stand-in holds T's answer. In
+ * the first part the store stops, the answer is released (the capture holds it), the session is
+ * killed whole and restarted with the store still stopped, and the store then returns; in the
+ * second the session is killed and restarted with the store up. Each time the transcript the
+ * view drew from still holds T's row, the restart takes T from it, and nothing hands T over a
+ * second time.
+ */
+export async function transcriptSurvives(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  for (const part of ["store-down", "store-up"] as const) {
+    const t = token(`T${part === "store-down" ? "down" : "up"}`);
+    ctx.provider.plan(t, { kind: "hold" });
+    const sent = await view.send(`Transcript row T (${part}): reply with ${t}.`);
+    await waitFor("the stand-in to hold T's answer", () => ctx.provider.holding(t), 60_000);
+    await waitFor("T's row in the transcript", () => session.userRows(t).length === 1, 30_000, 100);
+    if (part === "store-down") {
+      ctx.store.set("down");
+      ctx.provider.release(t);
+      await sleep(3000);
+    }
+    await session.crash();
+    ctx.provider.release(t);
+    const restartedAt = Date.now();
+    session.launch();
+    if (part === "store-down") {
+      await waitFor(
+        "the restarted bridge to say its journal cannot be opened",
+        () => session.lines(/the journal cannot be opened/, restartedAt).length > 0,
+        60_000
+      ).catch(() => undefined);
+      await sleep(5000);
+      ctx.store.set("pass");
+    }
+    await session.registered(120_000, restartedAt);
+    const taken = await waitFor(
+      "the restart to take T from its row",
+      () =>
+        session.lines(/the restart takes attempt \S+/, restartedAt).find((l) => l.line.includes("restored transcript holds it")) ??
+        session.lines(/Envoy delivery \S+ is taken/, restartedAt)[0],
+      90_000,
+      250
+    ).catch(() => undefined);
+    await sleep(10_000);
+    await view.reload();
+    ctx.facts[part] = {
+      sent,
+      taken: taken?.line,
+      userRows: session.userRows(t).length,
+      requests: ctx.provider.carrying(t).filter((r) => !r.toolResult).length,
+      handovers: session.journalFile().filter((r) => r.kind === "handover" && r.message === sent.id).length,
+      attempt: await ctx.dispatch.latest(sent.id),
+    };
+    const facts = ctx.facts[part] as Record<string, unknown>;
+    check(facts.userRows === 1, `${part}: the transcript the view drew from still holds T's row`, facts);
+    check(taken !== undefined, `${part}: the restart takes T from its row`, facts);
+    check(
+      facts.requests === 1 && facts.handovers === 1,
+      `${part}: nothing hands T over a second time`,
+      facts
+    );
+  }
 }

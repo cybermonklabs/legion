@@ -15,20 +15,44 @@ import { join } from "node:path";
 import type { BrowserType } from "../../packages/dispatch/node_modules/@playwright/test";
 import {
   answerIdless,
+  answerRepaired,
   answerResumeOverlap,
   answerResumeOverlapOpen,
   answerResumePlain,
 } from "./lib/served-rows-answer";
 import {
+  bound8MiBCapture,
+  bound8MiBOutput,
   clock,
   holds,
+  holdsCaptureOff,
+  holdsLocal,
+  holdsLocalStore,
+  holdsStall,
   idleControls,
   idleUndecided,
   sendToHandoff,
+  transcriptSurvives,
+  viewBeforeRow,
 } from "./lib/served-rows-durability";
-import { heldUndecidedBehind } from "./lib/served-rows-held";
-import { loadStream } from "./lib/served-rows-load";
-import { goneNeverHanded, goneUndecided, undecidedLive } from "./lib/served-rows-notlost";
+import {
+  heldChain,
+  heldEvent,
+  heldExitCount,
+  heldOutputCount,
+  heldRecordUnsaved,
+  heldStartedNoBound,
+  heldTakenNoLine,
+  heldUndecidedBehind,
+} from "./lib/served-rows-held";
+import { loadNeverWritten, loadStream } from "./lib/served-rows-load";
+import {
+  goneNeverHanded,
+  goneReplied,
+  goneTakenUnsaved,
+  goneUndecided,
+  undecidedLive,
+} from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
 import {
   unrecordedLocalStop,
@@ -36,7 +60,7 @@ import {
   unrecordedStopped,
 } from "./lib/served-rows-refusals";
 import { RowContext } from "./lib/served-rows-run";
-import { transcriptSyncDisplay } from "./lib/served-rows-seams";
+import { rewriteSyncDisplay, transcriptSyncDisplay } from "./lib/served-rows-seams";
 import {
   PERSON,
   pgUrl,
@@ -45,6 +69,13 @@ import {
   readStack,
   rowDirectory,
 } from "./lib/served-rows-stack";
+import {
+  stopFrozen,
+  stopRestart,
+  stopRewrite,
+  stopStall,
+  stopWritable,
+} from "./lib/served-rows-stop";
 import { StoreProxy } from "./lib/served-rows-store";
 import { Dispatch } from "./lib/served-rows-view";
 
@@ -105,6 +136,20 @@ const ROWS: Row[] = [
     procedure: "L0 to L4, L-reason, L-count",
     hooks: "no: Claude Code is frozen through every held claim",
     run: heldUndecidedBehind,
+  },
+  {
+    name: "held-chain",
+    check: "c-held-status-view",
+    procedure: "L0 to L4's chain: three frozen lines ahead; the fourth Send's held line within 30 s, kept until it goes",
+    hooks: "no: Claude Code is frozen through every held claim",
+    run: heldChain,
+  },
+  {
+    name: "held-taken-no-line",
+    check: "c-held-status-view",
+    procedure: "L0 to L4's companion: a Send behind an earlier line taken within 20 s shows no held line",
+    hooks: "no: F's answer is stalled at the stand-in while G waits",
+    run: heldTakenNoLine,
   },
   {
     name: "unrecorded-refused",
@@ -195,6 +240,169 @@ const ROWS: Row[] = [
     hooks: "no: the sizes are the journal's, sampled between turns",
     run: loadStream,
   },
+  {
+    name: "load-never-written",
+    check: "c-output-durability",
+    procedure: "Load (b), never-written variant: a take whose row is never written, across rewrites and a restart",
+    hooks: "no: the records are the journal's, read at each rewrite",
+    run: loadNeverWritten,
+  },
+  {
+    name: "holds-stall",
+    check: "c-output-durability",
+    procedure: "Holds: the store blocked",
+    hooks: "no: the hold is the capture's, on the answer's way from the provider to Claude Code",
+    run: holdsStall,
+  },
+  {
+    name: "holds-local",
+    check: "c-output-durability",
+    procedure: "Holds: a local sync failure (seam bridge, journal seam)",
+    hooks: "no: as holds",
+    run: holdsLocal,
+  },
+  {
+    name: "holds-local-store",
+    check: "c-output-durability",
+    procedure: "Holds: both local and store (seam bridge, journal seam, beside the store stopped)",
+    hooks: "no: as holds",
+    run: holdsLocalStore,
+  },
+  {
+    name: "holds-capture-off",
+    check: "c-output-durability",
+    procedure: "Holds: the capture off, the store stopped",
+    hooks: "no: the claims are of the session line, which follows the bridge's records",
+    run: holdsCaptureOff,
+  },
+  {
+    name: "bound-8mib-output",
+    check: "c-output-durability",
+    procedure: "8 MiB: a turn writes more than 8 MiB of lines while the store is stopped",
+    hooks: "no: the bound is the bridge's reader's, during the turn",
+    run: bound8MiBOutput,
+  },
+  {
+    name: "bound-8mib-capture",
+    check: "c-output-durability",
+    procedure: "8 MiB: a model response over 8 MiB held at the capture",
+    hooks: "no: the hold is the capture's",
+    run: bound8MiBCapture,
+  },
+  {
+    name: "stop-writable",
+    check: "c-output-durability",
+    procedure: "Stop: a Send queued in Claude Code, the journal writable",
+    hooks:
+      "yes, by design: a project Stop hook of 8 s keeps Claude Code from reading input, as a pod's Stop hooks waiting on the daemon do",
+    run: stopWritable,
+  },
+  {
+    name: "stop-stall",
+    check: "c-output-durability",
+    procedure: "Stop: the stall variant, the store blocked at the press",
+    hooks: "yes, by design: as stop-writable",
+    run: stopStall,
+  },
+  {
+    name: "stop-rewrite",
+    check: "c-output-durability",
+    procedure: "Stop: the rewrite variant, a journal rewrite in progress at the press (seam bridge, rewrite seam)",
+    hooks: "yes, by design: as stop-writable",
+    run: stopRewrite,
+  },
+  {
+    name: "stop-restart",
+    check: "c-output-durability",
+    procedure: "Stop: the restart variant, the bridge killed once the cancel is sent",
+    hooks: "yes, by design: as stop-writable",
+    run: stopRestart,
+  },
+  {
+    name: "stop-frozen",
+    check: "c-held-status-view",
+    procedure: "S6: a Stop of a Claude Code frozen past the Stop's bound (decision 13(b))",
+    hooks: "no: Claude Code is frozen from before the handoff to past the Stop's bound",
+    run: stopFrozen,
+  },
+  {
+    name: "transcript-survives",
+    check: "c-output-durability",
+    procedure: "Transcript: a loss while the store is down, and a bridge restart whose journal has a store",
+    hooks: "no: the claims are of the transcript and the restart's decision",
+    run: transcriptSurvives,
+  },
+  {
+    name: "rewrite-sync-display",
+    check: "c-output-durability",
+    procedure: "Rewrite-sync: what the Send shows when every transcript sync fails across rewrites (seam bridge)",
+    hooks: "no: as transcript-sync-display",
+    run: rewriteSyncDisplay,
+  },
+  {
+    name: "view-before-row",
+    check: "c-output-durability",
+    procedure: "View-before-row: the step drawn, its row lost, a kill, the next start's repair",
+    hooks: "no: the claims are of the transcript, the repair and the page after the restart",
+    run: viewBeforeRow,
+  },
+  {
+    name: "held-started-no-bound",
+    check: "c-held-status-view",
+    procedure: "Z1: a started frame whose answer is held 40 s",
+    hooks: "no: the frame is started and its answer held",
+    run: heldStartedNoBound,
+  },
+  {
+    name: "held-record-unsaved",
+    check: "c-held-status-view",
+    procedure: "A, with M3's clear after the durable take",
+    hooks: "no: the Send is refused before any handoff",
+    run: heldRecordUnsaved,
+  },
+  {
+    name: "held-exit-count",
+    check: "c-held-status-view",
+    procedure: "M3: the bridge's exit sets the count to 0 and keeps the attempt's hold",
+    hooks: "no: as held-record-unsaved",
+    run: heldExitCount,
+  },
+  {
+    name: "held-output-count",
+    check: "c-held-status-view",
+    procedure: "T, U and B: output held, beside a held message, and the drain",
+    hooks: "no: the hold is the capture's and the bridge's records'",
+    run: heldOutputCount,
+  },
+  {
+    name: "held-event",
+    check: "c-held-status-view",
+    procedure: "Event: the session line by Dispatch's event with the agents poll paused",
+    hooks: "no: as held-record-unsaved",
+    run: heldEvent,
+  },
+  {
+    name: "gone-replied",
+    check: "c-not-lost-local",
+    procedure: "(13) and Reply-gone: an undecided Send with its coded reply past the gone deadline",
+    hooks: "no: Claude Code is frozen from before the handoff to the kill",
+    run: goneReplied,
+  },
+  {
+    name: "gone-taken-unsaved",
+    check: "c-not-lost-local",
+    procedure: "(13) the second no-resume kill: durable take evidence and no native row",
+    hooks: "no: the claims follow the take's record and Dispatch's taken state",
+    run: goneTakenUnsaved,
+  },
+  {
+    name: "answer-repaired",
+    check: "c-recovery-answer-live",
+    procedure:
+      "R through the served consumers: Q, A, LOST, REPAIRED and LATER on the live page, a reload, earlier history and Dispatch's transcript read",
+    hooks: "no: the claims are of the transcript and the page once each turn has ended",
+    run: answerRepaired,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -202,22 +410,38 @@ const ROWS: Row[] = [
 const CONTROLS: Record<string, string[]> = {
   "handoff-delay": ["send-to-handoff"],
   "undecided-unreasoned": ["held-undecided-behind"],
+  "stop-keeps-what-it-took": ["stop-frozen"],
+  "behind-line-missing": ["held-undecided-behind", "held-chain"],
+  "behind-line-everywhere": ["held-taken-no-line"],
   "relay-counts-unrecorded": ["unrecorded-refused"],
   "stop-skips-unrecorded": ["unrecorded-stopped"],
   "no-handoff-record": ["gone-undecided"],
   "handoff-before-queue": ["gone-never-handed"],
   "unwritten-offers-retry": ["undecided-live", "gone-undecided"],
+  "layout-waiting-beside": ["undecided-live"],
   "idless-rejected": ["answer-idless"],
   "idless-new-identity": ["answer-idless"],
   "recovery-active-leaf": ["answer-idless"],
+  "repair-skipped": ["answer-repaired", "view-before-row"],
   "idle-stop-offered": ["idle-controls", "idle-undecided"],
   "ended-turn-press-stops": ["idle-controls", "idle-undecided"],
   "capture-delay": ["clock"],
-  "capture-never-holds": ["holds"],
-  "capture-holds-later": ["holds"],
-  "sync-error-ignored": ["transcript-sync-display"],
+  "capture-never-holds": ["holds", "holds-stall", "holds-local", "holds-local-store", "bound-8mib-capture"],
+  "capture-holds-later": ["holds", "bound-8mib-output"],
+  "sync-error-ignored": ["transcript-sync-display", "rewrite-sync-display"],
   "stop-names-before-durable": ["unrecorded-local-stop"],
   "rewrite-keeps-all": ["load-stream"],
+  "rows-hold-every-take": ["load-never-written"],
+  "stop-interrupt-before-records": ["stop-writable", "stop-restart"],
+  "stop-no-press-bound": ["stop-stall", "stop-rewrite"],
+  "recovery-reads-nothing": ["transcript-survives"],
+  "started-frame-bounded": ["held-started-no-bound"],
+  "record-line-missing": ["held-record-unsaved"],
+  "exit-keeps-count": ["held-exit-count"],
+  "output-line-drops-count": ["held-output-count"],
+  "held-event-ignored": ["held-event"],
+  "gone-ends-unread": ["gone-replied"],
+  "gone-ends-taken": ["gone-taken-unsaved"],
 };
 
 function flag(args: string[], name: string): string | undefined {

@@ -4,7 +4,7 @@ import { appendFileSync } from "node:fs";
 import type { Page, Response } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
-import { check, field, token } from "./served-rows-stack";
+import { check, field, sleep, token, waitFor } from "./served-rows-stack";
 import type { LiveView } from "./served-rows-view";
 
 /** Where a live answer that was never drawn got to: the stand-in, the transcript, the page, and
@@ -279,5 +279,191 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
       lastPadding < (summary[3]?.index ?? Number.NEGATIVE_INFINITY),
     "the recovery answer is no new active leaf: the turns after it stay visible, before the live answer",
     { lastPadding, recovery: summary[2]?.index, live: summary[3]?.index }
+  );
+}
+
+/** The person's rows of the page whose text holds a run token, in order. */
+async function sends(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    [
+      ...document.querySelectorAll(
+        '[data-testid="agent-message-user"],[data-testid="agent-message-other"],[data-testid="agent-send-held"]'
+      ),
+    ].map((row) => (row as HTMLElement).innerText)
+  );
+}
+
+/** For each token, the page's rows that hold it and the index of the first, in `rows`. */
+function placed(rows: string[], tokens: string[]) {
+  return tokens.map((t) => ({
+    token: t,
+    count: rows.filter((text) => text.includes(t)).length,
+    index: rows.findIndex((text) => text.includes(t)),
+  }));
+}
+
+/** Whether each token shows once and the tokens keep their order. */
+function onceInOrder(found: { count: number; index: number }[]): boolean {
+  return (
+    found.every((f) => f.count === 1) &&
+    found.every((f, k) => k === 0 || (found[k - 1]?.index ?? Number.POSITIVE_INFINITY) < f.index)
+  );
+}
+
+/**
+ * R's continuity through the served consumers, decision 10(a): Q and its answer A are written;
+ * then every append Claude Code makes to its transcript fails while LOST, a person's Send, and its
+ * answer run, so the live page draws them from the plugin's events while the transcript loses
+ * them; writes go on, and LATER, a later Send of the same Claude Code, is written, naming as its
+ * parent a row the failed write took. The session is then killed whole and restarted, and the
+ * start's repair writes LOST and its answer back (REPAIRED) from the bridge's observed-row
+ * records, labelled as Legion's. The live page before the restart, a reload, a fetch of earlier
+ * history and Dispatch's transcript read each show Q, A, LOST, its answer and LATER once, in
+ * order; the repaired answer's identity is the one Claude Code showed for it or a Legion-labelled
+ * one, never another native identity; nothing runs twice. The raw parent walk from LATER steps
+ * past a missing row only where that row is one Claude Code never printed: no observed-row record
+ * of the bridge names it, so the repair had no copy of it, as with the never-printed kinds the
+ * architect allows; any other missing parent fails the row.
+ */
+export async function answerRepaired(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const [q, lost, later] = [token("Q"), token("LOST"), token("LATER")];
+  await view.send(`R row Q: reply with ${q}.`);
+  await ctx.answeredAndDrawn(view, q);
+  await waitFor("Q's turn to end", () => session.turnsEnded() >= 2, 60_000, 100);
+  await sleep(3000);
+  const kept = session.failTranscriptWrites();
+  try {
+    await view.send(`R row LOST: reply with ${lost}.`);
+    await ctx.answeredAndDrawn(view, lost);
+    await waitFor("LOST's turn to end", () => session.turnsEnded() >= 3, 60_000, 100);
+    await sleep(3000);
+  } finally {
+    kept();
+  }
+  await view.send(`R row LATER: reply with ${later}.`);
+  await ctx.answeredAndDrawn(view, later);
+  await waitFor("LATER's turn to end", () => session.turnsEnded() >= 4, 60_000, 100);
+  await sleep(3000);
+  const tokens = [q, lost, later];
+  const live = {
+    sends: placed(await sends(view.page), tokens),
+    answers: placed(
+      (await answers(view.page)).map((row) => row.text),
+      tokens
+    ),
+  };
+  await view.shot("r-live");
+  const lostRowsBefore = session.transcript().filter((row) => JSON.stringify(row).includes(lost)).length;
+  await session.relaunch("crash");
+  const repaired = await waitFor(
+    "the start's repair of LOST's rows",
+    () => session.journalFile().find((record) => record.kind === "repair_done"),
+    60_000,
+    250
+  ).catch(() => undefined);
+  const histories: string[] = [];
+  const keep = async (response: Response) => {
+    if (response.url().includes("/stream/history"))
+      histories.push(await response.text().catch(() => ""));
+  };
+  view.page.on("response", keep);
+  await view.reload();
+  const reloaded = {
+    sends: placed(await sends(view.page), tokens),
+    answers: placed(
+      (await answers(view.page)).map((row) => row.text),
+      tokens
+    ),
+  };
+  await view.shot("r-reloaded");
+  await loadEarlier(view, tokens);
+  const shownAnswers = await answers(view.page);
+  const history = {
+    sends: placed(await sends(view.page), tokens),
+    answers: placed(
+      shownAnswers.map((row) => row.text),
+      tokens
+    ),
+  };
+  view.page.off("response", keep);
+  await view.shot("r-history");
+  const rows = session.transcript();
+  const journal = session.journalFile();
+  const observed = new Set(
+    journal.filter((record) => record.kind === "observed_row").map((record) => String(record.row_uuid))
+  );
+  const laterRow = rows.find(
+    (row) => row.type === "user" && !row.isMeta && JSON.stringify(row).includes(later)
+  );
+  const walk: { uuid: string; missing: boolean; observed: boolean }[] = [];
+  for (let parent = laterRow?.parentUuid; typeof parent === "string" && walk.length < 500; ) {
+    const row = rows.find((r) => r.uuid === parent);
+    walk.push({ uuid: parent, missing: row === undefined, observed: observed.has(parent) });
+    if (row === undefined) break;
+    parent = row.parentUuid;
+  }
+  const lostRows = rows.filter((row) => JSON.stringify(row).includes(lost));
+  const lostAnswerId = shownAnswers.find((row) => row.text.includes(lost))?.id ?? null;
+  const standInIds = ctx.provider
+    .carrying(lost)
+    .filter((request) => !request.toolResult)
+    .map((request) => `native:msg_sr_${request.seq}`);
+  ctx.facts.live = live;
+  ctx.facts.lostRowsBefore = lostRowsBefore;
+  ctx.facts.repaired = repaired;
+  ctx.facts.reloaded = reloaded;
+  ctx.facts.history = history;
+  ctx.facts.walk = walk;
+  ctx.facts.lostRows = lostRows.map((row) => ({ type: row.type, uuid: row.uuid, legion: row.legion ?? null }));
+  ctx.facts.lostAnswerId = lostAnswerId;
+  ctx.facts.standInIds = standInIds;
+  ctx.facts.historyHolds = tokens.map((t) => histories.some((body) => body.includes(t)));
+  check(lostRowsBefore === 0, "LOST's turn reached no transcript row before the restart", {
+    lostRowsBefore,
+  });
+  check(
+    onceInOrder(live.sends) && onceInOrder(live.answers),
+    "the live page shows Q, LOST and LATER and their answers once each, in order",
+    live
+  );
+  check(
+    repaired !== undefined &&
+      lostRows.length > 0 &&
+      lostRows.every((row) => row.legion !== undefined),
+    "the start's repair writes LOST and its answer back, labelled as Legion's",
+    { repaired, lostRows: ctx.facts.lostRows }
+  );
+  check(
+    onceInOrder(reloaded.sends) && onceInOrder(reloaded.answers),
+    "a reload shows Q, LOST and LATER and their answers once each, in order",
+    reloaded
+  );
+  check(
+    onceInOrder(history.sends) && onceInOrder(history.answers),
+    "earlier history shows Q, LOST and LATER and their answers once each, in order",
+    history
+  );
+  check(
+    (ctx.facts.historyHolds as boolean[]).every(Boolean),
+    "Dispatch's transcript read gives Q, LOST and LATER",
+    { histories: histories.length, holds: ctx.facts.historyHolds }
+  );
+  check(
+    lostAnswerId !== null &&
+      (lostAnswerId.startsWith("legion:") || standInIds.includes(lostAnswerId)),
+    "the repaired answer keeps the identity Claude Code showed for it, or a Legion-labelled one, never another native identity",
+    { lostAnswerId, standInIds }
+  );
+  check(
+    walk.filter((step) => step.missing).every((step) => !step.observed),
+    "the raw parent walk from LATER steps past only a row Claude Code never printed",
+    walk
+  );
+  check(
+    ctx.provider.carrying(lost).filter((r) => !r.toolResult).length === 1 &&
+      ctx.provider.carrying(later).filter((r) => !r.toolResult).length === 1,
+    "nothing runs twice: one request carries LOST, one carries LATER",
+    {}
   );
 }

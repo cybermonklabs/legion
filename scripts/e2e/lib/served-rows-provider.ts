@@ -14,8 +14,9 @@ export type Plan =
   | { kind: "text"; text?: string }
   // Nothing until the row releases the token, then the plan `after` (a text answer by default).
   | { kind: "hold"; after?: Plan }
-  // A tool call: Bash running `command`; the request that carries its result gets "OK <token>".
-  | { kind: "tool"; command: string; background?: boolean }
+  // A tool call: Bash running `command`, with `description`; the request that carries its result
+  // gets `then` where given, else "OK <token>".
+  | { kind: "tool"; command: string; background?: boolean; description?: string; then?: Plan }
   // A text answer of `bytes` bytes, in deltas of 64 KiB.
   | { kind: "large"; bytes: number }
   // A text answer whose first bytes go at once and whose end waits until the row releases the
@@ -37,6 +38,9 @@ export interface ProviderRequest {
   plan?: Plan["kind"];
   answeredAt?: number;
   endedAt?: number;
+  // The answer's body as the stand-in sent it: its length and sha256.
+  bodyBytes?: number;
+  bodySha256?: string;
 }
 
 function textsOf(content: unknown): string[] {
@@ -57,6 +61,8 @@ export class Provider {
   readonly requests: ProviderRequest[] = [];
   private readonly plans = new Map<string, Plan>();
   private readonly used = new Set<string>();
+  // The plan of the answer to a tool call's result, by the tool call's token, until it is used.
+  private readonly thens = new Map<string, Plan>();
   private readonly holds = new Map<string, { promise: Promise<void>; resolve: () => void }>();
   private readonly held = new Set<string>();
   private server: Bun.Server<undefined> | undefined;
@@ -170,6 +176,15 @@ export class Provider {
     if (planned !== undefined) {
       this.used.add(planned);
       plan = this.plans.get(planned) as Plan;
+      if (plan.kind === "tool" && plan.then) this.thens.set(planned, plan.then);
+    }
+    const then =
+      record.main && toolResult
+        ? [...this.thens.keys()].find((t) => (record.context[t] ?? 0) > 0)
+        : undefined;
+    if (then !== undefined) {
+      plan = this.thens.get(then) as Plan;
+      this.thens.delete(then);
     }
     record.plan = plan.kind;
     if (plan.kind === "hold" && planned !== undefined) {
@@ -214,7 +229,7 @@ export class Provider {
       stopReason = "tool_use";
       const input = JSON.stringify({
         command: plan.command,
-        description: "served rows tool call",
+        description: plan.description ?? "served rows tool call",
         ...(plan.background ? { run_in_background: true } : {}),
       });
       blocks.push({
@@ -242,7 +257,7 @@ export class Provider {
           ? { type: "text", text: deltas.map((delta) => String(field(delta, "text"))).join("") }
           : { ...start, input: JSON.parse(String(field(deltas[0], "partial_json"))) }
       );
-      return Response.json({
+      const body = JSON.stringify({
         id,
         type: "message",
         role: "assistant",
@@ -252,13 +267,22 @@ export class Provider {
         stop_sequence: null,
         usage,
       });
+      record.bodyBytes = Buffer.byteLength(body);
+      record.bodySha256 = new Bun.CryptoHasher("sha256").update(body).digest("hex");
+      return new Response(body, { headers: { "content-type": "application/json" } });
     }
     const encoder = new TextEncoder();
     const write = this.write.bind(this);
+    const hasher = new Bun.CryptoHasher("sha256");
+    let bodyBytes = 0;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
-        const send = (type: string, value: object) =>
-          controller.enqueue(encoder.encode(sseEvent(type, value)));
+        const send = (type: string, value: object) => {
+          const bytes = encoder.encode(sseEvent(type, value));
+          hasher.update(bytes);
+          bodyBytes += bytes.length;
+          controller.enqueue(bytes);
+        };
         send("message_start", {
           message: {
             id,
@@ -289,7 +313,9 @@ export class Provider {
         });
         send("message_stop", {});
         record.endedAt = Date.now();
-        write({ kind: "ended", seq: record.seq, endedAt: record.endedAt });
+        record.bodyBytes = bodyBytes;
+        record.bodySha256 = hasher.digest("hex");
+        write({ kind: "ended", seq: record.seq, endedAt: record.endedAt, bytes: bodyBytes });
         controller.close();
       },
     });

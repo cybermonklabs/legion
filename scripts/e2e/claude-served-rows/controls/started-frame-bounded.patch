@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -411,7 +411,7 @@ func (b *bridge) expireFrame(e frameExpiry) {
+ 	case h.state == "":
+ 		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
+ 		b.endUndecidedStep(e.uuid)
+-	case h.state == "started" && h.stepEnded:
++	case h.state == "started":
+ 		// A Claude Code that runs a frame writes its final state with the result that ends its step;
+ 		// one missing past the bound shows no turn the bridge can wait on, and the transcript's read
+ 		// undecide starts may still decide the frame (transcriptEvidence).

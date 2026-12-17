@@ -231,25 +231,18 @@ export async function unrecordedStopped(ctx: RowContext): Promise<void> {
 }
 
 /**
- * Rows 5 and 6: the store goes down after the bridge opened its journal, so the record of the
- * person's Send S reaches the journal's local file and only the store append fails, and S is
- * refused unrecorded. A Stop names S only once its withdrawal record is durable, which it cannot
- * be while the store is down; then the session restarts with the store still down, where S, stopped
- * before any output, may run (decision 3's Stop case (a)). Then the store returns. A Send the Stop
- * named never runs, and no Send is shown withdrawn (Dispatch's withdrawn_at, which the view reads)
- * and then run.
+ * Rows 5 and 6: the store goes down after the bridge opened its journal, and with no turn running
+ * and no append made since, so the bridge does not know: a person's Send S starts a turn, its
+ * handover record reaches the journal's local file, only the store append fails, and S is refused
+ * unrecorded. The bridge holds S's record as filed and keeps refusing its offers. A turn of the
+ * daemon's own prompt, which needs no record, then runs with its answer held, and Stop is pressed:
+ * it names S only once S's withdrawal record is durable, which it cannot be while the store is
+ * down. The session then restarts with the store still down, where S, stopped before any output,
+ * may run (decision 3's Stop case (a)), and the store returns. A Send the Stop named never runs,
+ * and no Send is shown withdrawn (Dispatch's withdrawn_at, which the view reads) and then run.
  */
 export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
-  const p = token("P");
-  ctx.provider.plan(p, { kind: "hold" });
-  session.rpc({
-    type: "prompt",
-    id: `served-rows-${p}`,
-    message: `Local stop row turn: reply with ${p}.`,
-  });
-  await waitFor("the stand-in to hold the turn's answer", () => ctx.provider.holding(p), 90_000);
-  await view.until("the view to offer Stop", () => view.stopOffered(), 30_000);
   ctx.store.set("down");
   const s = token("S");
   const sent = await view.send(`Local stop row S: reply with ${s}.`);
@@ -261,7 +254,19 @@ export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
   );
   const local = session
     .journalFile()
-    .filter((record) => record.message === sent.id || JSON.stringify(record).includes(s));
+    .filter((record) => record.kind === "handover" && record.message === sent.id);
+  const inStore = (await session.journalStore()).filter(
+    (record) => record.kind === "handover" && record.message === sent.id
+  );
+  const p = token("P");
+  ctx.provider.plan(p, { kind: "hold" });
+  session.rpc({
+    type: "prompt",
+    id: `served-rows-${p}`,
+    message: `Local stop row turn: reply with ${p}.`,
+  });
+  await waitFor("the stand-in to hold the turn's answer", () => ctx.provider.holding(p), 90_000);
+  await view.until("the view to offer Stop", () => view.stopOffered(), 30_000);
   const withdrawnSeen: number[] = [];
   const poll = async () => {
     const attempt = await ctx.dispatch.latest(sent.id);
@@ -275,6 +280,7 @@ export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
     await poll();
     await sleep(500);
   }
+  const atStop = await poll();
   await view.shot("local-stop");
   ctx.provider.release(p);
   const restartedAt = await session.relaunch("crash");
@@ -298,17 +304,22 @@ export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
   const final = await poll();
   const ran = session.userRows(s).length > 0 || ctx.provider.reaching(s).length > 0;
   ctx.facts.local = local.map((record) => ({ kind: record.kind, seq: record.seq }));
+  ctx.facts.inStore = inStore.length;
   ctx.facts.stop = stop;
   ctx.facts.named = named;
+  ctx.facts.atStop = atStop;
   ctx.facts.withdrawnSeen = withdrawnSeen.length;
   ctx.facts.ran = ran;
   ctx.facts.final = final;
   check(
-    local.length > 0,
-    "S's record reached the journal's local file before the store refused it",
-    {
-      local: ctx.facts.local,
-    }
+    local.length > 0 && inStore.length === 0,
+    "S's handover record reached the journal's local file, and the store did not take it",
+    { local: ctx.facts.local, inStore: inStore.length }
+  );
+  check(
+    !named && atStop?.withdrawn_at == null,
+    "with S's withdrawal record not durable, the Stop does not name S and Dispatch sets no withdrawn_at",
+    { stop, atStop }
   );
   check(!(named && ran), "a Send the Stop named never runs", { named, ran });
   check(!(withdrawnSeen.length > 0 && ran), "no Send is shown withdrawn and then run", {

@@ -1,5 +1,6 @@
 // c-held-status-view's served rows, under its named test "held status reaches the live view and
 // changes no delivery decision".
+import { RECORD_LINE, REFUSED, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, sleep, token, waitFor } from "./served-rows-stack";
@@ -11,6 +12,14 @@ export const UNDECIDED_LINE =
 export const BEHIND_LINE = "Held: waiting behind an earlier message the session has not confirmed";
 export const WAITING_LINE =
   "Waiting for the session to confirm a transcript write or store a reply.";
+export const OUTPUT_HELD = "Output held: the session record cannot be saved yet";
+
+/** The session line of `n` messages held because their records cannot be saved. */
+function recordUnsavedLine(n: number): string {
+  return n === 1
+    ? "1 message held: the session's record cannot be saved"
+    : `${n} messages held: the session's record cannot be saved`;
+}
 
 /** Whether the live row `rows` holds `text` among its notices or its words. */
 function shows(rows: RowState[], text: string): boolean {
@@ -256,4 +265,403 @@ export async function heldStartedNoBound(ctx: RowContext): Promise<void> {
     "Z1: the started frame is never held",
     reads.filter((read) => read.reason !== null || read.line !== null)
   );
+}
+
+/** Whether a live row offers Retry or reads Delivered. */
+function retryOrDelivered(row: RowState | undefined): boolean {
+  return (
+    (row?.controls ?? []).some((control) => /retry/i.test(control)) ||
+    (row?.text ?? "").includes("Delivered")
+  );
+}
+
+/**
+ * A, with M3's clear: the session store is down at the bridge's start, so a person's Send S is
+ * refused before its handoff because the journal cannot record it. Within 30 s of S's wait start
+ * S's row shows "Held: the session's record of this message cannot be saved yet" and the session
+ * line reads "1 message held: the session's record cannot be saved"; a reload keeps both, with no
+ * Retry and no Delivered. Once the store returns S is taken, and within 30 s of its durable take
+ * the held line and the session line go, also after a reload.
+ */
+export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
+  const { session, view } = await storeDownAtStart(ctx);
+  const s = token("S");
+  const sent = await view.send(`Held row A, S: reply with ${s}.`);
+  const seen: Record<string, number | undefined> = {};
+  while (Date.now() < sent.answeredAt + 45_000 && !(seen.row && seen.line)) {
+    const row = await view.rowOf(sent.id);
+    if (seen.row === undefined && row?.notices.some((n) => n.includes(RECORD_LINE))) seen.row = Date.now();
+    if (seen.line === undefined && (await view.sessionLine()) === recordUnsavedLine(1)) seen.line = Date.now();
+    await sleep(500);
+  }
+  await view.shot("held-a");
+  await view.reload();
+  const reloaded = {
+    row: await view.rowOf(sent.id),
+    line: await view.sessionLine(),
+  };
+  ctx.facts.sent = sent;
+  ctx.facts.seen = seen;
+  ctx.facts.reloaded = reloaded;
+  check(
+    seen.row !== undefined && seen.row <= sent.answeredAt + 30_000,
+    "A: S's row shows that its record cannot be saved yet within 30 s of its wait start",
+    { seen, deadline: sent.answeredAt + 30_000 }
+  );
+  check(
+    seen.line !== undefined && seen.line <= sent.answeredAt + 30_000,
+    `A: the session line reads "${recordUnsavedLine(1)}" within 30 s of S's wait start`,
+    { seen, line: await view.sessionLine(), stored: await ctx.dispatch.held(session.id) }
+  );
+  check(
+    (reloaded.row?.notices ?? []).some((n) => n.includes(RECORD_LINE)) &&
+      reloaded.line === recordUnsavedLine(1) &&
+      !retryOrDelivered(reloaded.row),
+    "A: a reload keeps the held line and the session line, with no Retry and no Delivered",
+    reloaded
+  );
+  ctx.store.set("pass");
+  const takenAt = await waitFor(
+    "S's take once the store returns",
+    () => session.lines(/Envoy delivery \S+ is taken/, sent.clickedAt)[0]?.at,
+    120_000,
+    250
+  ).catch(() => undefined);
+  const clearedAt = await view
+    .until(
+      "S's held line and the session line to go",
+      async () => {
+        const row = await view.rowOf(sent.id);
+        return !(row?.notices ?? []).some((n) => n.includes(RECORD_LINE)) &&
+          (await view.sessionLine()) === null
+          ? Date.now()
+          : undefined;
+      },
+      60_000
+    )
+    .catch(() => undefined);
+  await view.reload();
+  const afterReload = { row: await view.rowOf(sent.id), line: await view.sessionLine() };
+  await view.shot("held-a-cleared");
+  ctx.facts.takenAt = takenAt;
+  ctx.facts.clearedAt = clearedAt;
+  ctx.facts.afterReload = afterReload;
+  check(
+    takenAt !== undefined && clearedAt !== undefined && clearedAt <= takenAt + 30_000,
+    "M3: within 30 s of S's durable take its held line and the session line go",
+    { takenAt, clearedAt }
+  );
+  check(
+    !(afterReload.row?.notices ?? []).some((n) => n.includes(RECORD_LINE)) &&
+      afterReload.line === null,
+    "M3: after a reload the held line and the session line stay gone",
+    afterReload
+  );
+}
+
+/**
+ * M3's exit part: with S held record_unsaved as in A, the session stops cleanly, so its bridge
+ * exits: the session's count goes to 0 and S's attempt keeps its hold.
+ */
+export async function heldExitCount(ctx: RowContext): Promise<void> {
+  const { session, view } = await storeDownAtStart(ctx);
+  const s = token("S");
+  const sent = await view.send(`Held row exit, S: reply with ${s}.`);
+  await view.until(
+    "the session line to count S",
+    async () => (await view.sessionLine()) === recordUnsavedLine(1),
+    45_000
+  );
+  const before = await ctx.dispatch.held(session.id);
+  await session.close();
+  const after = await waitFor(
+    "Dispatch to hold the session's count at 0",
+    async () => {
+      const held = await ctx.dispatch.held(session.id);
+      return Number(held.count ?? 0) === 0 ? held : undefined;
+    },
+    30_000,
+    500
+  ).catch(() => undefined);
+  const attempt = await ctx.dispatch.latest(sent.id);
+  ctx.facts.before = before;
+  ctx.facts.after = after;
+  ctx.facts.attempt = attempt;
+  check(Number(before.count) === 1, "S is counted while the bridge runs", before);
+  check(after !== undefined, "M3: the bridge's exit sets the session's count to 0", {
+    held: await ctx.dispatch.held(session.id),
+  });
+  check(
+    attempt?.held_reason === "record_unsaved",
+    "M3: the bridge's exit leaves S's attempt hold",
+    attempt
+  );
+}
+
+/** The session line of output held beside `n` held messages. */
+function outputAndMessagesLine(n: number): string {
+  return `${OUTPUT_HELD}. ${n === 1 ? "1 message held." : `${n} messages held.`}`;
+}
+
+/**
+ * T, U and B: F is handed over with the store up, its answer comes once the store has stopped, and
+ * the capture holds it: within 30 s the session line reads "Output held: the session record cannot
+ * be saved yet" (T). A person's Send G then comes, which the journal cannot record, so G is held
+ * record_unsaved: the session line reads "Output held: the session record cannot be saved yet. N
+ * messages held." (B), where N counts each identity Dispatch holds once, F's among them where F
+ * is held as well as output-held (U), and equals the count Dispatch stores. Once the store
+ * returns and F and G are written, the count goes back to 0 and the line goes (T).
+ */
+export async function heldOutputCount(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const f = token("F");
+  ctx.provider.plan(f, { kind: "hold" });
+  const sentF = await view.send(`Held row T, F: reply with ${f}.`);
+  await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f), 60_000);
+  ctx.store.set("down");
+  ctx.provider.release(f);
+  const answeredF = await waitFor(
+    "the stand-in to answer F",
+    () => ctx.provider.carrying(f).find((r) => r.main && r.answeredAt)?.answeredAt,
+    60_000
+  );
+  const outputLineAt = await view
+    .until(
+      "the Output held line",
+      async () => ((await view.sessionLine()) === OUTPUT_HELD ? Date.now() : undefined),
+      40_000
+    )
+    .catch(() => undefined);
+  const g = token("G");
+  const sentG = await view.send(`Held row B, G: reply with ${g}.`);
+  await waitFor(
+    "G to be refused unrecorded",
+    () => session.lines(REFUSED, sentG.clickedAt).length > 0,
+    60_000,
+    250
+  ).catch(() => undefined);
+  const both = await view
+    .until(
+      "the session line of output and messages held",
+      async () => {
+        const line = await view.sessionLine();
+        return line?.startsWith(`${OUTPUT_HELD}. `) ? line : undefined;
+      },
+      40_000
+    )
+    .catch(() => undefined);
+  await sleep(3000);
+  const attempts = {
+    f: await ctx.dispatch.latest(sentF.id),
+    g: await ctx.dispatch.latest(sentG.id),
+  };
+  const stored = await ctx.dispatch.held(session.id);
+  const counted = [attempts.f, attempts.g].filter(
+    (attempt) => attempt?.held_reason != null && attempt.held_reason !== "awaiting_take"
+  ).length;
+  const line = await view.sessionLine();
+  await view.shot("held-output-and-messages");
+  ctx.store.set("pass");
+  await waitFor(
+    "F and G to read written",
+    async () =>
+      (await ctx.dispatch.latest(sentF.id))?.write_receipt === "written" &&
+      (await ctx.dispatch.latest(sentG.id))?.write_receipt === "written",
+    180_000,
+    500
+  ).catch(() => {});
+  const drained = await view
+    .until(
+      "the session line to go",
+      async () => ((await view.sessionLine()) === null ? Date.now() : undefined),
+      60_000
+    )
+    .catch(() => undefined);
+  const storedAfter = await ctx.dispatch.held(session.id);
+  ctx.facts.output = { answeredAt: answeredF, outputLineAt };
+  ctx.facts.both = { line, first: both, attempts, stored, counted };
+  ctx.facts.drained = { at: drained, stored: storedAfter };
+  check(
+    outputLineAt !== undefined && outputLineAt - answeredF <= 30_000,
+    `T: the session line reads "${OUTPUT_HELD}" within 30 s`,
+    ctx.facts.output
+  );
+  check(
+    line === outputAndMessagesLine(counted) && Number(stored.count) === counted,
+    "B and U: the session line reads output held beside each held identity counted once, as Dispatch counts them",
+    ctx.facts.both
+  );
+  check(
+    drained !== undefined && Number(storedAfter.count ?? 0) === 0,
+    "T: once the output drains and F and G are written, the count is 0 and the line goes",
+    ctx.facts.drained
+  );
+}
+
+/**
+ * Event: the live view is open and its page reads hidden, so the agents list's poll pauses; the
+ * session's held count then changes (S refused because the journal cannot record it), and the
+ * open view shows the session line within 30 s of S's wait start, drawn from the event Dispatch
+ * sends for that change.
+ */
+export async function heldEvent(ctx: RowContext): Promise<void> {
+  const { session, view } = await storeDownAtStart(ctx);
+  const agentReads: number[] = [];
+  view.page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/v1/agents") agentReads.push(Date.now());
+  });
+  await view.page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const hiddenAt = Date.now();
+  // No event comes in this window, so a read of the agents list in it is the poll's own.
+  await sleep(15_000);
+  const readsWhileQuiet = agentReads.filter((at) => at >= hiddenAt).length;
+  check(readsWhileQuiet === 0, "Event: the agents list's poll pauses while the page reads hidden", {
+    reads: agentReads.filter((at) => at >= hiddenAt),
+  });
+  const s = token("S");
+  const sent = await view.send(`Held row Event, S: reply with ${s}.`);
+  const lineAt = await view
+    .until(
+      "the session line while the page reads hidden",
+      async () => ((await view.sessionLine()) === recordUnsavedLine(1) ? Date.now() : undefined),
+      45_000
+    )
+    .catch(() => undefined);
+  await view.shot("held-event");
+  ctx.facts.hiddenAt = hiddenAt;
+  ctx.facts.readsWhileQuiet = readsWhileQuiet;
+  ctx.facts.agentReads = agentReads.filter((at) => at >= hiddenAt);
+  ctx.facts.sent = sent;
+  ctx.facts.lineAt = lineAt;
+  ctx.facts.stored = await ctx.dispatch.held(session.id);
+  check(
+    lineAt !== undefined && lineAt <= sent.answeredAt + 30_000,
+    "Event: with the poll paused, the open view shows the session line within 30 s of S's wait start",
+    { lineAt, deadline: sent.answeredAt + 30_000, stored: ctx.facts.stored }
+  );
+}
+
+/**
+ * L0 to L4's chain: Claude Code is frozen with its transcript unreadable, and three Sends, F1 to
+ * F3, go a second apart, so F1 is handed over and F2 and F3 wait behind it with no take answer.
+ * A fourth Send, S, then shows "Held: waiting behind an earlier message the session has not
+ * confirmed" on its live row within 30 s of its own wait start, and keeps it at every read until
+ * the bridge hands S over: past the frames ahead's bounds while Claude Code stays frozen, or, 120 s
+ * after S's wait start, once the transcript is readable again and Claude Code continues.
+ */
+export async function heldChain(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  let readable: (() => void) | undefined = session.unreadableTranscript();
+  let claude: OwnedProcess | undefined;
+  try {
+    claude = session.freeze();
+    const ahead = [];
+    for (const label of ["F1", "F2", "F3"]) {
+      const t = token(label);
+      ahead.push(await view.send(`Held chain ${label}: reply with ${t}.`));
+      await sleep(1000);
+    }
+    const s = token("S");
+    const sent = await view.send(`Held chain S, behind three: reply with ${s}.`);
+    let firstSeen: number | undefined;
+    const lapses: { at: number; notices: string[] }[] = [];
+    let handedAt: number | undefined;
+    let resumedAt: number | undefined;
+    while (Date.now() < sent.answeredAt + 240_000) {
+      if (resumedAt === undefined && Date.now() >= sent.answeredAt + 120_000) {
+        await view.shot("held-chain-frozen");
+        readable?.();
+        readable = undefined;
+        if (claude) session.thaw(claude);
+        claude = undefined;
+        resumedAt = Date.now();
+      }
+      const row = await view.rowOf(sent.id);
+      // Read after the row, so a row read without the line before the handover is a lapse and
+      // one read after it is not.
+      const handed = session
+        .journalFile()
+        .some((record) => record.kind === "handover" && record.message === sent.id);
+      const behind = (row?.notices ?? []).some((n) => n.includes(BEHIND_LINE));
+      if (behind && firstSeen === undefined) firstSeen = Date.now();
+      if (!behind && firstSeen !== undefined && !handed)
+        lapses.push({ at: Date.now(), notices: row?.notices ?? [] });
+      if (handed) {
+        handedAt = Date.now();
+        break;
+      }
+      await sleep(1000);
+    }
+    await view.shot("held-chain");
+    ctx.facts.ahead = ahead;
+    ctx.facts.sent = sent;
+    ctx.facts.firstSeen = firstSeen;
+    ctx.facts.firstSeenAfterMs = firstSeen === undefined ? undefined : firstSeen - sent.answeredAt;
+    ctx.facts.resumedAt = resumedAt;
+    ctx.facts.handedAt = handedAt;
+    ctx.facts.lapses = lapses;
+    check(
+      firstSeen !== undefined && firstSeen <= sent.answeredAt + 30_000,
+      "the fourth Send shows that it waits behind an unconfirmed message within 30 s of its own wait start",
+      { firstSeenAfterMs: ctx.facts.firstSeenAfterMs }
+    );
+    check(handedAt !== undefined, "the bridge hands the fourth Send over", { resumedAt });
+    check(
+      lapses.length === 0,
+      "the fourth Send keeps that line at every read until the bridge hands it over",
+      { lapses, handedAt }
+    );
+  } finally {
+    readable?.();
+    if (claude) session.thaw(claude);
+  }
+}
+
+/**
+ * A Send behind an earlier line that Claude Code took within 20 s shows no line that it waits
+ * behind an unconfirmed message: F's answer starts and stalls, so F is taken while its turn runs,
+ * and G, sent at once, waits for the next step behind F; G's live row never shows "Held: waiting
+ * behind an earlier message the session has not confirmed" in the 30 s after its wait start. Once
+ * F's answer ends, G runs.
+ */
+export async function heldTakenNoLine(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const [f, g] = [token("F"), token("G")];
+  ctx.provider.plan(f, { kind: "stall" });
+  const sentF = await view.send(`Held taken-in-time F: reply with ${f}.`);
+  await waitFor("the stand-in to stall F's answer", () => ctx.provider.holding(f), 60_000);
+  const sentG = await view.send(`Held taken-in-time G: reply with ${g}.`);
+  const takenAt = await waitFor(
+    "F's take",
+    () => session.lines(/Envoy delivery \S+ is taken: its (echo|row|result)/, sentF.clickedAt)[0]?.at,
+    20_000,
+    100
+  ).catch(() => undefined);
+  const reads: { at: number; notices: string[] }[] = [];
+  while (Date.now() < sentG.answeredAt + 30_000) {
+    reads.push({ at: Date.now(), notices: (await view.rowOf(sentG.id))?.notices ?? [] });
+    await sleep(1000);
+  }
+  await view.shot("held-taken-in-time");
+  ctx.provider.release(f);
+  const ran = await ctx.answeredAndDrawn(view, g).catch(() => undefined);
+  ctx.facts.takenAt = takenAt;
+  ctx.facts.takenAfterMs = takenAt === undefined ? undefined : takenAt - sentF.answeredAt;
+  ctx.facts.reads = reads;
+  ctx.facts.ran = ran;
+  check(
+    takenAt !== undefined && takenAt - sentF.answeredAt <= 20_000,
+    "F is taken within 20 s of its wait start",
+    { takenAfterMs: ctx.facts.takenAfterMs }
+  );
+  check(
+    reads.every((read) => !read.notices.some((n) => n.includes(BEHIND_LINE))),
+    "G, behind F taken in time, never shows that it waits behind an unconfirmed message",
+    reads.filter((read) => read.notices.some((n) => n.includes(BEHIND_LINE)))
+  );
+  check(ran !== undefined, "once F's answer ends, G runs", {});
 }

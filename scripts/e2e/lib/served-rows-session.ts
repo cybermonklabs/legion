@@ -35,12 +35,16 @@ export interface SessionOptions {
   pin: string;
   // The journal in the session store as well as its local file (the default), or in the file alone.
   store?: boolean;
-  // The capture on (the default), or off: user and project settings that name different
-  // ANTHROPIC_BASE_URLs, both the stand-in's, so the capture cannot start.
+  // The capture on (the default), or off: project settings of the working directory and of its
+  // repository's root that name different ANTHROPIC_BASE_URLs, both the stand-in's, so the
+  // capture cannot start.
   capture?: boolean;
   // The seam bridge (TestServedRowsSeamBridge) in place of the release one, naming the seam the row
   // uses, for a fault local to the bridge's own files; with a rewrite every `rewriteEvery` appends.
   seam?: { name: string; rewriteEvery?: number };
+  // A Stop hook of the project's settings that runs this long, as a pod's Stop hooks wait on the
+  // daemon: Claude Code reads no input until its Stop hooks have run.
+  stopHookSeconds?: number;
 }
 
 type SeamName = "journal" | "rewrite" | "transcript";
@@ -250,18 +254,36 @@ export class Session {
       "You are the implementer of a Legion served-stack proof. Answer each message in one line.\n"
     );
     if (this.options.capture === false) {
-      // The capture takes a settings file's ANTHROPIC_BASE_URL as its own upstream, so one file
-      // turns nothing off; two files that name different ones leave it unable to tell which
-      // Claude Code applies, and it does not start. Both reach the stand-in.
+      // The capture chains behind the last settings tier that names an ANTHROPIC_BASE_URL, so a
+      // file in each of two tiers turns nothing off. Within one tier, the working directory's
+      // project settings and those of its repository's root may both apply; where they name
+      // different URLs the capture cannot tell which one Claude Code calls, and it does not start
+      // (captureRoute). The session's directory is made that repository's root; both URLs reach
+      // the stand-in.
+      const git = Bun.spawnSync(["git", "init", "-q", this.dir], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: this.home },
+      });
+      if (git.exitCode !== 0) throw new Error(`git init of ${this.dir} failed: ${git.stderr}`);
+      for (const [dir, url] of [
+        [this.cwd, providerUrl],
+        [this.dir, providerUrl.replace("127.0.0.1", "localhost")],
+      ] as const) {
+        mkdirSync(join(dir, ".claude"), { recursive: true });
+        writeFileSync(
+          join(dir, ".claude", "settings.json"),
+          JSON.stringify({ env: { ANTHROPIC_BASE_URL: url } })
+        );
+      }
+    } else if (this.options.stopHookSeconds !== undefined) {
       mkdirSync(join(this.cwd, ".claude"), { recursive: true });
       writeFileSync(
         join(this.cwd, ".claude", "settings.json"),
-        JSON.stringify({ env: { ANTHROPIC_BASE_URL: providerUrl } })
-      );
-      writeFileSync(
-        join(this.config, "settings.json"),
         JSON.stringify({
-          env: { ANTHROPIC_BASE_URL: providerUrl.replace("127.0.0.1", "localhost") },
+          hooks: {
+            Stop: [
+              { hooks: [{ type: "command", command: `sleep ${this.options.stopHookSeconds}` }] },
+            ],
+          },
         })
       );
     }
@@ -492,6 +514,23 @@ export class Session {
     return () => {
       chmodSync(path, mode);
       this.record.emit({ kind: "transcript-readable", session: this.id, path, mode });
+    };
+  }
+
+  /** Fails every append Claude Code makes to its transcript, while it lives, until the call it
+   *  gives back: Claude Code 2.1.310 and 2.1.311 open the transcript for each batch of rows they
+   *  write, so a file this user may only read refuses each open (EACCES), and each batch between
+   *  is lost, as a failed write loses it. Readers of the file, the bridge's among them, read it as
+   *  before. */
+  failTranscriptWrites(): () => void {
+    const path = this.transcriptPath;
+    if (!path) throw new Error("the session has no transcript yet");
+    const mode = statSync(path).mode & 0o7777;
+    chmodSync(path, 0o444);
+    this.record.emit({ kind: "transcript-writes-fail", session: this.id, path, mode });
+    return () => {
+      chmodSync(path, mode);
+      this.record.emit({ kind: "transcript-writes-kept", session: this.id, path, mode });
     };
   }
 
