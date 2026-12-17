@@ -1,0 +1,41 @@
+kind: Added
+body: |-
+  A session's client may now answer a frame `undeliverable`, then `done`, when its host
+  refused the frame's message for longer than the client waits. The relay ends the
+  frame at the `undeliverable` and passes over the `done` after it. When the message
+  was sent to the session, on its agent subject or forwarded to it for a role, and names
+  the session that sent it, the relay stores one dead letter from Envoy on the sender's
+  agent subject. The letter names the recipient, the message's event id and the message,
+  says when the stream stored it, and tells the sender to send it again as a new
+  message. Its message id and dedupe key are
+  `envoy.undeliverable.<recipient session>.<stream id>.<sequence>`, so the stream keeps
+  one letter for each message, whatever number of copies, runs or pods send it. The relay
+  acks the message once the letter is stored, or at once for a message on a followed
+  topic, a message that names no sending session (a GitHub event, a daemon notice, a
+  dead letter) and a message from Envoy. A publish that fails for a reason that can pass
+  is tried again after 1 s, doubling to 30 s, with the message's ack wait kept alive,
+  while the relay's run holds the session; a run that ends first leaves the message
+  unacked for the session's next relay, whose copy the client answers undeliverable
+  again. A publish refused for good is logged at ERROR and the message is acked. The
+  relay publishes off its reply callback, so a slow publish holds up no other session's
+  receipts. It writes one line, `session relay marked a message undeliverable`, and
+  counts `envoy_relay_undeliverable_total{result}`: `stored`, `refused`,
+  `not_addressed` or `left`.
+  A relay socket forwards `undeliverable`.
+  The refusal measurement follows the client that holds a refused frame: a
+  `refused:<class>` with no nak after it now counts as a refusal of its message, so
+  `session relay saw a refused frame end` is written for a message with a nak or a
+  class, with a new `refusals` field counting the classes heard beside `naks`. An
+  `undeliverable` ends the message's line with end `undeliverable`, and a refusal
+  summary may end `undeliverable` too:
+  `refusal:undeliverable:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`.
+  Each refused message's end, and the undeliverable mark of a message whose
+  refusals the relay did not see, emits one structured event, `refused_message_end`,
+  written today as one log record: `session_id`, `stream_id`, `stream_seq`;
+  `dispatch_delivery` (`resource` `message` or `comment`, `id`, `attempt`) for a
+  Dispatch delivery alone; `classes`; `first_refusal_at` and `last_refusal_at`,
+  wall-clock milliseconds, when a refusal was heard; and `end`, as the per-message
+  line names it. A message refused and then given up on emits one event.
+time: 2026-12-17T00:23:47Z
+custom:
+    Issue: INFRA-9217

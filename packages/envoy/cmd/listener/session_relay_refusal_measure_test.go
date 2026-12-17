@@ -648,6 +648,8 @@ func TestARelaySocketForwardsARefusalSummaryOnlyWhenItParses(t *testing.T) {
 		"refusal:taken:3500:1200:4:switch+other",
 		"refusal:closed:9999999999:9999999999:9999999999:busy+switch+shutdown+claim_release+startup_deferral+other",
 		"refusal:closed:0000000012:0000000003:2:startup_deferral",
+		"refusal:undeliverable:30000:29000:5:busy+startup_deferral",
+		"undeliverable",
 		"refused:busy",
 		"refused:switch",
 		"refused:shutdown",
@@ -676,6 +678,10 @@ func TestARelaySocketForwardsARefusalSummaryOnlyWhenItParses(t *testing.T) {
 		"refusal:taken:1:1:1:+busy",
 		"refusal:taken:1:1:1:idle",
 		"refusal:done:1:1:1:busy",
+		"refusal:undelivered:1:1:1:busy",
+		"refusal:Undeliverable:1:1:1:busy",
+		"undeliverable:",
+		"undelivered",
 		"refusal:taken:1:1:1:busy:x",
 		"refusal:taken:1:1:1:busy ",
 		" refusal:taken:1:1:1:busy",
@@ -856,10 +862,11 @@ func TestALateReplyOfAnOldRunLeavesTheRefusedMessageWithItsReplacement(t *testin
 	requireRecord(t, lines[1], map[string]any{"stream_seq": float64(11), "naks": float64(1), "classes": "busy", "end": "term_ended"})
 }
 
-// A refusal's class with no nak after it, as a client that closes before it naks leaves, drew no
-// refusal the relay saw: its entry ends with no line, at a done and at the session leaving. The
-// control is a message given a class and a nak, whose done is logged.
-func TestARefusedClassWithNoNakEndsWithNoLine(t *testing.T) {
+// A refusal's class with no nak after it is a refusal of its message all the same: a client that
+// holds a refused frame and gives it to its host again sends the class and no nak. Its entry ends
+// with one line counting it among the refusals, at a done and at the session leaving; a message
+// given a class and a nak counts both.
+func TestARefusedClassWithNoNakIsARefusalOfItsMessage(t *testing.T) {
 	t.Parallel()
 	m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
 	const sessionID = "ses_refused_class_alone"
@@ -882,15 +889,67 @@ func TestARefusedClassWithNoNakEndsWithNoLine(t *testing.T) {
 	}
 
 	lines := linesIn(logs.String(), refusedFrameEndLine, nil)
-	if len(lines) != 1 {
-		t.Fatalf("%d refused-frame lines, want 1, the naked message's:\n%v", len(lines), lines)
+	if len(lines) != 3 {
+		t.Fatalf("%d refused-frame lines, want 3, one for each refused message:\n%v", len(lines), lines)
 	}
-	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(9), "naks": float64(1), "classes": "busy", "end": "done"})
+	want := map[float64]map[string]any{
+		7: {"naks": float64(0), "refusals": float64(1), "classes": "shutdown", "end": "done"},
+		8: {"naks": float64(0), "refusals": float64(1), "classes": "switch", "end": "session_gone"},
+		9: {"naks": float64(1), "refusals": float64(1), "classes": "busy", "end": "done"},
+	}
+	for _, line := range lines {
+		seq, _ := line["stream_seq"].(float64)
+		fields, ok := want[seq]
+		if !ok {
+			t.Fatalf("a refused-frame line names stream_seq %v, want 7, 8 or 9 once each:\n%v", line["stream_seq"], line)
+		}
+		requireRecord(t, line, fields)
+		delete(want, seq)
+	}
 	m.framesMu.Lock()
 	left := len(m.refusals[sessionID])
 	m.framesMu.Unlock()
 	if left != 0 {
 		t.Fatalf("the session keeps %d refused messages after its done and its settle, want none", left)
+	}
+}
+
+// A message the client refused with a class and no nak, and then gave up on past its bound, ends at
+// the undeliverable with one line: one refusal, no nak, end undeliverable. The done the client sends
+// after the undeliverable finds no frame and writes nothing more, and the message is acked once. The
+// client's summary of the episode, whose end is undeliverable too, is logged as every summary is.
+func TestARefusedClassThenUndeliverableWritesOneLine(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	m, logs := newUnitRelays(fake)
+	const sessionID, token = "ses_refused_undeliverable", "TOKENOFTHEUNDELIVERABLE00007"
+	run := &relayRun{sessionID: sessionID, startID: 1}
+	acker := heldUnitFrame(m, run, token, "stream-1", 7, 1)
+	replyUnit(m, sessionID, token, relayReplyReceived)
+	replyUnit(m, sessionID, token, "refused:busy")
+	fake.Advance(30 * time.Second)
+	replyUnit(m, sessionID, token, "refusal:undeliverable:30000:30000:1:busy")
+	replyUnit(m, sessionID, token, "undeliverable")
+	replyUnit(m, sessionID, token, relayReplyDone)
+	testwait.Until(t, "the undeliverable message to be acked", func() (int32, bool) {
+		return acker.acks.Load(), acker.acks.Load() > 0
+	})
+	if !m.lines.wait(testwait.Context(t)) {
+		t.Fatal("the relay is still writing its lines off the reply callback")
+	}
+
+	lines := linesIn(logs.String(), refusedFrameEndLine, nil)
+	if len(lines) != 1 {
+		t.Fatalf("%d refused-frame lines, want 1:\n%v", len(lines), lines)
+	}
+	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(7), "naks": float64(0), "refusals": float64(1), "classes": "busy", "refused_ms": float64(30000), "end": "undeliverable"})
+	summaries := linesIn(logs.String(), refusalHeardLine, nil)
+	if len(summaries) != 1 {
+		t.Fatalf("%d summary lines, want 1:\n%v", len(summaries), summaries)
+	}
+	requireRecord(t, summaries[0], map[string]any{"end": "undeliverable", "refused_ms": float64(30000), "refusals": float64(1), "classes": "busy"})
+	if acks, naks := acker.acks.Load(), acker.naks.Load(); acks != 1 || naks != 0 {
+		t.Fatalf("the message was acked %d times and naked %d times, want one ack", acks, naks)
 	}
 }
 
@@ -1022,9 +1081,8 @@ func TestARefusedMessageTooLargeToRelayIsLoggedOnceAcknowledged(t *testing.T) {
 }
 
 // A refusal past the cap drops the session's stalest refused message, and writes that message's
-// line with end evicted, the time since its first nak: the measurement it ends is cut short, and
-// the line says so rather than dropping it unseen. An evicted entry that heard a class alone writes
-// nothing, as at every other end.
+// line with end evicted, the time since its first refusal: the measurement it ends is cut short,
+// and the line says so rather than dropping it unseen.
 func TestARefusalPastTheCapLogsTheMessageItEvicts(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Unix(0, 0))
@@ -1163,4 +1221,63 @@ func TestARefusedRoleMessageTheRelayGivesBackKeepsItsEntry(t *testing.T) {
 		"refused_ms": float64(600),
 		"end":        "term_ended",
 	})
+}
+
+// Each delivery event of a relay goes through one reporter (reportDelivery), which writes its line:
+// a refusal summary heard, a refused message's end, and a message marked undeliverable each reach
+// it, naming the session and the stored message, and each writes its one line.
+func TestRelayDeliveryEventsGoThroughOneReporter(t *testing.T) {
+	t.Parallel()
+	m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+	var mu sync.Mutex
+	var events []relayDeliveryEvent
+	m.deliveryEvents = func(event relayDeliveryEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	}
+	const sessionID = "ses_delivery_events"
+	run := &relayRun{sessionID: sessionID, startID: 1}
+	heldUnitFrame(m, run, "TOKENOFTHESUMMEDFRAME0000001", "stream-1", 1, 1)
+	heldUnitFrame(m, run, "TOKENOFTHEREFUSEDFRAME000002", "stream-1", 2, 1)
+	heldUnitFrame(m, run, "TOKENOFTHEUNDELIVERABLE00003", "stream-1", 3, 1)
+	replyUnit(m, sessionID, "TOKENOFTHESUMMEDFRAME0000001", "refusal:taken:10:5:1:busy")
+	replyUnit(m, sessionID, "TOKENOFTHEREFUSEDFRAME000002", "refused:busy")
+	replyUnit(m, sessionID, "TOKENOFTHEREFUSEDFRAME000002", relayReplyDone)
+	replyUnit(m, sessionID, "TOKENOFTHEUNDELIVERABLE00003", "undeliverable")
+	byKind := testwait.Until(t, "the three delivery events to reach the reporter", func() (map[relayDeliveryEventKind]relayDeliveryEvent, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen := map[relayDeliveryEventKind]relayDeliveryEvent{}
+		for _, event := range events {
+			seen[event.kind] = event
+		}
+		return seen, len(events) >= 3
+	})
+
+	mu.Lock()
+	reported := len(events)
+	mu.Unlock()
+	if reported != 3 || len(byKind) != 3 {
+		t.Fatalf("the reporter heard %d events of %d kinds, want 3, one of each kind: %+v", reported, len(byKind), byKind)
+	}
+	for kind, want := range map[relayDeliveryEventKind]uint64{relayRefusalHeard: 0, relayRefusedFrameEnded: 2, relayMarkedUndeliverable: 3} {
+		if event := byKind[kind]; event.sessionID != sessionID || event.key.seq != want {
+			t.Errorf("the event of kind %d names session %s and stream_seq %d, want %s and %d", kind, event.sessionID, event.key.seq, sessionID, want)
+		}
+	}
+	if heard := byKind[relayRefusalHeard]; heard.summary.end != "taken" || heard.summary.refusedMS != 10 {
+		t.Errorf("the summary event carries %+v, want end taken and refused_ms 10", heard.summary)
+	}
+	if ended := byKind[relayRefusedFrameEnded]; ended.end != relayReplyDone || ended.refused.refusals != 1 {
+		t.Errorf("the refused message's end carries end %q and %d refusals, want done and 1", ended.end, ended.refused.refusals)
+	}
+	if marked := byKind[relayMarkedUndeliverable]; marked.result != relayUndeliverableNotAddressed {
+		t.Errorf("the undeliverable event carries result %q, want %s", marked.result, relayUndeliverableNotAddressed)
+	}
+	for _, name := range []string{refusalHeardLine, refusedFrameEndLine, relayUndeliverableLine} {
+		if lines := linesIn(logs.String(), name, map[string]any{"session_id": sessionID}); len(lines) != 1 {
+			t.Errorf("the relay wrote %d %q lines, want 1:\n%v", len(lines), name, lines)
+		}
+	}
 }

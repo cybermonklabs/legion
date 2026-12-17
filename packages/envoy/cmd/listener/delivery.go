@@ -192,6 +192,12 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
+	// relayUndeliverable counts the messages a session's client answered undeliverable
+	// (envoy_relay_undeliverable_total, sessionRelays.markUndeliverable), under the label result:
+	// stored for one whose dead letter the stream took, refused for one whose dead letter it
+	// refused for good, not_addressed for one owed none, left for one whose relay run ended
+	// before its dead letter was stored. Nil counts nothing.
+	relayUndeliverable *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
 	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery

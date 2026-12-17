@@ -661,11 +661,11 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak), a refusal's class that parses
-// (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), the
-// replies the relay reads and no other, published on the sockets' connection and flushed before
-// the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
-// a client publishes nothing but receipts.
+// relay's reply words (relayReplyReceived, Progress, Done, Nak, Undeliverable), a refusal's class
+// that parses (parseRelayRefusedClass) or a refusal summary that parses
+// (parseRelayRefusalSummary), the replies the relay reads and no other, published on the sockets'
+// connection and flushed before the reader reads on. A pub of another subject or another body is
+// refused publish_not_granted, so a client publishes nothing but receipts.
 func (socket *relaySocket) publish(frame relayClientFrame) {
 	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
 		socket.refuse(nil, relayErrPublishNotGranted)
@@ -686,7 +686,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 // parse.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak, relayReplyUndeliverable:
 		return true
 	}
 	if _, summary := parseRelayRefusalSummary(data); summary {
