@@ -49,6 +49,13 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   at most 64, matching the staging worker. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
   The bot takes at most N compatible ready heads in delivery-rank order.
+- `DISPATCH_MERGE_BOT_CHAIN_DEPTHS` accepts comma-separated `owner/name=D` entries. Names are
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; D is a whole number
+  from 1 through 2147483647, both included. An omitted repository, or every repository when the
+  setting is blank, has depth 1. Depth D lets D groups of the repository be unmerged at once, a
+  passed group that waits to merge included: each group after the first is built on the staging
+  commit of the group ahead while that group is in flight. Any other value refuses startup, naming
+  the setting and the entry.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
