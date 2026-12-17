@@ -1976,14 +1976,17 @@ const (
 // RecreateKeyValue creates the KV bucket config names in place of one the test has just deleted,
 // and returns it.
 //
-// nats-server answers a stream delete before it is done with the account's directories: a
-// goroutine of its own then removes the account's streams directory, which it can only do once
-// that directory is empty, so only when the deleted stream was the account's last (stream.go,
-// stop, v2.10 through v2.15). A create that arrives before that goroutine has run can lose the
-// directory between making it and making its stream's own inside it: the server logs "could not
-// create storage directory - mkdir .../streams/<stream>: no such file or directory" and answers
-// the create "error creating store for stream". No API says when the goroutine has run, so the
-// create is retried on exactly that answer; any other error fails the test at once.
+// nats-server before 2.15.3 answers a stream delete before it is done with the account's
+// directories: a goroutine of its own then removes the account's streams directory, which it can
+// only do once that directory is empty, so only when the deleted stream was the account's last
+// (stream.go, stop, v2.10 through v2.15.1). A create that arrives before that goroutine has run
+// can lose the directory between making it and making its stream's own inside it: the server logs
+// "could not create storage directory - mkdir .../streams/<stream>: no such file or directory" and
+// answers the create "error creating store for stream". No API says when the goroutine has run, so
+// the create is retried on exactly that answer; any other error fails the test at once. From 2.15.3
+// stop removes no account directory (v2.15.4 stream.go:9005-9011), so on the 2.15.4 the module
+// links, and that CI and the Bazel services run, the retry never fires; it stays for an older
+// server the pool is given (LEGION_TEST_NATS_URLS), which the pool does not refuse.
 func RecreateKeyValue(t testing.TB, js natsgo.JetStreamContext, config *natsgo.KeyValueConfig) natsgo.KeyValue {
 	t.Helper()
 	var kv natsgo.KeyValue
