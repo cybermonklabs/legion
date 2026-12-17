@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -332,12 +333,13 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 }
 
 // subscribes reports whether grant lets a client hold a plain subscription, one with no queue
-// group, to subject, as nats-server 2.15.1 decides it (server/client.go, canSubscribeInternal and
-// loadMsgDenyFilterIfNeeded): an allow entry covers it, and no deny entry overlaps it. A deny entry
-// that matches the subscription refuses it, and one that only overlaps it drops the deliveries it
-// covers; this helper reads any overlap as a refusal, the stricter answer. An entry with a queue
-// group admits or denies that group alone, which this helper does not model, so it fails the test
-// on one rather than answer for it.
+// group, to subject, as nats-server 2.15.4 decides it (server/client.go, canSubscribeInternal,
+// which checks the subscription against each list as a filter, :3474-3507, and
+// loadMsgDenyFilterIfNeeded, :3525-3545): an allow entry covers it, and no deny entry overlaps it.
+// A deny entry that covers the subscription refuses it, and one that only overlaps it drops the
+// deliveries it names (checkDenySub, :3688-3703); this helper reads any overlap as a refusal, the
+// stricter answer. An entry with a queue group admits or denies that group alone, which this
+// helper does not model, so it fails the test on one rather than answer for it.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
@@ -1264,13 +1266,14 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 // added to the package, in natsgrant.go or in a file beside it such as lanes.go, is walked by every
 // test that reads the table, or this test names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
+	// its package (bazel/go/defs.bzl, test_files).
+	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	files := token.NewFileSet()
 	declared := map[string]string{}
-	for _, entry := range entries {
-		path := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
 		file, err := parser.ParseFile(files, path, nil, 0)

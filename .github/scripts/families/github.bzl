@@ -1,5 +1,5 @@
-"""GitHub reads and posts: gh-read.sh, the pull request payloads, the merge queue's conflict and
-cancel decisions, the check-run posts and the harness pool's quality report.
+"""GitHub reads and posts: gh-read.sh, the pull request payloads, the merge queue's cancel
+decisions, the check-run posts and the harness pool's quality report.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls github_targets()."""
 
@@ -16,15 +16,17 @@ def github_targets():
         name = "gh_read_test",
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
+            "check-pr-text.sh",
             "gh-read-pages-stand-in.py",
+            "gh-read-rate-cases.sh",
             "gh-read-response-cases.sh",
             "gh-read-stand-in.py",
             "gh-read.sh",
+            "post-check-run.sh",
             "test-lib.sh",
         ],
         tags = [
             "exclusive",
-            "no-sandbox",
         ],
     )
 
@@ -57,6 +59,18 @@ def github_targets():
         src = "ci-ok-browser-rows.test.sh",
         data = [
             "ci-ok-browser-rows.sh",
+            "gh-read.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: ci-ok's reading of its own run before its verdict (a stand-in gh and a
+    # stand-in merge-bot-check).
+    harness_test(
+        name = "ci_ok_untouched_test",
+        src = "ci-ok-untouched.test.sh",
+        data = [
+            "ci-ok-untouched.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],
@@ -106,24 +120,8 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the priority pull request conflict check (a fixture git origin; a stand-in
-    # gh). On a merge group the check runs merge-group-entries.sh for the group's pull requests,
-    # which runs edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
-    harness_test(
-        name = "priority_conflicts_test",
-        src = "priority-conflicts.test.sh",
-        data = [
-            "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
-            "gh-read.sh",
-            "merge-group-entries.sh",
-            "priority-conflicts.sh",
-            "test-lib.sh",
-            "testdata/gh-read/graphql-not-found-remaining-zero.stderr",
-        ],
-    )
-
-    # Job test-arm64: the merge-group cancel decision.
+    # Job test-arm64: the merge-group cancel decision, the reference Dispatch's merge-group cancel
+    # (packages/envoy/mergegroupcancel) answers alike over the shared table.
     harness_test(
         name = "merge_group_cancels_test",
         src = "merge-group-cancels.test.sh",
@@ -134,25 +132,15 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the merge queue's cancel acts and their report (a stand-in gh). The harness
-    # does not read the shared table. The table is an input so that a change to the shared decision
-    # contract also runs these act-level compatibility checks.
+    # Job test-arm64: the check that the merge queue still holds a run's group (a bare repository
+    # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
     harness_test(
-        name = "cancel_started_act_test",
-        src = "cancel-started-act.test.sh",
+        name = "group_held_test",
+        src = "group-held.test.sh",
         data = [
-            "cancel-started-act.sh",
-            "cancel-started-act-workflow-test-lib.sh",
-            "gh-read.sh",
-            "merge-group-cancels.sh",
+            "group-held.sh",
             "test-lib.sh",
-            "testdata/gh-read/run-list-runs-403.stderr",
-            "testdata/gh-read/run-list-runs-404.stderr",
-            "testdata/gh-read/run-list-lookup-404.stderr",
-            "testdata/gh-read/logs-empty302-404.stderr",
-            "//:.github/merge-group-cancels.cases.json",
-            "//:.github/workflows/ci.yaml",
-            "//:.github/workflows/merge-group-removed.yaml",
+            "//:github_workflows",
         ],
     )
 
@@ -180,7 +168,8 @@ def github_targets():
     )
 
     # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,
-    # and its build mode over the Dispatch builds' keys, using a stand-in gh on PATH.
+    # and its build mode over the Dispatch builds' keys, using a stand-in gh on PATH and a bare
+    # repository served through file:// for build mode's git reads.
     harness_test(
         name = "cache_superseded_test",
         src = "cache-superseded.test.sh",

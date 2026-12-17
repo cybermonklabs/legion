@@ -17,7 +17,7 @@ stay green. This program holds the targets' lists, read from Bazel, to these rul
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
    the args alone never show a name of it that no test declares.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
-   is the plugin-pack job's.
+   is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
    file, and every test whose own body reads raceEnabled) of a package a race target runs (a
    go_test with race = "on") is run by a plain target: one of the package with race not on that
@@ -62,8 +62,8 @@ import bazel_patterns  # noqa: E402
 from bazel_patterns import flag_value  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
 
-# The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
-# ubuntu-24.04-arm compile linux/arm64).
+# The build whose test files the rules read: linux/amd64, ubuntu-24.04's (test-x86_64's runner;
+# the test-arm64 legs, on ubuntu-24.04-arm, compile linux/arm64).
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
@@ -426,7 +426,7 @@ def main():
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}
         for name in sorted(whole - names_of.get(PLUGIN_PACK_TARGET, set())):
             problems.append(f"{PLUGIN_PACK_FILE} declares {name}, which {PLUGIN_PACK_TARGET} does not name: the "
-                            "whole file is the plugin-pack job's, so its list names every test of it")
+                            "whole file is the plugin-pack part's, so its list names every test of it")
     else:
         problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
     # Rule 4.

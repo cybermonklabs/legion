@@ -1882,10 +1882,10 @@ const legionCapabilityState = z.object({
  * `review_round_cap` moves nothing: after that many counted review rounds (the daemon's
  * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue
  * and prompts each agent of the task's planning, implementation, testing and review steps on its
- * role topic to revise the plan with the architect's choice of remedy and finish it together on
- * Envoy in place of another review round, once for each value the cap holds, and sends the
- * architect a `pr-blocked` notice at that round and at each counted round after it; the work goes
- * on, and the architect decides what to do. */
+ * role topic to stop the rounds, agree one new plan at the root cause and work through it together
+ * in one pass, once for each value the cap holds, and sends the architect a `pr-blocked` notice at
+ * that round and at each counted round after it; the cap moves nothing, and the role prompts carry
+ * the rule. */
 const legionSettings = z.looseObject({
   review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),

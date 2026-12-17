@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // textTreeFillDeferredLine is the line a process logs once at boot when DISPATCH_TEXT_TREE_FILL=off
@@ -46,7 +46,7 @@ func (startup *startupState) startStoreLoops() {
 			}
 			documentService.CloseDocumentSockets()
 		},
-	}).Run(store.WithTransactionTracking(ctx))
+	}).Run(poolguard.WithTransactionTracking(ctx))
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in
@@ -160,12 +160,13 @@ func (startup *startupState) startStoreLoops() {
 	// Issues whose stored task count is not this build's count of their spec's latest version -
 	// every row the migration that added the count columns found, every count an earlier build
 	// wrote with no stamp of the rule it read by (issue_task_progress_rules), and any version such
-	// a build writes while both run - are counted again at start and every minute
-	// (docs.Service.RunTaskProgressReconciliation). No event starts a round, since each round
-	// reads every issue; the minute still finds an earlier build's late count within a minute. It
-	// takes no lease: every process runs it, since a process of an earlier build could hold a
-	// shared lease without doing this work, and its batches try each issue's owner lock without
-	// waiting, so two processes never write one issue at once.
+	// a build writes while both run - are counted again at start
+	// (docs.Service.RunTaskProgressReconciliation), which then rests until ctx ends. No tick and no
+	// event starts another round, since each round reads every issue: a count an earlier build
+	// writes after this process's boot round stays drift until a process of this build next
+	// starts. It takes no lease: every process runs it, since a process of an earlier build could
+	// hold a shared lease without doing this work, and its batches try each issue's owner lock
+	// without waiting, so two processes never write one issue at once.
 	go documentService.RunTaskProgressReconciliation(ctx)
 	// The references route serves each document mention's stored excerpt; this fills the ones no
 	// version write stored: every mention indexed before migration 0092, and each rebuild-refs
