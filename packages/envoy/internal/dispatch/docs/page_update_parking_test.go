@@ -229,6 +229,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 				}
 			}
 			waitForLandedAppends(t, s, room)
+			waitForGuardMoves(t, s)
 			requireGuardedRead(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), true)
 			loaded, e := s.persistence.Load(context.Background(), room)
 			if e != nil {
