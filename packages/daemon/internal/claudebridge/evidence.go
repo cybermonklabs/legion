@@ -659,11 +659,12 @@ func (b *bridge) readStepUndecided(reads uint64) {
 // read rereadDelay from now, and again rereadDelay after each read that ends with the frame still
 // waiting (seeking): until its row, its echo or its step's end. The first read waits that gap too,
 // since the started state and the request come before the row: a read at once would find nothing
-// a read a gap later does not, and an echo that comes within the gap decides the frame as it did
-// before. So a row written within rereadDelay of the trigger is found by the read that starts at
-// most rereadDelay after the trigger, and a later row by one that starts at most rereadDelay after
-// it was written, or after the end of a read then under way. No bound comes of this, and nothing
-// but the frame's own row decides it here (takeSought).
+// a read a gap later does not. Nor does a read another wait starts take the frame before that gap
+// has passed (sought): an echo that comes within the gap decides the frame as it did before. So a
+// row written within rereadDelay of the trigger is found by the read that starts at most
+// rereadDelay after the trigger, and a later row by one that starts at most rereadDelay after it
+// was written, or after the end of a read then under way. No bound comes of this, and nothing but
+// the frame's own row decides it here (takeSought).
 func (b *bridge) seekRow() {
 	if b.input.seek {
 		return
@@ -691,13 +692,13 @@ func (b *bridge) seeking() bool {
 	return b.input.seek && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })
 }
 
-// takeSought takes the open step's frame that waits for its row (seeking) where the reads of the
-// transcript have found that row or a fold of it, by its UUID alone, as a read after its step would
-// (transcriptEvidence): its take is durable before any answer, and a person's Send whose client
-// takes receipts is answered taken only once a sync covers that row (answerTaken). Its echo, which
-// still comes, then decides nothing more (echoed).
+// takeSought takes the open step's frame that waits for its row (seeking), once its first read gap
+// has passed (sought), where the reads of the transcript have found that row or a fold of it, by
+// its UUID alone, as a read after its step would (transcriptEvidence): its take is durable before
+// any answer, and a person's Send whose client takes receipts is answered taken only once a sync
+// covers that row (answerTaken). Its echo, which still comes, then decides nothing more (echoed).
 func (b *bridge) takeSought() {
-	if !b.seeking() {
+	if !b.seeking() || !b.input.sought {
 		return
 	}
 	uuid := b.input.uuid
