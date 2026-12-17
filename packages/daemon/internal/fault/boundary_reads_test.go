@@ -252,7 +252,7 @@ var fileErrnoFunctions = map[string]string{
 	daemonModule + "/internal/paneuser.directoryBelow":                "stat a state-directory entry removed since its directory was read",
 	daemonModule + "/internal/paneuser.makeDirOnce":                   "stat a directory's name before making it",
 	daemonModule + "/internal/paneuser.renameNoFollow":                "stat a name before a rename replaces it",
-	daemonModule + "/internal/paneuser.renameUnlessThere":             "stat a rename's destination before taking it",
+	daemonModule + "/internal/rolefile.RenameUnlessThere":             "stat a rename's destination before taking it",
 	"(*" + daemonModule + "/internal/rolefile.walk).removeAt":         "unlink an entry or try removing it as a directory",
 	daemonModule + "/internal/workspace.removeCheckoutMarker":         "unlink an optional checkout marker",
 }

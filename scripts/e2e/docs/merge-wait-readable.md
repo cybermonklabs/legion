@@ -57,7 +57,10 @@ the broker is a native `nats-server`, GitHub is a REST stand-in for the pull req
 No agent runs:
 the package's fake runtime launches whatever claim a move starts, provisioning its own workspace so the daemon clones nothing, and the proof acts as no role.
 The three issues, their pull requests and their slots are seeded through the store, as every daemon test seeds its fixture, and so is the closed issue's reviewer decision, which no review of the proof's writes.
-So is the reviewer's claim of each of the two issues whose reviews the proof publishes, suspended as the release of an idle pod leaves it, with its session `ses-reviewer` kept, which the boot does not resume: every review's footer names that session, so each is the reviewer's own (`byReviewer` in `internal/workflow/review.go`), and without the claim each would wait, deciding nothing, since no session would be recorded.
+Each of the two reviewer claims whose reviews the proof publishes is suspended as the release of an idle pod leaves it, with its own issue-specific session and file kept.
+The seeded reviewer runs retain entry 1, its task and its pull-request snapshot.
+Every review's footer names that claim's stored session and run entry, so the review handler and state projection read the same round.
 The configuration, the store and its migrations, the HTTP API, the JetStream consumers, the review round and its stuck notice, the merge-state ladder and the state build are the real ones.
-No route and no table is read but `GET /legion/v1/state` and the `processed_events` row each envelope's own transaction writes, which is what a step waits on before it reads.
+The proof reads workflow outcomes through `GET /legion/v1/state` after each envelope's own transaction has written its `processed_events` row.
+Before publishing a review, it reads the seeded reviewer run and claim to bind the footer to their actual entry and session.
 `MERGE_WAIT_READABLE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log and the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`.

@@ -22,10 +22,11 @@
 // database at once. Which process's configuration decides who holds that name is a property of
 // processes that start and reserve in an order, which no single process can show.
 //
-// Its own build tag, and its own CI job, for the reason cmd/dispatch/multiprocess_test.go has
-// its: a row here builds a binary, starts several processes, and waits for Postgres to settle
-// a race between them, tens of seconds each, which go test's default per-package deadline in
-// the unit lane cannot hold.
+// Its own build tag, and its own CI target
+// (//packages/envoy/cmd/cipherd:cipherd_multiprocess_test), for the reason
+// cmd/dispatch/multiprocess_test.go has its: a row here builds a binary, starts several processes,
+// and waits for Postgres to settle a race between them, tens of seconds each, which go test's
+// default per-package deadline cannot hold.
 //
 // Every process of a fleet carries one BROKER_PUBLIC_URL, and each test client is pinned to one
 // process's real bound address while every URL it builds, signs and sends names that one public

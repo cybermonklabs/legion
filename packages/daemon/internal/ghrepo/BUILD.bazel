@@ -16,6 +16,7 @@ go_test(
         "ghrepo_test.go",
         "renames_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":ghrepo"],
     tags = ["x86_64"],
 )

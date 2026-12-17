@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
+# The two pins of the supervision table (supervise_table_pins_test).
 # keep
 TABLE_PINS = [
     "TestNoTwoEventTypesShareAKind",
@@ -32,6 +32,7 @@ go_library(
         "relaunch.go",
         "repoint.go",
         "reviewhead.go",
+        "role_entries.go",
         "secrets.go",
         "sessionhold.go",
         "sessionrun.go",
@@ -55,6 +56,7 @@ go_library(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
@@ -72,6 +74,7 @@ go_test(
     srcs = [
         "abandonedsession_test.go",
         "adopt_branch_test.go",
+        "adoption_copy_test.go",
         "adoption_refusal_test.go",
         "adoption_retry_test.go",
         "agedsession_test.go",
@@ -81,7 +84,9 @@ go_test(
         "boundwrite_test.go",
         "budgets_test.go",
         "busyturn_test.go",
+        "claim_pod_replacement_hold_test.go",
         "claimwrite_cut_test.go",
+        "claudebridge_consumer_test.go",
         "compact_test.go",
         "completion_interleaving_test.go",
         "controller_hold_test.go",
@@ -106,6 +111,7 @@ go_test(
         "held_prompt_rebuild_turn_end_test.go",
         "held_prompt_release_refusal_test.go",
         "held_prompt_test.go",
+        "identity_joined_review_test.go",
         "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
@@ -184,6 +190,7 @@ go_test(
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
         "review_head_test.go",
+        "role_entries_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",
@@ -243,6 +250,7 @@ go_test(
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":supervise"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -253,19 +261,23 @@ go_test(
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
@@ -285,7 +297,8 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
-    # Its own tags, not supervise_test's: the arm64 text-checks job runs it, so no x86_64.
+    deadline = 900,
+    # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [
         "no-sandbox",
         "requires-network",

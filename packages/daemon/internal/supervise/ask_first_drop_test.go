@@ -170,7 +170,7 @@ func TestTheQuestionARestartArmedEndsWithATaskWhoseDropIsOwed(t *testing.T) {
 		var waits, phaseHolds atomic.Bool
 		phaseHolds.Store(true)
 		r := restoredHeldUnconfirmed(t, heldTask(), &waits, func(h *harness) {
-			h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) {
+			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
 				return phaseHolds.Load(), nil
 			}
 		})
