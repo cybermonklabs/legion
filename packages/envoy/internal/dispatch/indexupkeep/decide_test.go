@@ -139,12 +139,20 @@ func TestAnEndThatAnotherDecidedIsNeitherRecordedNorLoggedAgain(t *testing.T) {
 		}
 		return rebuild, cleanup
 	}
-	for _, outcome := range []Outcome{OutcomeFailure, OutcomeCompleted} {
-		h.upkeep.endRebuild(h.ctx, rebuildEnd{table: "public.eo", index: "public.eo_a", started: rebuildAt.Add(-time.Minute), outcome: outcome})
-		h.upkeep.endCleanup(h.ctx, cleanupEnd{table: "public.eo", started: cleanupAt.Add(-time.Minute), outcome: outcome})
+	for _, step := range []struct {
+		outcome Outcome
+		due     bool // the table's cycle is due, so a completion rebaselines the index and joins the cycle
+	}{{OutcomeFailure, false}, {OutcomeCompleted, false}, {OutcomeCompleted, true}} {
+		where := ""
+		if step.due {
+			h.exec(`update index_upkeep_tables set cycle_due_at = now() where table_name = 'public.eo'`)
+			where = " in a due cycle"
+		}
+		h.upkeep.endRebuild(h.ctx, rebuildEnd{table: "public.eo", index: "public.eo_a", started: rebuildAt.Add(-time.Minute), outcome: step.outcome})
+		h.upkeep.endCleanup(h.ctx, cleanupEnd{table: "public.eo", started: cleanupAt.Add(-time.Minute), outcome: step.outcome})
 		if r, c := starts(); len(h.lines(LineRebuild)) != 0 || len(h.lines(LineCleanup)) != 0 || h.held("eo") != nil || r == nil || c == nil {
-			t.Fatalf("an end whose start the record no longer holds at its time writes and logs nothing; after a %s end it logged %q and %q, "+
-				"held %v, and left the starts %v and %v, want no line, no hold and both starts kept", outcome, h.lines(LineRebuild),
+			t.Fatalf("an end whose start the record no longer holds at its time writes and logs nothing; after a %s end%s it logged %q and %q, "+
+				"held %v, and left the starts %v and %v, want no line, no hold and both starts kept", step.outcome, where, h.lines(LineRebuild),
 				h.lines(LineCleanup), h.held("eo"), r, c)
 		}
 	}
