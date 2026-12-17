@@ -20,6 +20,17 @@ import {
   registerPodSession,
   releasePodSessions,
 } from "./fake-broker-exchange";
+import {
+  carriedEnrollments,
+  createEnrollment,
+  deleteEnrollment,
+  emptyLauncherState,
+  type LauncherState,
+  readLauncherConfig,
+  readSelf,
+  renewEnrollment,
+  tokenLogin,
+} from "./fake-broker-launcher";
 import { fakeBrokerAnswer, fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { harnessPorts } from "./harness-ports";
 
@@ -51,10 +62,14 @@ import { harnessPorts } from "./harness-ports";
 // RFC 8693 trade a Legion daemon on `dispatch_token_broker` makes for its own Dispatch token
 // (tradeAnswer), and, where FAKE_BROKER_EXCHANGE_AUDIENCE configures a pod exchange, a pod's trade
 // of its Kubernetes ServiceAccount token and the daemon's `POST /v1/oauth/exchange/pod-sessions`
-// and `.../release` (e2e/fake-broker-exchange.ts, which says what each reads and refuses). Every
-// other broker route answers 404. With FAKE_BROKER_TLS_CERT and FAKE_BROKER_TLS_KEY naming a PEM
-// certificate and its key it serves https, on FAKE_BROKER_HOSTNAME where that is set (127.0.0.1
-// otherwise), as scripts/e2e/lib/kind-broker.sh runs it in a kind cluster.
+// and `.../release` (e2e/fake-broker-exchange.ts, which says what each reads and refuses). It
+// answers a Legion daemon's token login at `POST /v1/launcher-credentials/token`, its enrolments
+// of its pods' keys at `/v1/enrollments` (`POST`, `DELETE /{id}`, `POST /carried`) and a pod's
+// `POST /v1/enrollments/{id}/renew` and `GET /v1/enrollments/self` (e2e/fake-broker-launcher.ts,
+// configured by FAKE_BROKER_SERVICE_LOGINS, FAKE_BROKER_SERVICES and FAKE_BROKER_SERVICE_ENROLLERS).
+// Every other broker route answers 404. With FAKE_BROKER_TLS_CERT and FAKE_BROKER_TLS_KEY naming
+// a PEM certificate and its key it serves https, on FAKE_BROKER_HOSTNAME where that is set
+// (127.0.0.1 otherwise), as scripts/e2e/lib/kind-broker.sh runs it in a kind cluster.
 // A box-approve request seeded through /__fixture/machine-logins names its sign-in by id.
 // /__fixture/decisions exposes the received decision scopes and browser header beside each id.
 
@@ -122,6 +137,8 @@ interface FakeBrokerState {
   signIns: FakeSignIn[];
   /** The pod-session registrations and the registrar each session name is bound to. */
   exchange: ExchangeState;
+  /** The launcher credentials and enrolments (e2e/fake-broker-launcher.ts). */
+  launcher: LauncherState;
 }
 
 function emptyState(): FakeBrokerState {
@@ -135,6 +152,7 @@ function emptyState(): FakeBrokerState {
     pending: [],
     signIns: [],
     exchange: emptyExchangeState(),
+    launcher: emptyLauncherState(),
   };
 }
 
@@ -329,6 +347,8 @@ function proofKey(proof: string | null): JsonWebKey | undefined {
 /** The pod exchange FAKE_BROKER_EXCHANGE_AUDIENCE and its fellows configure, read once at start;
  *  undefined serves no pod (e2e/fake-broker-exchange.ts). */
 const exchangeConfig = readExchangeConfig(process.env);
+/** The token login and enrolments' configuration (e2e/fake-broker-launcher.ts). */
+const launcherConfig = readLauncherConfig(process.env);
 
 /** The broker's answer to an RFC 8693 trade, as packages/envoy's cipherclient reads it
  *  (`access_token`, `token_type` DPoP and a positive `expires_in`): a token e2e/fake-broker-token.ts
@@ -478,6 +498,25 @@ const server = Bun.serve({
     }
     if (exchangeConfig !== undefined && request.method === "POST" && url.pathname === "/v1/oauth/exchange/pod-sessions/release") {
       return releasePodSessions(exchangeConfig, state.exchange, request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/launcher-credentials/token") {
+      return tokenLogin(launcherConfig, state.launcher, request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/enrollments") {
+      return createEnrollment(launcherConfig, state.launcher, request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/enrollments/carried") {
+      return carriedEnrollments(state.launcher, request);
+    }
+    if (request.method === "GET" && url.pathname === "/v1/enrollments/self") {
+      return readSelf(state.launcher, request);
+    }
+    const enrollment = /^\/v1\/enrollments\/([^/]+)(\/renew)?$/.exec(url.pathname);
+    if (enrollment?.[1] !== undefined && request.method === "DELETE" && enrollment[2] === undefined) {
+      return deleteEnrollment(state.launcher, request, decodeURIComponent(enrollment[1]));
+    }
+    if (enrollment?.[1] !== undefined && request.method === "POST" && enrollment[2] !== undefined) {
+      return renewEnrollment(launcherConfig, state.launcher, request, decodeURIComponent(enrollment[1]));
     }
     // One person's sign-ins, as internal/cipher/api/handlers_ui_personsignin.go lists them: the
     // person the caller names and nobody else, since that is what keeps one person off another's.

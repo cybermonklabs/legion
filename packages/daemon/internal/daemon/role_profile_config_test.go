@@ -103,13 +103,15 @@ type kindBroker struct {
 }
 
 // The broker's pod exchange as kind-broker.sh configures it: the audience of the token each pod
-// trades, which the daemon projects into every pod it builds, and the ConfigMap the script makes
-// in the legion namespace holding the run's CA as ca.pem, which every pod mounts at
-// kindBrokerCADir.
+// trades, which the daemon projects into every pod it builds, the ConfigMap the script makes in the
+// legion namespace holding the run's CA as ca.pem, which every pod mounts at kindBrokerCADir, and
+// the ServiceAccount every pod runs as. A namespace's default account will not do: the broker
+// refuses it in every setting, since every pod of the namespace that names no account runs as it.
 const (
 	kindBrokerExchangeAudience = "legion-broker-exchange"
 	kindBrokerCAConfigMap      = "legion-broker-ca"
 	kindBrokerCADir            = "/etc/legion-broker-ca"
+	kindBrokerPodAccount       = "legion-worker"
 )
 
 // agentSecrets is the runtime.kubernetes.agent_secrets block naming b, its audience the default.
@@ -117,10 +119,11 @@ func (b kindBroker) agentSecrets() map[string]any {
 	return map[string]any{"url": b.URL, "token_file": b.TokenFile, "exchange_audience": kindBrokerExchangeAudience}
 }
 
-// trustedBy adds the run's CA to pod, a pod block of the file: the ConfigMap mounted at
-// kindBrokerCADir, SSL_CERT_DIR naming that directory, which Go's TLS reads beside the system
-// bundle (the shim, the launcher and agent-secrets), and NODE_EXTRA_CA_CERTS naming the file,
-// which Bun and Node read beside their own roots (each role's Dispatch client and Claude Code).
+// trustedBy adds the run's CA to pod, a pod block of the file, and runs it as
+// kindBrokerPodAccount: the ConfigMap mounted at kindBrokerCADir, SSL_CERT_DIR naming that
+// directory, which Go's TLS reads beside the system bundle (the shim, the launcher and
+// agent-secrets), and NODE_EXTRA_CA_CERTS naming the file, which Bun and Node read beside their
+// own roots (each role's Dispatch client and Claude Code).
 func (b kindBroker) trustedBy(pod map[string]any) map[string]any {
 	env, _ := pod["env"].(map[string]string)
 	env = maps.Clone(env)
@@ -132,6 +135,7 @@ func (b kindBroker) trustedBy(pod map[string]any) map[string]any {
 	mounts, _ := pod["volume_mounts"].([]any)
 	trusted := maps.Clone(pod)
 	trusted["env"] = env
+	trusted["service_account"] = kindBrokerPodAccount
 	trusted["volumes"] = append(slices.Clone(volumes), map[string]any{
 		"name": kindBrokerCAConfigMap, "config_map": map[string]any{"name": kindBrokerCAConfigMap, "items": []any{map[string]string{"key": "ca.pem", "path": "ca.pem"}}},
 	})
@@ -147,16 +151,16 @@ var kindSmallResources = map[string]string{"cpu": "2", "cpu_request": "100m", "m
 func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 	t.Helper()
 	file := map[string]any{
-		"project":                     f.Project,
-		"port":                        f.Port,
-		"bind":                        f.Bind,
-		"postgres_dsn":                f.DSN,
-		"state_dir":                   f.StateDir,
-		"daemon_url":                  f.DaemonURL,
-		"operator_token_file":         f.OperatorTokenFile,
-		"envoy_url":                   f.EnvoyURL,
-		"envoy_token_file":            f.EnvoyTokenFile,
-		"dispatch_url":                f.DispatchURL,
+		"project":             f.Project,
+		"port":                f.Port,
+		"bind":                f.Bind,
+		"postgres_dsn":        f.DSN,
+		"state_dir":           f.StateDir,
+		"daemon_url":          f.DaemonURL,
+		"operator_token_file": f.OperatorTokenFile,
+		"envoy_url":           f.EnvoyURL,
+		"envoy_token_file":    f.EnvoyTokenFile,
+		"dispatch_url":        f.DispatchURL,
 		// Dispatch takes a step's handoff only from the project's own daemon, proven by the token
 		// it trades at the broker, so every proof's daemon is on the broker (bootreads.go's
 		// sharedBearerRefusal): under tmux beside the panes' bearer, under kubernetes beside

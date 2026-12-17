@@ -17,7 +17,7 @@ const podAudience = "cipher";
 const exchangeAudience = "legion-broker-exchange";
 const daemonAccount = "system:serviceaccount:legion:legion-daemon";
 const otherDaemon = "system:serviceaccount:legion:other-daemon";
-const rolesAccount = "system:serviceaccount:legion:default";
+const rolesAccount = "system:serviceaccount:legion:legion-worker";
 const unlistedAccount = "system:serviceaccount:legion:unlisted";
 const daemonPodAccount = "system:serviceaccount:legion-system:legion-daemon-exchange";
 

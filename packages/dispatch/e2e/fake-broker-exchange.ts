@@ -98,11 +98,20 @@ export function readExchangeConfig(
     throw new Error("FAKE_BROKER_POD_AUDIENCE must differ from FAKE_BROKER_EXCHANGE_AUDIENCE");
   }
   const words = (name: string) => (env[name] ?? "").split(/\s+/).filter((word) => word !== "");
+  const notDefault = (name: string, entry: string, account: string) => {
+    if (account.endsWith(":default")) {
+      throw new Error(
+        `${name} entry ${entry} names a namespace's default account, which every pod of the namespace that names no account runs as; the real broker refuses it`
+      );
+    }
+  };
   const registrars = words("FAKE_BROKER_POD_REGISTRARS").map((pair) => {
     const parts = pair.split("=");
     if (parts.length !== 2 || parts.some((part) => part === "")) {
       throw new Error(`FAKE_BROKER_POD_REGISTRARS entry ${pair} is not registrar=account`);
     }
+    notDefault("FAKE_BROKER_POD_REGISTRARS", pair, parts[0]);
+    notDefault("FAKE_BROKER_POD_REGISTRARS", pair, parts[1]);
     return [parts[0], parts[1]] as const;
   });
   const accounts = new Map<string, ExchangeAccount>();
@@ -120,6 +129,7 @@ export function readExchangeConfig(
         `FAKE_BROKER_EXCHANGE_ACCOUNTS entry ${entry} is not account=PROJECT=person[=session]`
       );
     }
+    notDefault("FAKE_BROKER_EXCHANGE_ACCOUNTS", entry, account);
     if (accounts.has(account)) {
       throw new Error(`FAKE_BROKER_EXCHANGE_ACCOUNTS lists ${account} twice`);
     }
@@ -154,16 +164,19 @@ function rowKey(podUID: string, session: string): string {
 }
 
 /** What the fake reads of a ServiceAccount token: its subject (the account), its audiences, its
- *  expiry and the uid of the pod it is bound to, "" when it is bound to none. */
-interface AccountClaims {
+ *  expiry, its issue and expiry times in seconds where it names them, and the uid of the pod it is
+ *  bound to, "" when it is bound to none. */
+export interface AccountClaims {
   readonly subject: string;
   readonly audiences: readonly string[];
   readonly podUID: string;
   readonly expired: boolean;
+  readonly issuedAt?: number;
+  readonly expiresAt?: number;
 }
 
 /** The claims of a JWT, or undefined for a token that is no JWT naming a subject. */
-function accountClaims(token: string): AccountClaims | undefined {
+export function accountClaims(token: string): AccountClaims | undefined {
   const parts = token.split(".");
   if (parts.length !== 3 || parts[1] === undefined || parts[1] === "") return undefined;
   let claims: unknown;
@@ -193,10 +206,12 @@ function accountClaims(token: string): AccountClaims | undefined {
     audiences,
     podUID: typeof uid === "string" ? uid : "",
     expired: typeof record.exp === "number" && record.exp * 1000 <= Date.now(),
+    ...(typeof record.iat === "number" ? { issuedAt: record.iat } : {}),
+    ...(typeof record.exp === "number" ? { expiresAt: record.exp } : {}),
   };
 }
 
-function brokerError(status: number, code: string, error: string): Response {
+export function brokerError(status: number, code: string, error: string): Response {
   return Response.json({ code, error }, { status });
 }
 
@@ -220,7 +235,8 @@ function validSession(session: string): boolean {
 }
 
 /** The registrar a pod-session route's bearer names, or the refusal of it (serviceCaller): the
- *  daemon's own ServiceAccount token, for the broker's own audience. */
+ *  daemon's own ServiceAccount token, for the broker's own audience, living at most an hour (and
+ *  the proof skew, 60 s) from its issue. */
 function registrarOf(config: ExchangeConfig, request: Request): AccountClaims | Response {
   const header = request.headers.get("Authorization") ?? "";
   const claims = header.startsWith("Bearer ") ? accountClaims(header.slice(7)) : undefined;
@@ -230,12 +246,15 @@ function registrarOf(config: ExchangeConfig, request: Request): AccountClaims | 
   if (claims.expired) {
     return brokerError(401, "ACCOUNT_TOKEN_EXPIRED", "the ServiceAccount token has expired");
   }
+  if (claims.issuedAt === undefined || claims.expiresAt === undefined || claims.expiresAt - claims.issuedAt > 3600 + 60) {
+    return brokerError(401, "ACCOUNT_TOKEN_TOO_LONG_LIVED", "the ServiceAccount token lives longer than an hour from its issue");
+  }
   return claims;
 }
 
 /** A JSON body holding no member but those named, or undefined: the broker's readJSON refuses an
  *  unknown field and a body that is no object. */
-async function strictBody(
+export async function strictBody(
   request: Request,
   members: readonly string[]
 ): Promise<Record<string, unknown> | undefined> {
