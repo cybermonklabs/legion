@@ -452,7 +452,12 @@ jobs:
         with:
           name: ci-source
           path: ${{ runner.temp }}/ci-source
+      # "Keep the ordinary run's evidence" (always()) and leg 1's graph-check steps (!cancelled())
+      # call scripts this checkout writes, so each also requires it (steps.checkout.outcome ==
+      # 'success'): after a failed download or checkout their own failure would make the merge bot
+      # read the setup failure as the change's.
       - &source-checkout
+        id: checkout
         name: Check out this run's commit from the targets job's checkout
         run: |
           tar -xf "$RUNNER_TEMP/ci-source/source.tar" --no-same-owner
@@ -661,7 +666,7 @@ jobs:
         run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
       - &evidence
         name: Keep the ordinary run's evidence
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
       - &daily
         name: Run the daily pair from nothing and compare it
@@ -712,7 +717,7 @@ jobs:
       # Bazel the checks run here (and so does a leg 1 whose restores step failed).
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Set up Go for the graph checks
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -720,7 +725,7 @@ jobs:
           token: ''
           cache: false
       - name: Set up Bazel for the graph checks
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: ./.github/actions/setup-bazel
         with:
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
@@ -729,7 +734,7 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
