@@ -144,6 +144,10 @@ type rerun struct {
 	code, path  string
 	reads, read bool
 	ended       bool
+	// ran is when the run again in progress began, and longest the longest run again so far,
+	// which again keeps in reserve before the bound.
+	ran     time.Time
+	longest time.Duration
 }
 
 // rerunOf is the rerun of work under ctx, to make once the work has failed. Under a cut every
@@ -157,11 +161,16 @@ func (p *Pool) rerunOf(ctx context.Context, work string, known access, statement
 
 // again answers whether the work, whose run failed with err, runs again: a read cut by a failover
 // (FailoverCut), or a write that pgconn.SafeToRetry shows sent nothing, while its context lives
-// and its bound holds. It writes FailoverRetryLine and waits the schedule's wait first, the time
-// left of the bound at most; a context that ends in the wait runs nothing more. Work that ran
+// and its bound holds. It starts no wait and no run again it cannot end within the bound: where
+// the schedule's wait and the longest run again so far would not end before the bound, it gives
+// up at once, so the work answers its error within the bound. Otherwise it writes
+// FailoverRetryLine and waits; a context that ends in the wait runs nothing more. Work that ran
 // again and runs no more writes FailoverEndLine.
 func (r *rerun) again(err error) bool {
 	now := time.Now()
+	if !r.ran.IsZero() {
+		r.longest = max(r.longest, now.Sub(r.ran))
+	}
 	code, cut := r.cut(err)
 	if !cut || r.ctx.Err() != nil {
 		r.end(now, FailoverGaveUp, err)
@@ -174,12 +183,11 @@ func (r *rerun) again(err error) bool {
 			r.bound = deadline
 		}
 	}
-	left := r.bound.Sub(now)
-	if left <= 0 {
+	wait := failoverRetryWaits.Wait(r.attempt)
+	if !now.Add(wait + r.longest).Before(r.bound) {
 		r.end(now, FailoverGaveUp, err)
 		return false
 	}
-	wait := min(failoverRetryWaits.Wait(r.attempt), left)
 	r.attempt++
 	r.code = code
 	r.log().Info(FailoverRetryLine, "path", r.path, "route", accesslog.RouteOf(r.ctx), "work", r.work, "read", r.reads,
@@ -191,6 +199,7 @@ func (r *rerun) again(err error) bool {
 		r.end(time.Now(), FailoverGaveUp, r.ctx.Err())
 		return false
 	case <-timer.C:
+		r.ran = time.Now()
 		return true
 	}
 }
