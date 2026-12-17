@@ -8,19 +8,19 @@ Read its state, its position and the head of its merge group. Read its removals 
 
 ## When an entry comes out or enters again
 
-Take a queued entry out only right before you push a new head that the host refuses while the pull request is queued (GitHub's `GH006`), or to close the pull request. Where a push takes the entry out itself, take nothing out. This holds for every role. A change in Dispatch, such as a new spec or Verification version, a design gate or a review round, takes no entry out. Never take an entry out and enter the same head again, and never take one out to change its place, because a removal makes GitHub rebuild merge groups behind it, passed ones included. After GitHub removes an entry, enter its head again only as the rows below say.
+Take a queued entry out only right before you push a new head that the host refuses while the pull request is queued (GitHub's `GH006`), or to close the pull request. Where a push takes the entry out itself, take nothing out. This holds for every role. A change in Dispatch, such as a new spec or Verification version, a design gate or a review round, takes no entry out. Never take an entry out to change its place. Never take one out and enter the same head again, except in INFRA-5218's two cases, each a row below: a confirmed conflict with the base, where you take the entry out, merge the base forward and push the new head; and an entry that GitHub keeps `UNMERGEABLE` with no merge group and no conflict, where you take it out and enter the same head again. A removal makes GitHub rebuild merge groups behind it, passed ones included. After GitHub itself removes an entry, enter the same head again only as the rows below say: after a failed check at most twice, recording the flake as your project's flake rule says, and after an entry ahead that it conflicted with left without merging.
 
 | What you read | Do |
 | --- | --- |
 | A finding, the change's own failure or a confirmed conflict needs a new head | Push the checked new head, taking the entry out right before the push where the host refuses it while queued. Enqueue the new head once its required reviews and checks pass. |
 | `DIRTY`, or the daemon's merge-forward message, for a queued head | Neither shows a conflict alone. Test the head with `git merge-tree` against the base's tip. A confirmed conflict is the merger's to resolve through `skill://legion-pr-state` part 4, in the current phase. Push the checked resolution as the preceding row says. A clean tree: take nothing out and push nothing. End that wait with a `WAITING` line about the queue entry. |
 | A `merge_conflict` removal | Test the head the same way. A conflict: merge the base. A clean tree: the conflict was with an entry ahead. Enqueue the same head once more, once for each head, and record it as below. |
-| `UNMERGEABLE` with no merge group, and a clean tree | Take nothing out. While an entry ahead conflicts with the head, wait. Where the entry stays `UNMERGEABLE` once no entry ahead conflicts, tell the architect once. |
+| `UNMERGEABLE` with no merge group, and a clean tree | Wait while an entry ahead conflicts with the head. Then take the entry out and enqueue the same head again, once for each head (INFRA-5218). |
 | `UNMERGEABLE` on a merge group | Take nothing out. Decide the failed check's cause as below. The change's own fault and the base's newer code each get a new head. For another cause, tell the architect once. |
 | A `failed_checks` removal | Decide its cause as below. |
 | A `manual` removal | Follow the recorded cause, or ask the architect. |
 
-A further enqueue after a `merge_conflict` removal: record it in a comment whose first line starts `Merge queue entry enqueued once more at <head>:`. Before a further enqueue, read these comments. Where one already records a further enqueue of this head, enqueue nothing, and tell the architect.
+Before the take-out of an `UNMERGEABLE` entry, post a comment on the issue that names the cause. Its first line starts `Merge queue entry UNMERGEABLE at <head>:`. That comment also records the further enqueue. A further enqueue after a `merge_conflict` removal has no take-out: record it in a comment whose first line starts `Merge queue entry enqueued once more at <head>:`. Before a further enqueue, read these comments. Where one already records a further enqueue of this head, enqueue nothing, and tell the architect.
 
 ## A merge group that failed
 

@@ -897,11 +897,9 @@ conflict it cannot resolve, or for a check the repository requires that the chan
 where the fix is a change to the change's own logic that no merge of the base resolves, saying why.
 A design change that makes the head stale still sends it back under the design gate's rule.
 
-The merger takes an entry out of the merge queue only right before it pushes a new head that
-GitHub refuses while the pull request is queued, or to close the pull request, and never to change
-the entry's place in the queue: an entry taken out and entered again goes to the back, and a push to
-a queued head starts its checks again. After GitHub removes an entry, the merger enters the same
-head again only as below. A merge group's
+The merger takes an entry out of the merge queue, or enters the same head again, only where its
+prompt says so, and never to change the entry's place in the queue: an entry taken out and entered
+again goes to the back, and a push to a queued head starts its checks again. A merge group's
 checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one
 again. A merge queue that takes the pull request out because its checks failed comes to the merger
 as a check that failed. The merger reads each required check that failed on the removal's merge
@@ -958,14 +956,19 @@ can still merge the entry, and a dequeue would lose that merge and make GitHub b
 behind it again. A removal that GitHub makes later is handled as above. A failed `merge-window`
 there is the merge window's verdict, not a check that failed: it takes nothing out. A head with no
 merge group that conflicts only with the merge group of an entry
-ahead: the merger makes no forward merge and keeps its entry in the queue; where its entry stays
-`UNMERGEABLE` with no merge group once no entry ahead conflicts, it takes nothing out and tells the
+ahead: the merger makes no forward merge and keeps its entry in the queue while that entry is
+queued; once no entry ahead conflicts and its entry is still `UNMERGEABLE` with no merge group, it
+takes the entry out and queues the same head once more, the head's one further enqueue. Where the
+head has used that enqueue already, the merger keeps the entry in the queue and tells the
 architect once. An entry with a merge group that merges cleanly onto the base and on which no
 required check other than `merge-window` failed has no cause the merger can find: it keeps the
 entry in the queue and tells the architect once. `git merge-tree` exits 1 both for a conflict and
 for a revision it cannot read, so the merger counts a conflict only where the first line it prints
 is a tree id. A fetch or any other read that fails decides nothing until
-the next read. The daemon adds no read, wake or timer for it.
+the next read. The merger records each removal it makes, and the further enqueue, in a comment on
+the issue whose first line starts `Merge queue entry UNMERGEABLE at <head>:`, and a removal that
+such a comment records is its own act, not a person's dequeue. The daemon adds no read, wake or
+timer for it.
 
 The daemon's own reading of the merged pull request, by GitHub's webhook or by its own read,
 records the merge, whether the merger's completion arrived before that or after it.

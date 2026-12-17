@@ -28,8 +28,10 @@ body: |-
   one pass. The reviewer sends the architect one message of comment links, only in a round that
   needs its decision or act. Every role takes a merge queue entry out only right before it pushes
   a new head that the host refuses while the pull request is queued, or to close the pull request:
-  a change in Dispatch takes no entry out, and no role takes out and enters again the same head or
-  takes an entry out to move it. The controller's own prompt holds the project's intake rule.
+  a change in Dispatch takes no entry out, no role takes an entry out to move it, and no role takes
+  out and enters again the same head, except in the two cases of the merger's queue rules: a
+  conflict with the base, and an entry GitHub keeps `UNMERGEABLE` with no merge group and no
+  conflict. The controller's own prompt holds the project's intake rule.
   A tester's or reviewer's cleanup keeps out each hunk whose
   neutrality is uncertain, and that uncertainty returns no work: a reviewer's deletion the
   procedure is unsure of or finds not neutral stays in and goes to the implementer as a smaller
