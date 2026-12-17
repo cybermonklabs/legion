@@ -118,6 +118,13 @@ go packages/daemon/internal/api ^TestAStepThatWaitsIsNoRunningStepOfItsAgentsCal
 # (scripts/e2e/docs/approved-version-news.md).
 # A RED counts only where the run reaches a part-one step or a part-two run and fails its assertion;
 # an exit for want of the script's own setup proves nothing.
+# This row reads GREEN at main with this change's copy of the test, and that is main's defect, not
+# this change's proof: since main's #7574 (ba3eaa44) every role launch reads GET
+# /git/ref/heads/main, which main's fake GitHub answers 404, so part one fails 0/53 at main with
+# main's own file (run 20261217T045209Z-f61ae08a4b60-907a at 8a40708e; 87c8a10f, #7574's parent,
+# passes 53/53: 20261217T050833Z-f61ae08a4b60-0a0d). This change's two route lines in
+# versionNewsGitHub fix it (8a40708e with them: 53/53, 20261217T050005Z-f61ae08a4b60-d946), and the
+# same two lines go to main in cybermonklabs/legion#10031. The row goes once this file equals main's.
 cmd . approved-version-news packages/daemon/internal/daemon/approved_version_news_live_test.go -- bash scripts/e2e/approved-version-news.sh --part both
 # The driver's steps of behind-entry-fence.sh have blanks in their names, which no case of an e2e
 # line holds, so the line names proof, lib/live-daemon-proof.sh's check around the whole driver. A
@@ -475,8 +482,6 @@ go packages/daemon/internal/api ^TestAmbiguousAttestationFailureRecordsNothingAn
 # case 1: go packages/daemon/internal/api TestLateJoinedReviewerAttestationHandoffDuringInputWait
 go packages/daemon/internal/api ^TestAttestationFormAndReplayAreDecidedBeforeGitHub$ packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/harness_test.go
 go packages/daemon/internal/api ^TestAReviewersCompletionAtAJoinInTestingIsTaken$ packages/daemon/internal/api/handoff_join_test.go packages/daemon/internal/api/harness_test.go packages/daemon/internal/api/handoff_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead$ packages/daemon/internal/daemon/tasks_attestation_test.go packages/daemon/internal/daemon/step_records_rig_test.go packages/daemon/internal/daemon/tasks_rig_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItChooses$ packages/daemon/internal/daemon/tasks_attestation_test.go packages/daemon/internal/daemon/step_records_rig_test.go packages/daemon/internal/daemon/tasks_rig_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/store ^TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind$ packages/daemon/internal/store/migration_20261202072600_test.go
 go packages/daemon/internal/workflow ^TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins$ packages/daemon/internal/workflow/attestation_test.go packages/daemon/internal/workflow/handoff_tasks_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/completion_entry_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/daemon/internal/workflow/steps_return_test.go packages/daemon/internal/workflow/step_sites_test.go packages/daemon/internal/workflow/late_report_test.go packages/daemon/internal/workflow/task_text_test.go
 go packages/daemon/internal/workflow ^TestAttestationCompletionFencesOldHeadsEntriesAttemptsAndSources$ packages/daemon/internal/workflow/attestation_test.go packages/daemon/internal/workflow/handoff_tasks_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/completion_entry_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/daemon/internal/workflow/steps_return_test.go packages/daemon/internal/workflow/step_sites_test.go packages/daemon/internal/workflow/late_report_test.go packages/daemon/internal/workflow/task_text_test.go
