@@ -18,12 +18,15 @@ import (
 // Its way back drops the key read:<task>, the digest of a read's compared inputs this release
 // writes, which the release before would take for an input head, and deletes its version row, so a
 // roll forward drops again the markers the release before wrote in between; the markers it dropped
-// are not written back.
+// are not written back. Each run of it forgets the read facts this release applied (outbox events
+// keyed task-head-read:), so the same read asked again after a roll forward is applied, not dropped
+// as a duplicate; every other processed event stays.
 //
 // The faults it catches are a migration that leaves head:<task> on a task that is not done, one
 // that drops another key, a done task's marker or the marker of another task, a way back that
-// leaves read:<task> or drops another key, and a way back that keeps its version row, under which a
-// roll forward leaves the markers the release before wrote.
+// leaves read:<task> or drops another key, a way back that keeps its version row, under which a
+// roll forward leaves the markers the release before wrote, and a roll forward that keeps a read
+// fact, or forgets another event.
 func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing.T) {
 	t.Parallel()
 	const version = 20261217002142
@@ -88,6 +91,14 @@ func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing
 		}
 	}
 	exec(`update plan_tasks set joined_inputs = joined_inputs || jsonb_build_object('head:' || task, joined_head) where issue = 'LEGION-2'`)
+	events := map[[2]string]bool{
+		{"outbox", "task-head-read:LEGION-2:1:c:1:1:1:1:head-c:digest:"}:   false,
+		{"outbox", "task-attestations:LEGION-2:1:c:1:1:1:1:head-c:digest"}: true,
+		{"github", "task-head-read:delivery"}:                              true,
+	}
+	for event := range events {
+		exec(`insert into processed_events (source, event_id) values ($1, $2)`, event[0], event[1])
+	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +109,15 @@ func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing
 	} {
 		if got := inputsOf(id); !maps.Equal(got, want) {
 			t.Errorf("the joined inputs of task %s after the way back and a roll forward = %v, want %v", id, got, want)
+		}
+	}
+	for event, kept := range events {
+		var marked bool
+		if err := st.Pool().QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`, event[0], event[1]).Scan(&marked); err != nil {
+			t.Fatal(err)
+		}
+		if marked != kept {
+			t.Errorf("the processed event %s %s after the roll forward is kept %t, want %t", event[0], event[1], marked, kept)
 		}
 	}
 }
