@@ -5,11 +5,7 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -62,11 +58,7 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 // GitHub is a pastResultsGitHub.
 func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler, *pastResultsGitHub, *server) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	github := &pastResultsGitHub{t: t}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
