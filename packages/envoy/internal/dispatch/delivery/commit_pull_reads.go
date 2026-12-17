@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,7 +45,7 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 // head is another commit" holds later read-throughs (Settle). The hour avoids retrying that
 // settled answer every CommitPullReadStaleAfter, while allowing a later pull request opened
 // at the recorded commit to become a basis on a subsequent read. An unlimited settle would
-// leave that result at other_commit until the process restarts.
+// leave that result at other_commit indefinitely, across process restarts too.
 const CommitPullSettledFor = time.Hour
 
 // CommitPullHold is what holds one repository-and-commit pair at a moment (CommitPullReads.Held):
@@ -228,9 +230,9 @@ func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, ma
 
 // Complete ends the claim on sha's pull requests in repoFull granted at claimed: its holder stored
 // GitHub's answer, so a read inside the claim's span reads the stored rows. The span stays the
-// claim's.
-func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) {
-	c.end(repoFull, sha, claimed, CommitPullCompleted)
+// claim's. It reports whether this holder completed it and when that completed hold ends.
+func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (time.Time, bool) {
+	return c.end(repoFull, sha, claimed, CommitPullCompleted)
 }
 
 // Fail ends the claim on sha's pull requests in repoFull granted at claimed: its holder's ask of
@@ -252,18 +254,19 @@ func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
 // end makes hold what holds the pair where the claim granted at claimed still holds it in flight,
 // counting the completion where hold is CommitPullCompleted, and drops the entry where hold is
 // CommitPullUnheld. A claim that lapsed and was granted again is another holder's, whose entry
-// another moment names, so a late terminal call of the first holder leaves it as it is.
-func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold) {
+// another moment names, so a late terminal call of the first holder leaves it as it is. It reports
+// whether it ended this holder's claim and, unless it released it, when the resulting hold ends.
+func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := commitPullKey{repo: repoFull, sha: sha}
 	entry, found := c.holds[key]
 	if !found || entry.hold != CommitPullInFlight || !entry.claimed.Equal(claimed) {
-		return
+		return time.Time{}, false
 	}
 	if hold == CommitPullUnheld {
 		delete(c.holds, key)
-		return
+		return time.Time{}, true
 	}
 	if hold == CommitPullCompleted {
 		c.completions++
@@ -271,6 +274,7 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 	}
 	entry.hold = hold
 	c.holds[key] = entry
+	return entry.until, true
 }
 
 // Settle holds the asking about one repository and commit off for CommitPullSettledFor, as a
@@ -280,10 +284,10 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 // comparisonReader.readThroughHead). Without it the pair would be claimed again every
 // CommitPullReadStaleAfter for as long as the result is read, since nothing is stored at a commit
 // no pull request heads. The holder of a claim settles it in place of Complete, with the moment
-// its claim was granted. Settle records over whatever holds the pair but a claim in flight granted
-// at another moment: that claim is another holder's, granted once the caller's own lapsed, so a
-// late Settle leaves it as it is, as a late Complete, Fail or Release does (end). Where nothing
-// holds the pair, Settle records all the same.
+// its claim was granted. A retained entry may be settled only while that same claim is in flight:
+// a late terminal call leaves a newer holder's claim or finished hold as it is, and a finished
+// claim is counted once. Where nothing holds the pair, Settle records all the same. It reports
+// whether it settled this holder's claim and when that completed hold ends.
 //
 // It carries a moment because the answer does go stale: GitHub has answered about this commit
 // for now, and a pull request opened later can have its head at it, so the answer is believed
@@ -291,18 +295,20 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 // which is what makes the settling a longer bound of the same kind rather than a second rule:
 // the sweep drops it once it has passed, as it drops every other entry no claim can be refused
 // by.
-func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) {
+func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := commitPullKey{repo: repoFull, sha: sha}
-	if entry, found := c.holds[key]; found && entry.hold == CommitPullInFlight && !entry.claimed.Equal(now) {
-		return
+	if entry, found := c.holds[key]; found && (entry.hold != CommitPullInFlight || !entry.claimed.Equal(now)) {
+		return time.Time{}, false
 	}
 	if c.holds == nil {
 		c.holds = map[commitPullKey]commitPullEntry{}
 	}
 	c.completions++
-	c.holds[key] = commitPullEntry{hold: CommitPullCompleted, claimed: now, until: now.Add(CommitPullSettledFor), ended: c.completions}
+	until := now.Add(CommitPullSettledFor)
+	c.holds[key] = commitPullEntry{hold: CommitPullCompleted, claimed: now, until: until, ended: c.completions}
+	return until, true
 }
 
 // RecordCommitPullAnswered records, for every process on the database, that a writer stored
@@ -312,18 +318,20 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) {
 // or CommitPullSettledFor past the claim), and the writer records it once its store has returned,
 // so a read that finds the row finds the stored rows too. A row already holding the pair keeps the
 // later of its moment and notBefore, as a settle outlasts a claim's span in the process's own map.
-// The same statement drops every other row whose moment had passed at now, which refuses nothing,
-// so the table holds no more than the pairs read within the last CommitPullSettledFor.
+// A separate statement then drops every row whose moment had passed at now, which refuses nothing,
+// so the table holds no more than the pairs read within the last CommitPullSettledFor. The answer
+// commits before that sweep takes any other row's lock, so concurrent recordings of expired pairs
+// cannot each delete the other's row and wait for their own upsert.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time) error {
 	if _, err := pool.Exec(ctx, `
-		with passed as (
-			delete from commit_pull_reads where not_before <= $4 and not (repo = $1 and sha = $2)
-		)
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = greatest(commit_pull_reads.not_before, excluded.not_before), answered = true
-	`, repoFull, sha, notBefore, now); err != nil {
+	`, repoFull, sha, notBefore); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
+	}
+	if _, err := pool.Exec(ctx, `delete from commit_pull_reads where not_before <= $1`, now); err != nil {
+		return fmt.Errorf("sweep the expired answered reads: %w", err)
 	}
 	return nil
 }
@@ -337,19 +345,15 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 	rows, err := q.Query(ctx, `
 		select repo, sha from commit_pull_reads where answered and not_before > $1 and sha = any($2)
 	`, now, shas)
-	if err != nil {
-		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
-	}
-	defer rows.Close()
 	answered := map[[2]string]bool{}
-	for rows.Next() {
-		var repo, sha string
-		if err := rows.Scan(&repo, &sha); err != nil {
-			return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
-		}
-		answered[[2]string{strings.ToLower(repo), sha}] = true
+	var repo, sha string
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&repo, &sha}, func() error {
+			answered[[2]string{strings.ToLower(repo), sha}] = true
+			return nil
+		})
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
 	}
 	return answered, nil

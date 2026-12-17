@@ -30,28 +30,51 @@ import (
 // beyond the answers a test lets through.
 const cutShortCommits = 17
 
+// cutShortHolds is the asks a GitHub stand-in holds: each is announced on held, by its commit or
+// pull request, and answered once the test releases them all (releaseAll) or the test ends.
+type cutShortHolds struct {
+	held    chan string
+	release chan struct{}
+	open    func()
+}
+
+func newCutShortHolds(t *testing.T) *cutShortHolds {
+	t.Helper()
+	h := &cutShortHolds{held: make(chan string, 4*cutShortCommits), release: make(chan struct{})}
+	h.open = sync.OnceFunc(func() { close(h.release) })
+	testcleanup.Add(t, h.open)
+	return h
+}
+
+// hold announces id and waits for releaseAll or for ctx's end.
+func (h *cutShortHolds) hold(ctx context.Context, id string) {
+	h.held <- id
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	}
+}
+
+// releaseAll answers every held ask, and every later ask at once.
+func (h *cutShortHolds) releaseAll() { h.open() }
+
 // cutShortGitHub answers the pull requests of each commit a read asks about: the first free commits
 // at once and every later one only once the test releases them (releaseAll), so a read can be cut
 // short holding exactly free answers. Each answer names one open pull request of the issue, 97,
 // whose head is another commit (newHeadCommit), which a writer's read stores and settles. It
 // counts each commit asked.
 type cutShortGitHub struct {
+	*cutShortHolds
 	mu       sync.Mutex
 	issue    string
 	free     int
 	answered []string
 	asked    map[string]int
-	held     chan string
-	release  chan struct{}
-	open     func()
 }
 
 func newCutShortGitHub(t *testing.T, issue string, free int) *cutShortGitHub {
 	t.Helper()
-	g := &cutShortGitHub{issue: issue, free: free, asked: map[string]int{}, held: make(chan string, 4*cutShortCommits), release: make(chan struct{})}
-	g.open = sync.OnceFunc(func() { close(g.release) })
-	testcleanup.Add(t, g.open)
-	return g
+	return &cutShortGitHub{cutShortHolds: newCutShortHolds(t), issue: issue, free: free, asked: map[string]int{}}
 }
 
 // answer is the commit-pulls answer of commitPullsFake.answers. A held ask waits for releaseAll or
@@ -66,18 +89,11 @@ func (g *cutShortGitHub) answer(ctx context.Context) func(repo, sha string) stri
 		}
 		g.mu.Unlock()
 		if !atOnce {
-			g.held <- sha
-			select {
-			case <-g.release:
-			case <-ctx.Done():
-			}
+			g.hold(ctx, sha)
 		}
 		return openPullAt(97, g.issue)(repo, newHeadCommit)
 	}
 }
-
-// releaseAll answers every held ask, and every later ask at once.
-func (g *cutShortGitHub) releaseAll() { g.open() }
 
 // answeredAtOnce is each commit answered before any was held, in the order GitHub answered them.
 func (g *cutShortGitHub) answeredAtOnce() []string {
@@ -95,23 +111,23 @@ func (g *cutShortGitHub) askedFrom() map[string]int {
 	return asked
 }
 
-// cutShort starts request on handler, waits for want of its fetches to be held at GitHub, ends the
-// request's context, waits for the handler to return, and answers what GitHub had been sent at
-// the moment of the cut (sent) and the response.
-func cutShort(t *testing.T, handler http.Handler, request *http.Request, github *cutShortGitHub, fake *commitPullsFake, want int) (int, *httptest.ResponseRecorder) {
+// cutShort starts request on handler, waits for want of its asks to be held at GitHub (held), ends
+// the request's context, waits for the handler to return, and answers what GitHub had been sent
+// at the moment of the cut (sent).
+func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-chan string, fake *commitPullsFake, want int) int {
 	t.Helper()
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
 	request = request.WithContext(ctx)
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); done <- answer }()
+	done := make(chan struct{})
+	go func() { handler.ServeHTTP(httptest.NewRecorder(), request); close(done) }()
 	for range want {
-		testwait.Receive(t, "the read's fetches to be held at GitHub", github.held)
+		testwait.Receive(t, "the read's asks to be held at GitHub", held)
 	}
 	sent := fake.sent()
 	cancel()
-	response := testwait.Receive(t, "the read cut short to return", done)
-	return sent, response
+	testwait.Receive(t, "the read cut short to return", done)
+	return sent
 }
 
 // cutShortIssue makes an issue of project in parityRepo on handler whose one before_merge check
@@ -137,7 +153,7 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 	github := newCutShortGitHub(t, issue, 0)
 	fake.answers(github.answer(t.Context()))
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	sent, _ := cutShort(t, handler, request, github, fake, resultsReadConcurrency)
+	sent := cutShort(t, handler, request, github.held, fake, resultsReadConcurrency)
 	github.releaseAll()
 	awaitBackgroundWrites(t, served)
 	if late := fake.sent() - sent; late != 0 {
@@ -148,9 +164,9 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 // A writer's read cut short after GitHub answered eight of its commits keeps those eight answers
 // where every process reads them: a second process on the same database, whose own claims start
 // empty as another pod's do, asks GitHub nothing about those commits, asks about each other commit
-// once, and finishes inside the daemon's ten-second bound. The kept answer is the stored pull
-// request too: the second process compares the check with pull request 97's head, which only the
-// first process's answers named.
+// once, and finishes inside the daemon's ten-second bound. The cut read stores pull request 97's
+// attributed head before the second process starts; the second process compares the check with
+// that head too.
 func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	// Not parallel: the second read measures the daemon's ten-second HTTP client deadline
 	// (deadlineResults).
@@ -161,9 +177,24 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
 	standIn.fake.answers(github.answer(t.Context()))
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	cutShort(t, first, request, github, standIn.fake, resultsReadConcurrency)
+	sent := cutShort(t, first, request, github.held, standIn.fake, resultsReadConcurrency)
 	github.releaseAll()
 	awaitBackgroundWrites(t, firstServed)
+	if late := standIn.fake.sent() - sent; late != 0 {
+		t.Errorf("Dispatch sent GitHub %d requests after the read's caller had gone, want none", late)
+	}
+	var stored bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (
+			select 1 from pull_request_heads
+			where repo = $1 and number = 97 and head_sha = $2 and issue_key = $3 and attribution_complete
+		)
+	`, parityRepo, newHeadCommit, issue).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored {
+		t.Fatal("the cut read did not store pull request 97's attributed head")
+	}
 	kept := github.answeredAtOnce()
 	if len(kept) != resultsReadConcurrency {
 		t.Fatalf("GitHub answered %d commits before the cut, want %d", len(kept), resultsReadConcurrency)
@@ -208,7 +239,7 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	found := parityStored(t, rig.database)
 	foundInProcess := fmt.Sprintf("%+v", &rig.served.commitPulls)
 	request := pair.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", parityReadOnlyToken, nil)
-	cutShort(t, rig.handler, request, github, standIn.fake, resultsReadConcurrency)
+	cutShort(t, rig.handler, request, github.held, standIn.fake, resultsReadConcurrency)
 	github.releaseAll()
 	awaitBackgroundWrites(t, rig.served)
 	if left := parityStored(t, rig.database); left != found {
@@ -229,28 +260,15 @@ func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 	clock := standingResultsClock(served)
 	issue, commits, _ := cutShortIssue(t, handler, served, "MID")
 	fake.answers(openPullAt(97, issue))
-	held := make(chan string, 4*cutShortCommits)
-	release := make(chan struct{})
-	free := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, free)
+	holds := newCutShortHolds(t)
 	fake.listsCommits(func(_, number string) string {
-		held <- number
-		select {
-		case <-release:
-		case <-t.Context().Done():
-		}
+		holds.hold(t.Context(), number)
 		return `[]`
 	})
 	found := parityStored(t, database)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice").WithContext(ctx)
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); done <- answer }()
-	testwait.Receive(t, "a fetch's read of the pull request's commit messages to be held", held)
-	cancel()
-	testwait.Receive(t, "the read cut short to return", done)
-	free()
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	cutShort(t, handler, request, holds.held, fake, 1)
+	holds.releaseAll()
 	awaitBackgroundWrites(t, served)
 	if left := parityStored(t, database); left != found {
 		t.Errorf("the read cut short kept a fetch the cut interrupted; it found\n%s\nand left\n%s", found, left)
@@ -259,5 +277,168 @@ func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 		if hold := served.commitPulls.Held(parityRepo, sha, clock.Now()); hold != delivery.CommitPullUnheld {
 			t.Errorf("the read cut short left %s held %v, want unheld", sha, hold)
 		}
+	}
+}
+
+// Kept answers follow the walk's order and recheck stored heads as the walk does. The first
+// planned answer names the second result's commit as its head; the second answer is an older
+// same-second observation of that pull request and is discarded once the first stores its head.
+func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) {
+	t.Parallel()
+	standIn := newReadThroughStandIn(t, parityRepo)
+	first, database, served := standIn.process(t, nil)
+	clock := standingResultsClock(served)
+	issue := issueInRepository(t, first, "ORDER", parityRepo, "Kept answers in walk order").Key
+	uploadDocument(t, first, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	commits, _ := latencyResults(t, first, issue, "k1", 2)
+	awaitBackgroundWrites(t, served)
+	// Results are walked newest first, the reverse of latencyResults' recording order.
+	standIn.fake.answers(func(repo, sha string) string {
+		head := commits[1]
+		if sha == commits[1] {
+			head = commits[0]
+		}
+		return openPullAt(97, issue)(repo, head)
+	})
+	holds := newCutShortHolds(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.resultsPrefetched = func() { holds.hold(r.Context(), "the completed prefetch") }
+		first.ServeHTTP(w, r)
+	})
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	cutShort(t, handler, request, holds.held, standIn.fake, 1)
+	served.resultsPrefetched = nil
+	holds.releaseAll()
+	var head string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select head_sha from pull_request_heads where repo = $1 and number = 97
+	`, parityRepo).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	if head != commits[0] {
+		t.Errorf("the kept answers left head %s, want the first answer's %s", head, commits[0])
+	}
+	if held := served.commitPulls.Held(parityRepo, commits[0], clock.Now()); held != delivery.CommitPullUnheld {
+		t.Errorf("the discarded answer left its commit held %v, want unheld", held)
+	}
+	if got := served.commitPulls.Completions(); got != 1 {
+		t.Errorf("the kept answers completed %d claims, want only the first answer's one", got)
+	}
+	second, _, secondServed := standIn.process(t, database)
+	secondServed.resultsClock = clock.Now
+	spent := standIn.fake.asks(parityRepo)
+	readResults(t, second, issue)
+	if asked := standIn.fake.asks(parityRepo) - spent; asked != 0 {
+		t.Errorf("the next process asked about the stored head or the answered commit %d times, want none", asked)
+	}
+}
+
+// A completed empty answer stands for every process until the five-minute claim span ends, at
+// which moment a new read asks GitHub again.
+func TestACompletedEmptyAnswerHoldsEveryProcessUntilItsSpanEnds(t *testing.T) {
+	t.Parallel()
+	standIn := newReadThroughStandIn(t, parityRepo)
+	first, database, served := standIn.process(t, nil)
+	clock := standingResultsClock(served)
+	issue := issueInRepository(t, first, "EMPTY", parityRepo, "No pull request yet").Key
+	uploadDocument(t, first, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	latencyResults(t, first, issue, "k1", 1)
+	awaitBackgroundWrites(t, served)
+	standIn.fake.answers(func(_, _ string) string { return `[]` })
+	spent := standIn.fake.asks(parityRepo)
+	readResults(t, first, issue)
+	if asked := standIn.fake.asks(parityRepo) - spent; asked != 1 {
+		t.Fatalf("the first process asked about the commit %d times, want once", asked)
+	}
+	second, _, secondServed := standIn.process(t, database)
+	secondServed.resultsClock = clock.Now
+	spent = standIn.fake.asks(parityRepo)
+	readResults(t, second, issue)
+	if asked := standIn.fake.asks(parityRepo) - spent; asked != 0 {
+		t.Errorf("the second process asked about the completed commit %d times before its span ended, want none", asked)
+	}
+	clock.Advance(delivery.CommitPullReadStaleAfter)
+	spent = standIn.fake.asks(parityRepo)
+	readResults(t, second, issue)
+	if asked := standIn.fake.asks(parityRepo) - spent; asked != 1 {
+		t.Errorf("the second process asked about the completed commit %d times at the end of its span, want once", asked)
+	}
+}
+
+// A holder that returns after its claim lapsed cannot publish a shared completion over the
+// replacement holder's failure, even where its own old answer named a pull request.
+func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := readThroughGitHub(t, parityRepo)
+	clock := standingResultsClock(served)
+	issue := issueInRepository(t, handler, "LATE", parityRepo, "A replaced read-through claim").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	commits, _ := latencyResults(t, handler, issue, "k1", 1)
+	awaitBackgroundWrites(t, served)
+	fake.answers(func(repo, _ string) string { return openPullAt(97, issue)(repo, newHeadCommit) })
+	served.resultsClaimed = func(_ context.Context, repo, sha string) {
+		clock.Advance(delivery.CommitPullReadStaleAfter)
+		again := clock.Now()
+		if !served.commitPulls.Claim(repo, sha, again) {
+			t.Fatal("the replacement holder was refused after the first claim lapsed")
+		}
+		served.commitPulls.Fail(repo, sha, again)
+	}
+	readResults(t, handler, issue)
+	served.resultsClaimed = nil
+	answered, err := delivery.AnsweredCommitPulls(t.Context(), database.Pool, commits, clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 0 {
+		t.Errorf("the late holder recorded shared answers over the replacement failure: %v", answered)
+	}
+	if held := served.commitPulls.Held(parityRepo, commits[0], clock.Now()); held != delivery.CommitPullFailed {
+		t.Errorf("the late holder changed the replacement failure to %v", held)
+	}
+	if got := served.commitPulls.Completions(); got != 0 {
+		t.Errorf("the rejected completion was counted %d times, want none", got)
+	}
+}
+
+// Once storing an answer succeeds, cancellation cannot discard the shared completion. A second
+// process asks nothing about the pair even when the caller leaves between the store and record.
+func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"settled head", "completed empty"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			standIn := newReadThroughStandIn(t, parityRepo)
+			first, database, served := standIn.process(t, nil)
+			clock := standingResultsClock(served)
+			issue := issueInRepository(t, first, "STORED", parityRepo, "A stored answer whose caller left").Key
+			uploadDocument(t, first, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+			latencyResults(t, first, issue, "k1", 1)
+			awaitBackgroundWrites(t, served)
+			standIn.fake.answers(func(repo, _ string) string {
+				if kind == "completed empty" {
+					return `[]`
+				}
+				return openPullAt(97, issue)(repo, newHeadCommit)
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stored := false
+			served.resultsStored = func(_ context.Context, _, _ string) { stored = true; cancel() }
+			request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice").WithContext(ctx)
+			first.ServeHTTP(httptest.NewRecorder(), request)
+			served.resultsStored = nil
+			if !stored {
+				t.Fatal("the read did not reach its completed store")
+			}
+			awaitBackgroundWrites(t, served)
+			second, _, secondServed := standIn.process(t, database)
+			secondServed.resultsClock = clock.Now
+			spent := standIn.fake.asks(parityRepo)
+			readResults(t, second, issue)
+			if asked := standIn.fake.asks(parityRepo) - spent; asked != 0 {
+				t.Errorf("the second process asked about the already-stored answer %d times, want none", asked)
+			}
+		})
 	}
 }
