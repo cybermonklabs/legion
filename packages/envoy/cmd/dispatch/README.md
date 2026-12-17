@@ -2703,6 +2703,14 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 ### Two builds at once
 
 A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a client of either build other than a browser page can reach a process of either build.
+
+A browser page that reaches a process of the other build is owed safe degradation, not full function:
+it sends a request answered `no route for <METHOD> <path>` again after 1, 2 and 4 seconds and then says that the action is not offered yet because a release is in progress (`web/src/api/client.ts`);
+its live socket, refused `INVALID_FRAME`, closes and reconnects with the backoff of a lost socket (`web/src/api/live-socket.ts`);
+it offers a reload once every live process serves one build that is not the page's (`web/src/features/shell/DeploymentResilience.tsx`);
+it keeps each write it has not seen confirmed, and it leaves a draft or held write it cannot read untouched, so typing survives a change of version, but for a damaged entry and another person's entry (`web/src/features/writes/tab-storage.ts`, `judgeEntry`).
+A sign-out is the exception: it clears every record the person's page stored, readable or not, since the person leaving a shared browser chose to.
+
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
 
 - **Request bodies.**
