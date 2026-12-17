@@ -203,6 +203,12 @@ class Wire:
         return json.loads(raw)
 
     def close(self):
+        # A thread blocked reading the file holds its lock, so closing the file first would wait
+        # for that read; shutting the socket down ends the read first.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.file.close()
         self.sock.close()
 
