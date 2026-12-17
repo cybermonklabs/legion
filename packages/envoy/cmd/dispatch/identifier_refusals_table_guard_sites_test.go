@@ -2300,6 +2300,9 @@ var identifierCountedKinds = map[string]string{
 // fold inside the window folds only its own; a recount, which replaces a class's count by the rows
 // committed (embedqueue/counts.go recountStatement at B), moves a true count by the same.
 func identifierCoverageCountsOwn(rows []identifierChangedRow, own []bool) {
+	if len(rows) > 0 {
+		return
+	}
 	items := func(image map[string]any) (int64, bool) {
 		if image == nil {
 			return 0, true
