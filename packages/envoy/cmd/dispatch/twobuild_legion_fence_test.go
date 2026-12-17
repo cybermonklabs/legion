@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -49,7 +48,7 @@ func fenceOf(t *testing.T, p *dispatchProcess, project string) int64 {
 func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
-	registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName(), 30*time.Second)
+	registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName())
 	var protocol int
 	if err := builds.database.Pool.QueryRow(context.Background(), `
 		select coalesce((select f.fence_protocol from server_process_fence_protocols f where f.instance = s.instance), 0)

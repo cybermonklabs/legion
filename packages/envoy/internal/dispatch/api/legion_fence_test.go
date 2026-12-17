@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -319,7 +320,7 @@ func (rig *fenceRig) oneConnectionServer(t *testing.T) (http.Handler, uint32) {
 	served := register(mux, t.Context(), callDeps)
 	served.serverFenceState = rig.served.serverFenceState
 	// Registered after the store's close and so run before it, as oneConnectionHandler's wait is.
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux, pid
 }
 
@@ -380,7 +381,7 @@ func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, adm
 	if err != nil {
 		t.Fatalf("register a process of this build: %v, want it admitted", err)
 	}
-	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	testcleanup.Add(t, func() { _ = registration.Deregister(context.Background()) })
 	return registration
 }
 

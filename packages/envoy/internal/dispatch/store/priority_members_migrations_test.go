@@ -86,13 +86,11 @@ const (
 func TestTheLegionFenceMigrationsTakeNoAccessExclusiveLockOnServerProcesses(t *testing.T) {
 	t.Parallel()
 	readerHolds := []string{"server_processes", "projects"}
-	requireMigrationsTakeNoAccessExclusiveLock(t, legionFencesVersion, legionFencesVersion, []migrationLockSpec{
-		{"20261202165325_legion_fences.up.sql", map[string][]string{"projects": {"ShareRowExclusiveLock"}},
-			"create table and create function", []string{"projects"}},
+	requireMigrationsTakeNoAccessExclusiveLock(t, legionFencesVersion, []migrationLockSpec{
+		{"20261202165325_legion_fences.up.sql", map[string][]string{"projects": {"ShareRowExclusiveLock"}}, []string{"projects"}},
 	}, readerHolds)
-	requireMigrationsTakeNoAccessExclusiveLock(t, legionFenceTriggerVersion, legionFenceTriggerVersion, []migrationLockSpec{
-		{"20261208055908_server_processes_legion_fence_trigger.up.sql", map[string][]string{"server_processes": {"ShareRowExclusiveLock"}},
-			"set and create trigger", []string{"server_processes"}},
+	requireMigrationsTakeNoAccessExclusiveLock(t, legionFenceTriggerVersion, []migrationLockSpec{
+		{"20261208055908_server_processes_legion_fence_trigger.up.sql", map[string][]string{"server_processes": {"ShareRowExclusiveLock"}}, []string{"server_processes"}},
 	}, readerHolds)
 }
 

@@ -98,14 +98,13 @@ func newServedFence(t *testing.T, database *store.Store) *servedFence {
 
 // settings are what a process of this build takes to judge the daemon's broker tokens as
 // production does: its own origin, which each proof names, the stub broker with an account token
-// of Dispatch's own, and DISPATCH_LEGION_STATUS_SCOPE on.
+// of Dispatch's own.
 func (s *servedFence) settings(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
 		"DISPATCH_SERVER_URL":                       servedFenceOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                s.broker.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", "the-served-fence-account-token\n"),
-		"DISPATCH_LEGION_STATUS_SCOPE":              "on",
 	}
 }
 

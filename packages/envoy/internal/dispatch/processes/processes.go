@@ -197,6 +197,7 @@ const processColumns = `instance::text, commit, dashboard_build, signing_keys, s
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
 		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)`
+
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
 // the oldest process first, with its keyword registration (missing reads as 0) and whether it
 // registered a row in server_process_excerpts_owed_by_document.
