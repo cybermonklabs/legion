@@ -37,6 +37,21 @@ func init() {
 		)
 	}
 
+	for _, spec := range []struct {
+		id     string
+		method string
+	}{
+		{"r03-put-api-v2-asks-id-followers-session-id-path-session-id-blank", http.MethodPut},
+		{"r03-delete-api-v2-asks-id-followers-session-id-path-session-id-blank", http.MethodDelete},
+	} {
+		registerIdentifierWritingBuilder(
+			spec.id,
+			identifierEntryKey{Method: spec.method, Pattern: "/api/v2/asks/{id}/followers/{session_id}", Field: "path:session_id", Branch: "blank"},
+			[]string{"only", "ordinary", "lf", "crlf"},
+			fieldRowBuildFollowerPath,
+		)
+	}
+
 	// issue-labels-create-v1 is registered by the core reference builder.
 	registerIdentifierWritingBuilder(
 		"issue-labels-create-v2",

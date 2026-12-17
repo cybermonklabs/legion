@@ -1089,7 +1089,7 @@ func TestAnActSessionWithALoneCRIsRefusedOnWritesAndReadOnReads(t *testing.T) {
 }
 
 func loneCRFollowerPathCase(method, pattern, entry string, keyed bool, ordinary int) loneCRFieldCase {
-	return loneCRFieldCase{
+	row := loneCRFieldCase{
 		name: method + " " + pattern + " path:session_id", entryID: entry,
 		fieldTerms: []string{"session_id"}, code: "FOLLOWER_INPUT", keyed: keyed, ordinaryStatus: ordinary,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("FOLLOWER_INPUT"), base: "SIDEAAA-FOLLOWER",
@@ -1126,13 +1126,33 @@ func loneCRFollowerPathCase(method, pattern, entry string, keyed bool, ordinary 
 			}
 		},
 	}
+	if keyed {
+		// A keyed path that is only a lone CR is refused before its key is claimed, by an entry of
+		// its own (loneCRFollowerBlankPathCase).
+		row.forms = slices.DeleteFunc(slices.Clone(loneCRStandardForms), func(form string) bool { return form == loneCRFormOnly })
+		row.compat = nil
+	}
+	return row
+}
+
+// loneCRFollowerBlankPathCase sends a keyed follower route a path session_id that is only a lone
+// CR, and requires its refusal before the key is claimed, with no key row, follower row or event:
+// the route's blank-id refusal answers it only after the claim, and the key's row would hold the
+// path as sent.
+func loneCRFollowerBlankPathCase(method, pattern, entry string, ordinary int) loneCRFieldCase {
+	row := loneCRFollowerPathCase(method, pattern, entry, true, ordinary)
+	row.name += " blank but for a lone CR"
+	row.forms, row.refuses = []string{loneCRFormOnly}, []string{loneCRFormOnly}
+	return row
 }
 
 var loneCRRow3Cases = []loneCRFieldCase{
 	loneCRFollowerPathCase(http.MethodPut, "/api/v1/asks/{id}/followers/{session_id}", "r03-put-api-v1-asks-id-followers-session-id-path-session-id", false, http.StatusNoContent),
 	loneCRFollowerPathCase(http.MethodDelete, "/api/v1/asks/{id}/followers/{session_id}", "r03-delete-api-v1-asks-id-followers-session-id-path-session-id", false, http.StatusNoContent),
 	loneCRFollowerPathCase(http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", "r03-put-api-v2-asks-id-followers-session-id-path-session-id", true, http.StatusOK),
+	loneCRFollowerBlankPathCase(http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", "r03-put-api-v2-asks-id-followers-session-id-path-session-id-blank", http.StatusOK),
 	loneCRFollowerPathCase(http.MethodDelete, "/api/v2/asks/{id}/followers/{session_id}", "r03-delete-api-v2-asks-id-followers-session-id-path-session-id", true, http.StatusNoContent),
+	loneCRFollowerBlankPathCase(http.MethodDelete, "/api/v2/asks/{id}/followers/{session_id}", "r03-delete-api-v2-asks-id-followers-session-id-path-session-id-blank", http.StatusNoContent),
 	loneCRFollowerPathCase(http.MethodPut, "/api/v1/comments/{id}/followers/{session_id}", "r03-put-api-v1-comments-id-followers-session-id-path-session-id", false, http.StatusNoContent),
 	loneCRFollowerPathCase(http.MethodDelete, "/api/v1/comments/{id}/followers/{session_id}", "r03-delete-api-v1-comments-id-followers-session-id-path-session-id", false, http.StatusNoContent),
 }

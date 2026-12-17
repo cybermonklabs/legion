@@ -539,7 +539,7 @@ func loneCRFormName(entry identifierEntry) string {
 }
 
 // loneCRFormOf is clean with a lone CR where entry's control puts one: inside, before or after
-// the value, or after a reference.
+// the value, or after a reference; or the lone CR alone in the value's place.
 func loneCRFormOf(entry identifierEntry, clean string) string {
 	switch loneCRFormName(entry) {
 	case "trailing", "after-ref":
@@ -548,14 +548,19 @@ func loneCRFormOf(entry identifierEntry, clean string) string {
 		return clean + "\rtail"
 	case "leading":
 		return "\r" + clean
+	case "only":
+		return "\r"
 	}
 	middle := len(clean) / 2
 	return clean[:middle] + "\r" + clean[middle:]
 }
 
 // sideTokensOf is the text on each side of the lone CR loneCRFormOf puts in clean, which no
-// refusal may echo.
+// refusal may echo; none for a lone CR alone.
 func sideTokensOf(entry identifierEntry, clean string) []string {
+	if loneCRFormName(entry) == "only" {
+		return nil
+	}
 	sides := []string{clean}
 	if loneCRFormName(entry) == "interior" {
 		middle := len(clean) / 2
