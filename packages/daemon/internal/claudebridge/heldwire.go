@@ -1,6 +1,9 @@
 package claudebridge
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // The bridge reports held Sends through heldreport.go. It clears an attempt only after durable
 // positive take evidence, or where another attempt of its message supersedes its line, which is
@@ -9,12 +12,15 @@ import "slices"
 // non-take of a frame the bridge hands over once more (answerNotTaken), whose later take clears
 // the hold reported before it. Config.Held nil reports nothing.
 
-// heldLine keeps a held frame's reason and optional Dispatch report target.
+// heldLine keeps a held frame's reason and optional Dispatch report target. untaken marks a
+// behind_undecided hold that the wait behind a frame with no take answer made (holdBehindUntaken),
+// which that rule ends (endUntakenHolds).
 type heldLine struct {
 	attempt   HeldAttempt
 	byAttempt bool
 	message   string
 	reason    HeldReason
+	untaken   bool
 }
 
 // Agent frames count toward the session backlog but have no Dispatch message target.
@@ -40,6 +46,12 @@ func (b *bridge) reportHeld(s heldLine, reason HeldReason) {
 
 // hold reports d held for reason, and the session's count where it changes.
 func (b *bridge) hold(d delivery, reason HeldReason) {
+	b.holdAs(d, reason, false)
+}
+
+// holdAs is hold, with untaken the heldLine mark the new hold carries; a hold of the same reason
+// stands as it is.
+func (b *bridge) holdAs(d delivery, reason HeldReason, untaken bool) {
 	if b.cfg.Held == nil {
 		return
 	}
@@ -54,24 +66,34 @@ func (b *bridge) hold(d delivery, reason HeldReason) {
 	if b.heldSends == nil {
 		b.heldSends = make(map[JournalAttempt]heldLine)
 	}
-	s.reason = reason
+	s.reason, s.untaken = reason, untaken
 	b.heldSends[key] = s
 	b.reportHeld(s, reason)
 	b.reportSession()
 }
 
 // unhold ends d's hold, d's take being durable, and re-reports the frames that waited behind it
-// (reportAwaitingTake). A person's Send whose client takes no receipts keeps its hold until a sync
-// covers its row (awaitRow).
+// (reportAwaitingTake, endUntakenHolds). A person's Send whose client takes no receipts keeps its
+// hold until a sync covers its row (awaitRow). A marked Send whose take is answered
+// take_unrecorded, its row unsynced (takeAwaitsSync), goes from its hold straight to
+// awaiting_take, which its settled line ends (holdUnsynced, endAwaitingTake): a none written
+// between the two would show the Send with no held line while its row is unsynced, to a reader
+// that loads the attempt then, or for good where the second report fails.
 func (b *bridge) unhold(d delivery) {
 	if b.cfg.Held == nil {
 		return
 	}
 	if s, ok := b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}]; ok && !b.awaitRow(d) {
-		b.reportHeld(s, HeldNone)
-		b.retireHeld(d)
+		if b.takeAwaitsSync(d) {
+			b.awaitTake(d)
+			b.reportSession()
+		} else {
+			b.reportHeld(s, HeldNone)
+			b.retireHeld(d)
+		}
 	}
 	b.reportAwaitingTake()
+	b.endUntakenHolds(true)
 }
 
 // unmarkedSend is whether d is a line of a person's Send whose client takes no receipts. Such a
@@ -213,14 +235,15 @@ func (b *bridge) dropHold(d delivery) {
 // reportAwaitingTake re-reports each frame held behind an undecided input once no frame holds the
 // queue any more: it now waits behind a running turn in the bridge's own queue, which
 // HeldAwaitingTake says in place of the stale HeldBehindUndecided, and it leaves the session's
-// count (sessionHolds). Its own take still clears it (unhold).
+// count (sessionHolds). Its own take still clears it (unhold). A hold the wait behind a frame with
+// no take answer made is that rule's to end (endUntakenHolds).
 func (b *bridge) reportAwaitingTake() {
 	if b.framesHold() {
 		return
 	}
 	moved := false
 	for key, s := range b.heldSends {
-		if s.reason != HeldBehindUndecided {
+		if s.reason != HeldBehindUndecided || s.untaken {
 			continue
 		}
 		s.reason = HeldAwaitingTake
@@ -231,6 +254,238 @@ func (b *bridge) reportAwaitingTake() {
 	if moved {
 		b.reportSession()
 	}
+}
+
+// untakenReportAfter is how long a queued frame waits behind a frame with no take answer before
+// the bridge reports it held behind_undecided (holdBehindUntaken): the held line shows within the
+// 30 s from the frame's own wait start that the person is promised, with room for the report's way
+// to Dispatch and the view.
+const untakenReportAfter = 20 * time.Second
+
+// untakenAhead is whether the queue waits on a frame Claude Code may never take: one the bridge is
+// handing over (recording, handingOff, rehanding), one of the open step that Claude Code is not known
+// to run (no started state or init of its step, and no model request since its hand-over), or one
+// left undecided before its pass bound. framesHold covers such a frame only once its step has ended,
+// and a Claude Code stopped while it holds the frame ends no step, so a Send behind it would show no
+// held line until that frame's pass bound. A frame Claude Code runs is a running turn, behind which
+// a Send waits awaiting its take, as long as the turn runs.
+func (b *bridge) untakenAhead() bool {
+	if b.recordingFrame != nil || b.handingOff != nil || b.rehanding != nil {
+		return true
+	}
+	if len(b.taking) > 0 && !b.input.started && !b.input.seek {
+		for _, d := range b.taking {
+			if h := b.handed[d.uuid]; h == nil || !h.started {
+				return true
+			}
+		}
+	}
+	for _, h := range b.handed {
+		if h.undecided && !h.passed {
+			return true
+		}
+	}
+	return false
+}
+
+// trackUntaken keeps, at each input the loop takes, when the queue last began to wait on a frame
+// Claude Code may never take (untakenSince, untakenAhead), and ends the hold holdBehindUntaken made
+// of each frame that has gone to Claude Code (endUntakenHolds).
+func (b *bridge) trackUntaken() {
+	if b.cfg.Held == nil {
+		return
+	}
+	switch ahead := b.untakenAhead(); {
+	case !ahead:
+		b.untakenSince = time.Time{}
+	case b.untakenSince.IsZero():
+		b.untakenSince = b.cfg.clock().Now()
+	}
+	b.endUntakenHolds(false)
+}
+
+// untakenDue is when q, a queued frame, is due its report behind a frame with no take answer: once
+// it has waited untakenReportAfter from its arrival in this bridge's queue (queuedAt). It is due
+// none where it has no report target, is held already for anything but its take, or reached that
+// wait before the queue began to wait on such a frame: a Send that waited that long behind a running
+// turn is not then told it waits behind input the session has not confirmed, each time the next
+// frame goes to Claude Code and before its echo.
+func (b *bridge) untakenDue(q *delivery) (time.Time, bool) {
+	if q.uuid == "" {
+		return time.Time{}, false
+	}
+	if held, ok := b.heldSends[JournalAttempt{ID: q.id, UUID: q.uuid}]; ok && held.reason != HeldAwaitingTake {
+		return time.Time{}, false
+	}
+	if q.queuedAt.IsZero() {
+		q.queuedAt = b.cfg.clock().Now()
+	}
+	due := q.queuedAt.Add(untakenReportAfter)
+	if due.Before(b.untakenSince) {
+		return time.Time{}, false
+	}
+	return due, true
+}
+
+// untakenWait is the bridge's wait for the next queued or announced frame due its report behind a
+// frame with no take answer (untakenDue), nil while the queue waits on no such frame or none is
+// due.
+func (b *bridge) untakenWait() <-chan time.Time {
+	if b.cfg.Held == nil || b.claudeExited || b.untakenSince.IsZero() {
+		b.untakenBound = nil
+		return nil
+	}
+	var next time.Time
+	for _, q := range b.waitingFrames() {
+		if due, ok := b.untakenDue(q); ok && (next.IsZero() || due.Before(next)) {
+			next = due
+		}
+	}
+	if next.IsZero() {
+		b.untakenBound = nil
+		return nil
+	}
+	if b.untakenBound == nil || !next.Equal(b.untakenAt) {
+		b.untakenAt = next
+		b.untakenBound = b.cfg.clock().After(max(0, next.Sub(b.cfg.clock().Now())))
+	}
+	return b.untakenBound
+}
+
+// waitingFrames is each frame that waits to go to Claude Code: the bridge's queue, in its order,
+// then each frame a client announces (announced) whose line has not come.
+func (b *bridge) waitingFrames() []*delivery {
+	frames := make([]*delivery, 0, len(b.queue)+len(b.announced))
+	for i := range b.queue {
+		frames = append(frames, &b.queue[i])
+	}
+	for _, a := range b.announced {
+		if !a.line {
+			frames = append(frames, &a.d)
+		}
+	}
+	return frames
+}
+
+// holdBehindUntaken reports held behind_undecided, and so counts in the session's holds, each
+// queued or announced frame due its report behind a frame with no take answer (untakenDue). The
+// report decides nothing: the frame keeps its place and its line its answer. The hold of a queued
+// frame lasts while it waits queued, or taken out by a Stop that has not answered, through each
+// frame ahead of it that goes past at its pass bound, until it goes to Claude Code itself or a
+// durable take leaves the queue waiting on no frame Claude Code may never take (endUntakenHolds);
+// an announced frame's lasts until its announcement ends (unannounce).
+func (b *bridge) holdBehindUntaken() {
+	b.untakenBound = nil
+	if b.untakenSince.IsZero() {
+		return
+	}
+	now := b.cfg.clock().Now()
+	for _, q := range b.waitingFrames() {
+		if due, ok := b.untakenDue(q); ok && !due.After(now) {
+			b.log.Printf("Envoy delivery %s has waited %v behind a frame Claude Code has not taken: it is reported held behind it", q.id, untakenReportAfter)
+			b.holdAs(*q, HeldBehindUndecided, true)
+		}
+	}
+}
+
+// announcedFrame is a frame a client announces while it waits in the client's own queue
+// (InboxWaitingVariable): one the client hands Claude Code by another way than an inbox line, or
+// one queued behind such a frame whose line the client has not written yet. d names its attempt,
+// under the id and row ids its line carries, and the start of its person's wait (queuedAt). line is
+// that a line of it has come: the bridge holds that line, which governs the frame's hold from then
+// on (lineCame).
+type announcedFrame struct {
+	d    delivery
+	line bool
+}
+
+// announce takes a, a frame a client announces: its wait counts from the start its line names, or
+// from now where that names none or a later time. A line of it the bridge holds already governs it
+// (announcedFrame.line).
+func (b *bridge) announce(a *announcedFrame) {
+	if now := b.cfg.clock().Now(); a.d.queuedAt.IsZero() || a.d.queuedAt.After(now) {
+		a.d.queuedAt = now
+	}
+	key := JournalAttempt{ID: a.d.id, UUID: a.d.uuid}
+	a.line = b.waitsQueued(key) || b.handed[a.d.uuid] != nil || slices.ContainsFunc(b.taking, func(d delivery) bool { return d.id == key.ID && d.uuid == key.UUID })
+	b.announced = append(b.announced, a)
+	b.log.Printf("Envoy delivery %s is announced waiting in its client's queue", a.d.id)
+}
+
+// lineCame marks each announcement of d's frame as one whose line has come (announcedFrame.line).
+func (b *bridge) lineCame(d delivery) {
+	for _, a := range b.announced {
+		if a.d.id == d.id && a.d.uuid == d.uuid {
+			a.line = true
+		}
+	}
+}
+
+// unannounce ends a's announcement, as its client started or withdrew the frame or closed the
+// connection. Where no line of it has come, a hold the bridge reported of it ends, since only that
+// client delivers the frame and the bridge holds nothing of it. Where its line has come, the hold
+// is that line's, which the line's own state keeps or ends (endUntakenHolds): the client ends the
+// announcement of a frame it writes as a line only once the bridge has answered that line.
+func (b *bridge) unannounce(a *announcedFrame) {
+	b.announced = slices.DeleteFunc(b.announced, func(other *announcedFrame) bool { return other == a })
+	if !a.line {
+		b.dropHold(a.d)
+	}
+	b.log.Printf("Envoy delivery %s is announced no more", a.d.id)
+}
+
+// endUntakenHolds ends each hold holdBehindUntaken made whose frame has gone to Claude Code or
+// left the queue, and, at a durable take (taken, unhold) after which the queue waits on no frame
+// Claude Code may never take (untakenAhead), every other one too: the frame is re-reported
+// awaiting_take, which leaves the session's count and which only its own durable take ends
+// (unhold), and from its handover the bridge's own evidence of it governs its hold. The hold does
+// not end at the moment a frame ahead goes past at its pass bound and the next is not yet handed
+// over: the frame still waits behind that next one. One still queued while a frame Claude Code
+// may still hold keeps the queue (framesHold) stays behind_undecided as that rule's hold
+// (reportAwaitingTake).
+func (b *bridge) endUntakenHolds(taken bool) {
+	every := taken && !b.untakenAhead()
+	moved := false
+	for key, s := range b.heldSends {
+		if !s.untaken || s.reason != HeldBehindUndecided || b.isAnnounced(key) {
+			continue
+		}
+		queued := b.waitsQueued(key)
+		if queued && !every {
+			continue
+		}
+		s.untaken = false
+		if !queued || !b.framesHold() {
+			s.reason = HeldAwaitingTake
+			b.reportHeld(s, HeldAwaitingTake)
+			moved = true
+		}
+		b.heldSends[key] = s
+	}
+	if moved {
+		b.reportSession()
+	}
+}
+
+// waitsQueued is whether the frame of a waits in the bridge's queue, or out of it in a withdrawal
+// of a Stop that has not answered, which gives it back where that Stop did not take.
+func (b *bridge) waitsQueued(a JournalAttempt) bool {
+	is := func(d delivery) bool { return d.id == a.ID && d.uuid == a.UUID }
+	if slices.ContainsFunc(b.queue, is) {
+		return true
+	}
+	for _, w := range b.withdrawing {
+		if slices.ContainsFunc(w.lines, func(l withheldLine) bool { return is(l.d) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// isAnnounced is whether a is the attempt of a frame a client announces (announced) whose line has
+// not come.
+func (b *bridge) isAnnounced(a JournalAttempt) bool {
+	return slices.ContainsFunc(b.announced, func(f *announcedFrame) bool { return !f.line && f.d.id == a.ID && f.d.uuid == a.UUID })
 }
 
 // endUnsavedHolds re-reports, once the journal records again after an outage (journaled), each

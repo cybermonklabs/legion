@@ -24,6 +24,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
+- In a Legion pane, the delivery queue hands each line to the bridge once the line before it is written, never waiting for its answer (`ChannelNotifier.queuesLines`, `src/envoy-channel-server.ts`).
+  The bridge's own queue keeps the order, holds a line behind one Claude Code has not decided and reports it held, saves it across a restart, lets it pass an undecided line at that line's bound, and a Stop withdraws a queued line there.
+  A queue that waited for each answer would keep a Send behind an undecided line out of the bridge's sight, with no held line for the person.
+  A line still waiting for the bridge's answer when the connection to the bridge ends is offered again with no failure counted toward the relay's give-up, since the bridge read it and may still hand it to Claude Code (`InboxUnansweredError`, `src/legion-inbox.ts`).
+  The inbox pairs each answer with the waiting line it names by that line's id, never by the order the lines were written (`src/legion-inbox.ts`), since several lines wait on one connection at once.
+  A frame handed to Claude Code through the mod (a person's slash command, a BTW, a pick) keeps no order the bridge keeps, so it waits for each earlier frame's first answer, and every frame queued behind it waits with it.
+  While they wait, the queue announces each of these frames to the bridge on a connection of its own, under the id and row ids its line carries or would carry (`ChannelNotifier.announce`), so the bridge reports it held as it reports a queued line; the announcement is display state alone, and the queue still delivers the frame.
+  A frame of a line ends its announcement only once the bridge has answered that line, so the bridge holds the line before the announcement ends, and a close that raced the line cannot clear the frame's hold.
+  Every line carries the person's wait start, taken as the queue accepts the frame (`wait_start`), since a frame can wait in the queue before its line is written, as behind a card whose cut body is read whole first.
+
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
 
