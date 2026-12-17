@@ -861,6 +861,38 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
+  // A turn still being written can name a Dispatch page in Markdown before any reference pass reads
+  // it, so until it settles such a link draws as its words, and a link elsewhere stays a link.
+  test("a streaming assistant turn draws a link to a Dispatch page as its words and keeps a link elsewhere", async () => {
+    const partial: KeyedMessage[] = [
+      {
+        content: [
+          {
+            text: "See [the issue](/issues/CORE-1) and [the guide](https://example.com/guide).",
+            type: "text",
+          },
+        ],
+        createdAt: new Date("2026-09-10T00:00:00Z"),
+        id: "a1",
+        role: "assistant",
+        status: { type: "running" },
+      },
+    ];
+    const view = render(
+      <Providers>
+        <Transcript messages={partial} />
+      </Providers>
+    );
+    try {
+      const assistant = await within(view.container).findByTestId("agent-message-assistant");
+      await within(assistant).findByRole("link", { name: "the guide" });
+      expect(within(assistant).queryByRole("link", { name: "the issue" })).toBeNull();
+      expect(assistant.textContent).toContain("See the issue and the guide.");
+    } finally {
+      view.unmount();
+    }
+  });
+
   test("the reference hover card shows it in a comment's body as a thumbnail beside its caption", async () => {
     const getComment = spyOn(api, "getComment").mockResolvedValue({
       comment: { ...comment, body: PICTURE },

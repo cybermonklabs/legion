@@ -96,6 +96,7 @@ import {
 } from "../refs/parse-worker-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { queryScreenState } from "../shell/useQueriesOnScreen";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
@@ -4001,8 +4002,21 @@ function fetchesBegun(client: QueryClient): {
   return { hashes, stop };
 }
 
-/** Each kind of thread whose body reports its own read: that read's key, the row and answers it
- *  opens on, and an event that refreshes it and the reader's Inbox list. */
+/** The two refreshes a live page makes: an event's, through its targets, and the whole cache's,
+ *  after an incomplete replay. */
+const REFRESHES = ["an event's", "the whole-cache"] as const;
+
+const INBOX_LIST = inboxThreadsQuery().queryKey;
+const ISSUE_THREADS = ["me", "replies", { issue: "CORE-1" }];
+const ISSUE = ["issue", "CORE-1"];
+const WHOAMI = ["whoami"];
+const AGENT_LIST = agentMessagesQuery("planner").queryKey;
+const AGENT_ROOT = agentConversationQuery("planner", "message-1").queryKey;
+const AGENT_STATES = [userAgentStateQuery().queryKey, ["agent-states", ["session:planner"]]];
+
+/** Each kind of thread whose body reports its own reads: the reads of it a refresh starts, the
+ *  row and answers it opens on, an event that refreshes it and the reader's Inbox list, every
+ *  other read each refresh starts, and the read each refresh's own order reaches first. */
 const OWN_READS = [
   {
     event: {
@@ -4010,7 +4024,8 @@ const OWN_READS = [
       payload: { id: "message-1", thread_logins: ["alice"] },
       type: "message.edited",
     },
-    key: ["issue-message", "CORE-1", "message-1"],
+    first: { "an event's": ISSUE, "the whole-cache": INBOX_LIST },
+    keys: [["issue-message", "CORE-1", "message-1"]],
     kind: "issue message",
     open: (): MyReplyRow => {
       spy("getMessage", {
@@ -4023,6 +4038,10 @@ const OWN_READS = [
       spy("getIssue", { closed_at: null });
       return commentRow({ kind: "message", thread_id: "message-1" });
     },
+    reads: {
+      "an event's": [ISSUE, INBOX_LIST, ISSUE_THREADS],
+      "the whole-cache": [ISSUE, INBOX_LIST, ISSUE_THREADS, WHOAMI],
+    },
   },
   {
     event: {
@@ -4030,12 +4049,17 @@ const OWN_READS = [
       payload: { id: "comment-1", thread_logins: ["alice"] },
       type: "comment.edited",
     },
-    key: ["comment", "comment-1"],
+    first: { "an event's": ISSUE, "the whole-cache": INBOX_LIST },
+    keys: [["comment", "comment-1"]],
     kind: "comment",
     open: (): MyReplyRow => {
       spy("getComment", { comment: comment("comment-1", "Words before the event"), replies: [] });
       spy("getIssue", { closed_at: null });
       return commentRow();
+    },
+    reads: {
+      "an event's": [ISSUE, INBOX_LIST, ISSUE_THREADS],
+      "the whole-cache": [ISSUE, INBOX_LIST, ISSUE_THREADS, WHOAMI],
     },
   },
   {
@@ -4049,14 +4073,43 @@ const OWN_READS = [
       },
       type: "message.created",
     },
-    key: agentMessagesQuery("planner").queryKey,
+    first: { "an event's": AGENT_LIST, "the whole-cache": INBOX_LIST },
+    keys: [AGENT_LIST],
     kind: "Agent",
     open: (): MyReplyRow => {
       listed([session]);
-      spy("listAgentMessages", [
-        { message: message("message-1", "Words before the event"), replies: [] },
-      ]);
+      spy("listAgentMessages", listedOnce("Words before the event"));
       return plannerAgentRow({ unread_reply_ids: [] });
+    },
+    reads: {
+      "an event's": [INBOX_LIST],
+      "the whole-cache": [INBOX_LIST, WHOAMI, ...AGENT_STATES],
+    },
+  },
+  {
+    event: {
+      issue_key: null,
+      payload: {
+        id: "reply-2",
+        in_reply_to: "message-1",
+        target: "session:planner",
+        thread_logins: ["alice"],
+      },
+      type: "message.created",
+    },
+    first: { "an event's": AGENT_LIST, "the whole-cache": INBOX_LIST },
+    keys: [AGENT_LIST, AGENT_ROOT],
+    kind: "Agent read by its root",
+    open: (): MyReplyRow => {
+      listed([session]);
+      spy("listAgentMessages", []).mockImplementation(async (_session, _press, root) =>
+        root === undefined ? [] : listedOnce("Words before the event")
+      );
+      return plannerAgentRow({ unread_reply_ids: [] });
+    },
+    reads: {
+      "an event's": [INBOX_LIST],
+      "the whole-cache": [INBOX_LIST, WHOAMI, ...AGENT_STATES],
     },
   },
 ] as const;
@@ -4065,10 +4118,10 @@ const OWN_READS = [
 // the order it reached them: the event's targets, or for the whole cache the order the queries were
 // made, the Inbox list's before the thread's. An Inbox list answer that lands before the open
 // thread's renders every row in one pass, and the thread's new words wait behind it, so the open
-// thread reports its own read and the refresh asks it first. The report orders the reads and holds
-// none back: off the screen the same reads go, its own among them.
+// thread reports its own reads and the refresh asks them first. The report orders the reads and
+// holds none back: off the screen the same reads go, in the order the refresh reached them.
 for (const own of OWN_READS) {
-  for (const refreshed of ["an event's", "the whole-cache"] as const) {
+  for (const refreshed of REFRESHES) {
     test(`${refreshed} refresh reads an open ${own.kind} thread first, and the same reads off the screen`, async () => {
       const intersections = installIntersectionObserver();
       spy("listMyReplies", {
@@ -4104,20 +4157,26 @@ for (const own of OWN_READS) {
         });
         return started;
       };
+      const ownReads = own.keys.map((key) => hashKey(key));
+      const screenStates = () => ownReads.map((hash) => queryScreenState(client, hash));
       try {
         await screen.findByText("Words before the event");
+        const body = screen.getByTestId(`inbox-thread-${row.kind}`);
+        expect(intersections.observed()).toContain(body);
         await onFakeClock(async () => {
           await jump(MIN_REFETCH_INTERVAL_MS);
+          expect(screenStates()).toEqual(ownReads.map(() => "on"));
           const shown = await refresh();
           await jump(MIN_REFETCH_INTERVAL_MS);
-          act(() => intersections.hide(screen.getByTestId(`inbox-thread-${row.kind}`)));
+          act(() => intersections.hide(body));
+          expect(screenStates()).toEqual(ownReads.map(() => "off"));
           const hidden = await refresh();
 
-          const thread = hashKey(own.key);
-          expect(shown[0]).toBe(thread);
-          expect(shown).toContain(hashKey(inboxThreadsQuery().queryKey));
-          expect(hidden.filter((hash) => hash === thread)).toHaveLength(1);
-          expect([...hidden].sort()).toEqual([...shown].sort());
+          const reads = [...ownReads, ...own.reads[refreshed].map((key) => hashKey(key))].sort();
+          expect([...shown].sort()).toEqual(reads);
+          expect([...hidden].sort()).toEqual(reads);
+          expect([...shown.slice(0, ownReads.length)].sort()).toEqual([...ownReads].sort());
+          expect(hidden[0]).toBe(hashKey(own.first[refreshed]));
         });
       } finally {
         inbox();
