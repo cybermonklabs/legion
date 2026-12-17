@@ -508,7 +508,7 @@ check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) acr
 
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
 # The private-name guard's check must not be supplied by a job with different conditions.
-# The file holds no job named `changes`, which would make it the CI router.
+# The file holds no job named `targets`, which would make it the CI router.
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI

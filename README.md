@@ -267,8 +267,9 @@ publish its full stream refused as a duplicate it does not hold. The suites that
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and
 `packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL` too. On GitHub Actions they fail
-instead, and `.github/actions/install-omp` and `.github/actions/install-claude-code` install the
-pins there.
+instead; a CI test leg whose tests read Oh My Pi gets the pin there from Bazel's declared
+repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or Codex declare them as
+tools (`bazel/tools/defs.bzl`).
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its

@@ -13,10 +13,14 @@
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
 #   18.18.6-sami.<date>);
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
+# - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
+#   release its row file names, whether or not the host holds a yaml of its own;
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
+# - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
+#   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it.
@@ -111,6 +115,18 @@ case $tool in
     export PULUMI_SKIP_UPDATE_CHECK=true
     prints "v$release" pulumi version
     ;;
+  pyyaml)
+    case ${PYTHONPATH:-} in "$runfiles"/*) ;; *) fail "PYTHONPATH is '${PYTHONPATH:-}', which is no runfile directory" ;; esac
+    # The import as the tree checks make it, with the host's site directories still on sys.path
+    # after PYTHONPATH: yaml must come from the declared directory, not from a python3-yaml there.
+    imported=$(python3 -c 'import yaml; print(yaml.__file__, yaml.__version__)') || fail "python3 could not import yaml with PYTHONPATH=$PYTHONPATH"
+    read -r file got <<<"$imported"
+    case $file in "$PYTHONPATH"/yaml/*) ;; *) fail "python3 imported yaml from $file, outside PYTHONPATH=$PYTHONPATH" ;; esac
+    [ "$got" = "$release" ] || fail "python3 imported yaml $got, and the row pins $release"
+    loaded=$(python3 -c 'import yaml; print(yaml.safe_load("a: [1, 2]"))') || fail "yaml.safe_load failed"
+    [ "$loaded" = "{'a': [1, 2]}" ] || fail "yaml.safe_load read 'a: [1, 2]' as $loaded"
+    echo "tools.test.sh $tool: python3 imports yaml $got from $file"
+    ;;
   quint)
     declared quint >/dev/null
     prints "$release" quint --version
@@ -168,6 +184,14 @@ case $tool in
       *"$LEGION_GO_PROXY"*) echo "tools.test.sh $tool: a module the tree lacks is refused: $out" ;;
       *) fail "a module the tree lacks failed without naming the tree: $out" ;;
     esac
+    ;;
+  gofmt)
+    declared gofmt >/dev/null
+    printf 'package p\nfunc f(){return}\n' >"$TEST_TMPDIR/unformatted.go"
+    printf 'package p\n\nfunc f() { return }\n' >"$TEST_TMPDIR/formatted.go"
+    listed=$(cd "$TEST_TMPDIR" && gofmt -l unformatted.go formatted.go) || fail "gofmt -l failed: $listed"
+    [ "$listed" = unformatted.go ] || fail "gofmt -l listed '$listed', want unformatted.go alone"
+    echo "tools.test.sh $tool: gofmt -l lists the unformatted file alone"
     ;;
   *) fail "no control for this tool" ;;
 esac

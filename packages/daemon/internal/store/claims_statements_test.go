@@ -331,12 +331,13 @@ func readInventory(t *testing.T) []inventoryLine {
 }
 
 // storeInventory is the keys of the inventory's internal/store lines, in the file's order,
-// excluding migration sends, which are not runtime reads.
+// excluding migration sends and Store.BuildClaimIndexes' concurrent index statements, which are
+// not runtime reads; the index build's own tests hold it.
 func storeInventory(t *testing.T) []string {
 	t.Helper()
 	var keys []string
 	for _, line := range readInventory(t) {
-		if strings.HasPrefix(line.key, "internal/store ") && line.kind != "migration" {
+		if strings.HasPrefix(line.key, "internal/store ") && line.kind != "migration" && line.kind != "index-build" {
 			keys = append(keys, line.key)
 		}
 	}

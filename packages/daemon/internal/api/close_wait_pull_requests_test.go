@@ -110,7 +110,7 @@ func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T)
 		t.Fatalf("record the issue: %v", err)
 	}
 
-	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool()}).Handler
+	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool(), OperatorToken: pullRequestsOperator}).Handler
 	since := merged.Format(time.RFC3339)
 	heldSince := held.Format(time.RFC3339)
 	for _, tc := range []struct {

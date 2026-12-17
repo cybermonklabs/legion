@@ -68,7 +68,8 @@
 # is printed with its file and line; the only non-zero exit is a named problem.
 #
 # Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_version, and its tests as
+# //.github/scripts:check_bun_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -76,8 +77,9 @@ cd "$(dirname "$0")/../.."
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
 # it checks, which PYTHONPATH names: a reference this gate reads is the reference the image gate
 # reads, so a row one of them counts as an oven/bun row is a row the other counts as one too.
-# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
+# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -123,7 +125,7 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 PIN_FILE = ".bun-version"
 SETUP_ACTION = Path(".github/actions/setup-bun/action.yml")
-# Every image a CI job fetches is published in this package, named by digest (ci.yaml's
+# Every image a CI job fetches is published in this package, named by digest (image-publish.yaml's
 # ci-images job publishes it from CI_IMAGES). A row is a copy of an upstream image or a build
 # of a recipe in this repository. A Dockerfile's Bun base names a digest and no version;
 # the row that digest belongs to is what says which Bun it is.
@@ -586,7 +588,7 @@ for dockerfile in dockerfiles:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
                     f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"its rows, which image-publish.yaml's ci-images job copies"
                 )
                 continue
             kind, upstream = row
