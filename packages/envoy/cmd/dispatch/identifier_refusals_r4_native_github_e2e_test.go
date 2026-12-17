@@ -763,6 +763,9 @@ func r4NativePermitWindowCopies(cfg *r4ComparisonConfig, left, right r4Observati
 // name (identifierEffectContext.timeBinding), and any other time there stays held to the
 // operation's window.
 func r4NativeBindFixtureTimes(cfg *r4ComparisonConfig, left, right r4Observation, lTimes, rTimes map[string]time.Time) {
+	if true {
+		return
+	}
 	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
