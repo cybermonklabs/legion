@@ -108,7 +108,7 @@ function markSpans(text: string, node: Inline): Pick<WordMark, "close" | "open">
         ? 1
         : node.type === "strong"
           ? 2
-          : (/^[~`]*/.exec(text.slice(start))?.[0].length ?? 0);
+          : ((node.type === "delete" ? /^~*/ : /^`*/).exec(text.slice(start))?.[0].length ?? 0);
     return { close: [end - width, end], open: [start, start + width] };
   }
   if (
@@ -344,8 +344,9 @@ function windowHolds(
 }
 
 /** Whether each mark of `respelled`, the delimiters a form `written` writes with the other
- *  emphasis character in the block that starts at `at`, whose words are `nodes`, needs it: put
- *  back with the person's own character, GFM would read that block's words otherwise. */
+ *  emphasis character in the block that starts at `at`, whose words are `nodes`, needs it on its
+ *  own: with that mark alone put back with the person's own character, the form's other
+ *  respellings kept, GFM would read that block's words otherwise. */
 function respellingsNeeded(
   written: string,
   at: number,
@@ -427,13 +428,13 @@ export interface WrittenWords {
  *  moved or dropped, the closing delimiters of the marks the cut stands in, innermost first, in the
  *  split item, their opening ones, outermost first, in the new item, and a hard break moved there
  *  or written as a backslash (`windowHolds`). Blanks with nothing after them in the split item's
- *  words but closing delimiters may go, as GFM reads no blank at the end of words, and so may
- *  blanks at the end of the new item's. Every other byte stands as it was, but where GFM's
- *  reading asks for a change, or the key's escape pass escapes a line's start (`bytesAtStart`).
- *  A strong or emphasis mark right inside a strong or emphasis mark may take the other character
- *  in the delimiters the form holds of it, where put back with the person's own character GFM
- *  would read the words otherwise (`respellingsNeeded`); the outer mark keeps the person's own.
- *  A mark the cut stands in that holds nothing but a hard break before it
+ *  words but closing delimiters and delimiters the split may leave out may go, as GFM reads no
+ *  blank at the end of words, and so may blanks at the end of the new item's. Every other byte
+ *  stands as it was, but where GFM's reading asks for a change, or the key's escape pass escapes
+ *  a line's start (`bytesAtStart`). A strong or emphasis mark may take the other character in the
+ *  delimiters the form holds of it, where that one mark, put back with the person's own
+ *  character while the form's other respellings stay, makes GFM read the words otherwise
+ *  (`respellingsNeeded`). A mark the cut stands in that holds nothing but a hard break before it
  *  (`breakAloneBefore`) may lose its delimiters in the split item, and a strikethrough right
  *  inside a strikethrough the cut stands in, which the cut stands in or which closes or opens
  *  where the split writes the outer one's delimiters, may lose its own, as GFM reads no run of
@@ -488,13 +489,9 @@ export function bytesKeptAcross({
       )
       .map(([at]) => at)
   );
-  const emphasis = (mark: WordMark | undefined) =>
-    mark?.node.type === "strong" || mark?.node.type === "emphasis";
   const respells = new Map<number, number>();
   for (const [index, mark] of all.entries()) {
-    if (!emphasis(mark) || !emphasis(mark.parent === undefined ? undefined : all[mark.parent])) {
-      continue;
-    }
+    if (mark.node.type !== "strong" && mark.node.type !== "emphasis") continue;
     for (const [start, end] of [mark.open, mark.close]) {
       for (let at = start; at < end; at++) respells.set(at, index);
     }
@@ -524,7 +521,9 @@ export function bytesKeptAcross({
   for (const [index, byte] of kept.entries()) {
     const ends = kept
       .slice(index)
-      .every((each, at) => blankByte(kept, index + at) || closing.has(each.at));
+      .every(
+        (each, at) => blankByte(kept, index + at) || closing.has(each.at) || drops.has(each.at)
+      );
     if (ends && blankByte(kept, index)) drops.add(byte.at);
   }
   const delimiters = (marks: readonly WordMark[], side: "open" | "close") =>

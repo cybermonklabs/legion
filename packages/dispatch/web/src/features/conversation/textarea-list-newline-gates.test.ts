@@ -685,9 +685,9 @@ for (const [name, text, at, plan] of [
 
 // A split keeps the bytes of the words it cuts but for what it writes at the cut and what GFM's
 // reading asks it to change there. A plan that respells a mark the reading needs no respelling
-// of, respells the outer of two marks it writes side by side, puts a backslash before a character
-// the split leaves beside no delimiter it writes, or writes another empty link, writes bytes the
-// key never writes, though both readings read it as the key's plan: the contract throws.
+// of, also beside a respelling it needs, puts a backslash before a character the split leaves
+// beside no delimiter it writes, or writes another empty link, writes bytes the key never writes,
+// though both readings read it as the key's plan: the contract throws.
 for (const [name, text, at, caret, cut, edits] of [
   ["emphasis respelled", "- *x ** b*", 7, 13, 7, [{ end: 8, start: 2, text: "_x \\*\\*_\n-  *" }]],
   [
@@ -699,20 +699,16 @@ for (const [name, text, at, caret, cut, edits] of [
     [{ end: 11, start: 3, text: "_x_ ](u)\n- [*\\*\\* a*\\" }],
   ],
   [
-    "the outer emphasis respelled for the inner one",
-    "- **x * a* y** b",
-    5,
-    10,
-    5,
-    [{ end: 6, start: 2, text: "_*x*_\n-  **\\" }],
-  ],
-  [
-    "the outer emphasis respelled for the inner one, closed at the cut",
-    "- **x * a* y** b",
-    9,
+    "a strong respelled where the emphasis around it already is",
+    "- ****x y*** z*",
+    7,
     14,
-    10,
-    [{ end: 11, start: 2, text: "_*x * a*_\n-  *" }],
+    7,
+    [
+      { end: 4, start: 3, text: "_" },
+      { end: 6, start: 4, text: "__" },
+      { end: 8, start: 7, text: "___*\n-  ****" },
+    ],
   ],
   [
     "a backslash before a literal star no delimiter touches",
@@ -815,6 +811,64 @@ test("the newline contract writes a split that leaves a mark's break alone in th
     text: "\\\n  []()\n- ***",
   });
 });
+
+// A mark respelled where the reading needs it stays respelled, the outer of two marks too: put
+// back alone with the person's own character, GFM would read other marks. A blank before the
+// delimiters of a mark that holds only a break goes with them, and a strike's delimiters are its
+// tildes alone, also beside a code span: the contract writes each plan.
+for (const [name, text, at, caret, cut, edits] of [
+  [
+    "the outer emphasis respelled",
+    "- **x * a* y** b",
+    5,
+    10,
+    5,
+    [{ end: 6, start: 2, text: "_*x*_\n-  **\\" }],
+  ],
+  [
+    "the outer emphasis respelled, closed at the cut",
+    "- **x * a* y** b",
+    9,
+    14,
+    10,
+    [{ end: 11, start: 2, text: "_*x * a*_\n-  *" }],
+  ],
+  [
+    "a blank before an emphasis that holds only a break",
+    "- **x *\\\n  a**",
+    11,
+    20,
+    11,
+    [
+      { end: 11, start: 5, text: "* \\\n  []()\n- *_" },
+      { end: 13, start: 12, text: "_" },
+    ],
+  ],
+  [
+    "a blank before an underscore emphasis that holds only a break",
+    "- __x _\\\n  a__",
+    11,
+    20,
+    11,
+    [
+      { end: 11, start: 5, text: "_ \\\n  []()\n- _*" },
+      { end: 13, start: 12, text: "*" },
+    ],
+  ],
+  [
+    "a strike that holds a code span",
+    "- *~~`a` y~~*",
+    8,
+    14,
+    8,
+    [{ end: 9, start: 8, text: "~~*\n-  *~~" }],
+  ],
+] as const) {
+  test(`the newline contract writes a split whose bytes the reading asks for: ${name}`, () => {
+    const plan = splitPlan(0, 2, cut, edits, caret);
+    expect(checkedNewline(text, plan, at)).toMatchObject({ caret });
+  });
+}
 
 // Where a split moves a task's `[\t]` box to a column where GFM reads it as words, the key keeps
 // the box's bytes and changes nothing, but only for a plan that leaves the caret where the intent
