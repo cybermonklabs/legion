@@ -9,12 +9,13 @@ It holds no production row, vector or text, and it names no bucket: evidence lea
 
 ```bash
 DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/index-upkeep-cycle-copy.sh --output /work/cycle-copy \
-  --live-rows 6422181 --pgvector-version 0.8.7 --cycle-limit 146m
+  --live-rows 6422181 --pgvector-version 0.8.7 --cycle-limit 146m --base-commit <main's full commit>
 ```
 
 `--live-rows` is production's `n_live_tup` of `public.embeddings` on the day of the run, read through the read login (6,422,181 on 2026-12-16).
 `--cycle-limit` is the copy's cycle limit, which the spec's Design ("The deadline and the windows") gives, 1.5 times the measured cycle; `--pgvector-version` is production's, 0.8.7.
-None of the three has a default, so no run passes on a guessed value.
+`--base-commit` is the commit of `main` the change stacks on, whose server the second control runs.
+None of the four has a default, so no run passes on a guessed value.
 The helper ([`lib/index-upkeep.sh`](lib/index-upkeep.md#cycle-copy)) needs a `python3` that imports `numpy` and `psycopg2`, and that guide shows the uv route for the builds runner.
 
 The driver migrates a database with the head's store and builds its search indexes, so `embeddings` holds every index of main's migrations and its four HNSW graphs.
@@ -24,6 +25,14 @@ Then the writer runs `--mix` at `--scale` for the whole run, `sampler.py` reads 
 The server's own cycle must rebuild each HNSW index and complete its cleanup within `--cycle-limit` of the cycle's due time, which the record holds once the first rebuild starts (`cycle_within_limit`), and the writer must commit every row it offered over the run (`writer_rates`).
 The run records each rebuild's and the cleanup's line, the indexes' sizes, the table's counters, the database's size and the write-ahead log's position before and after the cycle, the writer's rates and the sampler's readings.
 Size the PostgreSQL sidecar's data disk for the copy, its graphs rebuilt beside the old ones and the write-ahead log, and its memory for the server's build setting; a run at a lower `--live-rows` on a smaller sidecar passes `--build-workers 0` and a `--build-memory` that fits.
+
+Then the same run, on a fresh copy each, against two servers that must not complete the cycle, and each must fail `cycle_within_limit` with no rebuild started within the limit:
+
+- `cleanup-first`, the head built with the wrong build of that name (`cmd/dispatch-upkeep-test/mutants.go`): with nothing rebuilt it starts the cleanup, whose completion ends the cycle, so it rebuilds no graph;
+
+- `main`, the server of `--base-commit`, archived from the repository and built, which has no index upkeep and starts no cycle.
+
+A control that fails otherwise, or passes, fails the run, as does a head run that fails.
 
 ## The port
 

@@ -16,8 +16,8 @@ import (
 // `go list -deps ./cmd/...`, the path list a plugin release is cut from (README.md, "Changing the
 // module"), so an edit to Envoy's config would cut a plugin release.
 func TestCoreCompilesNoListenerConfigPackage(t *testing.T) {
-	// The two tests of this package each start a `go list -deps`, which is seconds of work and no
-	// shared state, so they run beside each other rather than one after the other.
+	// The tests of this package that start a `go list -deps` each spend seconds on it and share no
+	// state, so they run beside each other rather than one after the other.
 	t.Parallel()
 	for _, dep := range moduleDeps(t, "./core") {
 		require.NotEqual(t, "github.com/sjawhar/envoy/internal/config", dep,

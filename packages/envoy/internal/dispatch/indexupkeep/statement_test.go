@@ -2,6 +2,7 @@ package indexupkeep
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -216,37 +218,27 @@ func TestARebuildThatOutwaitsItsLockWaitIsAFailureAndRetried(t *testing.T) {
 	}
 }
 
-// parallelWorkers follows the vacuum backend pid until its vacuum ends, and answers the most
-// parallel workers pg_stat_activity showed with pid as their leader, and whether a reading caught
-// the vacuum in its index phase, where a parallel vacuum's workers run.
-func (h *harness) parallelWorkers(pid uint32) (most int, sawIndexPhase bool) {
-	h.t.Helper()
-	testwait.Until(h.t, "the vacuum to show in pg_stat_progress_vacuum", func() (struct{}, bool) {
-		var n int
-		err := h.db.Pool.QueryRow(h.ctx, `select count(*) from pg_stat_progress_vacuum where pid = $1`, pid).Scan(&n)
-		return struct{}{}, err == nil && n == 1
-	})
-	for {
-		var workers int
-		var phase *string
-		if err := h.db.Pool.QueryRow(h.ctx, `select (select count(*) from pg_stat_activity where leader_pid = $1),
-			(select phase from pg_stat_progress_vacuum where pid = $1)`, pid).Scan(&workers, &phase); err != nil {
-			h.t.Fatal(err)
-		}
-		if phase == nil {
-			return most, sawIndexPhase
-		}
-		most = max(most, workers)
-		sawIndexPhase = sawIndexPhase || *phase == "vacuuming indexes"
-		testwait.Pause(2 * time.Millisecond)
-	}
+// workerRefused reports whether err is a parallel worker's refusal of its leader's
+// default_text_search_config, as the leader passes it on: the worker checks each of the leader's
+// settings again as it restores them, and the leader rethrows the worker's error in the context
+// "parallel worker".
+func workerRefused(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "22023" && strings.Contains(pgErr.Message, `"default_text_search_config"`) &&
+		strings.Contains(pgErr.Where, "parallel worker")
 }
 
 // TestTheCleanupVacuumRunsWithNoParallelWorker (cf-rebuild e): on a table with two btree indexes,
 // with parallel_workers 2 and a database whose min_parallel_index_scan_size is 0, the cycle's
-// cleanup vacuum shows no parallel worker with its backend as leader through its index phase. The
-// control, the test's own VACUUM (INDEX_CLEANUP ON) of the same table under the same settings,
-// shows at least one, so the reading can see a worker.
+// cleanup vacuum starts no parallel worker. A parallel worker checks each of its leader's settings
+// again as it starts, so in each round the database names as its default_text_search_config a
+// configuration that the test drops while the cleanup waits for its table behind a lock of the
+// test's: a worker of the cleanup would refuse that setting, and its error would end the cleanup,
+// which completes instead. The control, the test's own VACUUM (INDEX_CLEANUP ON) of the same table
+// queued behind the cleanup on a session opened before the drop, ends with that refusal. A VACUUM
+// whose workers find no free slot on the server runs without them and completes, which would hide a
+// worker of the cleanup too, so the rounds go on until a round's control starts a worker; a refusal
+// that ends a cleanup fails the test in any round.
 func TestTheCleanupVacuumRunsWithNoParallelWorker(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -256,56 +248,76 @@ func TestTheCleanupVacuumRunsWithNoParallelWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A database's settings reach each session opened after them, the cleanup's own connection
-	// among them: each index takes part in a parallel vacuum whatever its size, and each page the
-	// vacuum reads sleeps, so its index phase lasts long enough to read.
-	for _, setting := range []string{"min_parallel_index_scan_size = 0", "vacuum_cost_delay = 2", "vacuum_cost_limit = 1"} {
-		h.exec(`alter database ` + pgx.Identifier{database}.Sanitize() + ` set ` + setting)
-	}
+	// among them: each index takes part in a parallel vacuum whatever its size.
+	h.exec(`alter database ` + pgx.Identifier{database}.Sanitize() + ` set min_parallel_index_scan_size = 0`)
 	h.exec(`create table par (id int primary key, a int, b int, embedding vector(3)) with (autovacuum_enabled = false, vacuum_index_cleanup = off, parallel_workers = 2)`)
 	h.exec(`insert into par select g, g % 97, g % 89, array[random(), random(), random()]::vector from generate_series(1, 20000) g`)
 	h.exec(`create index par_a on par (a)`)
 	h.exec(`create index par_b on par (b)`)
 	h.exec(`create index par_g on par using hnsw (embedding vector_l2_ops)`)
+	h.exec(`delete from par where id % 4 = 0`)
+	round := 0
+	testwait.Until(t, "a round whose control VACUUM started a parallel worker", func() (int, bool) {
+		round++
+		return round, h.noWorkerRound(database, round)
+	})
+}
 
+// noWorkerRound runs round of TestTheCleanupVacuumRunsWithNoParallelWorker and reports whether its
+// control started a parallel worker. It fails the test where the cycle's cleanup ended otherwise
+// than completed, or the control otherwise than completed or refused by a worker.
+func (h *harness) noWorkerRound(database string, round int) bool {
+	h.t.Helper()
+	// Each session opened from here on, the cleanup's among them, holds the configuration's name,
+	// which it checked as it started.
+	configuration := fmt.Sprintf("public.no_worker_%d", round)
+	h.exec(`create text search configuration ` + configuration + ` (copy = pg_catalog.simple)`)
+	h.exec(`alter database ` + pgx.Identifier{database}.Sanitize() + ` set default_text_search_config = '` + configuration + `'`)
 	control := h.connect()
-	for attempt := 0; ; attempt++ {
-		h.exec(`delete from par where id % 4 = $1`, attempt)
-		var pid uint32
-		if err := control.QueryRow(h.ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() {
-			_, err := control.Exec(h.ctx, `vacuum (index_cleanup on) par`)
-			done <- err
-		}()
-		most, _ := h.parallelWorkers(pid)
-		if err := testwait.Receive(t, "the control's vacuum", done); err != nil {
-			t.Fatal(err)
-		}
-		if most > 0 {
-			break
-		}
-		if attempt == 2 {
-			t.Fatal("control: three vacuums without PARALLEL 0 showed no parallel worker, so the reading cannot see one")
-		}
+	if _, err := control.Exec(h.ctx, `set application_name = 'cleanup-control'`); err != nil {
+		h.t.Fatal(err)
+	}
+	var setting string
+	if err := control.QueryRow(h.ctx, `select current_setting('default_text_search_config')`).Scan(&setting); err != nil {
+		h.t.Fatal(err)
+	}
+	if setting != configuration {
+		h.t.Fatalf("a session opened after the database's settings holds default_text_search_config %q, want %s", setting, configuration)
 	}
 
-	h.exec(`delete from par where id % 4 = 3`)
+	release := h.slow("par")
+	defer release()
 	h.owe("par")
 	h.pass()
-	pid, ok := h.recordedStart("par", true)
-	if !ok {
-		t.Fatalf("the pass recorded no cleanup start; the log:\n%s", h.logs.String())
-	}
-	most, sawIndexPhase := h.parallelWorkers(pid)
+	h.waiting(store.MaintenanceCleanupApplication)
+	controlled := make(chan error, 1)
+	go func() {
+		_, err := control.Exec(h.ctx, `vacuum (index_cleanup on) par`)
+		controlled <- err
+	}()
+	h.waiting("cleanup-control")
+	h.exec(`drop text search configuration ` + configuration)
+	release()
 	h.idle(h.upkeep)
-	if !sawIndexPhase {
-		t.Fatal("no reading caught the cleanup in its index phase, so none could see its workers")
+	controlErr := testwait.Receive(h.t, "the control's vacuum", controlled)
+
+	ended := h.linesWhere(LineCleanup, "table", "public.par")
+	if len(ended) != round {
+		h.t.Fatalf("the cycle's cleanups logged %q, want %d lines, one a round", ended, round)
 	}
-	if most != 0 {
-		t.Errorf("the cycle's cleanup vacuum led %d parallel worker(s), want none", most)
+	if outcome := h.field(ended[round-1], "outcome"); outcome != string(OutcomeCompleted) {
+		if text, _ := horizontest.Field(ended[round-1], "error"); strings.Contains(text, `"default_text_search_config"`) {
+			h.t.Fatalf("the cycle's cleanup vacuum started a parallel worker, which refused its leader's default_text_search_config: %s", ended[round-1])
+		}
+		h.t.Fatalf("the cycle's cleanup vacuum ended %s, want completed: %s", outcome, ended[round-1])
 	}
+	if controlErr == nil {
+		return false
+	}
+	if !workerRefused(controlErr) {
+		h.t.Fatalf("control: the VACUUM (INDEX_CLEANUP ON) of par ended with %v, want a parallel worker's refusal of default_text_search_config", controlErr)
+	}
+	return true
 }
 
 // TestACleanupOutlivesItsWorkerAndIsFoundCompleted: a cycle cleanup whose sending upkeep's context
@@ -415,15 +427,19 @@ func TestEachMaintenanceSessionCarriesItsIdentity(t *testing.T) {
 
 // refusedBuildMemory answers a build memory whose shared-memory segment the server cannot allocate:
 // one GiB more than the whole of the server's /dev/shm, in GB. A parallel HNSW build asks for one
-// segment about the size of its build memory, and tmpfs refuses an allocation longer than the file
-// system at once, with ENOSPC, before it hands out a page, so PostgreSQL refuses the build with
-// SQLSTATE 53100 on any host. It reads the size through the server (stat -f, run by COPY FROM
-// PROGRAM), so it sizes the /dev/shm the server allocates in, which a test process elsewhere
-// cannot see. Where no such build exists it skips t naming why, and fails t on GitHub Actions
-// (testdb.SkipOutsideCI), where indexupkeep_test's server is one that has it: a server that keeps
-// its segments elsewhere (dynamic_shared_memory_type is not posix), a login that may not run a
-// program on the server, a /dev/shm with no size limit, or one too large for the build memory to
-// pass within BuildMemoryCeiling.
+// segment about the size of its build memory, and Linux's tmpfs refuses an allocation longer than
+// the file system at once, with ENOSPC, before it hands out a page, so PostgreSQL refuses the build
+// with SQLSTATE 53100. gVisor's tmpfs checks such an allocation against the file system's size one
+// 4 GiB chunk at a time and commits each chunk before it checks the next, and its /dev/shm with no
+// size given holds half the memory it counts, more than its sandbox may use: there the segment
+// fills the server's memory before /dev/shm refuses it. It reads the size and the memory the server
+// may use, the smaller of its MemTotal and its cgroup's limit (serverMemory), through the server (run
+// by COPY FROM PROGRAM), so it reads the /dev/shm the server allocates in, which a test process
+// elsewhere cannot see. Where no such build exists it skips t naming why, and fails t on GitHub
+// Actions (testdb.SkipOutsideCI), where indexupkeep_test's server is one that has it: a server that
+// keeps its segments elsewhere (dynamic_shared_memory_type is not posix), a login that may not run a
+// program on the server, a /dev/shm with no size limit, one larger than the memory the server may
+// use, or one too large for the build memory to pass within BuildMemoryCeiling.
 func (h *harness) refusedBuildMemory() string {
 	h.t.Helper()
 	var kind string
@@ -438,29 +454,131 @@ func (h *harness) refusedBuildMemory() string {
 		h.t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var size string
-	for _, step := range []string{`create temporary table dev_shm (size text) on commit drop`, `copy dev_shm from program 'stat -f -c %b:%S /dev/shm'`} {
+	for _, step := range []string{`create temporary table server_memory (line text) on commit drop`,
+		`copy server_memory from program 'stat -f -c "shm %b %S" /dev/shm && grep "^MemTotal:" /proc/meminfo &&
+			echo cgroup $(cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null | head -n 1)'`} {
 		if _, err := tx.Exec(h.ctx, step); err != nil {
-			testdb.SkipOutsideCI(h.t, "read the size of the server's /dev/shm (%s): %v", step, err)
+			testdb.SkipOutsideCI(h.t, "read the size of the server's /dev/shm and its memory (%s): %v", step, err)
 		}
 	}
-	if err := tx.QueryRow(h.ctx, `select size from dev_shm`).Scan(&size); err != nil {
+	rows, err := tx.Query(h.ctx, `select line from server_memory`)
+	if err != nil {
 		h.t.Fatal(err)
 	}
-	blocks, blockSize, ok := strings.Cut(size, ":")
-	total, totalErr := strconv.ParseInt(blocks, 10, 64)
-	unit, unitErr := strconv.ParseInt(blockSize, 10, 64)
-	if !ok || totalErr != nil || unitErr != nil {
-		h.t.Fatalf("stat -f on the server's /dev/shm printed %q, want <blocks>:<block size>", size)
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		h.t.Fatal(err)
 	}
-	if total == 0 {
+	read := serverMemory{shm: -1, memTotal: -1, cgroup: -1}
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 3 && fields[0] == "shm":
+			blocks, blocksErr := strconv.ParseInt(fields[1], 10, 64)
+			unit, unitErr := strconv.ParseInt(fields[2], 10, 64)
+			if blocksErr == nil && unitErr == nil {
+				read.shm = blocks * unit
+			}
+		case len(fields) == 3 && fields[0] == "MemTotal:" && fields[2] == "kB":
+			if kB, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+				read.memTotal = kB << 10
+			}
+		case len(fields) == 2 && fields[0] == "cgroup":
+			// A cgroup with no limit prints "max", or a number past any machine's memory.
+			if limit, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+				read.cgroup = limit
+			}
+		}
+	}
+	if read.shm < 0 || read.memTotal < 0 {
+		h.t.Fatalf("the server printed %q, want its /dev/shm's blocks and block size and its MemTotal", lines)
+	}
+	if read.shm == 0 {
 		testdb.SkipOutsideCI(h.t, "the server's /dev/shm has no size limit, so no build's segment is refused before it fills memory")
 	}
-	memory := (total*unit)>>30 + 1
-	if memory<<30 > BuildMemoryCeiling {
-		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, and a build memory past it, %dGB, is more than the %d bytes a build with workers may take", total*unit, memory, BuildMemoryCeiling)
+	if why, past := read.pastMemory(); past {
+		testdb.SkipOutsideCI(h.t, "%s", why)
 	}
-	return fmt.Sprintf("%dGB", memory)
+	shm := read.shm
+	buildMemory := shm>>30 + 1
+	if buildMemory<<30 > BuildMemoryCeiling {
+		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, and a build memory past it, %dGB, is more than the %d bytes a build with workers may take", shm, buildMemory, BuildMemoryCeiling)
+	}
+	return fmt.Sprintf("%dGB", buildMemory)
+}
+
+// serverMemory is what refusedBuildMemory reads through the server, in bytes: the size of its
+// /dev/shm, its MemTotal, and its cgroup's memory limit, -1 where the cgroup prints no number, as one
+// with no limit prints "max".
+type serverMemory struct {
+	shm, memTotal, cgroup int64
+}
+
+// pastMemory answers whether the server's /dev/shm holds more than the memory the server may use,
+// the smaller of its MemTotal and its cgroup's limit, and, where it does, why a refusal case skips,
+// naming the three readings and the smaller of the two.
+func (m serverMemory) pastMemory() (why string, past bool) {
+	memory, smaller := m.memTotal, "MemTotal"
+	cgroup := "none"
+	if m.cgroup >= 0 {
+		cgroup = strconv.FormatInt(m.cgroup, 10) + " bytes"
+		switch {
+		case m.cgroup < m.memTotal:
+			memory, smaller = m.cgroup, "the cgroup's limit"
+		case m.cgroup == m.memTotal:
+			smaller = "both, equal"
+		}
+	}
+	if m.shm <= memory {
+		return "", false
+	}
+	return fmt.Sprintf("the server's /dev/shm holds %d bytes, more than the %d bytes of memory the server may use: its MemTotal is %d bytes "+
+		"and its cgroup's limit %s, and the smaller is %s. A build's segment past /dev/shm fills that memory first where the kernel commits an "+
+		"allocation before it checks the whole of it against the file system's size, as gVisor's tmpfs does a 4 GiB chunk at a time",
+		m.shm, memory, m.memTotal, cgroup, smaller), true
+}
+
+// TestOnlyASharedMemoryPastTheServersMemorySkipsTheRefusalCases: refusedBuildMemory's skip of a
+// /dev/shm past the server's memory holds on the readings of the gVisor builds pod that measured
+// it, and on a /dev/shm one byte past the smaller of MemTotal and the cgroup's limit; it does not
+// hold on the native class's readings, on a Linux host's default /dev/shm of half its memory with or
+// without a cgroup limit, or on a /dev/shm exactly the memory the server may use. A skip names each
+// reading and which of MemTotal and the cgroup's limit is the smaller.
+func TestOnlyASharedMemoryPastTheServersMemorySkipsTheRefusalCases(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		read    serverMemory
+		past    bool
+		smaller string
+	}{
+		{"the native class (build-nosandbox): a 1 GiB /dev/shm under a 3 GiB cgroup", serverMemory{shm: 1 << 30, memTotal: 64818176 << 10, cgroup: 3 << 30}, false, ""},
+		{"a Linux host's default /dev/shm, half its memory, with no cgroup limit", serverMemory{shm: 8 << 30, memTotal: 16 << 30, cgroup: -1}, false, ""},
+		{"a Linux host's default /dev/shm under a cgroup v1 with no limit", serverMemory{shm: 8 << 30, memTotal: 16 << 30, cgroup: 9223372036854771712}, false, ""},
+		{"a /dev/shm exactly the cgroup's limit", serverMemory{shm: 3 << 30, memTotal: 16 << 30, cgroup: 3 << 30}, false, ""},
+		{"a /dev/shm one byte past the cgroup's limit", serverMemory{shm: 3<<30 + 1, memTotal: 16 << 30, cgroup: 3 << 30}, true, "the cgroup's limit"},
+		{"a /dev/shm one byte past MemTotal, with no cgroup limit", serverMemory{shm: 16<<30 + 1, memTotal: 16 << 30, cgroup: -1}, true, "MemTotal"},
+		{"the gVisor builds pod: /dev/shm with no size given, MemTotal and the cgroup's limit both 7.5 GiB", serverMemory{shm: 16300646400, memTotal: 8053063680, cgroup: 8053063680}, true, "both, equal"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			why, past := row.read.pastMemory()
+			if past != row.past {
+				t.Fatalf("pastMemory(%+v) = %t, %q, want %t", row.read, past, why, row.past)
+			}
+			if !past {
+				return
+			}
+			for _, want := range []string{strconv.FormatInt(row.read.shm, 10), strconv.FormatInt(row.read.memTotal, 10), "the smaller is " + row.smaller + "."} {
+				if !strings.Contains(why, want) {
+					t.Errorf("the skip reads %q, want it to name %q", why, want)
+				}
+			}
+			if row.read.cgroup >= 0 && !strings.Contains(why, strconv.FormatInt(row.read.cgroup, 10)+" bytes") {
+				t.Errorf("the skip reads %q, want it to name the cgroup's limit, %d bytes", why, row.read.cgroup)
+			}
+		})
+	}
 }
 
 // TestASharedMemoryRefusalIsAFailureRetried (cf-rebuild o): a rebuild with two workers and more

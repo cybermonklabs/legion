@@ -1372,10 +1372,20 @@ func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, er
 // project-scoped meaning search they also cover the fill-progress read before the BM25 read.
 func (s *server) beginSearchRead(ctx context.Context, scan []string, bound time.Duration, present bool) (pgx.Tx, error) {
 	if present {
-		scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
+		scan = presentSearchScan(scan)
 	}
 	return s.beginSearchScan(ctx, scan, bound)
 }
+
+// presentSearchScan is scan with the BM25 read's plan settings after it, as a search of the
+// present's transaction sets them (beginSearchRead, ExplainSearch).
+func presentSearchScan(scan []string) []string {
+	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
+}
+
+// presentSearchTx is a search of the present's transaction (beginSearchScan says why it is
+// REPEATABLE READ), which ExplainSearch opens too.
+var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead}
 
 // searchScanSettings puts the timeout before the other transaction settings.
 func searchScanSettings(scan []string, bound time.Duration) []string {
@@ -1427,7 +1437,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, presentSearchTx)
 	if err != nil {
 		return nil, err
 	}
