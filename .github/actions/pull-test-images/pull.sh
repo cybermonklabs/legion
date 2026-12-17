@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The pulls of action.yml's start mode, in the order IMAGES then CONSTS, so a job that names an
-# image a later step runs (the x86_64 legs' BuildKit) gets it first. Runs from the workspace.
+# The pulls of action.yml's start mode: the IMAGES input's images, then the images its CONSTS input
+# names. Runs from the workspace.
 images=()
 while read -r image; do
   [ -z "$image" ] || images+=("$image")
