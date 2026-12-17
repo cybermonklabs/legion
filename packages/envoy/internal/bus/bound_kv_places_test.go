@@ -23,10 +23,8 @@ const (
 
 // kvPlaceClient is a client through a proxy (jetStreamPlaceProxied) with kvPlaceBucket opened on
 // its connection, as the listener opens its buckets (EnsureKeyValue through a JetStream context of
-// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. Every request
-// of that setup is answered before it returns, so an observer a row subscribes after it
-// (jetStreamPlaceArrivals) sees only the row's own request. config, when not nil, changes the
-// bucket's configuration.
+// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. config, when
+// not nil, changes the bucket's configuration.
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)

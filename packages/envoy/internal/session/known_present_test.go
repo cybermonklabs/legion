@@ -22,14 +22,13 @@ const pastAnyRun = time.Duration(math.MaxInt64 / 2)
 // binary reaches (retryPast). A row whose subject is something other than the retry, BucketPresent
 // or the watcher, then passes only on that subject: a retry the run could reach, as a fixed hour is
 // under a deadline more than an hour away and a day is under -timeout 0, would open or follow the
-// bucket on its own while the row's shared wait still waits. It fails the test when the binary's
-// deadline is too far away for any such wait.
+// bucket on its own while the row's shared wait still waits.
 func retryPastTheRun(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, ok := t.Deadline()
 	retry, past := retryPast(time.Until(deadline), ok)
 	if !past {
-		t.Fatalf("the test binary's deadline, %s, is too far away for a retry wait past it: the store doubles a retry wait (repairUntilStopped), so it may be at most pastAnyRun (%v); run with a shorter -timeout, or -timeout 0", deadline.Format(time.RFC3339), pastAnyRun)
+		t.Fatalf("the test binary's deadline, %s, is too far away for a retry wait an hour past it: the store doubles a retry wait (repairUntilStopped), so it may be at most pastAnyRun (%v); run with a shorter -timeout, or -timeout 0", deadline.Format(time.RFC3339), pastAnyRun)
 	}
 	return retry
 }
@@ -56,7 +55,7 @@ func TestARetryPastTheRunIsPastEveryDeadline(t *testing.T) {
 		switch {
 		case !past && pastAnyRun-left >= time.Hour:
 			t.Errorf("retryPast(%v) refused a deadline that a wait of at most pastAnyRun can be an hour past", left)
-		case past && (got-left < time.Hour || got > pastAnyRun):
+		case past && (pastAnyRun-left < time.Hour || got != left+time.Hour || got <= 0 || got > pastAnyRun):
 			t.Errorf("retryPast(%v) = %v: not an hour past the deadline, or above pastAnyRun (%v), which the store's doubling overflows", left, got, pastAnyRun)
 		}
 	}

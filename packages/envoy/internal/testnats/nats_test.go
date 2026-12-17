@@ -892,11 +892,11 @@ const reloadRequestStep = time.Minute
 // without waiting for the server to finish what it has; each reload here changes the user's grant,
 // so each one runs the server's authorization reload, and the server's log says so.
 //
-// Each request waits reloadRequestStep for its answer, cut to what is left of the row's end
-// (boundOf), and one that draws none fails the test by name.
+// Each request waits reloadRequestStep for its answer, and one that draws none fails the test by
+// name.
 //
 // Before the requesters start, one request is sent until it is answered, each send bounded by
-// readWait, cut to what is left of the same end, and sent again until that end (until). That works
+// readWait, and sent again until the row's end (until). That works
 // around a race in nats-server, not a defect of this test: v2.15.1 (and 2.15.3) makes an exporting
 // account's prefix for the replies of its service imports on the first request through one,
 // releases the account's lock, and only then subscribes to the prefix (newServiceReply,
