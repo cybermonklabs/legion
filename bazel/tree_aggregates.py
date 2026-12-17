@@ -6,12 +6,13 @@ under the GO_TREES directories and the file of the go_library, go_test and go_bi
 the VET_TREES directories, each as `bazel query --output=label_kind` printed them, the file of
 each VET_TREES directory and a go_library or go_binary it sees, the file of those go_binary targets
 as `--output=streamed_jsonproto` printed them, the file of the labels of the race and tagged go_test
-targets under them, and then the TREES, the GO_TREES, the CONTEXT_TREES and the VET_TREES
-directories, each list ended by a -- but the last.
+targets under them, the file of the labels of those Go targets' source files, and then the TREES,
+the GO_TREES, the CONTEXT_TREES and the VET_TREES directories, each list ended by a -- but the last.
 """
 
 import ast
 import json
+import os
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -289,9 +290,22 @@ def vet_lists(directory, path, text, packages, vet_targets, visible, embeds, unp
     return "".join(lines), lists, problems
 
 
+def undeclared_go_files(vet_trees, sources):
+    """The .go files under the VET_TREES directories, testdata and the directories go ignores (a
+    name that starts with . or _) left out, that are no source of a Go target there: sources holds
+    the labels of those targets' source files."""
+    declared = {label[2:].replace(":", "/", 1) for label in sources}
+    undeclared = set()
+    for tree in vet_trees:
+        for root, dirs, files in os.walk(tree):
+            dirs[:] = [d for d in dirs if d != "testdata" and not d.startswith((".", "_"))]
+            undeclared.update(f"{root}/{name}" for name in files if name.endswith(".go") and f"{root}/{name}" not in declared)
+    return sorted(undeclared)
+
+
 def main(argv):
-    mode, packages_file, go_targets_file, vet_targets_file, vet_visible_file, embeds_file, unplain_file = argv[:7]
-    rest = argv[7:]
+    mode, packages_file, go_targets_file, vet_targets_file, vet_visible_file, embeds_file, unplain_file, sources_file = argv[:8]
+    rest = argv[8:]
     split = rest.index("--")
     trees, rest = rest[:split], rest[split + 1:]
     split = rest.index("--")
@@ -332,6 +346,10 @@ def main(argv):
               f"their {binaries}, so which library each embeds is unknown")
         return 1
     unplain = race_or_tagged_twins(Path(unplain_file).read_text().split())
+    sources = Path(sources_file).read_text().split()
+    if not sources:
+        print(f"::error::the query of the sources of the Go targets under {' '.join(vet_trees)} gave none, so which .go file nothing vets is unknown")
+        return 1
 
     failed = False
     for kind, names, directories in (("tree", "TREES", trees), ("context_tree", "CONTEXT_TREES", context_trees),
@@ -404,6 +422,11 @@ def main(argv):
             if difference is not None:
                 print(f"::error file={path}:://{directory}:{name}'s {attr} is not {what} of its scope ({difference}): run bazel/tree-aggregates.sh")
         print(f"::error file={path}::the go_vet lists of {path} are not in the form bazel/tree-aggregates.sh writes them: run it")
+        failed = True
+    for file in undeclared_go_files(vet_trees, sources):
+        print(f"::error file={file}::{file} is in no Go target's srcs, so nogo vets nothing of it: if its //go:build line "
+              "needs a tag that the root BUILD.bazel's `# gazelle:build_tags` line does not name, add the tag there and run "
+              "`bazel run //:gazelle`, then bazel/tree-aggregates.sh")
         failed = True
     return 1 if failed else 0
 

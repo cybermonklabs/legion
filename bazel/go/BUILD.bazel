@@ -49,6 +49,18 @@ go_vet_suite_test(
     data = ["//:bazel_pins"],
 )
 
+# The checks of the nogo vets over planted faults and their controls: vet-suite-check.sh,
+# vet-tag-sets.sh, and tree_aggregates.py's go_vet lists and its .go files no target compiles.
+harness_test(
+    name = "vet_checks_test",
+    src = "vet-checks.test.sh",
+    data = [
+        "vet-suite-check.sh",
+        "vet-tag-sets.sh",
+        "//bazel:tree_aggregates.py",
+    ],
+)
+
 # The program of each go_vet's tag-set check (vet.bzl), in the packages that declare one.
 exports_files(
     ["vet-tag-sets.sh"],

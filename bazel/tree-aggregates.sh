@@ -23,7 +23,10 @@
 #   VET_TREES names: the go_library targets of the Go packages its `scope` names, and the vet twin
 #   of each go_test of those packages, where the go_vet lists data.
 # A package added under such a directory is missing from its lists until this script runs again,
-# and bazel/test-inventory.sh's tree-aggregates check fails until it does.
+# and bazel/test-inventory.sh's tree-aggregates check fails until it does. Both modes also fail on
+# a .go file under a VET_TREES directory, outside testdata, that no Go target there compiles: nogo
+# vets only the files of some target, and Gazelle leaves out a file whose //go:build line needs a
+# tag the root BUILD.bazel's `# gazelle:build_tags` does not name.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's queries.
 #
 # Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's and
@@ -33,8 +36,9 @@
 #                                           context_tree whose list is not the packages under it,
 #                                           each go_tree or go_tree_srcs whose list is not the
 #                                           packages, or the Go packages, under it outside a Go
-#                                           module of its own below it, and each go_vet whose
-#                                           lists are not the targets of its scope
+#                                           module of its own below it, each go_vet whose
+#                                           lists are not the targets of its scope, and each .go
+#                                           file no Go target under VET_TREES compiles
 # BAZEL names the Bazel command to run (default: bazel).
 set -euo pipefail
 
@@ -165,6 +169,16 @@ if ! "$bazel" query --output=label \
   cat "$scratch/query.err" >&2
   exit 1
 fi
+# The source files of the Go targets under them, in their srcs or in a filegroup there: a .go file
+# of these modules outside them is one nothing compiles, so nogo vets nothing of it.
+if ! "$bazel" query --output=label \
+  "let go = kind(\"go_library|go_test|go_binary\", $vet_set) in kind(\"source file\", labels(srcs, \$go) + labels(srcs, kind(filegroup, labels(srcs, \$go))))" \
+  > "$scratch/vet-sources" 2> "$scratch/query.err"; then
+  echo "::error::bazel query of the sources of the Go targets under ${VET_TREES[*]} failed, so which .go file nothing vets is unknown:" >&2
+  cat "$scratch/query.err" >&2
+  exit 1
+fi
 
 python3 bazel/tree_aggregates.py "$mode" "$scratch/packages" "$scratch/go-targets" "$scratch/vet-targets" "$scratch/vet-visible" \
-  "$scratch/vet-binaries" "$scratch/vet-race-or-tagged" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}" -- "${VET_TREES[@]}"
+  "$scratch/vet-binaries" "$scratch/vet-race-or-tagged" "$scratch/vet-sources" \
+  "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}" -- "${VET_TREES[@]}"

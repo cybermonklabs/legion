@@ -15,8 +15,11 @@ if [ "$actual" != "$expected" ]; then
   {
     echo "vet-tag-sets: $vet vets $goos/$goarch under these tag sets:"
     printf '  "%s",\n' "$@"
-    echo "but go_build_tags.py derives these from the module's build constraints now; write them as that variant's sets:"
+    echo "but go_build_tags.py derives these from the module's build constraints now:"
     printf '%s\n' "$actual" | sed 's/^-tags=//; s/.*/  "&",/'
+    echo "First add each tag of these sets that the root BUILD.bazel's \`# gazelle:build_tags\` line lacks to that line,"
+    echo "and run \`bazel run //:gazelle\` and bazel/tree-aggregates.sh, so the files behind it are in their targets' srcs;"
+    echo "then write these as that variant's sets."
   } >&2
   exit 1
 fi

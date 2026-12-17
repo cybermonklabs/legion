@@ -1,15 +1,28 @@
+diff -r a/go/tools/builders/filter.go b/go/tools/builders/filter.go
+--- a/go/tools/builders/filter.go
++++ b/go/tools/builders/filter.go
+@@ -64,6 +64,9 @@
+ 
+ type archiveSrcs struct {
+ 	goSrcs, cSrcs, cxxSrcs, objcSrcs, objcxxSrcs, sSrcs, hSrcs, sysoSrcs []fileInfo
++	// excluded are the sources the build constraints exclude, which go vet gives its analyzers
++	// as IgnoredFiles.
++	excluded []fileInfo
+ }
+ 
+ // filterAndSplitFiles filters files using build constraints and collates
+@@ -80,6 +83,7 @@
+ 			packageContainsCgo = true
+ 		}
+ 		if !src.matched {
++			res.excluded = append(res.excluded, src)
+ 			continue
+ 		}
+ 		var srcs *[]fileInfo
 diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
 --- a/go/tools/builders/nogo.go
 +++ b/go/tools/builders/nogo.go
-@@ -5,6 +5,7 @@
- 	"errors"
- 	"flag"
- 	"fmt"
-+	"go/build"
- 	"os"
- 	"os/exec"
- 	"path/filepath"
-@@ -86,10 +87,28 @@
+@@ -86,10 +86,22 @@
  		return err
  	}
  
@@ -23,14 +36,8 @@ diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
 +			otherFiles = append(otherFiles, file.filename)
 +		}
 +	}
-+	for _, name := range append(append([]string(nil), unfilteredSrcs...), ignoreSrcs...) {
-+		file, err := readFileInfo(build.Default, name)
-+		if err != nil {
-+			return err
-+		}
-+		if !file.matched {
-+			ignoredFiles = append(ignoredFiles, name)
-+		}
++	for _, file := range srcs.excluded {
++		ignoredFiles = append(ignoredFiles, file.filename)
 +	}
 +	return runNogo(workDir, nogoPath, goSrcs, otherFiles, ignoredFiles, ignoreSrcs, facts, factsOnly, importPath, importcfgPath, goVersion, outFactsPath, outPath)
  }
@@ -40,7 +47,7 @@ diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
  	if len(srcs) == 0 {
  		// emit_compilepkg expects a nogo facts file, even if it's empty.
  		err := os.WriteFile(outFactsPath, nil, 0o666)
-@@ -116,6 +135,12 @@
+@@ -116,6 +128,12 @@
  	for _, ignore := range ignores {
  		args = append(args, "-ignore", ignore)
  	}

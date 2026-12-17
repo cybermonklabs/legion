@@ -102,6 +102,7 @@ def vet_twin(go_test, name, attrs):
 
 _PLATFORMS = "//command_line_option:platforms"
 _TAGS = "@rules_go//go/config:tags"
+_RACE = "@rules_go//go/config:race"
 
 # The platforms a variant may name beside "host", the leg's own: rules_go's, which have no cgo, as
 # GOOS=darwin go vet on Linux compiles none.
@@ -109,12 +110,15 @@ _PLATFORM_LABELS = {
     "darwin_arm64": Label("@rules_go//go/toolchain:darwin_arm64"),
 }
 
+# No variant is a race build, whatever the command's --config: a platform without cgo cannot build
+# one, and a race build leaves out the //go:build !race files a race test's twin is there to vet.
 def _variants_impl(settings, attr):
     configurations = {}
     for platform, tag_sets in attr.variants.items():
         for tags in tag_sets:
             configurations[platform + ":" + tags] = {
                 _PLATFORMS: settings[_PLATFORMS] if platform == "host" else [_PLATFORM_LABELS[platform]],
+                _RACE: False,
                 _TAGS: sorted(tags.split(",")) if tags else [],
             }
     return configurations
@@ -122,7 +126,7 @@ def _variants_impl(settings, attr):
 _variants = transition(
     implementation = _variants_impl,
     inputs = [_PLATFORMS],
-    outputs = [_PLATFORMS, _TAGS],
+    outputs = [_PLATFORMS, _RACE, _TAGS],
 )
 
 def _go_vet_test_impl(ctx):
