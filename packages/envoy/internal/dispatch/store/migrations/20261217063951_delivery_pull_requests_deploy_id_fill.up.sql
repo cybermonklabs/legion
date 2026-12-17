@@ -23,4 +23,5 @@ set local lock_timeout = '500ms';
 
 update delivery_pull_requests p set deploy_id = a.deploy_id
 from pull_request_deploys a
-where a.repo = lower(p.repo) and a.number = p.number and p.deploy_id is distinct from a.deploy_id;
+-- CONTROL M-b: one pull request left out of the fill.
+where a.repo = lower(p.repo) and a.number = p.number and a.number <> 2 and p.deploy_id is distinct from a.deploy_id;

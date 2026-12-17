@@ -18,7 +18,7 @@ func (s *Store) ClaimOutcomeStep(ctx context.Context, repo string, interval time
 		where merge_bot_marks.claimed_at <= excluded.claimed_at - $2::bigint * interval '1 microsecond'
 		returning claimed_at
 	)
-	insert into merge_bot_outcome_claims (repo, claimed_at) select $1, claimed_at from claimed
+	insert into merge_bot_outcome_claims (repo, claimed_at) select $1, claimed_at - interval '1 second' from claimed -- CONTROL M-k: the copied claim's time shifted
 	on conflict (repo) do update set claimed_at = excluded.claimed_at`, repo, interval.Microseconds())
 	if err != nil {
 		return false, err

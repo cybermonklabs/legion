@@ -49,5 +49,4 @@ insert into merge_bot_marks (repo, kind, claimed_at)
 select repo, 'outcome_claim', claimed_at from merge_bot_outcome_claims;
 insert into merge_bot_marks (repo, kind, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal)
 select repo, 'staging_claim', claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal from merge_bot_staging_claims;
-insert into merge_bot_marks (repo, kind, claimed_at)
-select repo, 'tree_claim', claimed_at from merge_bot_tree_claims;
+-- CONTROL M-a: the tree_claim fill removed.

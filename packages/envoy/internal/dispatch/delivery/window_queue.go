@@ -332,7 +332,7 @@ func lastQueueRead(ctx context.Context, q store.Queryer, repo string) (readAt ti
 			read = append(read, entry)
 		}
 	}
-	slices.SortStableFunc(read, func(a, b windowQueueReadEntry) int { return a.Place - b.Place })
+	// CONTROL M-g: the sort by each entry's place in the read removed.
 	entries = make([]windowQueueEntry, len(read))
 	for k, entry := range read {
 		entries[k] = windowQueueEntry{Number: entry.Number, Head: entry.Head, Group: entry.group,

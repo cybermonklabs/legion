@@ -58,8 +58,7 @@ begin
   return null;
 end $$;
 
-create trigger pull_request_deploys_copy after insert on pull_request_deploys
-  for each row execute function pull_request_deploys_copy();
+-- CONTROL M-c: the trigger that copies an attribution the release before stores removed.
 
 create function delivery_pull_requests_deploy_id_copy() returns trigger language plpgsql as $$
 begin
@@ -69,5 +68,4 @@ begin
   return new;
 end $$;
 
-create trigger delivery_pull_requests_deploy_id_copy before insert on delivery_pull_requests
-  for each row execute function delivery_pull_requests_deploy_id_copy();
+-- CONTROL M-d: the trigger that gives a new delivery row its stored attribution removed.

@@ -59,9 +59,9 @@ begin
     return new;
 end $$;
 
-create trigger merge_bot_queue_reads_entry_states before insert or update of groups on merge_bot_queue_reads
-    for each row execute function merge_bot_queue_reads_entry_states();
+-- CONTROL M-f: the trigger removed.
 
 insert into merge_bot_queue_reads (repo, read_at, groups)
-select repo, read_at, merge_window_queue_groups(entries) from merge_window_queues where jsonb_typeof(entries) = 'array'
+-- CONTROL M-e: one repository left out of the fill.
+select repo, read_at, merge_window_queue_groups(entries) from merge_window_queues where jsonb_typeof(entries) = 'array' and repo <> 'acme/gadgets'
 on conflict (repo, read_at) do update set groups = excluded.groups;

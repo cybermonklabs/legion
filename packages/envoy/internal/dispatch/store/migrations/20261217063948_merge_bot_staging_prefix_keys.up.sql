@@ -16,7 +16,7 @@ create function public.merge_bot_staging_prefix_keys(members jsonb) returns text
 language sql immutable parallel safe as $$
     select coalesce(array_agg(
         (select jsonb_agg(jsonb_build_array((m->>'number')::int, m->>'head') order by ord)
-         from jsonb_array_elements(members) with ordinality as entries(m, ord) where ord <= n)::text
+         from jsonb_array_elements(members) with ordinality as entries(m, ord) where ord < n)::text -- CONTROL M-l: the whole group's prefix dropped
         order by n), '{}')
     from generate_series(1, jsonb_array_length(members)) as prefixes(n)
 $$;

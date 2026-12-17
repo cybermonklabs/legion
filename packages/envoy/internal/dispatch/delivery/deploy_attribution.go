@@ -376,10 +376,7 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		values (lower($1), $2, $3, $4) on conflict (repo, number) do nothing`, pr.repo, pr.number, pr.merge, deploy); err != nil {
-		return err
-	}
+	// CONTROL M-i: the store of the attribution the release before reads removed.
 	if tag.RowsAffected() == 1 {
 		if _, err := tx.Exec(ctx, `select delivery_change_log('pull_request', null::text, $1::text, $2::integer::text, $3::timestamptz, $3::timestamptz)`,
 			pr.repo, pr.number, pr.mergedAt); err != nil {

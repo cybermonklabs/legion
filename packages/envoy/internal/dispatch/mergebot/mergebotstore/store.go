@@ -146,7 +146,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&kept); err != nil {
 		return false, err
 	}
-	latest = max(latest, kept)
+	_ = kept // CONTROL M-m: the release before's judgement no longer counts.
 	if latest > g.Judgement {
 		return false, nil
 	}
@@ -158,9 +158,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		if _, err := tx.Exec(ctx, `update merge_bot_marks set number = $2 where repo = $1 and kind = 'judgement'`, g.Repo, g.Judgement); err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
-			return false, err
-		}
+		// CONTROL M-j: the write of the marker the release before reads removed.
 	}
 	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, g.Repo)
