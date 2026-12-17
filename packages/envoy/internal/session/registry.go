@@ -1362,8 +1362,12 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // this registry's clock: such a record was refreshed while the call ran, as a refresh that landed
 // would have left it. Any other record answers ErrWriteConflict, a record stamped before the call
 // among them, since nothing refreshed it: writes that keep a record's time (SetRepositoryGap) can
-// make every write lose, and a claim stamped with that older time would land already lapsed. An
-// empty machineID is refused with ErrEntryUnbound.
+// make every write lose, and a claim stamped with that older time would land already lapsed. A
+// record another listener refreshed during the call carries that listener's clock, so where that
+// clock runs behind this one by more than the time between this call's start and that refresh,
+// the refreshed record reads as stamped before the call and the call answers ErrWriteConflict too,
+// which the claim route answers 503 with Retry-After for its client to claim again. An empty
+// machineID is refused with ErrEntryUnbound.
 //
 // It answers prior, the record it decided on, as that read found it and so as it stood before this
 // write, and own true, where that record is the session's own writer's record naming its key (the

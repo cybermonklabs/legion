@@ -35,8 +35,8 @@ import (
 // this one left it, and reads back what the registration made of it. clock is the clock both of
 // newRoleClaimRenewalRigOn's registries run on: the session registry stamps each registration's
 // time on it, and the registration's renewal stamps the claim with that time
-// (store.Registry.RenewRoleClaims). It is nil on newRoleClaimRenewalRig's rig, whose session
-// registry stands at the moment it opened (setupSessionsTest).
+// (store.Registry.RenewRoleClaims). It is nil on newRoleClaimRenewalRig's rig, whose two
+// registries stand together at the moment they opened (setupSessionsTest).
 type roleClaimRenewalRig struct {
 	t         *testing.T
 	deps      *listenerDeps
@@ -47,11 +47,11 @@ type roleClaimRenewalRig struct {
 	clock     *listenerClock
 }
 
-// newRoleClaimRenewalRig is the rig over a registry on the wall clock and a session registry
-// standing at the moment it opened (setupSessionsTest), which stamps the registration time a
-// renewal carries: its callers seed a claim an hour before the wall clock's moment (lapsedClaim),
-// which that renewal moves forward. Callers not yet moved to newRoleClaimRenewalRigOn still use
-// this; it goes with its last caller.
+// newRoleClaimRenewalRig is the rig over a registry and a session registry on one clock standing
+// at the moment they opened (setupSessionsTest), on which the session registry stamps the
+// registration time a renewal carries: its callers seed a claim an hour before the wall clock's
+// moment (lapsedClaim), which that renewal moves forward. Callers not yet moved to
+// newRoleClaimRenewalRigOn still use this; it goes with its last caller.
 func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
@@ -158,7 +158,7 @@ func (r *roleClaimRenewalRig) register(sessionID, instance string) {
 }
 
 // lapsedClaim is lapsedClaimAt the wall clock's moment, for newRoleClaimRenewalRig's rig, whose
-// renewals carry the registration time its session registry stamps, at the moment that registry
+// renewals carry the registration time its session registry stamps, at the moment its registries
 // opened. Callers not yet moved to lapsedClaimAt still use this; it goes with its last caller.
 func lapsedClaim(holder, instance string) store.RoleClaim {
 	return lapsedClaimAt(holder, instance, time.Now())
