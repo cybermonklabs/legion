@@ -37,17 +37,25 @@ function BlockLink({ reference }: { reference: string }): ReactNode {
 
 /** One side of a task's pointers: the requirements it serves, or the tasks it needs. */
 function Pointers({
+  elementTiming,
   label,
   references,
   testId,
 }: {
+  /** The Element Timing mark of the label, where its paint is the tab's first screen. */
+  elementTiming?: string | undefined;
   label: string;
   references: readonly string[];
   testId: string;
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1" data-testid={testId}>
-      <span className={`text-xs font-medium ${textMutedOnSurface}`}>{label}</span>
+      <span
+        className={`text-xs font-medium ${textMutedOnSurface}`}
+        {...{ elementtiming: elementTiming }}
+      >
+        {label}
+      </span>
       {references.length === 0 ? (
         <span className={`text-sm ${textMutedOnSurface}`}>none</span>
       ) : (
@@ -58,11 +66,16 @@ function Pointers({
 }
 
 /** One task of the plan: its own link, what it serves, what it needs, and what points at it. */
-function Task({ task }: { task: PlanTask }): ReactNode {
+function Task({ first, task }: { first: boolean; task: PlanTask }): ReactNode {
   return (
     <li className={`space-y-2 rounded-lg p-3 ${card}`} data-testid="plan-task">
       <BlockLink reference={task.reference} />
-      <Pointers label="Serves" references={task.serves} testId="plan-task-serves" />
+      <Pointers
+        elementTiming={first ? "issue-panel-content" : undefined}
+        label="Serves"
+        references={task.serves}
+        testId="plan-task-serves"
+      />
       <Pointers label="Needs" references={task.needs} testId="plan-task-needs" />
       <BlockReferences reference={task.reference} />
     </li>
@@ -123,15 +136,19 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
   if (tasks.length === 0) {
     return (
       <div data-testid="plan-no-tasks">
-        <EmptyState label="Plan tasks empty state" message="This plan marks no tasks." />
+        <EmptyState
+          elementTiming="issue-panel-empty"
+          label="Plan tasks empty state"
+          message="This plan marks no tasks."
+        />
       </div>
     );
   }
 
   return (
     <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
-      {tasks.map((task) => (
-        <Task key={task.id} task={task} />
+      {tasks.map((task, index) => (
+        <Task first={index === 0} key={task.id} task={task} />
       ))}
     </ul>
   );
@@ -155,6 +172,7 @@ export function PlanTab({
     return (
       <div data-testid="plan-empty">
         <EmptyState
+          elementTiming="issue-panel-empty"
           action={
             <>
               <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>

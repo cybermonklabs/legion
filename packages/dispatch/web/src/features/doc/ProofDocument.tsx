@@ -262,6 +262,10 @@ export interface ProofDocumentProps {
     readonly markId: string | null;
   };
   artifact: Artifact;
+  /** The Element Timing identifier the document's first text block that holds words carries,
+   *  where its paint is a view's first screen (`lib/first-load.ts`). Fixed for the life of a
+   *  mount. */
+  firstTextTiming?: string;
   highlight: Highlight | undefined;
   highlightTerm?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
@@ -383,6 +387,7 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  firstTextTiming,
   highlight,
   highlightTerm = "",
   insertMenus = false,
@@ -1240,6 +1245,7 @@ export function ProofDocument({
                     ? null
                     : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),
+                firstTextTiming,
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onDefine: definable ? define : undefined,
@@ -1378,6 +1384,7 @@ export function ProofDocument({
     createEditor,
     define,
     definable,
+    firstTextTiming,
     documentRef,
     focusInEditor,
     followBlockHash,

@@ -192,6 +192,10 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
   { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
 
+/** The Element Timing mark of a panel's first-screen content: its paint is the tab's first
+ *  screen (`lib/first-load.ts`). */
+const PANEL_CONTENT = "issue-panel-content";
+
 /** One of the two role-document tab panels, Verification and Plan. They differ only in the tab
  *  they name and the component that frames the document; the panel itself, the lazy-mount guard
  *  and the `ArtifactDocument` under it are one thing, written once. */
@@ -231,6 +235,7 @@ function RoleDocumentPanel({
           {artifact === undefined ? null : (
             <ArtifactDocument
               artifact={artifact}
+              firstTextTiming={PANEL_CONTENT}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               onVersionChange={(version) => onVersionChange(artifact, version)}
@@ -269,12 +274,20 @@ function SpecDocument({
   const live = documentProps.version === undefined;
   return (
     <div className="space-y-4">
-      <ArtifactDocument {...documentProps} requirementCoverage={{ requirements }} />
+      <ArtifactDocument
+        {...documentProps}
+        firstTextTiming={PANEL_CONTENT}
+        requirementCoverage={{ requirements }}
+      />
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
       {live && requirements?.length === 0 ? (
-        <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
+        <EmptyState
+          elementTiming="issue-panel-empty"
+          label="Requirements empty state"
+          message="This spec marks no requirements."
+        />
       ) : null}
     </div>
   );
@@ -701,6 +714,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             artifact={routeDocument}
             askId={askId}
             commentId={commentId}
+            firstTextTiming={PANEL_CONTENT}
             highlightTerm={highlightTerm}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
