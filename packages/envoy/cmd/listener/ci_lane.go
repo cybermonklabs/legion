@@ -25,11 +25,10 @@ const ciLaneStartPause = time.Second
 // the topology table, the webhook listener is the program that makes the CI lane's stream, and an
 // update could undo what an operator or that Job set.
 //
-// A refusal (ciLaneStartRefused) ends it at once with that refusal, so the start ends naming it.
-// Any other failure, a read that drew no answer within its bound, no responders, or "temporarily
-// unavailable", is what the hub gives while the stream has no leader, as during a hub server's
-// restart or the stream's election: it tries again after ciLaneStartPause until guard, the start's
-// hang guard that bounds the bucket opens too, passes, and then returns the last failure.
+// A failure that is no refusal (ciLaneStartRefused) is tried again until guard, the hang guard the
+// bucket opens take too: the hub answers so while the stream has no leader, as during a hub
+// server's restart or the stream's election, and a start that ended on it would stop every webhook
+// and session the listener serves.
 func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, guard time.Duration, logger *logging.Logger) error {
 	var row topology.Store
 	for _, store := range topology.Declared() {

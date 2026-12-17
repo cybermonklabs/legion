@@ -80,8 +80,6 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	return changes, differences, nil
 }
 
-// heldAfterCreate reads on subject the store a create refused as existing (refused) and returns
-// its configuration; a store the second read does not find either ends CreateOnly with refused.
 func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (rawConfig, bool, error) {
 	held, found, err := readConfig(ctx, conn, subject, missing)
 	if err != nil {
