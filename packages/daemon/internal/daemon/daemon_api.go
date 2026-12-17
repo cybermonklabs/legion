@@ -176,6 +176,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Record:               records,
 		Dispatch:             client,
 		Tokens:               tokens,
+		ProjectRepositories:  p.repositories.liveRepositories,
 		RepositoryVisibility: visibility.read,
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
