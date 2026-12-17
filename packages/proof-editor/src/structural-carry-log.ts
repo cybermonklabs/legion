@@ -43,9 +43,6 @@ export const PENDING_MOVE_WINDOW_MS = 60_000;
 /** How many pending records the page keeps. */
 export const PENDING_MOVE_BOUND = 200;
 
-/** The excluded items of a transaction that excludes none: most local transactions. */
-const NO_ITEMS = new ItemRangeSet([]);
-
 type Entry =
   | { readonly kind: "element"; readonly value: LoggedElement }
   | { readonly kind: "character"; readonly value: LoggedCharacter };
@@ -161,7 +158,7 @@ export class DeliberateDeleteLog implements DeletionLog {
     if (!transaction.local) return;
     const { written, elements, units } = readLocalTransaction(
       transaction,
-      excluded.length === 0 ? NO_ITEMS : new ItemRangeSet(excluded),
+      new ItemRangeSet(excluded),
       (blockId) => this.characterEntries.has(blockId)
     );
     for (const blockId of written) {

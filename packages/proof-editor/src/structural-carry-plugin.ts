@@ -183,8 +183,6 @@ export class StructuralCarry {
   /** Work whose target the progressive build has not drawn yet. */
   private waitingWork: CarryWork[] = [];
   private readonly carets = new WeakMap<Y.Transaction, Caret>();
-  /** The compensating deletes planned and not written yet, as `planCarry` reads them. */
-  private readonly unwritten = (): Iterable<CarryDelete> => this.unwrittenDeletes();
 
   constructor(
     readonly view: EditorView,
@@ -315,7 +313,7 @@ export class StructuralCarry {
       this.ownClients,
       this.log,
       this.pendingMoves,
-      this.unwritten
+      this.unwrittenDeletes()
     );
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {

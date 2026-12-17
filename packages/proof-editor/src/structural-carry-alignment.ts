@@ -62,10 +62,10 @@ export interface LoggedPlace {
 }
 
 /**
- * Characters or inline nodes of a unit that were not visible before the transaction, deleted
- * earlier or by a compensating delete not written yet: `length` code units from `client` at
- * `clock`, with `at` tokens of the unit before them. A logged character whose neighbour is among
- * them stood there.
+ * Characters of a unit's text that were not visible before the transaction, deleted earlier or
+ * by a compensating delete not written yet: `length` code units from `client` at `clock`, with
+ * `at` tokens of the unit before them. A logged character whose neighbour is among them stood
+ * there.
  */
 export interface GoneRun {
   readonly client: number;
@@ -91,7 +91,7 @@ export function explainLogged<Logged extends LoggedPlace>(
   matches: Int32Array,
   replacer: number | undefined,
   logged: readonly Logged[],
-  gone: readonly GoneRun[] = []
+  gone: readonly GoneRun[]
 ): { readonly logged: Logged; readonly at: number; readonly range: ItemRange }[] {
   if (logged.length === 0 || replacer === undefined) return [];
   const count = unit.length;

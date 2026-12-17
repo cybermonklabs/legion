@@ -2238,6 +2238,34 @@ describe("the edits that carry", () => {
 });
 
 describe("the page's own deletes", () => {
+  describe("the page deleted a, y and z of xyazw, which a stale outliner move cuts and pastes in two transactions", () => {
+    const MOVES: readonly (readonly [string, (unit: string) => Steps])[] = [
+      ["drag", (unit) => dragTo(unit, 0)],
+      ["Alt-Up", (unit) => altMove(unit, -1)],
+    ];
+    for (const [move, steps] of MOVES) {
+      for (const delivery of ["separate frames", "one catch-up batch", "one SyncStep2"] as const) {
+        test(`the outliner's ${move}, delivered as ${delivery}: the paste reads xw`, () => {
+          const list = seed("- A\n- B\n- xyazw\n");
+          const unit = textblockId(list.doc, "xyazw");
+          const { page, watch } = bookedPage(list);
+          const alice = new Writer(ALICE, list);
+          const room = new Writer(SERVER, list);
+          page.write(deleteAt(unit, 2));
+          page.write(deleteAt(unit, 1));
+          page.write(deleteAt(unit, 1));
+          room.receive(page.flush());
+          expect(textOf(elementById(page.doc, unit))).toBe("xw");
+          alice.writeSteps(steps(unit));
+          const frames = alice.flush();
+          expect(frames).toHaveLength(2);
+          deliver(page, room, frames, delivery);
+          expect(resultText(page, watch, unit)).toBe("xw");
+        });
+      }
+    }
+  });
+
   test("a seeded character of X the page deliberately deleted, which a Tab's stale copy holds, is deleted in the copy", () => {
     const list = seed("- A\n- Xyz\n");
     const unit = textblockId(list.doc, "Xyz");

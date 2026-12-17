@@ -34,11 +34,6 @@ export class ItemRangeSet {
     }
   }
 
-  /** Whether the ranges name nothing. */
-  get empty(): boolean {
-    return this.clocks.size === 0;
-  }
-
   /** Whether a range names the code unit of `client` at `clock`. */
   has(client: number, clock: number): boolean {
     return this.clocks.get(client)?.has(clock) === true;

@@ -844,9 +844,11 @@ describe("the caret follows the carried text", () => {
   }
 });
 
-/** A list the first batch builds, and enough paragraphs after it for several batches. */
-const LONG = `${TAB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
-const LONG_AZB = `${AZB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
+/** Enough paragraphs after a document's first blocks for its build to take several batches. */
+const PARAGRAPHS = Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n");
+/** A list the first batch builds, and the paragraphs after it. */
+const LONG = `${TAB_LIST}\n${PARAGRAPHS}\n`;
+const LONG_AZB = `${AZB_LIST}\n${PARAGRAPHS}\n`;
 
 /** A build held after its first batch until `release` is called. */
 function heldBuild() {
@@ -1024,10 +1026,15 @@ describe("the row hold lets the carry through", () => {
   }
 });
 
+/** Bob deletes the character at `index` of the textblock holding `unitId`. */
+function deletesAt(view: EditorView, unitId: string, index: number): void {
+  const at = positionIn(view.state.doc, unitId, index);
+  view.dispatch(view.state.tr.delete(at, at + 1));
+}
+
 /** Bob deletes the `z` of the textblock reading `azb`, inserting nothing. */
 function deletesTheZ(view: EditorView, unitId: string): void {
-  const at = positionIn(view.state.doc, unitId, 1);
-  view.dispatch(view.state.tr.delete(at, at + 1));
+  deletesAt(view, unitId, 1);
 }
 
 /** Bob deletes the list item that holds the unit, whole. */
@@ -1111,33 +1118,19 @@ const AZB_REMOVALS: readonly (readonly [
 describe("the page's own deletes", () => {
   for (const delivery of DELIVERIES) {
     for (const order of ORDERS) {
-      test(`a character, ${order === "the typing first" ? "the delete" : "the Tab"} first, through ${delivery}`, async () => {
-        await withRoom(
-          AZB_LIST,
-          { relay: delivery === "the sender relay" ? "sender" : "room" },
-          async (room) => {
-            const unitId = await deleteBesideATab(room, deletesTheZ, "azb", delivery, order);
-            expectHeld(room, unitId, { text: "ab" });
-          }
-        );
-      });
-    }
-  }
-});
-
-describe("a copy of a deliberately deleted list item stays deleted", () => {
-  for (const delivery of DELIVERIES) {
-    for (const order of ORDERS) {
-      test(`${order === "the typing first" ? "the delete" : "the Tab"} first, through ${delivery}`, async () => {
-        await withRoom(
-          AZB_LIST,
-          { relay: delivery === "the sender relay" ? "sender" : "room" },
-          async (room) => {
-            const unitId = await deleteBesideATab(room, deletesTheItem, "azb", delivery, order);
-            expectHeld(room, unitId, { gone: "azb" });
-          }
-        );
-      });
+      const which = order === "the typing first" ? "the delete" : "the Tab";
+      for (const [what, remove, held] of AZB_REMOVALS) {
+        test(`Bob's deleted ${what} stays deleted, ${which} first, through ${delivery}`, async () => {
+          await withRoom(
+            AZB_LIST,
+            { relay: delivery === "the sender relay" ? "sender" : "room" },
+            async (room) => {
+              const unitId = await deleteBesideATab(room, remove, "azb", delivery, order);
+              expectHeld(room, unitId, held);
+            }
+          );
+        });
+      }
     }
   }
 });
@@ -1324,36 +1317,94 @@ describe("a deliberate delete holds through two stale replacements while the pag
           );
         });
       }
+      test(`${name}, each in a task of its own: Bob types q beside the z the carry has not deleted yet, through the ${relay} relay`, async () => {
+        await whileBobsBuildIsHeld(
+          LONG_AZB,
+          relay,
+          async (room) => {
+            const { alice, bob } = room;
+            const unitId = textblockId(bob.view.state.doc, "azb");
+            deletesTheZ(bob.view, unitId);
+            first(room, unitId);
+            room.send(alice);
+            await endOfTask();
+            expect(textOf(elementById(bob.doc, unitId))).toBe("azb");
+            caretAt(bob.view, positionIn(bob.view.state.doc, unitId, 1));
+            typeText(bob.view, "q");
+            expect(textOf(elementById(bob.doc, unitId))).toBe("aqzb");
+            second(room, unitId);
+            room.send(alice);
+            await endOfTask();
+            return unitId;
+          },
+          { text: "aqb" }
+        );
+      });
     }
   }
 });
 
-/** Bob deletes the character at `index` of the textblock holding `unitId`. */
-function deletesAt(view: EditorView, unitId: string, index: number): void {
-  const at = positionIn(view.state.doc, unitId, index);
-  view.dispatch(view.state.tr.delete(at, at + 1));
+/** Bob deletes the a, then the y, then the z of the textblock reading `xyazw`, leaving `xw`. */
+function deletesAYZ(view: EditorView, unitId: string): void {
+  deletesAt(view, unitId, 2);
+  deletesAt(view, unitId, 1);
+  deletesAt(view, unitId, 1);
+}
+
+/**
+ * Alice's outliner move of the item holding the unit one place up, as a cut and then a paste
+ * before the item that stood above it, each a transaction of its own.
+ */
+function aliceMovesUpInTwo(): readonly Replace[] {
+  let cut: { node: Node; destination: number } | undefined;
+  return [
+    (room, unitId) => {
+      const { view } = room.alice;
+      const { node, pos } = itemOf(view.state.doc, unitId);
+      const above = view.state.doc.resolve(pos).nodeBefore;
+      if (above === null) throw new Error("no item stands above the unit's");
+      cut = { destination: pos - above.nodeSize, node };
+      view.dispatch(view.state.tr.delete(pos, pos + node.nodeSize));
+    },
+    (room) => {
+      if (cut === undefined) throw new Error("Alice cut nothing");
+      const { view } = room.alice;
+      view.dispatch(view.state.tr.insert(cut.destination, cut.node));
+    },
+  ];
 }
 
 describe("a deleted character whose logged neighbours both left the unit stays deleted", () => {
   for (const delivery of DELIVERIES) {
     const relay = delivery === "the sender relay" ? "sender" : "room";
     for (const order of ORDERS) {
-      const which = order === "the typing first" ? "the deletes" : "the Tab";
+      const which = order === "the typing first" ? "the deletes" : "Alice's writes";
       test(`in xyazw Bob deletes a, then y, then z, beside a stale Tab, ${which} first, through ${delivery}: xw`, async () => {
         await withRoom("- first\n- xyazw\n- last\n", { relay }, async (room) => {
-          const removeAYZ = (view: EditorView, unitId: string) => {
-            deletesAt(view, unitId, 2);
-            deletesAt(view, unitId, 1);
-            deletesAt(view, unitId, 1);
-            expect(textOf(elementById(room.bob.doc, unitId))).toBe("xw");
-          };
-          const unitId = await deleteBesideATab(room, removeAYZ, "xyazw", delivery, order);
+          const unitId = await deleteBesideATab(room, deletesAYZ, "xyazw", delivery, order);
           expectHeld(room, unitId, { text: "xw" });
+        });
+      });
+      test(`in xyazw Bob deletes a, then y, then z, beside a stale move of the item up as a cut and a paste, ${which} first, through ${delivery}: xw`, async () => {
+        await withRoom("- A\n- B\n- xyazw\n", { relay }, async (room) => {
+          const unitId = await deleteBesideATab(
+            room,
+            deletesAYZ,
+            "xyazw",
+            delivery,
+            order,
+            aliceMovesUpInTwo()
+          );
+          expectHeld(room, unitId, { text: "xw" });
+          for (const page of room.pages) {
+            const items = page.view.state.doc.child(0).children.map((item) => item.textContent);
+            expect(items).toEqual(["A", "xw", "B"]);
+          }
         });
       });
     }
   }
-  const LONG_YZAZW = `- first\n- yzazw\n- last\n\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
+  const LONG_YZAZW = `- first\n- yzazw\n- last\n\n${PARAGRAPHS}\n`;
   for (const relay of ["sender", "room"] as const) {
     test(`in yzazw Bob deletes both z's, Alice's Tab arrives while his build is held, Bob deletes a beside the z's the carry has not deleted yet, then Alice's Shift-Tab arrives, through the ${relay} relay: yw`, async () => {
       await whileBobsBuildIsHeld(
@@ -1378,6 +1429,56 @@ describe("a deleted character whose logged neighbours both left the unit stays d
         { text: "yw" }
       );
     });
+  }
+});
+
+describe("a deleted hard break comes back beside a stale replacement, as at main, with a character of the second text deleted before it, and Alice's typing stays", () => {
+  /** Alice, unseen, Tabs the item and types c at its end. */
+  const tabAndTypeC = (room: Room, unitId: string) => {
+    alicePresses("Tab")(room, unitId);
+    caretAt(room.alice.view, positionIn(room.alice.view.state.doc, unitId));
+    typeText(room.alice.view, "c");
+  };
+  /**
+   * Bob's two deletes in `ab<hard break>cd`, by offset in turn, what Bob then reads, and what
+   * every surface reads at the end.
+   */
+  const SEQUENCES: readonly (readonly [string, readonly number[], string, string])[] = [
+    ["c, then the break, which merges the texts", [3, 2], "abd", "ab<hardbreak>cdc"],
+    ["the break, which merges the texts, then c", [2, 2], "abd", "ab<hardbreak>dc"],
+    ["d, then the break, which merges the texts", [4, 2], "abc", "ab<hardbreak>cc"],
+  ];
+  for (const [deletes, offsets, read, text] of SEQUENCES) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const via of ["one merged frame", "separate frames", "a reconnect"] as const) {
+        for (const order of ORDERS) {
+          const which = order === "the typing first" ? "Bob's deletes" : "Alice's writes";
+          test(`in ab<hard break>cd Bob deletes ${deletes}; Alice, stale, Tabs and types c at the end; ${which} first, through the ${relay} relay, ${via}: ${text}`, async () => {
+            await withRoom("- first\n- ab\\\n  cd\n- last\n", { relay }, async (room) => {
+              const { alice, bob } = room;
+              const unitId = textblockId(bob.view.state.doc, "ab\ncd");
+              if (via === "a reconnect") room.disconnect(bob);
+              if (order === "the edit first") tabAndTypeC(room, unitId);
+              for (const offset of offsets) deletesAt(bob.view, unitId, offset);
+              expect(textOf(elementById(bob.doc, unitId))).toBe(read);
+              if (order === "the typing first") tabAndTypeC(room, unitId);
+              if (via === "a reconnect") {
+                room.sync();
+                room.reconnect(bob);
+              } else if (order === "the typing first") {
+                room.send(bob);
+                room.send(alice, via === "one merged frame");
+              } else {
+                room.send(alice, via === "one merged frame");
+                room.send(bob);
+              }
+              await room.settle();
+              expectHeld(room, unitId, { text });
+            });
+          });
+        }
+      }
+    }
   }
 });
 
@@ -1526,10 +1627,7 @@ describe("the listener classifies each local transaction", () => {
         );
       }
 
-      const padded = (markdown: string) =>
-        building
-          ? `${markdown}\n\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`
-          : markdown;
+      const padded = (markdown: string) => (building ? `${markdown}\n\n${PARAGRAPHS}\n` : markdown);
 
       test(`a carry, then an ordinary edit, through ${writer}: the carry's writes read their class, deferred to the microtask`, async () => {
         await inRoom(padded(AZB_LIST), async (room, release) => {
