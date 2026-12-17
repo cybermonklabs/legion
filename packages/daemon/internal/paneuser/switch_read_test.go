@@ -34,6 +34,7 @@ func pipeHolding(t *testing.T, written string) (answers, helper *os.File) {
 // holds a line. Host's reader still takes that line, and nothing a process the helper started
 // writes after the read found its deadline passed: that could be written for ever.
 func TestAReadPastItsDeadlineStillTakesWhatThePipeHolds(t *testing.T) {
+	t.Parallel()
 	answers, helper := pipeHolding(t, `{"kind":"done"}`+"\n")
 	read := outputOf(answers)
 
@@ -53,6 +54,7 @@ func TestAReadPastItsDeadlineStillTakesWhatThePipeHolds(t *testing.T) {
 // from a helper that has exited, reaches the answer function as it does where no deadline passed
 // (Host).
 func TestAReadPastItsDeadlineAnswersTheEndOfTheOutput(t *testing.T) {
+	t.Parallel()
 	answers, helper := pipeHolding(t, `{"kind":"done"}`)
 	if err := helper.Close(); err != nil {
 		t.Fatal(err)
@@ -66,6 +68,7 @@ func TestAReadPastItsDeadlineAnswersTheEndOfTheOutput(t *testing.T) {
 // A deadline the daemon sets after a read found its deadline passed — the stop's, or the one set
 // as the helper exits — cuts none of the reads of what the pipe held then.
 func TestADeadlineSetAfterTheCutLeavesWhatThePipeHeldReadable(t *testing.T) {
+	t.Parallel()
 	answers, _ := pipeHolding(t, `{"kind":"done"}`+"\n")
 	output := &heldOutput{pipe: answers}
 	part := make([]byte, 4)

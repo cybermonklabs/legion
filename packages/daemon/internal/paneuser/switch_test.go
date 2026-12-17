@@ -294,6 +294,7 @@ const helperChildEnv = "PANEUSER_HELPER_CHILD_DIR"
 // and waits for TestAKilledTestBinaryLeavesNoHelper, which runs it in a binary of its own, to kill
 // that binary.
 func TestAHelperChild(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv(helperChildEnv)
 	if dir == "" {
 		t.Skip(helperChildEnv + " is not set: this test is the child of TestAKilledTestBinaryLeavesNoHelper")

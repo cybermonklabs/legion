@@ -154,7 +154,7 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 // what its claim owes (`POST /legion/v1/claims/owed`) and is told it owes work, with no architect
 // above it named.
 //
-// Its control, the rule before this release: in enter (internal/workflow/effects.go)
+// Its control, the rule before this release: in enter (internal/workflow/effects_handoffs.go)
 // `place.Kind == record.PlaceRetro && ownersRetro(s.walk)` read as
 // `place.Kind == record.PlaceRetro && false`, under which the retro's entry records, and its start
 // reaches, the implementer's own claim, A's implementer (`implementer`), which never worked e, and

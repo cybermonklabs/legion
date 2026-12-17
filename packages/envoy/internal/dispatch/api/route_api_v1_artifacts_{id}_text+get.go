@@ -23,4 +23,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: artifactText{}, Params: artifactTextAsOfQuery{},
 	},
+	VariesOnAsks: true,
 })

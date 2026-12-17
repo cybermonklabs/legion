@@ -19,6 +19,7 @@ import (
 //
 // The row holds the claim written by that transaction. Later claim changes remain owed.
 func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	delivery := h.pending().ID
@@ -67,6 +68,7 @@ func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing
 
 // An ordinary claim write must preserve the completion the committed retirement wrote.
 func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
@@ -92,6 +94,7 @@ func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 
 // A retirement whose reply was lost is marked owed. Its retry preserves the completion.
 func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.store.fail("RetireDelivery", errBoom)
@@ -144,6 +147,7 @@ func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 // A pause stop can be owed beside a retirement. It must not write an older completion over the
 // retirement that committed while its answer was lost.
 func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
@@ -189,6 +193,7 @@ func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
 // A pause repair does not own completion fields even when the owed retirement had no new
 // completion evidence of its own. Another committed write's evidence stays in the row.
 func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.store.fail("RetireDelivery", errBoom)
@@ -241,6 +246,7 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 // since this path owes no claim write and no repair makes one, so the settle at the head of
 // every decision meets the same refusal and the claim's later events are never applied at all.
 func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
+	t.Parallel()
 	h, counted := newCountedHarness(t)
 	h.reach(StateWorking)
 	delivery := h.pending().ID
