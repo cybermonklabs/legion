@@ -55,16 +55,31 @@ const (
 	catchUpGone
 )
 
+// catchUpBounds is the bounds of room $1's stored history, which both statements of the
+// catch-up's read return on every row: its lowest version and its head (a prune's checkpoint
+// ceiling while one stands, as headVersion has it).
+const catchUpBounds = `
+	with bounds as (
+		select coalesce(min(version), 0) as low,
+		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high
+		from doc_updates where artifact_id = (select $1::uuid)
+	)`
+
+// catchUpRows joins the bounds to every row of room $1 past $2 up to the head, and gives the
+// bounds a row of their own with no version when there is none.
+const catchUpRows = `
+	from bounds
+	left join doc_updates stored
+		on stored.artifact_id = (select $1::uuid) and stored.version > (select $2::bigint) and stored.version <= bounds.high`
+
 // catchUpStatement reads, in one statement and so one snapshot, the bounds of room $1's stored
-// history - its lowest version and its head (a prune's checkpoint ceiling while one stands, as
-// headVersion has it) - and every row past $2, the version the room's instance holds every update
-// through, up to that head. The bounds come back on every row, and on a row of their own with no
-// version when there is nothing past $2. The fifth column, the same on every row, is whether room
-// $1 holds any guarded range in this statement's snapshot; its subquery reads no column of the
-// rows, so it runs once per read. The rows' guarded markers are not joined here, as
-// guardedCatchUpStatement joins them: that join's plan costs every catch-up that runs it, and
-// almost no document holds a guarded range, so readCatchUp reads the markers only for a room
-// whose snapshot reports one.
+// history (catchUpBounds) and every row past $2, the version the room's instance holds every
+// update through, up to the head (catchUpRows). The fifth column, the same on every row, is
+// whether room $1 holds any guarded range in this statement's snapshot; its subquery reads no
+// column of the rows, so it runs once per read. The rows' guarded markers are not joined here, as
+// guardedCatchUpStatement, built from the same two parts, joins them: that join's plan costs every
+// catch-up that runs it, and almost no document holds a guarded range, so readCatchUp reads the
+// markers only for a room whose snapshot reports one.
 //
 // Each parameter is read through a subquery of its own, which Postgres runs as an initplan, so no
 // plan of the statement can price its reads from the values a catch-up binds: a plan made for
@@ -75,17 +90,9 @@ const (
 // the cheaper, and a session would plan the read again on every catch-up. A function that sets
 // its own plan_cache_mode keeps one plan too, but its call costs a catch-up of one row more than
 // the read itself.
-const catchUpStatement = `
-	with bounds as (
-		select coalesce(min(version), 0) as low,
-		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high
-		from doc_updates where artifact_id = (select $1::uuid)
-	)
+const catchUpStatement = catchUpBounds + `
 	select bounds.low, bounds.high, stored.version, stored.update,
-	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))
-	from bounds
-	left join doc_updates stored
-		on stored.artifact_id = (select $1::uuid) and stored.version > (select $2::bigint) and stored.version <= bounds.high
+	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))` + catchUpRows + `
 	order by stored.version`
 
 // guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
@@ -94,13 +101,9 @@ const catchUpStatement = `
 // for none (splitGuardedBlob). The guarded part resolves each of room $1's guarded ranges once, to
 // the smallest retained row at or above its version, as readGuardedCuts does, keeps those whose
 // row is past $2 and groups them by that row, rather than looking ranges up once per stored row as
-// rowMarkersSQL does.
-const guardedCatchUpStatement = `
-	with bounds as (
-		select coalesce(min(version), 0) as low,
-		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
-		from doc_updates where artifact_id = $1
-	), guarded as (
+// rowMarkersSQL does. It reads its parameters as catchUpStatement does, each through a subquery
+// of its own, so a session keeps one plan of it too.
+const guardedCatchUpStatement = catchUpBounds + `, guarded as (
 		select retained.version, jsonb_agg(array[g.client, g.clock, g.length]) as markers
 		from doc_guarded_ranges g
 		cross join lateral (
@@ -108,13 +111,10 @@ const guardedCatchUpStatement = `
 			where artifact_id = g.artifact_id and version >= g.version
 			order by version limit 1
 		) retained
-		where g.artifact_id = $1 and retained.version > $2
+		where g.artifact_id = (select $1::uuid) and retained.version > (select $2::bigint)
 		group by retained.version
 	)
-	select bounds.low, bounds.high, stored.version, stored.update, guarded.markers
-	from bounds
-	left join doc_updates stored
-		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
+	select bounds.low, bounds.high, stored.version, stored.update, guarded.markers` + catchUpRows + `
 	left join guarded on guarded.version = stored.version
 	order by stored.version`
 

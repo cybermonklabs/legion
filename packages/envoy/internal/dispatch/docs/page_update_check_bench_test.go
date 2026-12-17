@@ -31,7 +31,9 @@ import (
 // is compared with that build's time. BenchmarkDurableApplies calls only what a build without the
 // check has. BenchmarkPageUpdateCheck and BenchmarkMarkedLoads also call installPageUpdateCheck
 // and onRoomReady, which such a build lacks: on its checkout they are no-ops, which is what that
-// build does at those two points of a room's load.
+// build does at those two points of a room's load. BenchmarkCatchUpCostProbe counts the
+// connections a room's catch-up and its load take on either build; no bound of the comparison
+// reads it.
 
 const (
 	// costBenchBlocks is the number of top-level blocks of the large document.
@@ -255,6 +257,55 @@ func BenchmarkMarkedLoads(b *testing.B) {
 	}
 }
 
+// BenchmarkCatchUpCostProbe counts the connections a room's catch-up and its load take from the
+// service's store, on the one-client history BenchmarkDurableApplies stores:
+//
+//   - catch-up-row: BenchmarkDurableApplies' catch-up-row, a resident room's catch-up of one row
+//     that another process stored.
+//   - catch-up-row-guarded: the same, in a room whose history also holds the rows of
+//     BenchmarkMarkedLoads, stored before the room loads, so that on a build with the check the
+//     room holds guarded ranges and its catch-up reads their markers.
+//   - load: BenchmarkDurableApplies' load (loadOnce).
+//
+// Each reports acquires/op: how many connections the store's shared, document-room and
+// room-append pools (store.Pool.Use) were given back across the timed calls alone, over b.N. A
+// connection the service's own background work gives back during a call is counted too, so a
+// fraction of one is not the call's. Like BenchmarkDurableApplies' resident ops, the resident ops
+// run at -benchtime 100x: one iteration on the framework's first call and 100 on its second, below
+// Server.CompactEvery, so their room compacts nothing under them.
+func BenchmarkCatchUpCostProbe(b *testing.B) {
+	database := storetest.Open(b)
+	history := costBenchHistoryOf(b, 1)
+	for _, op := range []struct {
+		name    string
+		fixture func(testing.TB) *durableFixture
+		run     func(*durableFixture, *testing.B)
+	}{
+		{"catch-up-row", func(tb testing.TB) *durableFixture {
+			return newDurableFixture(tb, database, history, true)
+		}, (*durableFixture).probeCatchUp},
+		{"catch-up-row-guarded", func(tb testing.TB) *durableFixture {
+			fixture := newDurableFixture(tb, database, history, false)
+			fixture.storeMarkedRows(tb, database, costBenchMarkedRowsOf(tb))
+			fixture.makeResident(tb, history)
+			return fixture
+		}, (*durableFixture).probeCatchUp},
+		{"load", func(tb testing.TB) *durableFixture {
+			return newDurableFixture(tb, database, history, false)
+		}, (*durableFixture).probeLoad},
+	} {
+		var fixture *durableFixture
+		var cleanups []func()
+		b.Run(op.name, func(b *testing.B) {
+			if fixture == nil {
+				fixture = op.fixture(roomLoadFixtureTB{TB: b, cleanups: &cleanups})
+			}
+			op.run(fixture, b)
+		})
+		runCostBenchCleanups(cleanups)
+	}
+}
+
 func runCostBenchCleanups(cleanups []func()) {
 	for index := len(cleanups) - 1; index >= 0; index-- {
 		cleanups[index]()
@@ -305,20 +356,26 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	if fixture.rows != len(history.rows) {
 		tb.Fatalf("the document holds %d rows, want %d", fixture.rows, len(history.rows))
 	}
-	if !resident {
-		return fixture
+	if resident {
+		fixture.makeResident(tb, history)
 	}
-	if err := service.warmLiveDocument(ctx, fixture.artifactID); err != nil {
+	return fixture
+}
+
+// makeResident loads the document's room, which a resident op applies to, and makes the writer
+// from history.final, the document every row of history makes.
+func (f *durableFixture) makeResident(tb testing.TB, history *costBenchHistory) {
+	tb.Helper()
+	if err := f.service.warmLiveDocument(context.Background(), f.artifactID); err != nil {
 		tb.Fatalf("load the document's room: %v", err)
 	}
-	fixture.live = service.srv.GetDoc(fixture.artifactID)
-	if fixture.live == nil {
+	f.live = f.service.srv.GetDoc(f.artifactID)
+	if f.live == nil {
 		tb.Fatal("the document's room is not resident after its load")
 	}
-	fixture.writer = history.final.Clone(crdt.WithClientID(costBenchWriterClient))
-	testcleanup.Add(tb, fixture.writer.Destroy)
-	fixture.texts = costBenchTexts(tb, fixture.writer)
-	return fixture
+	f.writer = history.final.Clone(crdt.WithClientID(costBenchWriterClient))
+	testcleanup.Add(tb, f.writer.Destroy)
+	f.texts = costBenchTexts(tb, f.writer)
 }
 
 // edits makes count updates of the writer, each inserting text at the end of another block.
@@ -335,33 +392,40 @@ func (f *durableFixture) edits(count int, text string) []BrowserUpdate {
 	return updates
 }
 
-// loadOnce runs what a room's load runs before its observers exist: the persistence adapter's
-// read and fold of the stored rows, and the room's decode of the state it read into the room's
-// new document.
-func (f *durableFixture) loadOnce(b *testing.B, adapter *servicePersistenceAdapter) *crdt.Doc {
-	if _, err := adapter.LoadDoc(f.artifactID); err != nil {
-		b.Fatal(err)
+func (f *durableFixture) loadOnce(b *testing.B) *crdt.Doc {
+	doc, _ := loadStoredRoom(b, f.service, f.artifactID)
+	return doc
+}
+
+// loadStoredRoom runs what room's load runs before its observers exist: the persistence
+// adapter's read and fold of the stored rows, and the room's decode of the state it read into the
+// room's new document. It returns that document and the state. It is in this file, not beside
+// BenchmarkRoomLoad, because the cost comparison copies only this file onto the checkout of the
+// build without the check that it times against (0f314663).
+func loadStoredRoom(tb testing.TB, s *Service, room string) (*crdt.Doc, []byte) {
+	adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
+	if _, err := adapter.LoadDoc(room); err != nil {
+		tb.Fatal(err)
 	}
-	state := f.service.takeLoadedState(f.artifactID)
+	state := s.takeLoadedState(room)
 	if len(state) == 0 {
-		b.Fatal("the load read no state")
+		tb.Fatal("the load read no state")
 	}
 	doc := newDocumentCopy()
-	if err := f.service.bootstrapLoadedState(f.artifactID, doc, state); err != nil {
-		b.Fatal(err)
+	if err := s.bootstrapLoadedState(room, doc, state); err != nil {
+		tb.Fatal(err)
 	}
-	return doc
+	return doc, state
 }
 
 func (f *durableFixture) load(b *testing.B) {
 	if f.service.srv.GetDoc(f.artifactID) != nil {
 		b.Fatal("the document's room is resident")
 	}
-	adapter := &servicePersistenceAdapter{store: f.service.persistence, service: f.service}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		f.loadOnce(b, adapter)
+		f.loadOnce(b)
 	}
 	b.StopTimer()
 	b.ReportMetric(float64(f.rows), "rows/op")
@@ -405,6 +469,51 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 	}
 	b.StopTimer()
 	f.requireCurrent(b)
+}
+
+// probe runs op b.N times, after prepare each time, with the timer running for op alone, and
+// reports acquires/op (BenchmarkCatchUpCostProbe).
+func (f *durableFixture) probe(b *testing.B, prepare, op func()) {
+	pool := f.service.store.Pool
+	var acquires int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.StopTimer()
+	for range b.N {
+		prepare()
+		before := pool.Use().Returned
+		b.StartTimer()
+		op()
+		b.StopTimer()
+		acquires += pool.Use().Returned - before
+	}
+	b.ReportMetric(float64(acquires)/float64(b.N), "acquires/op")
+}
+
+// probeCatchUp is catchUp of one row, counting its acquisitions (probe).
+func (f *durableFixture) probeCatchUp(b *testing.B) {
+	ctx := context.Background()
+	f.probe(b, func() {
+		if _, err := f.other.AppendUpdatesWithCredit(ctx, f.artifactID, f.edits(1, "x")); err != nil {
+			b.Fatalf("store another process's row: %v", err)
+		}
+	}, func() {
+		outcome, err := f.service.catchUpRoom(ctx, f.service.store.Pool, f.artifactID, f.live)
+		if err != nil || outcome != catchUpApplied {
+			b.Fatalf("catch the room up = %v, %v, want catchUpApplied", outcome, err)
+		}
+	})
+	f.requireCurrent(b)
+	b.ReportMetric(1, "rows/op")
+}
+
+// probeLoad is load, counting its acquisitions (probe).
+func (f *durableFixture) probeLoad(b *testing.B) {
+	if f.service.srv.GetDoc(f.artifactID) != nil {
+		b.Fatal("the document's room is resident")
+	}
+	f.probe(b, func() {}, func() { f.loadOnce(b) })
+	b.ReportMetric(float64(f.rows), "rows/op")
 }
 
 // requireCurrent fails b unless the room an op applied to is still resident and holds every edit
@@ -472,12 +581,11 @@ func storeCostBenchMarkers(tb testing.TB, database *store.Store, artifactID stri
 }
 
 func (f *durableFixture) loadMarked(b *testing.B) {
-	adapter := &servicePersistenceAdapter{store: f.service.persistence, service: f.service}
 	var doc *crdt.Doc
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		doc = f.loadOnce(b, adapter)
+		doc = f.loadOnce(b)
 		// A room's load installs the check once its observers exist, and ygo then calls
 		// OnRoomReady (onLoadDocument, onRoomReady).
 		f.service.installPageUpdateCheck(f.artifactID, doc)
