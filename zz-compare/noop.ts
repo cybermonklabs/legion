@@ -2574,15 +2574,19 @@ interface SideSpelling {
   readonly edits: readonly DelimiterEdit[];
 }
 
-/** Each character of `leaves` but a blank, and each atom but a hard break, with the kinds of the
- *  marks over it, a mark nested in one of its own kind counted again: what R7 keeps of the words'
- *  marks across a split, the place of a blank at the cut aside. */
-function markedCharacters(leaves: readonly Leaf[]): string {
+/** Each character of `leaves` but a blank, and each atom but a hard break, with its leaf and the
+ *  kinds of the marks over it, a mark nested in one of its own kind counted again: what R7 keeps of
+ *  the words' marks across a split, the place of a blank at the cut aside. */
+function characterMarks<T extends Leaf>(leaves: readonly T[]): { readonly each: string; readonly leaf: T; readonly marks: readonly string[] }[] {
   return leaves.flatMap((leaf) => {
-    const marks = [...leaf.marks].sort().join(" ");
-    if (leaf.kind === "atom") return leaf.value === HARD_BREAK ? [] : [`${leaf.value}\t${marks}`];
-    return [...leaf.value].filter((character) => /\S/.test(character)).map((character) => `${character}\t${marks}`);
-  }).join("\n");
+    if (leaf.kind === "atom") return leaf.value === HARD_BREAK ? [] : [{ each: leaf.value, leaf, marks: leaf.marks }];
+    return [...leaf.value].filter((character) => /\S/.test(character)).map((each) => ({ each, leaf, marks: leaf.marks }));
+  });
+}
+
+/** `characterMarks` as one string, each character's kinds in a fixed order. */
+function markedCharacters(leaves: readonly Leaf[]): string {
+  return characterMarks(leaves).map(({ each, marks }) => `${each}\t${[...marks].sort().join(" ")}`).join("\n");
 }
 
 function* combinations<T>(list: readonly T[], size: number, from = 0): Generator<T[]> {
@@ -2595,18 +2599,18 @@ function* combinations<T>(list: readonly T[], size: number, from = 0): Generator
 
 /** Each text's and caret's spelling of its split (`markSpelling`), null where the split writes the
  *  marks as the person did. */
-const spellings = new Map<string, Spelling | null>();
+const spellings = new Map<string, ChosenSpelling | null>();
 
 /** How the newline key's split at `caret` writes the strong, emphasis and strikethrough marks at
- *  its cut (`chosenSpelling`), read once per text and caret: undefined where it writes them as the
- *  person did. */
-function markSpelling(model: KeyModel, caret: number, parse: (text: string) => MdNode, build: (spelling: Spelling | undefined) => SplitText | undefined): Spelling | undefined {
+ *  its cut and which it drops (`chosenSpelling`), read once per text and caret: undefined where it
+ *  writes them as the person did. */
+function markSpelling(model: KeyModel, caret: number, parse: (text: string) => MdNode, build: (spelling: Spelling | undefined) => SplitText | undefined): ChosenSpelling | undefined {
   const key = `${model.reading.text}\u0000${caret}`;
   const known = spellings.get(key);
   if (known !== undefined) return known ?? undefined;
-  const spelling = chosenSpelling(model, caret, parse, build);
-  spellings.set(key, spelling ?? null);
-  return spelling;
+  const chosen = chosenSpelling(model, caret, parse, build);
+  spellings.set(key, chosen ?? null);
+  return chosen;
 }
 
 /** A newline key's result text and its caret, before the new item's words; undefined where the key
@@ -2614,6 +2618,32 @@ function markSpelling(model: KeyModel, caret: number, parse: (text: string) => M
 interface SplitText {
   readonly text: string;
   readonly caret: number;
+}
+
+/** A split's spelling of the marks at its cut, and the marks it drops on each side, left and right. */
+interface ChosenSpelling {
+  readonly spelling: Spelling;
+  readonly drops: readonly [readonly WordMark[], readonly WordMark[]];
+}
+
+/** The leaves of the paragraphs on each side of a newline key's result's cut: the split item's last
+ *  paragraph, the last that ends before the caret's line, and the new item's first, the first that
+ *  starts on it or after. */
+function splitSides(split: SplitText, parse: (text: string) => MdNode): readonly [SourceLeaf[] | undefined, SourceLeaf[] | undefined] {
+  const tree = parse(split.text);
+  const definitions = definitionsOf(tree);
+  const newLine = split.text.lastIndexOf("\n", split.caret - 1) + 1;
+  const paragraphs: MdNode[] = [];
+  const collect = (node: MdNode) => {
+    if (node.type === "paragraph") paragraphs.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(tree);
+  const leavesOf = (node: MdNode | undefined) => (node === undefined ? undefined : markdownLeaves(split.text, node.children ?? [], definitions));
+  return [
+    leavesOf(paragraphs.findLast((each) => (each.position?.end?.offset ?? Infinity) <= newLine)),
+    leavesOf(paragraphs.find((each) => (each.position?.start.offset ?? -1) >= newLine)),
+  ];
 }
 
 /** The spelling with which the split at `caret`, written by `build` (the split inside a line,
@@ -2630,8 +2660,9 @@ interface SplitText {
  *  (rulings A and A″), so no character loses a kind of mark. Each choice is read back from the split's
  *  own text, the other side written as the person did, and the first with the fewest drops, then
  *  respellings, then escapes is taken, the innermost mark first among equals. A side with no such
- *  choice keeps the person's spelling. Undefined where both sides keep it. */
-function chosenSpelling(model: KeyModel, caret: number, parse: (text: string) => MdNode, build: (spelling: Spelling | undefined) => SplitText | undefined): Spelling | undefined {
+ *  choice keeps the person's spelling. Undefined where both sides keep it; else the spelling with
+ *  each side's dropped marks. */
+function chosenSpelling(model: KeyModel, caret: number, parse: (text: string) => MdNode, build: (spelling: Spelling | undefined) => SplitText | undefined): ChosenSpelling | undefined {
   const { paragraph: words, reading } = model;
   if (words === undefined) return undefined;
   const { text } = reading;
@@ -2748,22 +2779,8 @@ function chosenSpelling(model: KeyModel, caret: number, parse: (text: string) =>
     return { ...leaf, marks: kinds };
   }));
   // The marked characters of the split item's last paragraph and of the new item's first.
-  const read = (split: SplitText | undefined) => {
-    if (split === undefined) return [undefined, undefined];
-    const tree = parse(split.text);
-    const definitions = definitionsOf(tree);
-    const newLine = split.text.lastIndexOf("\n", split.caret - 1) + 1;
-    const paragraphs: MdNode[] = [];
-    const collect = (node: MdNode) => {
-      if (node.type === "paragraph") paragraphs.push(node);
-      for (const child of node.children ?? []) collect(child);
-    };
-    collect(tree);
-    return [
-      paragraphs.findLast((each) => (each.position?.end?.offset ?? Infinity) <= newLine),
-      paragraphs.find((each) => (each.position?.start.offset ?? -1) >= newLine),
-    ].map((node) => (node === undefined ? undefined : markedCharacters(markdownLeaves(split.text, node.children ?? [], definitions))));
-  };
+  const read = (split: SplitText | undefined) =>
+    (split === undefined ? [undefined, undefined] : splitSides(split, parse)).map((leaves) => (leaves === undefined ? undefined : markedCharacters(leaves)));
   const asWritten = [sideSpelling(0, [], [], []), sideSpelling(1, [], [], [])] as const;
   const plainRead = read(build(undefined));
   const search = (side: 0 | 1) => {
@@ -2779,7 +2796,7 @@ function chosenSpelling(model: KeyModel, caret: number, parse: (text: string) =>
               for (const escaped of combinations(escapes, escapeCount)) {
                 if (dropCount + respellCount + escapeCount === 0) continue;
                 const choice = sideSpelling(side, drops, respells, escaped);
-                if (read(build(side === 0 ? spellingOf(choice, asWritten[1]) : spellingOf(asWritten[0], choice)))[side] === wanted(side, drops)) return choice;
+                if (read(build(side === 0 ? spellingOf(choice, asWritten[1]) : spellingOf(asWritten[0], choice)))[side] === wanted(side, drops)) return { choice, drops };
               }
             }
           }
@@ -2790,7 +2807,11 @@ function chosenSpelling(model: KeyModel, caret: number, parse: (text: string) =>
   };
   const left = search(0);
   const right = search(1);
-  return left === undefined && right === undefined ? undefined : spellingOf(left ?? asWritten[0], right ?? asWritten[1]);
+  if (left === undefined && right === undefined) return undefined;
+  return {
+    drops: [left?.drops.map(({ mark }) => mark) ?? [], right?.drops.map(({ mark }) => mark) ?? []],
+    spelling: spellingOf(left?.choice ?? asWritten[0], right?.choice ?? asWritten[1]),
+  };
 }
 
 /** R7: a caret at the start of an item's words that stands before a mark's opening delimiters
@@ -2925,9 +2946,8 @@ function splitOf(
   const item = reading.items[touched[0]];
   if (item === undefined || wordless !== undefined || move.moved.size > 0 || move.inserted.size > 0) return undefined;
   if (caret !== -1) {
-    const at = Math.max(caret, model.paragraph?.position?.start.offset ?? caret);
-    const spelling = markSpelling(model, at, parse, (each) => splitCandidate(reading, item, at, parse, model.paragraph, each));
-    return splitCandidate(reading, item, at, parse, model.paragraph, spelling);
+    const { at, chosen } = wordsSpelling(model, item, parse);
+    return splitCandidate(reading, item, at, parse, model.paragraph, chosen?.spelling);
   }
   const first = item.node.children?.[0];
   const sublist = first?.type === "footnoteDefinition" ? first.children?.[0] : first;
@@ -2936,6 +2956,13 @@ function splitOf(
   if (sublist?.type !== "list" || inner === undefined || lineOf(starts, sublist.position?.start.offset ?? -1) !== item.startLine ||
     model.offset > inner || lineOf(starts, model.offset) !== item.startLine) return undefined;
   return splitCandidate(reading, item, inner, parse, undefined);
+}
+
+/** Where the newline key splits `item` inside its words at the caret (`splitOf`), and how that split
+ *  writes the marks at its cut (`markSpelling`). */
+function wordsSpelling(model: KeyModel, item: ListItem, parse: (text: string) => MdNode): { readonly at: number; readonly chosen: ChosenSpelling | undefined } {
+  const at = Math.max(model.caret, model.paragraph?.position?.start.offset ?? model.caret);
+  return { at, chosen: markSpelling(model, at, parse, (each) => splitCandidate(model.reading, item, at, parse, model.paragraph, each)) };
 }
 
 /** Where the newline key leaves the item it acts on empty (`newlineResult`): its line in the key's
@@ -3435,9 +3462,7 @@ function plainMoveFor(
   model: KeyModel,
   parse: (text: string) => MdNode
 ): PlainMove {
-  const spelling = spec.key === "Enter" && model.wordless !== undefined
-    ? markSpelling(model, model.caret, parse, (each) => newlineResult(model, plainMoveWith(places, spec, model, parse, true, each), parse))
-    : undefined;
+  const spelling = lineEndSpelling(places, spec, model, parse)?.spelling;
   const move = plainMoveWith(places, spec, model, parse, true, spelling);
   if (move.joined !== true) return move;
   try {
@@ -3446,6 +3471,19 @@ function plainMoveFor(
     if (!String(error).startsWith("Error: unlisted newline intent")) throw error;
   }
   return plainMoveWith(places, spec, model, parse, false, spelling);
+}
+
+/** How the newline key's split at the end of a line of the item's words (`KeyModel.wordless`)
+ *  writes the marks at its cut (`markSpelling`), each choice built as `plainMoveFor` builds the
+ *  joined move; undefined for another key or place. */
+function lineEndSpelling(
+  places: readonly ItemPlaces[],
+  spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">,
+  model: KeyModel,
+  parse: (text: string) => MdNode
+): ChosenSpelling | undefined {
+  if (spec.key !== "Enter" || model.wordless === undefined) return undefined;
+  return markSpelling(model, model.caret, parse, (each) => newlineResult(model, plainMoveWith(places, spec, model, parse, true, each), parse));
 }
 
 interface NewlineForm {
@@ -4673,4 +4711,73 @@ export function newlineFormRefusalAt(
   const model = keyModel(text, parse, places, spec);
   const decision = newlineChoice(model, plainMoveFor(places, spec, model, parse), parse);
   return decision === undefined ? undefined : formFailure(model, form, decision.operation, parse)?.failure;
+}
+
+/** The marks a newline key's result drops on each side of its cut, left and right, each by its kind,
+ *  beside the model's own split's, and whether the key's drops are the fewest (`dropJudgment`). */
+export interface DropJudgment {
+  readonly verdict: "confirmed" | "unneeded";
+  readonly keyDrops: readonly [readonly string[], readonly string[]];
+  readonly modelDrops: readonly [readonly string[], readonly string[]];
+}
+
+/** Whether the newline key's result `after`, its text and caret, drops no more of the person's
+ *  strong, emphasis and strikethrough marks than the model's own split must (`chosenSpelling`).
+ *  On each side of the cut, the key's drops are the fewest of the person's marks (`wordMarks`)
+ *  that, left off the characters they cover, leave no character of that side's words
+ *  (`paragraphParts`) more marks of a kind than the result gives it: for each character, as many
+ *  of the marks of that kind over it as it lost, the outermost first, since an outer mark covers
+ *  every character of the marks of its kind inside it. A strikethrough is left out where its
+ *  character keeps one, as a strikethrough right inside a strikethrough always loses its tildes;
+ *  the model's drops leave strikethroughs out too. `unneeded` where on a side the key drops more
+ *  marks than the model, or a character loses every mark of a kind it had, which no drop of the
+ *  model's does; else `confirmed`. Undefined where the key drops nothing, and where a side of the
+ *  result does not hold the person's characters, a loss of words that no drop gives. */
+export function dropJudgment(
+  text: string,
+  parse: (text: string) => MdNode,
+  places: readonly ItemPlaces[],
+  spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">,
+  after: SplitText
+): DropJudgment | undefined {
+  if (spec.key !== "Enter") return undefined;
+  const model = keyModel(text, parse, places, spec);
+  if (model.paragraph === undefined) return undefined;
+  const marks = wordMarks(model.paragraph);
+  if (marks.length === 0) return undefined;
+  const { held, parts } = paragraphParts(model);
+  if (!held[0] || !held[1]) return undefined;
+  const read = splitSides(after, parse);
+  const key: { readonly kinds: string[]; readonly lost: boolean }[] = [];
+  for (const side of [0, 1] as const) {
+    const leaves = read[side];
+    if (leaves === undefined) return undefined;
+    const had = characterMarks(parts[side]);
+    const got = characterMarks(leaves);
+    if (got.length !== had.length || got.some(({ each }, index) => each !== had[index].each)) return undefined;
+    const dropped = new Set<WordMark>();
+    let lost = false;
+    for (const [index, { leaf, marks: kinds }] of had.entries()) {
+      for (const kind of ["emphasis", "strong", "delete"]) {
+        const count = kinds.filter((each) => each === kind).length;
+        const kept = got[index].marks.filter((each) => each === kind).length;
+        if (kept >= count || (kind === "delete" && kept > 0)) continue;
+        lost ||= kept === 0;
+        const over = marks.filter((mark) => mark.type === kind && mark.open.to <= leaf.start && leaf.end <= mark.close.from).sort((a, b) => a.open.from - b.open.from);
+        for (const mark of over.slice(0, count - kept)) dropped.add(mark);
+      }
+    }
+    key.push({ kinds: [...dropped].map((mark) => mark.type).sort(), lost });
+  }
+  if (key.every(({ kinds }) => kinds.length === 0)) return undefined;
+  const item = model.reading.items[model.touched[0]];
+  const chosen = model.wordless !== undefined
+    ? lineEndSpelling(places, spec, model, parse)
+    : item === undefined ? undefined : wordsSpelling(model, item, parse).chosen;
+  const modelDrops = ([0, 1] as const).map((side) => (chosen?.drops[side] ?? []).filter((mark) => mark.type !== "delete").map((mark) => mark.type).sort());
+  return {
+    keyDrops: [key[0].kinds, key[1].kinds],
+    modelDrops: [modelDrops[0], modelDrops[1]],
+    verdict: key.some(({ kinds, lost }, side) => lost || kinds.length > modelDrops[side].length) ? "unneeded" : "confirmed",
+  };
 }

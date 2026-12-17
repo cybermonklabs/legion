@@ -56,6 +56,7 @@ import {
   againstOwnDocument,
   blankBeforeMarkerOnlyLines,
   blankParagraphCarried,
+  BOX_THREW,
   boxMarkerLines,
   boxReadingSeed,
   classify,
@@ -69,10 +70,12 @@ import {
   markerLinesUnderWords,
   MARK_LOST_ON_LOAD,
   NAMED,
+  NATIVE_EDIT_BREACH,
   NO_OP_CHANGED,
   ownMarkerUnderWords,
   pathsDiffering,
   tabPaddedEmpty,
+  UNNEEDED_DROP,
 } from "./named.ts";
 import {
   afterCodeMatrix,
@@ -96,7 +99,7 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, boxReadingText, independentTypingAt, KEPT_TAB_BOX, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { boxEmptySinkColumns, boxReadingText, dropJudgment, independentTypingAt, KEPT_TAB_BOX, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor, type PmNode } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -7536,6 +7539,7 @@ await tabBoxWordsControls(root);
 await taskBelowAndBreakControls(root);
 await markLostControls(root);
 await markFamilyModelControls(root);
+await markDropControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -8469,4 +8473,43 @@ export async function markFamilyModelControls(root: string) {
     characters("1. p **a**\n2. \u00a0**\n   *x\u00a0\n   y*\u00a0\n   a** q") === characters(nbsp),
     characters(split(nbsp, 8)) === characters(nbsp),
   ], [false, true]);
+}
+
+// The newline key may drop marks only on a side where no spelling keeps every mark, and there the
+// fewest (rulings A and A″), so the independent model judges a box's drops against its own split's
+// (`dropJudgment`); here a planted result stands for the box's. Each row's editor reads as the box,
+// so the class the result has otherwise is `same`.
+export async function markDropControls(root: string) {
+  const { classOf, isReference, parse } = await fixtureHelpers(root);
+  const judged = (text: string, caret: number, after: { readonly text: string; readonly caret: number }, conduct?: { readonly errors?: readonly string[]; readonly breaches?: readonly string[] }) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" } as const;
+    const drops = dropJudgment(text, parse, places, spec, after);
+    return [drops ?? null, judgedClass(classOf({ beforeKey: text, box: after.text, editor: after.text }), conduct, undefined, drops)];
+  };
+  const glued = "- *a _b *c _d x y_*_*";
+  const v4 = "- *a _b *c _d *e x y* d_ c* b_ a*";
+  const gluedTwice = { caret: 22, text: "- *a _b *c _d x_*_*\n-  _*y*_" };
+  want("unneeded drop: on the glued shape at 15 a result that drops two emphases over `y` where the model's split drops one, and on the depth-5 shape at 18 one that drops an emphasis where the model's split respells every mark, take the class; the result with the model's own drop passes", [
+    judged(glued, 15, gluedTwice),
+    judged(glued, 15, { caret: 22, text: "- *a _b *c _d x_*_*\n-  _*_y_*_" }),
+    judged(v4, 18, { caret: 26, text: "- *a _b *c _d *e x*_*_*\n-  *___y d_ c_ b_ a*" }),
+  ], [
+    [{ keyDrops: [[], ["emphasis", "emphasis"]], modelDrops: [[], ["emphasis"]], verdict: "unneeded" }, UNNEEDED_DROP],
+    [{ keyDrops: [[], ["emphasis"]], modelDrops: [[], ["emphasis"]], verdict: "confirmed" }, "same"],
+    [{ keyDrops: [[], ["emphasis"]], modelDrops: [[], []], verdict: "unneeded" }, UNNEEDED_DROP],
+  ]);
+  want("unneeded drop controls: the model's own depth-5 result and a strikethrough right inside a strikethrough that loses its tildes drop nothing the judgment counts; a result that loses the only emphasis of `y` drops a mark the model keeps; the box's own throw and native edit breach come first", [
+    judged(v4, 18, { caret: 26, text: "- *a _b *c _d *e x*_*_*\n-  *____y_ d_ c_ b_ a*" }),
+    judged("- [ ] p ~a ~x y~ a~", 13, { caret: 20, text: "- [ ] p ~a x~\n- [ ]  ~y a~" }),
+    judged("- p *x y* q", 6, { caret: 10, text: "- p *x*\n-  y q" }),
+    judged(glued, 15, gluedTwice, { errors: ["thrown"] }),
+    judged(glued, 15, gluedTwice, { breaches: ["two commands"] }),
+  ], [
+    [null, "same"],
+    [null, "same"],
+    [{ keyDrops: [[], ["emphasis"]], modelDrops: [[], []], verdict: "unneeded" }, UNNEEDED_DROP],
+    [{ keyDrops: [[], ["emphasis", "emphasis"]], modelDrops: [[], ["emphasis"]], verdict: "unneeded" }, BOX_THREW],
+    [{ keyDrops: [[], ["emphasis", "emphasis"]], modelDrops: [[], ["emphasis"]], verdict: "unneeded" }, NATIVE_EDIT_BREACH],
+  ]);
 }
