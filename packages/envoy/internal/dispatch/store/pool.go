@@ -594,8 +594,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
 // shared pool, which a connection of the shared pool held that long could not do
-// (ErrNestedAcquire). Its passes run one at a time on its one goroutine, the background pass that
-// settles a mark whose notification no process received among them, so one connection serves it.
+// (ErrNestedAcquire). Its passes run one at a time on its one goroutine, the pass after each LISTEN
+// of the process's hub that settles a mark whose notification no process received among them, so
+// one connection serves it.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:

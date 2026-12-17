@@ -56,7 +56,9 @@ import (
 // over results placed by stored data alone (checkStatesPlacement).
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
-// issue's check states owed: the wake of the settler's loop (runCheckStates).
+// issue's check states owed, and the trigger check_states_owed_notify_later (migration
+// 20261216210824) each time a mark due later is inserted: the wake of the settler's loop
+// (runCheckStates).
 const CheckStatesOwedChannel = "dispatch_check_states_owed"
 
 // checkStatesLeasePrefix is the start of the name of each issue's lease, which the issue key
@@ -66,21 +68,19 @@ const checkStatesLeasePrefix = "check-states:"
 
 // checkStatesSchedule is the settler's timing, a value so a test shortens it. minGap is the least
 // time between the starts of two passes, and the wait before a pass that skipped an issue, read a
-// full batch or left a due mark tries again; sweep the longest time between two passes, so a mark
-// whose notification no process received is settled within it; retry the wait after a pass that
-// failed, and the first wait of the mark a settle leaves after a failed read of the CI record,
-// which doubles with each failure up to retryMax; batch the most issues one pass reads; rounds the
-// most rounds one settle runs.
+// full batch or left a due mark tries again; retry the wait after a pass that failed, and the
+// first wait of the mark a settle leaves after a failed read of the CI record, which doubles with
+// each failure up to retryMax; batch the most issues one pass reads; rounds the most rounds one
+// settle runs. No field is a period: the loop holds a timer only for a moment one of these names
+// or a mark's due time.
 type checkStatesSchedule struct {
-	minGap, sweep, retry, retryMax time.Duration
-	batch, rounds                  int
+	minGap, retry, retryMax time.Duration
+	batch, rounds           int
 }
 
-// checkStatesProduction is the schedule a server runs. An idle pass reads check_states_owed
-// alone, so a sweep of a second costs one small read a second and settles a mark whose wake was
-// lost within two seconds.
+// checkStatesProduction is the schedule a server runs.
 var checkStatesProduction = checkStatesSchedule{
-	minGap: time.Second, sweep: time.Second, retry: 30 * time.Second, retryMax: 10 * time.Minute,
+	minGap: time.Second, retry: 30 * time.Second, retryMax: 10 * time.Minute,
 	batch: 20, rounds: 5,
 }
 
@@ -128,17 +128,21 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 }
 
 // runCheckStates is the settler's loop (Background.RunCheckStates), which every process runs on
-// its reservation of the lease pool and its wake on CheckStatesOwedChannel.
+// its reservation of the lease pool and its wake on CheckStatesOwedChannel. wake is a wake of the
+// process's shared LISTEN connection (pglisten.Hub.Wake), signalled on each notification of the
+// channel and after each LISTEN that succeeds, the first one included.
 func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	newCheckStatesSettler(s.deps, leases, s.checkStatesSchedule, s.checkStatesHooks).run(ctx, wake)
 }
 
-// run is a woken loop (duty.RunWoken) with no lease of its own, since each issue has its lease:
-// one pass at start, which settles what a process that stopped left owed, and at its first start
-// every issue the backfill migration marked; one on each wake; and one at each due time a pass
-// answers, at most sweep after the pass before it, which settles a mark whose notification no
-// process received. The passes run on this goroutine, under the issues' leases, so the loop needs
-// one connection of the lease pool and no more.
+// run is a woken loop (duty.RunWoken) with no lease of its own, since each issue has its lease. It
+// runs a pass at start, which settles what a process that stopped left owed, every mark written
+// before this process listened, and at its first start every issue the backfill migration marked;
+// one on each wake; and one at each due time a pass answers. A notification sent while the hub has
+// no connection reaches no process, and the hub's wake after its next LISTEN earns the pass that
+// settles its mark, so the loop needs no periodic pass: with nothing owed and no mark held for
+// later it holds no timer and sends the database nothing. The passes run on this goroutine, under
+// the issues' leases, so the loop needs one connection of the lease pool and no more.
 func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: c.pass})
@@ -147,8 +151,9 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 // pass settles up to batch issues that hold a due mark, the issue of the oldest mark first, each
 // under its own lease, and answers when the loop next runs with no wake: minGap from now where it
 // skipped an issue another process held, read a full batch or left a due mark after an issue's
-// last round; retry from now where a settle failed; else the earliest due time of a mark not due
-// yet, and sweep from now at the latest. A pass with nothing due reads check_states_owed alone.
+// last round; retry from now where a settle failed; else the earliest due time of a mark it did
+// not settle, now where one fell due while it ran; and the zero time, no next pass, where no mark
+// is held.
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -182,8 +187,8 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 		slog.Warn("dispatch: read the next due check states mark", "error", err)
 		return time.Now().Add(c.schedule.retry)
 	}
-	if !held || wait > c.schedule.sweep {
-		wait = c.schedule.sweep
+	if !held {
+		return time.Time{}
 	}
 	return time.Now().Add(wait)
 }
@@ -203,18 +208,20 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	return issues, nil
 }
 
-// nextDue is how long until the earliest mark that is not due yet falls due, measured on the
-// database's clock as every due time is written, and false where no such mark is held.
+// nextDue is how long until the earliest mark held falls due, measured on the database's clock as
+// every due time is written, and false where no mark is held. A mark due already is one that fell
+// due after the pass read which issues hold a due mark, and answers no wait: no notification
+// announces a due time reached.
 func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, error) {
 	var seconds *float64
 	if err := c.pool.QueryRow(ctx, `
-		select extract(epoch from min(due_at) - now())::float8 from check_states_owed where due_at > now()`).Scan(&seconds); err != nil {
+		select extract(epoch from min(due_at) - now())::float8 from check_states_owed`).Scan(&seconds); err != nil {
 		return 0, false, fmt.Errorf("read the next due check states mark: %w", err)
 	}
 	if seconds == nil {
 		return 0, false, nil
 	}
-	return time.Duration(*seconds * float64(time.Second)), true, nil
+	return max(time.Duration(*seconds*float64(time.Second)), 0), true, nil
 }
 
 // settle runs the rounds of one issue under its lease, at most rounds of them. ran is false where
@@ -832,10 +839,12 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // it read are stored unknown for read_failed, the marks read are deleted all the same, and one new
 // mark is left, due as retryAfter answers, with one more failure than the marks read counted.
 // Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
-// mark is left due a second after it goes, unless one is already due by then. Neither of those
-// marks notifies: each is due later, and the loop's next pass reads when (nextDue). Only the
-// settler writes check_states and check_state_sets, under the issue's lease, so the rows it reads
-// here are the newest stored.
+// mark is left due a second after it goes, unless one is already due by then. Each of those marks
+// notifies CheckStatesOwedChannel at the commit, through the trigger
+// check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
+// and holds a timer for it, and the mark is settled when it falls due though this process stops
+// first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
+// rows it reads here are the newest stored.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
