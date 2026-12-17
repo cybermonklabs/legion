@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The event store's alert runner, `envoy-alert-runner` in the Envoy image (`cmd/alert-runner`): it runs each owner's newest version of the rules in `events.alert_rules` on each rule's schedule, and for each item a rule's query returns publishes one Envoy message to the rule's route when the item first appears and one more when the item is still returned the repeat interval (24 h) later, through the listener's publish route under a dedupe key of the rule, the item and the firing. It records each try's answer in `events.alert_state`, sends an undelivered message again with backoff, and reads that table at its start, so a restart sends nothing twice. A `tree-architect` rule goes to the architect role of the item's tree, a `shadow` rule records its items and sends nothing, and any other route is a role token the rule sends to. It refuses at load a rule with no source, a `tree-architect` rule whose query has no `tree_root` column, and a `project-controller` rule. Run exactly one replica: `ALERT_RUNNER_CLICKHOUSE_URL`, `ALERT_RUNNER_CLICKHOUSE_USER`, `ALERT_RUNNER_CLICKHOUSE_PASSWORD_FILE`, `ALERT_RUNNER_ENVOY_URL` and `ALERT_RUNNER_ENVOY_TOKEN_FILE` name what it reads and where it publishes.
+
+  The event store's migrations create `events.alert_rules` and `events.alert_state` where they are absent, add the runner's columns to them where they exist, and write version 1 of the rule set of owner `infra979`, the rule `infra979.dispatch-rollback`.
+time: 2026-12-17T10:42:56.000000000Z
+custom:
+  Issue: INFRA-979

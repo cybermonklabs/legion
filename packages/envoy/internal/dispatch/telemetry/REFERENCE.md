@@ -221,6 +221,43 @@ The listener's `refused_message_end`: the end of a stored message its session re
 | `event` | `String` | The event as the listener emitted it, JSON. |
 | `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
 
+### events.alert_rules
+
+Each alert rule the event store's alert runner (`packages/envoy/cmd/alert-runner`) runs: a query, a schedule and a route.
+A rule set is one owner's, every rule's `name` begins with its `owner` and a dot, and the runner runs each owner's newest `version` alone.
+One row for each `name`: a later version of a rule replaces the row of its earlier one.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `name` | `String` | The rule's name, `<owner>.<rule>`. |
+| `query` | `String` | The query, which returns `item`, `issue_key` and `detail` by name, and `tree_root` as well where the route reads it. Any other column it returns is ignored. |
+| `schedule` | `String` | How often the rule runs, a Go duration such as `1h`. |
+| `route` | `String` | Where an item goes: `tree-architect` (the default), `shadow` (run and record, send nothing), or a role token such as `legion-infra-controller`. |
+| `owner` | `LowCardinality(String)` | The rule set the rule belongs to. |
+| `version` | `UInt32` | The owner's rule set version this row belongs to. |
+| `sources` | `Array(String)` | The keys of what the rule's query reads. A rule that names none is refused at load. |
+
+### events.alert_state
+
+Each rule's item as the runner last left it: one row for each `(rule, item_key)`, replaced by the row with the latest `last_at`.
+An item fires when a rule's query first returns it, and again the repeat interval later while the query still returns it; each firing is sent once and sent again with backoff while the listener does not deliver it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `rule` | `String` | The rule's name. |
+| `item_key` | `String` | The item, as the rule's query named it. |
+| `first_at` | `DateTime64(3, 'UTC')` | When the item first appeared, kept across its firings until it clears. |
+| `last_at` | `DateTime64(3, 'UTC')` | When the runner last wrote this row, which is the row's own version. |
+| `sent` | `UInt8` | 1 where the listener took the last try's message. |
+| `answer` | `String` | The last try's answer: `published`, `no-live-holder`, `holder-unresponsive`, `not-delivered`, `no-route` (a `tree-architect` item with no tree to route to) or `shadow`. |
+| `firing` | `UInt32` | The item's appearances so far: 1 at its first, one more for the repeat and one more each time it clears and appears again. |
+| `again` | `UInt8` | 1 where this firing is the second message of one appearance, the one the repeat interval after the first. |
+| `tries` | `UInt32` | How often this firing was sent, the tries after a send the listener did not deliver included. |
+| `recipient` | `String` | The role the message went to; empty for a firing the runner sent to nobody. |
+| `holder` | `String` | The session the listener stored the message for; empty where its answer named none. |
+| `reason` | `String` | Why a try of this firing was not delivered, kept once a later try is published, or why the item has no route; empty for a firing whose first try was published. |
+| `cleared_at` | `DateTime64(3, 'UTC')` | When a run of the rule first did not return the item again; the epoch while it is still returned. |
+
 ### events.nats_notifications
 
 The NATS table that reads `ENVOY_NOTIFICATIONS` through the durable `clickhouse-notifications`: Dispatch's lane, each daemon's state and worker lanes, GitHub's lane and the listener's `refused_message_end`. A SELECT of it takes messages from the durable, so no role reads it.

@@ -24,6 +24,8 @@ go_library(
 # keep
 CONTAINERS = [
     "TestOneRecord",
+    "TestTheAlertTablesComeOutTheSameFromAnEmptyStoreAndFromTheOlderShape",
+    "TestTheInfra979RuleSetIsLoadableAndItsQueryRuns",
     "TestTheReaderRolesReadTheStoreUnderTheirLimits",
     "TestTheReferencePageListsEveryColumn",
     "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
@@ -32,6 +34,7 @@ CONTAINERS = [
 go_test(
     name = "telemetry_test",
     srcs = [
+        "alert_tables_test.go",
         "store_test.go",
         "telemetry_test.go",
     ],
