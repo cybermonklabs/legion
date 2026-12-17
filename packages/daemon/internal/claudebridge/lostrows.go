@@ -172,19 +172,19 @@ func (b *bridge) observeRow(l *heldOutput, data []byte) []JournalRecord {
 	b.observedLast = row.UUID
 	switch {
 	case row.Type == "assistant":
-		record.Reason = observedAssistant
+		record.Shown = observedAssistant
 	case row.IsReplay:
-		record.Reason = observedFold
+		record.Shown = observedFold
 		if b.observedInit {
-			record.Reason = observedEcho
+			record.Shown = observedEcho
 		}
 		b.observedInit = false
 		b.observedHeld = append(b.observedHeld, record)
 		return nil
 	case slices.ContainsFunc(repairBlocksIn(row.Message), func(c repairBlock) bool { return c.Type == "tool_result" }):
-		record.Reason = observedToolResult
+		record.Shown = observedToolResult
 	default:
-		record.Reason = observedUser
+		record.Shown = observedUser
 	}
 	b.observedInit = false
 	records := append(b.observedHeld, record)
@@ -445,7 +445,7 @@ func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows
 		}
 		for _, block := range repairBlocksIn(row.Message) {
 			switch {
-			case o.Reason == observedAssistant && block.Type == "tool_use" && block.ID != "":
+			case o.Shown == observedAssistant && block.Type == "tool_use" && block.ID != "":
 				l.answers[block.ID] = o.RowUUID
 				if !slices.Contains(l.calls[o.RowUUID], block.ID) {
 					l.calls[o.RowUUID] = append(l.calls[o.RowUUID], block.ID)
@@ -453,7 +453,7 @@ func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows
 						l.blockCalls[prefix] = append(l.blockCalls[prefix], block.ID)
 					}
 				}
-			case o.Reason == observedToolResult && block.Type == "tool_result" && block.ToolUseID != "":
+			case o.Shown == observedToolResult && block.Type == "tool_result" && block.ToolUseID != "":
 				l.results[block.ToolUseID] = true
 			}
 		}
@@ -466,7 +466,7 @@ func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows
 func resultSealed(records []JournalRecord) map[JournalAttempt]bool {
 	sealed := make(map[JournalAttempt]bool)
 	for _, r := range records {
-		if r.Kind == JournalSealed && r.Reason != sealedByExit {
+		if r.Kind == JournalSealed && r.Cause != sealedByExit {
 			for _, a := range r.Handovers {
 				sealed[a] = true
 			}
@@ -538,7 +538,7 @@ func (l *lostRows) blockRow(line string) (row string, file int, ok bool, why str
 // missing is whether the transcript lacks o's row: a block line's row holds it (blockRow), where a
 // row shares its prefix. An echo is a replay of a frame, one line under the frame's uuid.
 func (l *lostRows) missing(o JournalRecord) bool {
-	switch o.Reason {
+	switch o.Shown {
 	case observedFold:
 		_, ok := l.folds[o.RowUUID]
 		return !ok
@@ -720,7 +720,7 @@ func cmpOr(s, or string) string {
 // row Claude Code showed before it through rows Claude Code never showed (chainEnd), where the
 // transcript holds that row. why says where that chain forks or cannot be read.
 func (l *lostRows) parentOf(o JournalRecord, row stdoutRow) (parent, source string, file int, ok bool, why string) {
-	if o.Reason == observedToolResult {
+	if o.Shown == observedToolResult {
 		for _, block := range repairBlocksIn(row.Message) {
 			if answer, known := l.answers[block.ToolUseID]; block.Type == "tool_result" && known {
 				if parent, file, ok := l.resolve(answer); ok {
@@ -767,8 +767,8 @@ func (l *lostRows) line(b *bridge, o JournalRecord, row stdoutRow, parent, sourc
 	cwd, gitBranch, _ := l.placeOf(parent)
 	out := lostRowOut{ParentUUID: parent, UserType: "external", CWD: cwd, SessionID: b.cfg.SessionID, GitBranch: gitBranch,
 		Message: row.Message, UUID: row.UUID, Timestamp: cmpOr(row.Timestamp, transcriptTime(o.At)),
-		Legion: repairLabel{Repair: labelLostRow, Row: o.Reason, Parent: source}}
-	switch o.Reason {
+		Legion: repairLabel{Repair: labelLostRow, Row: o.Shown, Parent: source}}
+	switch o.Shown {
 	case observedAssistant:
 		out.Type = "assistant"
 		var m struct {
@@ -803,7 +803,7 @@ func (l *lostRows) line(b *bridge, o JournalRecord, row stdoutRow, parent, sourc
 		out.Type, out.Message, out.Attachment, out.Origin = "attachment", nil, attachment, row.Origin
 		out.UUID = uuid.NewSHA1(foldSpace, []byte(row.UUID)).String()
 	default:
-		return lostRowTarget{}, fmt.Errorf("its line shows %q, which the repair does not write", o.Reason)
+		return lostRowTarget{}, fmt.Errorf("its line shows %q, which the repair does not write", o.Shown)
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
@@ -894,7 +894,7 @@ func (l *lostRows) observedOf(written string) string {
 // what the person loses; a row resting on it is not written either.
 func (l *lostRows) report(b *bridge, o JournalRecord, why string) {
 	l.unplaced[o.RowUUID] = true
-	b.log.Printf("the start writes no lost row %s: %s; producer: Claude Code's %s row; sources inspected: the restored transcript and the journal's observed rows; consequence: the view and a resume lack it, and that row fails until it is reviewed", o.RowUUID, why, o.Reason)
+	b.log.Printf("the start writes no lost row %s: %s; producer: Claude Code's %s row; sources inspected: the restored transcript and the journal's observed rows; consequence: the view and a resume lack it, and that row fails until it is reviewed", o.RowUUID, why, o.Shown)
 }
 
 // reportUnanswered logs each row the repair writes on an answer whose tool calls no result in the
