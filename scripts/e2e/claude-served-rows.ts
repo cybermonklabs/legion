@@ -13,7 +13,7 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { BrowserType } from "../../packages/dispatch/node_modules/@playwright/test";
-import { answerIdless, answerResumePlain } from "./lib/served-rows-answer";
+import { answerIdless, answerResumeOverlap, answerResumePlain } from "./lib/served-rows-answer";
 import { clock, holds, idleControls, sendToHandoff } from "./lib/served-rows-durability";
 import { heldUndecidedBehind } from "./lib/served-rows-held";
 import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
@@ -125,6 +125,14 @@ const ROWS: Row[] = [
     procedure: "L1's comparison: the resume with no fixture",
     hooks: "no: as L1",
     run: answerResumePlain,
+  },
+  {
+    name: "answer-resume-overlap",
+    check: "c-recovery-answer-live",
+    procedure:
+      "L1's comparison: the resume of a bridge killed alone, the old Claude Code still ending",
+    hooks: "no: as L1",
+    run: answerResumeOverlap,
   },
 ];
 
