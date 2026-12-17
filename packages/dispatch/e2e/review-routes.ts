@@ -534,7 +534,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "pipeline",
     path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
     pattern: "/pipeline",
-    ready: (page) => [page.getByRole("heading", { level: 1, name: "Pipeline" })],
+    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
+    ready: (page) => [
+      page.getByRole("heading", { level: 1, name: "Pipeline" }),
+      page.getByRole("table", { name: "PR CI: slowest jobs" }),
+      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
+    ],
   },
   {
     kind: "reviewed",

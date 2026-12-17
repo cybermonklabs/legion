@@ -168,10 +168,8 @@ export interface LayoutRoute {
    *  fresh at every width, which is what a new route does until its page is checked; a route with
    *  states never carries it (`checkLayout` refuses that). */
   readonly reuseWide?: true;
-  /** Held to the column rule: in every reading the page's content column fills the room beside
-   *  navigation and each open panel, less the page's padding (`capped-column` in
-   *  `e2e/layout-measure.ts`), and the route is read at `WIDE_WIDTHS` as well. Set on a page that
-   *  needs no issue frame. */
+  /** Held to the column rule in every reading (`capped-column` in `e2e/layout-measure.ts`), and
+   *  read at `WIDE_WIDTHS` as well. */
   readonly fillsWidth?: true;
 }
 

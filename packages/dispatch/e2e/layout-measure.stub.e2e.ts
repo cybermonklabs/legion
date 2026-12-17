@@ -22,8 +22,15 @@ import {
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
-import { entries, failureIdentities, LONG, measure } from "./layout-measure-page";
+import { type LayoutReading, measureLayout } from "./layout-measure";
+import {
+  type DrawnBreach,
+  entries,
+  failureIdentities,
+  LONG,
+  measure,
+  missedBreaches,
+} from "./layout-measure-page";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
@@ -51,12 +58,7 @@ const chipStrip = {
 } as const;
 
 /** Each defect the rule names, the page that draws it, and the breach it must be reported as. */
-const defects: readonly {
-  readonly name: string;
-  readonly body: string;
-  readonly kind: LayoutBreach["kind"];
-  readonly locator: string;
-}[] = [
+const defects: readonly DrawnBreach[] = [
   {
     body: '<div data-testid="wide" style="height: 20px; width: 900px"></div>',
     kind: "page-scroll",
@@ -462,15 +464,10 @@ const allowed = [
 test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
   page,
 }) => {
-  const missed: string[] = [];
-  for (const defect of defects) {
-    const reading = await measure(page, defect.body);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
-      missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "defects the measure did not report as their one breach").toEqual([]);
+  expect(
+    await missedBreaches(page, defects),
+    "defects the measure did not report as their one breach"
+  ).toEqual([]);
 });
 
 test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {

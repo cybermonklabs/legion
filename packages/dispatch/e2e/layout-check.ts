@@ -414,8 +414,9 @@ export interface ReadingPlace {
 /** One failure of a reading, with the fields that name it and the message a row prints. */
 export type LayoutFailure = { readonly message: string } & (
   | {
-      /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements";
+      /** The viewport was not the width asked for, the page's own region drew too little, or a
+       *  reading held to the column rule compared no column. */
+      readonly type: "viewport" | "too-few-elements" | "no-column";
       readonly place: ReadingPlace;
     }
   | {
@@ -437,8 +438,9 @@ export interface ReadingNeeds {
 }
 
 /** Judges one reading of `place`. Failures, in this order: a viewport of another width, a page
- *  whose own region drew too little, and each breach and each missing required group, those of
- *  one kind on one element counted as one failure. Nothing is accepted: every breach fails. */
+ *  whose own region drew too little, a reading held to the column rule that compared no column,
+ *  and each breach and each missing required group, those of one kind on one element counted as
+ *  one failure. Nothing is accepted: every breach fails. */
 export function judgeReading(
   place: ReadingPlace,
   reading: LayoutReading,
@@ -460,6 +462,15 @@ export function judgeReading(
         `${minElements}, so it is blank, a sign-in page or a skeleton, and reads as no pass`,
       place,
       type: "too-few-elements",
+    });
+  }
+  if (reading.columns === 0) {
+    failures.push({
+      message:
+        `${where}: the column rule compared no column of the page's own region, so it read ` +
+        "nothing and reads as no pass",
+      place,
+      type: "no-column",
     });
   }
   const found = [
@@ -502,7 +513,8 @@ export function judgeReading(
   }
   console.log(
     `LAYOUT route=${place.route} state=${place.state ?? "-"} width=${place.width} ` +
-      `elements=${reading.elements} content=${reading.contentElements} breaches=${found.length}`
+      `elements=${reading.elements} content=${reading.contentElements} ` +
+      `columns=${reading.columns ?? "-"} breaches=${found.length}`
   );
   return failures;
 }
@@ -521,8 +533,7 @@ const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
  *  times more; any other failure, or the last of those, is thrown. A failure is a network change
  *  when its message says `net::ERR_NETWORK_CHANGED`, or when `documentFailure` - the failure of
  *  the load's own document request - does: Playwright reports some such loads only as a
- *  navigation to Chromium's error page that interrupted them (seen in a reproduction under
- *  address changes). */
+ *  navigation to Chromium's error page that interrupted them. */
 export async function loadRetryingNetworkChange(
   load: () => Promise<unknown>,
   documentFailure: () => Promise<string | undefined> = async () => undefined
@@ -597,11 +608,8 @@ async function loadSettled(
   await parkPointer(page);
 }
 
-/** One width a route is read at. */
 type LayoutWidth = (typeof LAYOUT_WIDTHS)[number] | (typeof WIDE_WIDTHS)[number];
 
-/** The widths `route` is read at: `LAYOUT_WIDTHS`, and `WIDE_WIDTHS` after them for a route held
- *  to the column rule (`fillsWidth`). */
 export function layoutWidthsOf(route: Pick<LayoutRoute, "fillsWidth">): readonly LayoutWidth[] {
   return route.fillsWidth === true ? [...LAYOUT_WIDTHS, ...WIDE_WIDTHS] : LAYOUT_WIDTHS;
 }
@@ -615,7 +623,7 @@ export function layoutWidthsOf(route: Pick<LayoutRoute, "fillsWidth">): readonly
  *  `doc/ProofDocument.tsx` makes as it opens an editor, so 1280 px and every width above it stand
  *  on one side of each of them. 360, 900 and 1280 px load fresh on every route: the two compact
  *  widths and the first wide one are each read on a cold load. */
-const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920, 2560, 3840]);
+const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920, ...WIDE_WIDTHS]);
 
 /**
  * Waits until the page has drawn a resize to `width` and done what drawing it starts: the first
@@ -645,8 +653,7 @@ export async function resizeDrawn(page: Page, width: number): Promise<void> {
 }
 
 /** Reads the settled page: the pinned faces it draws loaded in the document that is current now
- *  (`expectDrawnInPinnedFaces`), then `measureLayout`, holding the page's column to the room
- *  beside navigation where `column` asks it to. */
+ *  (`expectDrawnInPinnedFaces`), then `measureLayout`. */
 async function measureSettledPage(page: Page, column: boolean): Promise<LayoutReading> {
   await expectDrawnInPinnedFaces(page);
   return await page.evaluate(measureLayout, { column });
@@ -701,13 +708,13 @@ function columnsPastTheRoom(): string[] {
   return past;
 }
 
-/** Holds the page as it is drawn now to the room beside navigation at every width of the column
- *  rule from the wide layout's first, 1280 px, to 3840 px, then puts the viewport back: no
- *  column, outer or inner, narrower than the room (`capped-column`), and no child of the page's
- *  region running past it. A real-stack row calls it on a state the layout rows' recordings do
- *  not draw, such as a form shown only before a setting is saved or a lookup's answer. Of the
- *  layout rule's breaches only `capped-column` is judged: such a row draws in the host's own
- *  faces, which the other kinds are not read in. */
+/** Holds the page as it is drawn now to the column rule at every width from the wide layout's
+ *  first, 1280 px, to 3840 px, then puts the viewport back: no column that stops short of its room
+ *  (`capped-column`), a reading that compared some column, and no column running past the room
+ *  beside navigation (`columnsPastTheRoom`). A real-stack row calls it on a state the layout rows'
+ *  recordings do not draw, such as a form shown only before a setting is saved or a lookup's
+ *  answer. Of the layout rule's breaches only `capped-column` is judged: such a row draws in the
+ *  host's own faces, which the other kinds are not read in. */
 export async function expectColumnFills(page: Page): Promise<void> {
   const before = page.viewportSize();
   const found: string[] = [];
@@ -716,6 +723,7 @@ export async function expectColumnFills(page: Page): Promise<void> {
       await page.setViewportSize({ height: before?.height ?? HEIGHT, width });
       await resizeDrawn(page, width);
       const reading = await page.evaluate(measureLayout, { column: true });
+      if (reading.columns === 0) found.push(`at ${width}: the column rule compared no column`);
       found.push(
         ...reading.breaches
           .filter((breach) => breach.kind === "capped-column")
@@ -751,12 +759,11 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "fillsWidth" | "stat
 }
 
 /** Reads `route` at every width `layoutWidthsOf` gives it: the page loaded fresh and settled, and
- *  then each of its states acted on and settled again. A route held to the column rule
- *  (`fillsWidth`) has its column held to the room beside navigation in every reading. The first
- *  state acts on the page the plain reading has just read, since that reading changes nothing the
- *  state draws: `measureLayout` only reads. Each later state acts on the page loaded fresh again,
- *  so it draws over nothing an earlier state opened. Fails once, after every reading, with every
- *  failure `judgeReading` found.
+ *  then each of its states acted on and settled again. The first state acts on the page the plain
+ *  reading has just read, since that reading changes nothing the state draws: `measureLayout`
+ *  only reads. Each later state acts on the page loaded fresh again, so it draws over nothing an
+ *  earlier state opened. Fails once, after every reading, with every failure `judgeReading`
+ *  found.
  *
  *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
  *  width before, resized and settled again, where that reading's viewport was its width: the

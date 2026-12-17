@@ -57,27 +57,32 @@
  *    declares a cap that is not a whole number from 1 to 10, or when more than one of its children
  *    is marked `data-layout-more`.
  *  - `capped-column`, read only when the caller asks (`column`): a content column narrower than
- *    the room the shell leaves the page by more than a pixel. The room is the content box of the
- *    page's own region (`[data-testid="main-content"]`), which stands beside navigation and each
- *    open panel that takes room and holds the shell's inset. A column is a block that region lays
- *    out across its whole content box - in a block container, or stretched by a column flexbox -
- *    and, in turn, each block such a column lays out the same way, down to a box with an inset of
- *    its own (horizontal padding or border), whose content is that box's and not the page's
- *    column. Only the outermost column that stops short is reported: what it holds is narrow
- *    because it is. An inline-level box, a table, a float, a positioned layer, the items of a row
- *    or a grid, and a picture, an icon or a form control drawn as a block keep their own widths.
+ *    the room it is laid out in by more than a pixel. The page's own region
+ *    (`[data-testid="main-content"]`) is the first column: it must take all the room its parent
+ *    leaves beside its siblings, navigation and each open panel that takes room. A column within
+ *    it is a block a column lays out across its whole content box - a block container does, and
+ *    so do a column flexbox and a grid of one track for an item they stretch - and its room is
+ *    that content box, so a cap inside a card or a form is read as one at the page's top. An item
+ *    such a flexbox or grid does not stretch is read only where its own maximum width in pixels
+ *    holds it short of the room. Only the outermost column that stops short is reported: what it
+ *    holds is narrow because it is. An inline-level box, a table, a float, a positioned layer,
+ *    the items of a row or of a grid of several tracks, and a picture, an icon or a form control
+ *    drawn as a block keep their own widths.
  *
  *  An element is read only where it draws (`checkVisibility`): the content of a closed
  *  `<details>` keeps a box in Chromium, and is no breach.
  *
  *  Each breach names its element by a `locator`, which a failing row prints: the nearest
  *  `data-testid`, `data-layout-group` or `aria-label` on the element or above it, else the
- *  element's path.
+ *  element's path. An element inside the page's own region whose nearest such name is the
+ *  region's is named by its path, so two unnamed blocks of one page are two breaches.
  *
  *  `elements` and `contentElements` count what it read, the page and the page's own region, so a
  *  caller can refuse a blank page: a page that drew nothing breaks nothing, and that is not a
- *  pass. `groups` names every `data-layout-group` on the page that shows one of its entries, so
- *  a caller can require the groups a page must mark: a hidden copy of a list marks nothing. */
+ *  pass. `columns`, read with `column`, counts the columns compared with their room, so a caller
+ *  can refuse a reading that compared none. `groups` names every `data-layout-group` on the page
+ *  that shows one of its entries, so a caller can require the groups a page must mark: a hidden
+ *  copy of a list marks nothing. */
 export interface LayoutBreach {
   readonly kind: "page-scroll" | "box-scroll" | "clipped" | "group-over-cap" | "capped-column";
   /** A short CSS path to the element, the outermost of its four last parts first. */
@@ -115,6 +120,9 @@ export interface LayoutReading {
   readonly contentElements: number;
   /** The name of every `data-layout-group` on the page, once each. */
   readonly groups: readonly string[];
+  /** With `column`, how many columns within the page's own region it compared with their room:
+   *  none is a reading that saw no column of the page, whatever the region itself measured. */
+  readonly columns?: number;
   readonly breaches: readonly LayoutBreach[];
 }
 
@@ -169,9 +177,11 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 80);
+  const REGION = "[data-testid='main-content']";
   const locatorOf = (el: Element): string => {
     const attributes = ["data-testid", "data-layout-group", "aria-label"];
     const named = el.closest(attributes.map((attribute) => `[${attribute}]`).join(", "));
+    if (named !== null && named !== el && named.matches(REGION)) return path(el);
     for (const attribute of attributes) {
       // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
       const value = named?.getAttribute(attribute);
@@ -184,6 +194,8 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   const styles = new Map<Element, CSSStyleDeclaration>();
   for (const el of all) styles.set(el, getComputedStyle(el));
   const styleOf = (el: Element): CSSStyleDeclaration => styles.get(el) ?? getComputedStyle(el);
+  const paddingX = (style: CSSStyleDeclaration): number =>
+    Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
   /** Whether `el` draws: not `display: none` and not hidden, by `visibility` or by a closed
    *  `<details>` (whose content keeps a box in Chromium, so a box alone does not say it shows). */
   const shown = (el: Element): boolean =>
@@ -397,9 +409,9 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       if (holder !== null && el.contains(holder)) return true;
       const picture = inner.closest(PICTURE);
       if (picture === null) return false;
-      const style = styleOf(el);
-      const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
-      return el.scrollWidth <= picture.getBoundingClientRect().width + padding + SLACK;
+      return (
+        el.scrollWidth <= picture.getBoundingClientRect().width + paddingX(styleOf(el)) + SLACK
+      );
     };
     const allOverflowIsExempt =
       !ownText && overflowSources.length > 0 && overflowSources.every(isExemptOverflowSource);
@@ -575,66 +587,119 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     }
   }
 
-  const content = document.querySelector("[data-testid='main-content']");
-  if (column && content !== null && shown(content)) {
-    const roomStyle = styleOf(content);
-    const room =
-      content.clientWidth -
-      Number.parseFloat(roomStyle.paddingLeft) -
-      Number.parseFloat(roomStyle.paddingRight);
+  const content = document.querySelector(REGION);
+  let columns: number | undefined;
+  if (column) {
+    let compared = 0;
     const BLOCK_LEVEL = ["block", "flow-root", "list-item", "flex", "grid", "-webkit-box"];
     const BLOCK_CONTAINER = ["block", "flow-root", "list-item"];
-    /** Whether `box` lays out its in-flow block-level `child` across its whole content box: a
-     *  block container does, and a column flexbox does for a child it stretches. */
-    const laysAcross = (box: Element, child: Element): boolean => {
-      const outer = styleOf(box);
-      if (BLOCK_CONTAINER.includes(outer.display)) return true;
-      if (outer.display !== "flex" && outer.display !== "inline-flex") return false;
-      if (!outer.flexDirection.startsWith("column")) return false;
-      const self = styleOf(child).alignSelf;
-      const align = self === "auto" ? outer.alignItems : self;
-      return align === "normal" || align === "stretch";
-    };
-    const insetOf = (el: Element): number => {
-      const style = styleOf(el);
-      return (
-        Number.parseFloat(style.paddingLeft) +
-        Number.parseFloat(style.paddingRight) +
-        Number.parseFloat(style.borderLeftWidth) +
-        Number.parseFloat(style.borderRightWidth)
-      );
-    };
+    const STRETCH = ["normal", "stretch", "legacy"];
     /** A picture, an icon or a form control keeps its own width even drawn as a block: it is the
      *  page's content, never its column. */
     const OWN_WIDTH = `${PICTURE_OR_ICON}, iframe, input, select, textarea, button`;
-    /** Reads the columns among `children`, which `box` lays out: a wrapper that draws no box
-     *  (`display: contents`) hands its own children to `box`. */
-    const readColumns = (box: Element, children: HTMLCollection): void => {
-      for (const child of children) {
+    const inFlow = (style: CSSStyleDeclaration): boolean =>
+      style.float === "none" && style.position !== "absolute" && style.position !== "fixed";
+    /** The boxes `box` lays out: its children, each wrapper that draws no box
+     *  (`display: contents`) replaced by the boxes it holds. */
+    const laidOut = (box: Element): Element[] =>
+      [...box.children].flatMap((child) =>
+        styleOf(child).display === "contents" ? laidOut(child) : [child]
+      );
+    /** How `box` places its in-flow block-level `child`: across its whole content box (a block
+     *  container does; so do a column flexbox and a grid of one track for an item they stretch),
+     *  as an item that flexbox or grid does not stretch, or by the child's own width (the items
+     *  of a row, or of a grid of several tracks). */
+    const placing = (box: Element, child: Element): "across" | "unstretched" | "own" => {
+      const outer = styleOf(box);
+      if (BLOCK_CONTAINER.includes(outer.display)) return "across";
+      const self = styleOf(child);
+      if (outer.display === "flex" && outer.flexDirection.startsWith("column")) {
+        const align = self.alignSelf === "auto" ? outer.alignItems : self.alignSelf;
+        return STRETCH.includes(align) ? "across" : "unstretched";
+      }
+      const tracks = outer.gridTemplateColumns
+        .replace(/\[[^\]]*\]/g, " ")
+        .trim()
+        .split(/\s+/);
+      if (outer.display === "grid" && tracks.length === 1 && outer.gridAutoFlow.startsWith("row")) {
+        const justify = self.justifySelf === "auto" ? outer.justifyItems : self.justifySelf;
+        return STRETCH.includes(justify) ? "across" : "unstretched";
+      }
+      return "own";
+    };
+    /** Compares each column `box` lays out with `box`'s content box, and walks on into every
+     *  block that is not itself a column that stops short. */
+    const readColumns = (box: Element): void => {
+      const room = box.clientWidth - paddingX(styleOf(box));
+      for (const child of laidOut(box)) {
         const style = styleOf(child);
-        if (style.display === "contents") {
-          readColumns(box, child.children);
+        if (!BLOCK_LEVEL.includes(style.display) || !inFlow(style) || child.matches(OWN_WIDTH)) {
           continue;
         }
-        const inFlow =
-          style.float === "none" && style.position !== "absolute" && style.position !== "fixed";
-        if (!BLOCK_LEVEL.includes(style.display) || !inFlow || child.matches(OWN_WIDTH)) continue;
-        if (!shown(child) || visuallyHidden(child) || !laysAcross(box, child)) continue;
+        if (!shown(child) || visuallyHidden(child)) continue;
         const width = child.getBoundingClientRect().width;
-        if (width < room - SLACK) {
-          report(
-            "capped-column",
-            child,
-            `${Math.round(width)}px wide in ${Math.round(room)}px of room beside navigation and ` +
-              "open panels, less the page's padding"
-          );
-          continue;
+        const place = placing(box, child);
+        const cap = style.maxWidth.endsWith("px")
+          ? Number.parseFloat(style.maxWidth)
+          : Number.POSITIVE_INFINITY;
+        if (place === "across" || (place === "unstretched" && width >= cap - SLACK)) {
+          compared += 1;
+          if (width < room - SLACK) {
+            report(
+              "capped-column",
+              child,
+              `${Math.round(width)}px wide in ${Math.round(room)}px of room in ${label(box)}`
+            );
+            continue;
+          }
         }
-        if (insetOf(child) === 0) readColumns(child, child.children);
+        readColumns(child);
       }
     };
-    readColumns(content, content.children);
+    if (content !== null && shown(content)) {
+      // The region takes all the room its parent leaves beside the siblings that stand beside it:
+      // navigation, and each open panel that takes room.
+      let parent = content.parentElement;
+      while (parent !== null && styleOf(parent).display === "contents") {
+        parent = parent.parentElement;
+      }
+      const own = content.getBoundingClientRect();
+      let space = Number.POSITIVE_INFINITY;
+      if (parent !== null) {
+        const gap = Number.parseFloat(styleOf(parent).columnGap) || 0;
+        space = parent.clientWidth - paddingX(styleOf(parent));
+        for (const sibling of laidOut(parent)) {
+          const style = styleOf(sibling);
+          if (sibling === content || !inFlow(style) || !shown(sibling)) continue;
+          const box = sibling.getBoundingClientRect();
+          if (visuallyHidden(sibling) || box.bottom <= own.top || box.top >= own.bottom) continue;
+          space -=
+            box.width +
+            Number.parseFloat(style.marginLeft) +
+            Number.parseFloat(style.marginRight) +
+            gap;
+        }
+      }
+      if (own.width < space - SLACK) {
+        report(
+          "capped-column",
+          content,
+          `${Math.round(own.width)}px wide in the ${Math.round(space)}px its parent leaves ` +
+            "beside navigation and open panels"
+        );
+      } else {
+        readColumns(content);
+      }
+    }
+    columns = compared;
   }
   const contentElements = content === null ? 0 : content.querySelectorAll("*").length;
-  return { breaches, contentElements, elements: all.length, groups: [...groups], viewport };
+  return {
+    breaches,
+    ...(columns === undefined ? {} : { columns }),
+    contentElements,
+    elements: all.length,
+    groups: [...groups],
+    viewport,
+  };
 }

@@ -25,6 +25,9 @@
 6. Nothing appears, hides or moves because of a state the reader cannot see or set.
    The reader sets the width and opens each disclosure.
 
+7. A page's content column fills the room beside navigation and each open panel that takes room, less the page's padding.
+   No container of it has a fixed maximum width, prose included, and no block inside it stops short of the box that lays it out.
+
 `bun run e2e:layout` checks points 3 and 4, and the cut text of point 2, at 360, 900, 1280, 1440 and 1920 px.
-A page marked `fillsWidth` in `e2e/layout-routes.ts` is read at 2560 and 3840 px too, and its content column must fill the room beside navigation and open panels, less the page's padding (`capped-column`).
+On a page marked `fillsWidth` in `e2e/layout-routes.ts` it checks point 7 too (`capped-column`), and reads the page at 2560 and 3840 px as well.
 A reviewer checks the other points.

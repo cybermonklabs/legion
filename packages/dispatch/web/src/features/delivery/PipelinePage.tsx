@@ -2,8 +2,8 @@
 // slowest-jobs table and the failed-in-24-hours table, each with the prototype's data-* attributes.
 // Every number, every target and every day comes from GET /api/v1/delivery/pipeline; nothing is
 // computed here but the two lead-time cards' met/missed, which the prototype judges on the page as
-// this does, against the targets the response carries. Differences, each from the port's plan or
-// for the same reason as the measures panel's: Dispatch's sidebar replaces the
+// this does, against the targets the response carries. Differences, each for the same reason as
+// the measures panel's: Dispatch's sidebar replaces the
 // prototype's row of page links; the cards take the prototype's column counts at the prototype's
 // content widths (one column, two from 46rem, six from 78rem: its `md:grid-cols-2
 // xl:grid-cols-6` less its `px-4` page padding) measured on the page's own width rather than the
