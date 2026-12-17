@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-
-	"github.com/nats-io/nats.go"
 )
 
 // KeptForwardedSubjectPrefix begins the forward notice of every role (KeptForwardedSubject): what
@@ -60,6 +58,6 @@ func (c *Client) PublishKeptCopyForwarded(ctx context.Context, notice KeptCopyFo
 	if err != nil {
 		return fmt.Errorf("encode the forward notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptForwardedSubject(notice.Role), data, nats.MsgId(KeptForwardedMsgID(notice.Role, notice.Sequence)))
+	_, err = c.publishStoredRaw(ctx, KeptForwardedSubject(notice.Role), data, KeptForwardedMsgID(notice.Role, notice.Sequence), nil)
 	return err
 }

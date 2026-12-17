@@ -59,9 +59,10 @@ var _ = declareRoute(routeDecl{
 })
 
 // searchTimingDescription states the deployment's bounds: a server the deployment builds sets no
-// searchCutKeywordBudget, so the zero server's split at a cut is the one it searches under.
+// cutStatementBound, searchBound or searchCutKeywordBudget, so the zero server's split at a cut,
+// of SearchStatementBound, is the one it searches under.
 func searchTimingDescription() string {
-	meaning, keyword := (&server{}).searchBoundsAtACut(SearchStatementBound)
+	meaning, keyword := (&server{}).searchBoundsAtACut()
 	return fmt.Sprintf(
 		"A regular search statement has a %d-second limit. At a cut the meaning statement has %s. "+
 			"Search scans check every %s whether the client disconnected. When a "+

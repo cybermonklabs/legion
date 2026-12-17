@@ -1,7 +1,5 @@
 package plan
 
-//ci:reads packages/contracts/fixtures/whole-plan-refusals.json TestFromBlocksHoldsTheRigsPlanRefusals os.ReadFile (rigRefusalsPath, ../../../contracts/fixtures)
-
 import (
 	"bytes"
 	"encoding/json"

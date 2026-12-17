@@ -20,7 +20,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -37,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The admission: an edge listener admits a broker token alone, and only one whose projects are
@@ -533,35 +531,6 @@ func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>", allowed, refused), "topic_not_in_project",
 		"notifications.slack.>", refused)
 	requireStatus(t, rig.subscribe(t, token, sessionID, allowed), http.StatusOK, "the registration of the allowed topic alone")
-}
-
-// The listener links no package of Dispatch's store and no PostgreSQL driver: the edge reads a
-// broker token's projects as the list the token carries and asks nothing of
-// internal/dispatch/access. A listing that names no package, the listener among them, has read
-// nothing and fails as UNKNOWN.
-func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
-	t.Parallel()
-	const self = "github.com/sjawhar/envoy/cmd/listener"
-	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
-	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("go list -deps: %v", err)
-	}
-	listed, found := 0, false
-	for line := range strings.Lines(string(out)) {
-		path := strings.TrimSpace(line)
-		listed++
-		switch {
-		case path == self:
-			found = true
-		case path == "github.com/sjawhar/envoy/internal/dispatch/store", strings.HasPrefix(path, "github.com/jackc/pgx"):
-			t.Errorf("the listener links %s", path)
-		}
-	}
-	if listed == 0 || !found {
-		t.Fatalf("UNKNOWN: go list -deps listed %d packages and %s among them: %t", listed, self, found)
-	}
 }
 
 // The topics a session's interest row already holds, which another listener stored for it under

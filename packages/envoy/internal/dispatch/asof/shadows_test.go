@@ -18,9 +18,10 @@ import (
 )
 
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
-// graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
+// graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut), and the delivery-rank
+// revisions of issues, which a read of an issue at a cut answers.
 var shadowedTables = []string{
-	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
+	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"project_rank_orders", "ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",

@@ -103,7 +103,7 @@ func (r *childSilentRig) supervise() {
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
 	r.conns = fake.NewConns()
-	r.sup = newSupervisor(r.ctx, r.st, "legion", r.t.TempDir(), r.log)
+	r.sup = newSupervisor(r.ctx, r.st, "legion", "LEGION", r.t.TempDir(), r.log)
 	r.sup.deps = supervise.Deps{
 		Runtime: rt, Conns: r.conns, Store: r.st, Specs: outboxSpecs{}, Clock: r.clock, Log: r.log,
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

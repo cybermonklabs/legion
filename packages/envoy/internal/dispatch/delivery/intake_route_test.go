@@ -105,9 +105,10 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 
 // TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting: the durable is handed every GitHub
 // notification on the bus (githubIntakeSubject), CI settlements and comments among them. A CI
-// settlement's payload carries arrays (cistore.Summary), which no handler here reads. It and a
-// comment are acknowledged with no ERROR line, no GitHub call and no database write, the freshness
-// row's last_event_at included.
+// settlement's payload carries arrays (cistore.Summary), which no handler here reads; its handler
+// marks the issues holding its pull request (handleChecksEnvelope), and #7 has no row, so it marks
+// none. It and a comment are acknowledged with no ERROR line, no GitHub call and no database
+// write, the freshness row's last_event_at included.
 func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

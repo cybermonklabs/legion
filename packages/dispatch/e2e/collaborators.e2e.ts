@@ -485,7 +485,9 @@ test("an inline conversation reply keeps the active picker option visible as its
 // publishes it on the role's topic, where the listener defers it for the role's next holder and
 // reports the role's wake to Legion, and records the attempt queued, naming no session. The
 // comment's card says it is queued for the role, with no Retry: the listener stored it, and a
-// second copy would add nothing.
+// second copy would add nothing. The picker's row says before the send that a mention waits for
+// the role. The words are spelt out here rather than imported from the SPA, so a change to the
+// SPA's wording fails this row rather than passing with it.
 test("a stopped role's mention is stored as a link to the role and queued for the role, with no Retry", async ({
   browser,
 }) => {
@@ -498,10 +500,12 @@ test("a stopped role's mention is stored as a link to the role and queued for th
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
-    // The row says the role's state, and nothing of what a send to it does.
+    // The row says what a send to it does: the mention waits for the role's next session.
     const implementer = list.getByRole("option", { name: tokens.implementer });
-    await expect(implementer).toContainText("implementer · not running");
-    await expect(implementer).not.toContainText("told");
+    await expect(implementer).toContainText(
+      "implementer · not running: a mention waits an hour for it"
+    );
+    await expect(implementer).not.toContainText("not told");
     await implementer.click();
     await expect(field).toHaveValue(
       `[@${tokens.implementer}](dispatch://role/${tokens.implementer})`

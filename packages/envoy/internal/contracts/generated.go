@@ -183,6 +183,11 @@ const HandoffBodiesMaxIDs = 20
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = 1048576
 
+// MinutesAttributeMax is the most minutes a write may set a typed block's minutes attribute to, a
+// plan task's size among them, and a write sets at least one. Generated from MINUTES_ATTRIBUTE_MAX
+// in packages/contracts so the server's refusal and the document editor's are one number.
+const MinutesAttributeMax = 10000
+
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the `dispatch search`
 // command's cannot drift apart.
@@ -468,6 +473,7 @@ var DispatchEventTypes = []string{
 	"ask.rewriting",
 	"block.invalid",
 	"block.repaired",
+	"check.state_changed",
 	"child.added",
 	"child.removed",
 	"child.status",
@@ -482,6 +488,7 @@ var DispatchEventTypes = []string{
 	"decision.kept",
 	"deploy.recorded",
 	"document.retired",
+	"github_repository.invalidated",
 	"handoff.recorded",
 	"issue.claimed",
 	"issue.closed",
@@ -521,6 +528,26 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+}
+
+// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
+// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
+// the one such case where the job ended at the head: a run beside which the job recorded a result
+// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
+// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
+// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
+// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
+// a case is of.
+const CheckCICaseJobRecorded = "job_recorded"
+
+var CheckCICasesNotEnded = []string{
+	"not_completed",
+	"absent",
+	"no_head",
+	"github_unreadable",
+	"read_failed",
+	"not_started",
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
@@ -564,6 +591,12 @@ const MarkdownDocumentTooLarge = "a markdown document is at most 1 MiB; a larger
 // Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and `dispatch artifact`,
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = "Dispatch-Text-Refusal"
+
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = "X-Dispatch-Snippet-Repository-ID"
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,
@@ -655,11 +688,12 @@ const ProjectNameMax = 80
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
 // outside the Proof schema, before any sync. The code also closes a browser that hands back the
-// history a rebuild of its document replaced, with a reason of its own. Generated from
-// DOCUMENT_SCHEMA_CLOSE_CODE and DOCUMENT_SCHEMA_CLOSE_REASON in packages/contracts so the server's
-// close and the dashboard's reading of it cannot drift apart.
+// history a rebuild of its document replaced, with DocumentRebuiltCloseReason. Generated from
+// DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON and DOCUMENT_REBUILT_CLOSE_REASON in
+// packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
+const DocumentRebuiltCloseReason = "the document was rebuilt after this page loaded it"
 
 // DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
 // of the document its page read: the page carries a lower count of deletes than the document's
@@ -675,9 +709,14 @@ const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
-// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
-// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
-// sends either code yet.
+// close a browser whose update the document refuses. The server sends only the update-refused
+// reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
+// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
+// It does not send that refusal for a deletion, a child count or order rule, an update that only
+// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
+// part closes no page. No server sends the other reasons yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
+// Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -702,6 +741,13 @@ const DocumentBusyCloseReason = "DOC_BUSY"
 // apart.
 const DocumentClientIdParameter = "client_id"
 const DocumentClientIdMessagePrefix = "dispatch.client_id:"
+
+// DocumentUpdateRefusedMessagePrefix starts the Hocuspocus stateless message the server sends
+// after earlier answers and before SyncStatus(0) and the update-refused close. Its payload is a
+// JSON array of numeric [client, clock] pairs, each Yjs client with a refused item once at its
+// smallest refused clock. Older pages ignore it. Generated from
+// DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
+const DocumentUpdateRefusedMessagePrefix = "dispatch.update_refused:"
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
@@ -801,6 +847,23 @@ const IdempotencyKeyInFlight = "KEY_IN_FLIGHT"
 const IdempotencyKeyCommitted = "KEY_COMMITTED"
 const IdempotencyKeyInvalid = "KEY_INVALID"
 const IdempotencyAnswerNotKept = "ANSWER_NOT_KEPT"
+
+// NoRouteRetryDelaysMS are the waits, in milliseconds, before each new attempt of a request a
+// Dispatch process answered with no route, and NoRouteRollingReleaseMessage what a client says
+// once every attempt met such an answer. Generated from NO_ROUTE_RETRY_DELAYS_MS and
+// NO_ROUTE_ROLLING_RELEASE_MESSAGE in packages/contracts so the GitHub link's relay page retries
+// as the page and the dispatch command do.
+var NoRouteRetryDelaysMS = []int{1000, 2000, 4000}
+
+const NoRouteRollingReleaseMessage = "The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
+// handoff waits for its issue's check states, when the check states its issue's results changed
+// are not all published within its wait: nothing is recorded. The keyed layer stores it under the
+// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
+// handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
+// server's code and the clients' reading of it cannot drift apart.
+const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
@@ -1143,6 +1206,16 @@ const (
 	AgentStreamHistoryMessages    = 200
 	AgentStreamHistoryBytes       = 524288
 )
+
+// AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
+// at all, without reading turns.
+const AgentStreamHistoryProbe = "probe"
+
+// DispatchAgentHistoryProbeHeader is the request header a history probe sends as "true" to be
+// answered 200 with supported:false, rather than 409 AGENT_HISTORY_NO_ANSWER, when the session's
+// reply is missing, timed out or invalid. Generated from DISPATCH_AGENT_HISTORY_PROBE_HEADER in
+// packages/contracts so the server and the dashboard name it once.
+const DispatchAgentHistoryProbeHeader = "X-Dispatch-Agent-History-Probe"
 
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.

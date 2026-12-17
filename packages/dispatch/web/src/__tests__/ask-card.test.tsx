@@ -913,7 +913,7 @@ test("AskCard submits on Ctrl+Enter but not on plain Enter", async () => {
 
     await waitFor(() =>
       expect(submitted).toEqual([
-        { selected: [], text: "Take the third path", expected_edited_at: null },
+        { selected: [], text: "Take the third path\n", expected_edited_at: null },
       ])
     );
   } finally {
@@ -3350,10 +3350,13 @@ test("an answered project-document ask keeps its copy-link control", async () =>
   }
 });
 
-// A role nobody runs reads the same in the answer box as in every other box: its state alone, since
-// Answer and Ask back both reach the role (Dispatch publishes each on the role's topic, and the
-// listener defers it for the role's next holder), so the box draws the picker's own words.
-test("the ask's @ picker says only that a Not running role is not running", async () => {
+// The answer box makes two writes, and both keep what they send for a role nobody runs: Answer
+// keeps its copy for a session that claims the role within three hours (`maxRoleKeeps` in the Go
+// outbox), and Ask back, a comment of the ask's issue, is kept for the first holder of that issue's
+// role within the listener's one-hour keep (`keptForRole`). So the picker's `not told`, true of
+// a message, is false here: the role's row says what the box's writes do
+// (`REF_PICKER_ASK_ANSWER_WORDS`).
+test("the ask's @ picker says an answer and Ask back wait for a Not running role", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
@@ -3391,7 +3394,8 @@ test("the ask's @ picker says only that a Not running role is not running", asyn
     });
     expect(collaborators).toHaveBeenCalledWith("CORE-1");
     expect(within(reviewer).getByLabelText("Not running")).toBeDefined();
-    expect(reviewer.textContent).toContain("reviewer · reviewer · not running Role");
+    expect(reviewer.textContent).toMatch(/answer and Ask back wait for it/);
+    expect(reviewer.textContent).not.toContain("not told");
   } finally {
     view.unmount();
     architecture.mockRestore();

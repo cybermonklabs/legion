@@ -159,7 +159,7 @@ describe("New thread (R10, R11, R15)", () => {
     try {
       await openNewThread(user);
       const stopped = option(STOPPED_ROLE);
-      expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running`);
+      expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running, not told`);
       const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
       const chooser = inPanel().getByRole("listbox", { name: THREADS_WORDS.chooser });
       expect(chooser.id).not.toBe("");
@@ -279,6 +279,55 @@ describe("New thread (R10, R11, R15)", () => {
       expect(sendButton()).toHaveTextContent(ANSWER_LINES.sending);
       expect(sendButton()).toBeDisabled();
       expect(messageField().value, "the send took the reader's words").toBe(WORDS);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  // Send sends the message as written, so an opening indent stays indented code; words of
+  // whitespace alone offer no Send.
+  test("a message that opens with indented code goes with its indent, and whitespace alone offers no Send", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<Message>();
+    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_ROLE) as HTMLElement);
+      await user.click(messageField());
+      await user.paste(" \n\t\n ");
+      expect(sendButton(), "Send is offered for whitespace alone").toBeDisabled();
+      await user.clear(messageField());
+      await user.paste("\n    code\n1) b  \n");
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: "\n    code\n1) b  \n", delivery: "steer", target: PLANNER_ROLE }],
+      ]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  // `/btw` picks the delivery only at the start of the body, so a message that opens with it
+  // after whitespace goes trimmed, and the session is told its words by the way.
+  test("a message that opens with /btw after whitespace goes as a BTW of its words", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<Message>();
+    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_ROLE) as HTMLElement);
+      await user.click(messageField());
+      await user.paste(" /btw x");
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: "x", delivery: "btw", target: PLANNER_ROLE }],
+      ]);
     } finally {
       await act(async () => answered.resolve(CREATED));
       create.mockRestore();

@@ -707,7 +707,7 @@ type commentWrite struct {
 // live session holds reads the database only in single statements (projectOfRole,
 // writerSeesProject, roleClaimHold), which hold no connection past their own statement and so mark
 // nothing. One that held a connection - a cursor or a transaction - would need a mark of its own, as
-// each send on the mention sender's lanes takes (store.WithTransactionTracking in
+// each send on the mention sender's lanes takes (poolguard.WithTransactionTracking in
 // sendCommentMention).
 func (s *server) resolveCommentDeliveries(
 	ctx context.Context, author model.Actor, owner owner, input commentInput, targets []string, delivery string,

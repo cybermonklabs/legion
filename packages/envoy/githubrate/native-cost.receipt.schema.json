@@ -16,7 +16,7 @@
     "attempt": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615 },
     "caller": { "type": "string", "minLength": 1 },
     "installation": { "type": "string", "minLength": 1 },
-    "credential": { "enum": ["installation", "app", "unknown", "none"] },
+    "credential": { "enum": ["installation", "app", "user", "unknown", "none"] },
     "api": { "enum": ["rest", "graphql"] },
     "status": { "type": "integer", "minimum": 100, "maximum": 599 },
     "resource": { "type": "string" },

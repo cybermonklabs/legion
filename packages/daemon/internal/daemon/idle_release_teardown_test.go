@@ -611,7 +611,7 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 //
 // The negative control is the close without its reading of a give-up (the `exists` over
 // pod_release_give_ups in ClosePodGoneResume): the stale resume refuses the take
-// (pod_resumes_one_open_per_role), so no start is queued and that resume stays open.
+// (pod_resumes_one_open_per_claim), so no start is queued and that resume stays open.
 func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -803,7 +803,7 @@ func (r *idleRig) implementerWake(t *testing.T, at time.Time) (newest int64, clo
 		if newest, closed, err = records.ClosePodGoneResume(ctx, tx, r.issue.Key, r.token); err != nil {
 			return err
 		}
-		taken, err = records.TakePodWake(ctx, tx, r.issue.Key, claim.RoleImplementer, r.token, pods.WakeBackstop, at, pause)
+		taken, err = records.TakePodWake(ctx, tx, r.issue.Key, r.token, claim.RoleImplementer, pods.WakeBackstop, at, pause)
 		return err
 	}); err != nil {
 		t.Fatalf("take the implementer's next wake: %v", err)
