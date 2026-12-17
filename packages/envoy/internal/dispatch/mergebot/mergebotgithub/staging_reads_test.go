@@ -108,9 +108,9 @@ func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 		{"a test leg whose image pull failed", []any{step("Set up job", "success"), step("Initialize containers", "success"), checkout,
 			step("Pull the test container images", "failure"), step("Set up Bazel", "skipped"), step("Validate this leg's selection", "skipped"),
 			step("Run this leg's ordinary bazel test", "skipped"), step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
-		{"an envoy-go leg whose service check failed", []any{step("Set up job", "success"), checkout,
-			step("Check the service allows this lane's Dispatch processes", "failure"), step("Unit test envoy Go package", "skipped"),
-			step("Report the round trips", "success"), step("Check the job kept go test events", "failure"), step("Upload the go test events", "success")}, true},
+		{"a test leg whose service check failed", []any{step("Set up job", "success"), checkout,
+			step("Check the service allows the tests' Dispatch processes", "failure"), step("Run this leg's ordinary bazel test", "skipped"),
+			step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
 		{"a test that failed before a later setup step", []any{step("Set up job", "success"), checkout,
 			step("Run this leg's ordinary bazel test", "failure"), step(mergebot.FailedTargetsStep, "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
 		{"a setup failure beside a cancelled step", []any{step("Set up job", "success"), step("Pull the test container images", "failure"), step(mergebot.FailedTargetsStep, "cancelled")}, false},
@@ -126,15 +126,6 @@ func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 		// tests passed, and only the upload of the evidence they wrote failed.
 		{"a leg whose evidence upload the artifact service failed", listing(ranLeg,
 			[]any{step("Keep this leg's evidence", "failure"), step("Judge this leg", "success")}, closing), true},
-		// The same for an envoy-go job's go test events (job 148851026843).
-		{"an envoy-go job whose events upload the artifact service failed", listing([]any{step("Set up job", "success"), step("Initialize containers", "success"),
-			checkout, step(setupGo, "success"), step("Set up Bazel", "success"),
-			step("Integration test envoy and prove the hub behind the NATS auth service", "success"), step("Report the round trips", "success"),
-			step("Report the CPU time of each test binary", "success"), step("Upload the go test events", "failure"),
-			step("Report ci-ok when this job decides a merge-group run", "success"), step("Post Set up Bazel", "success"),
-			step("Post "+setupGo, "skipped"),
-			step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"), step("Stop containers", "success"),
-			step("Complete job", "success")}), true},
 		// The cleanup half of a setup step: every step passed and checkout's post step failed.
 		{"a leg whose checkout cleanup failed", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success"),
 			step("Post Set up Bazel", "success"), step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "failure"),

@@ -244,7 +244,7 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
 		{"Install the prepush strace recorder", true},
-		{"Install pinned Quint for model replay", true},
+		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
 		// The runner's closing steps, which no workflow names either.
 		{"Stop containers", true},
@@ -255,11 +255,13 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Post Run ./.github/actions/setup-bun", true},
 		// Uploads of evidence earlier steps wrote: GitHub's artifact service fails them.
 		{"Keep this leg's evidence", true},
-		{"Upload the go test events", true},
+		{"Warn that this leg's evidence was not kept", true},
 		// A Post step is setup only where its step is, and ci-leg.sh's evidence step is the leg's own.
 		{"Post Judge this leg", false},
 		{"Keep the ordinary run's evidence", false},
-		// Steps of retired workflows, which the bot's push run does not run.
+		// Steps of retired workflows and retired legs, which the bot's push run does not run.
+		{"Install pinned Quint for model replay", false},
+		{"Upload the go test events", false},
 		{"Restore the previous build", false},
 		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", false},
 		{"Check the cache setup contract", false},
