@@ -184,7 +184,9 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // a change of the running step's phase, under which version 3 is taken and the assertion of the
-// refusal fails).
+// refusal fails), and a version 3 that register_plan refuses before the engine reads it, so the
+// engine judges a plan no owner can give (its control: the version 3 `tester:at reviewer:ar`,
+// whose tester has no work to judge, under which plan.Refusals answers a reason).
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -215,8 +217,13 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 		t.Fatalf("task g's steps after version 2 = %v, want tester:g reviewer:gr", got)
 	}
 
-	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"tester:at", "implementer:a", "reviewer:ar"}), fBlock, gChanged, zBlock))
+	third := laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "a", "", []string{"tester:at", "implementer:a", "reviewer:ar"}), fBlock, gChanged, zBlock)
+	// The route holds each version to plan.Refusals before the engine reads it (api's plan route).
+	if refused := plan.Refusals(third.Plan, engine.cfg.Deployment); len(refused) != 0 {
+		t.Fatalf("version 3 is a plan register_plan refuses before the engine reads it: %+v", refused)
+	}
+	result := apply("version-3", third)
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("version 3, which gives the running a's step 1 a role of another phase, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
