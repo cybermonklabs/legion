@@ -19,7 +19,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
   For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
 
-- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
+- Open a pull request as a draft, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
   Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
   A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 

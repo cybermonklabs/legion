@@ -109,13 +109,7 @@ linux_tool(
 )
 
 linux_tool(
-    name = "nats_server_2_15_1",
-    repository = "nats_server_2_15_1",
-    target = "nats-server",
-)
-
-linux_tool(
-    name = "nats_server_2_15_3",
+    name = "nats_server_2_15_4",
     repository = "nats_server",
     target = "nats-server",
 )
