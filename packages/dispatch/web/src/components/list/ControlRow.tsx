@@ -773,10 +773,12 @@ export function ControlRow<TData = unknown>({
         {search.placeholder === undefined ? null : (
           <span
             aria-hidden="true"
-            // A pixel of margin past the words: the slot never narrows below this span, and the
-            // field lays its text box out in whole pixels, so a slot at the words' fractional width
-            // would leave the field a fraction short of them (48 px for a 48.1 px "Search").
-            className={`invisible mr-px h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+            // As wide as its words, not stretched across the slot (`self-start`), so its width
+            // is the narrowest the slot can draw (`searchGives`). A pixel of margin past the
+            // words: the field lays its text box out in whole pixels, so a slot at the words'
+            // fractional width would leave the field a fraction short of them (48 px for a
+            // 48.1 px "Search").
+            className={`invisible mr-px h-0 self-start border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
             data-row-search-floor=""
           >
             {search.placeholder}
