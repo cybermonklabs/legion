@@ -112,6 +112,30 @@ func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
 	require.NotEqual(t, requests[0].Enrollment, requests[len(requests)-1].Enrollment)
 }
 
+// A grant held from a session the broker ended is dropped once another profile's grant registers
+// a new session, so the next Grant of it asks the new session rather than answering with a grant
+// that ended with the old one.
+func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	client := newClient(t, rig)
+	stage, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	held, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.Equal(t, stage.Placeholder, held.Placeholder, "a held grant answers again")
+	rig.EndSessions()
+	_, err = client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_QUEUE)
+	require.NoError(t, err)
+	again, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.NotEqual(t, stage.Placeholder, again.Placeholder, "the grant of the ended session was dropped")
+	require.Equal(t, brokertokens.GITHUB_MERGE_BOT_STAGE, rig.PlaceholderProfile(again.Placeholder))
+	requests := rig.Requests()
+	require.Len(t, requests, 3)
+	require.NotEqual(t, requests[0].Enrollment, requests[1].Enrollment)
+	require.Equal(t, requests[1].Enrollment, requests[2].Enrollment, "the dropped profile is asked on the new session")
+}
+
 // The probe reads the repository through the proxy once with each profile's own token; a profile
 // the broker refuses is the one failure it answers, and a call with no grant is sent nowhere.
 func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
