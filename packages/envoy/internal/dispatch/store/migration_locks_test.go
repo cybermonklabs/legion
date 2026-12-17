@@ -162,6 +162,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
+		// The drop of pull_request_texts takes ACCESS EXCLUSIVE on it and on pull_request_heads,
+		// where its foreign key's action triggers are dropped with it; its function drops lock
+		// no relation.
+		"20261217060357_drop_pull_request_texts": {
+			"pull_request_heads": {"AccessExclusiveLock"},
+			"pull_request_texts": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

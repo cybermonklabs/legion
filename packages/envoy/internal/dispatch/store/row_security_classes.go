@@ -234,28 +234,29 @@ func RowSecurityRuleOf(table string) (rule, limited string, ok bool) {
 // policy's predicate as its flip slice writes it. Empty in slice 1a.
 var RowSecurityLivePolicies = map[string]string{}
 
-// RowSecurityTableDrops is each classed table a removal slice drops, by the slice that drops it: no
-// release reads pull_request_texts (rm1); slice 6 stops reading the three session tables (rm2); slices
-// 8m and 8n merge and stop reading the three delivery tables (rm3). A wrapper whose every caller is
-// one of these goes in that slice (RowSecurityWrapperDrops).
+// RowSecurityTableDrops is each classed table a removal slice drops, by the slice that drops it:
+// slice 6 stops reading the three session tables (rm2); slices 8m and 8n merge and stop reading the
+// three delivery tables (rm3). A wrapper whose every caller is one of these goes in that slice
+// (RowSecurityWrapperDrops). The slice that drops a table removes its entry here and in
+// RowSecurityClasses, and its slice 1a migration stays in the set (rlsDroppedTables in
+// row_security_test.go names it).
 var RowSecurityTableDrops = map[string]string{
 	"merge_bot_staging_prefixes":    "rm3",
 	"merge_window_queues":           "rm3",
 	"pull_request_deploys":          "rm3",
-	"pull_request_texts":            "rm1",
 	"route_roster_session_projects": "rm2",
 	"session_projects":              "rm2",
 	"session_reached_projects":      "rm2",
 }
 
-// RowSecurityWrapperDrops is every wrapper slice 1a makes, by name, and the slice that drops it, the
-// one that removes the last policy calling it: a class's viewer wrapper in the class's flip slice, but
-// dispatch_rule_s and dispatch_rule_rr in slice rm2, which drops session_projects,
-// session_reached_projects and route_roster_session_projects; dispatch_rule_r_repo in slice rm3,
-// which drops merge_window_queues, merge_bot_staging_prefixes and pull_request_deploys; and
-// dispatch_rule_pull_request_texts and dispatch_limited_rule_pull_request_texts in slice rm1, which
-// drops their one table. Every other limited wrapper goes in slice 11, after rm1 to rm3. dispatch_rule_w and dispatch_rule_x map to "": the policies of classes W
-// and X never change, so no slice drops them. TestEachTableHoldsItsSlicesPolicy holds the catalog's
+// RowSecurityWrapperDrops is every wrapper slice 1a makes that a table's policy still calls, by
+// name, and the slice that drops it, the one that removes the last policy calling it: a class's
+// viewer wrapper in the class's flip slice, but dispatch_rule_s and dispatch_rule_rr in slice rm2,
+// which drops session_projects, session_reached_projects and route_roster_session_projects, and
+// dispatch_rule_r_repo in slice rm3, which drops merge_window_queues, merge_bot_staging_prefixes and
+// pull_request_deploys. Every limited wrapper goes in slice 11, after rm2 and rm3: each is called by
+// a table that stays. dispatch_rule_w and dispatch_rule_x map to "": the policies of classes W and X
+// never change, so no slice drops them. TestEachTableHoldsItsSlicesPolicy holds the catalog's
 // wrappers to these names.
 var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_limited_rule_a":                              "11",
@@ -292,7 +293,6 @@ var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_limited_rule_pull_request_heads":             "11",
 	"dispatch_limited_rule_pull_request_link_reads":        "11",
 	"dispatch_limited_rule_pull_request_reads_owed":        "11",
-	"dispatch_limited_rule_pull_request_texts":             "rm1",
 	"dispatch_limited_rule_r":                              "11",
 	"dispatch_limited_rule_r_repo":                         "11",
 	"dispatch_limited_rule_rr":                             "11",
@@ -340,7 +340,6 @@ var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_rule_pull_request_heads":                     "8",
 	"dispatch_rule_pull_request_link_reads":                "8",
 	"dispatch_rule_pull_request_reads_owed":                "8",
-	"dispatch_rule_pull_request_texts":                     "rm1",
 	"dispatch_rule_r":                                      "9",
 	"dispatch_rule_r_repo":                                 "rm3",
 	"dispatch_rule_rr":                                     "rm2",
@@ -593,7 +592,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_link_reads":        {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "pull_request_link_reads", "repo, number"},
 	"pull_request_reads_owed":        {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "pull_request_reads_owed", "repo, number"},
 	"pull_request_reviews":           {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
-	"pull_request_texts":             {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); slice rm1 drops the table", "pull_request_texts", "repo, number"},
 	"pull_request_window_checks":     {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
 	"pull_request_window_facts":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo"},
 

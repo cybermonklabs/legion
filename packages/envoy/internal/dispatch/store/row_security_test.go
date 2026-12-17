@@ -809,6 +809,40 @@ func rlsLimitedDropSlice(name string) string {
 // names: <UTC>_row_security_<table>.up.sql.
 var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_]+)\.up\.sql$`)
 
+// rlsDroppedTables is each table a removal slice dropped, by the migration that drops it. Its slice
+// 1a migration, <UTC>_row_security_<table>.up.sql, stays in the set, as every migration a database
+// may have run does, while store.RowSecurityClasses and store.RowSecurityTableDrops no longer name
+// the table.
+var rlsDroppedTables = map[string]string{
+	"pull_request_texts": "20261217060357_drop_pull_request_texts.up.sql",
+}
+
+// rlsDropTable is a `drop table` statement as pgmigrate.Statements answers it, its group 1 the list
+// of tables it drops.
+var rlsDropTable = regexp.MustCompile(`(?is)^drop\s+table\s+(?:if\s+exists\s+)?(.+?)(?:\s+(?:cascade|restrict))?$`)
+
+// rlsQualifiedName is one table of a drop table's list: group 1 its schema, empty where it names
+// none, and group 2 the table.
+var rlsQualifiedName = regexp.MustCompile(`(?is)^(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)$`)
+
+// rlsDropsTable says whether a statement of the migration whose text is sql drops table, named
+// unqualified or in schema public.
+func rlsDropsTable(sql, table string) bool {
+	for _, statement := range pgmigrate.Statements(sql) {
+		match := rlsDropTable.FindStringSubmatch(statement)
+		if match == nil {
+			continue
+		}
+		for _, name := range splitTopLevel(match[1]) {
+			parts := rlsQualifiedName.FindStringSubmatch(strings.TrimSpace(name))
+			if parts != nil && (parts[1] == "" || foldedIdentifier(parts[1]) == "public") && foldedIdentifier(parts[2]) == table {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestEveryOneTableMigrationIsItsShape: the slice line count ("How every slice runs", item 1)
 // leaves out every migration named *_row_security_*.sql or *_rls_key_*.sql, so a file of either
 // name holds no code. Each embedded migration named *_row_security_*.sql is
@@ -817,7 +851,9 @@ var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_
 // each on the table its name names, in schema public (meaning_vectors's on meaning_vectors_default
 // too); no embedded migration is named *_rls_key_*.sql, a shape no slice holds yet; and there is one
 // such file for each table of RowSecurityClasses not in class N, meaning_vectors and
-// meaning_vectors_default sharing one.
+// meaning_vectors_default sharing one, and one for each table of rlsDroppedTables. A table of
+// rlsDroppedTables is in neither RowSecurityClasses nor RowSecurityTableDrops, and the migration it
+// names drops it; each table of RowSecurityTableDrops is one RowSecurityClasses classes.
 func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 	t.Parallel()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -846,8 +882,10 @@ func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 			t.Errorf("%s and %s both name the table %s", other, name, table)
 		}
 		named[table] = name
-		if classed, ok := RowSecurityClasses[table]; !ok || classed.Class == RowSecurityNone {
-			t.Errorf("%s names the table %s, which store.RowSecurityClasses does not put in a class with policies", name, table)
+		if _, dropped := rlsDroppedTables[table]; !dropped {
+			if classed, ok := RowSecurityClasses[table]; !ok || classed.Class == RowSecurityNone {
+				t.Errorf("%s names the table %s, which store.RowSecurityClasses does not put in a class with policies, and rlsDroppedTables names no migration that drops it", name, table)
+			}
 		}
 		tables := []string{table}
 		if table == "meaning_vectors" {
@@ -892,9 +930,34 @@ func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 			unmigrated = append(unmigrated, table)
 		}
 	}
-	if want := policied - 1; files != want {
-		t.Errorf("the embedded migrations hold %d files named *_row_security_*.sql, want %d: one for each of the %d tables store.RowSecurityClasses puts in a class with policies, meaning_vectors and meaning_vectors_default sharing one; tables with no file: %s",
-			files, want, policied, strings.Join(unmigrated, ", "))
+	for _, table := range slices.Sorted(maps.Keys(rlsDroppedTables)) {
+		drop := rlsDroppedTables[table]
+		if _, ok := named[table]; !ok {
+			t.Errorf("rlsDroppedTables names %s, which no file named *_row_security_<table>.up.sql names: it lists only a table slice 1a gave row security", table)
+		}
+		if _, ok := RowSecurityClasses[table]; ok {
+			t.Errorf("rlsDroppedTables says %s drops %s, which store.RowSecurityClasses still classes: the slice that drops a table removes its entry", drop, table)
+		}
+		if slice, ok := RowSecurityTableDrops[table]; ok {
+			t.Errorf("rlsDroppedTables says %s drops %s, which store.RowSecurityTableDrops still lists for slice %s: the slice that drops a table removes its entry", drop, table, slice)
+		}
+		sql, err := migrationFiles.ReadFile("migrations/" + drop)
+		if err != nil {
+			t.Errorf("rlsDroppedTables says %s drops %s, which the embedded migrations do not hold: %v", drop, table, err)
+			continue
+		}
+		if !rlsDropsTable(string(sql), table) {
+			t.Errorf("rlsDroppedTables says %s drops %s, which holds no `drop table` statement naming it", drop, table)
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(RowSecurityTableDrops)) {
+		if _, ok := RowSecurityClasses[table]; !ok {
+			t.Errorf("store.RowSecurityTableDrops lists %s for slice %s, which store.RowSecurityClasses does not class: it lists only a classed table a removal slice will drop", table, RowSecurityTableDrops[table])
+		}
+	}
+	if want := policied - 1 + len(rlsDroppedTables); files != want {
+		t.Errorf("the embedded migrations hold %d files named *_row_security_*.sql, want %d: one for each of the %d tables store.RowSecurityClasses puts in a class with policies, meaning_vectors and meaning_vectors_default sharing one, and one for each of the %d tables rlsDroppedTables names; tables with no file: %s",
+			files, want, policied, len(rlsDroppedTables), strings.Join(unmigrated, ", "))
 	}
 }
 
