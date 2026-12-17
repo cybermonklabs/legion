@@ -1387,12 +1387,15 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 // holds the request at its flush (pausedFlushClock), waits until the server's answer has reached a
 // subscription on every inbox of the client's connection, then until nats.go's read loop has taken
 // the answer's other copy, the one for the request's own inbox (the connection's InMsgs), and
-// flushes that connection once more. The server writes the two copies one at a time, and can write
+// flushes that connection once more: the read loop counts a message before it hands it to its
+// subscription, so the PONG of that flush, which comes behind the second copy, is what says the
+// request's inbox holds the answer. The server writes the two copies one at a time, and can write
 // the second after the PONG of a flush sent once the first had come, so neither the first copy nor
-// a flush behind it says the request's inbox holds the answer. The row then cuts the link, waits
-// for RECONNECTING, restores the link, waits for the reconnect, and lets the flush go. The request
-// must answer before its own window, flushAfterDropWindow, ends; every other wait is the test's own
-// deadline (testwait).
+// a flush behind it says that alone. Once the flush has answered, the connection must have taken
+// the answer's two copies and nothing else, or the row cannot tell the request's copy apart and
+// fails by name. The row then cuts the link, waits for RECONNECTING, restores the link, waits for
+// the reconnect, and lets the flush go. The request must answer before its own window,
+// flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
 //
 // The negative control is a stored forward whose flush the loss ended answering that loss
 // without reading its inbox (startStoredForward), where the stored forward row fails.
@@ -1431,14 +1434,14 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			go func() { answers <- form.call(ctx, client) }()
 			testwait.Receive(t, "the request's flush", gate.entered)
 			testwait.Receive(t, "the server's answer to the request on the client's connection", answered)
-			took := testwait.Until(t, "nats.go's read loop to take the answer's copy for the request's own inbox beside the row's (the last read is the messages the connection took since the row subscribed)", func() (uint64, bool) {
+			testwait.Until(t, "nats.go's read loop to take the answer's copy for the request's own inbox beside the row's (the last read is the messages the connection took since the row subscribed)", func() (uint64, bool) {
 				took := conn.Stats().InMsgs - received
 				return took, took >= 2
 			})
-			if took != 2 || len(answered) != 0 {
+			flushConn(t, "the client's connection once both copies of the answer came", conn)
+			if took := conn.Stats().InMsgs - received; took != 2 || len(answered) != 0 {
 				t.Fatalf("control: the client's connection took %d messages since the row subscribed and the row's subscription holds %d more, want the answer's two copies alone: the row cannot tell the request's copy apart", took, len(answered))
 			}
-			flushConn(t, "the client's connection once both copies of the answer came", conn)
 			hold.Cut()
 			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
 				status := conn.Status()
