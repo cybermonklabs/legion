@@ -53,6 +53,8 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			writer := readFixture[writerRecord](t, "writer", "day-pass")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
+				case strings.HasSuffix(r.URL.Path, "/rulesets/12331919/history"):
+					_, _ = fmt.Fprint(w, `[]`)
 				case strings.Contains(r.URL.Path, "/rulesets/"):
 					if sub == "required-set" {
 						_, _ = fmt.Fprint(w, `{}`)
