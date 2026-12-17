@@ -125,6 +125,7 @@ import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
+import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
@@ -2796,6 +2797,7 @@ async function bootAskNudge(
   // The stop-time check runs on the host's managed timer once `agent_end` returns; a stop is
   // over when every timer it scheduled has run.
   const timers: Promise<void>[] = [];
+  const runWithinHorizon = contextTimeout(TIMER_HORIZON_MS, timers);
   const held: (() => void | Promise<void>)[] = [];
   const drainTimers = async (): Promise<void> => {
     while (timers.length > 0) await timers.shift();
@@ -2813,9 +2815,8 @@ async function bootAskNudge(
     },
     setInterval: (callback) => intervals.push(callback),
     setTimeout: (callback, delayMs) => {
-      if (delayMs > TIMER_HORIZON_MS) return;
-      if (options.holdTimers === true) held.push(callback);
-      else timers.push(Promise.resolve().then(callback));
+      if (options.holdTimers !== true) runWithinHorizon(callback, delayMs);
+      else if (delayMs <= TIMER_HORIZON_MS) held.push(callback);
     },
     ...(options.sideTurn === false
       ? {}
