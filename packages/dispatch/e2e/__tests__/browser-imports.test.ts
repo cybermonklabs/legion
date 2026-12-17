@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import {
+  type ClosureRequest,
   dependencies,
+  groupClosure,
+  groupInputs,
   listenerRoots,
   moduleClosure,
-  renderManifest,
   resolveModule,
   stubRoot,
+  writeGroupInputs,
 } from "../browser-imports";
 
 const sources: Record<string, string> = {
@@ -134,13 +138,121 @@ test("comments and strings do not become imports", () => {
   );
 });
 
-test("the checked-in browser import manifest matches the source graph", () => {
-  const e2e = fileURLToPath(new URL("..", import.meta.url));
-  const checkedIn = readFileSync(`${e2e}/browser-imports.bzl`, "utf8");
-  expect(
-    checkedIn === renderManifest(e2e),
-    "packages/dispatch/e2e/browser-imports.bzl is not the import graph of this tree: a spec was " +
-      "added, removed or renamed, or a harness or web module's imports changed. Write it again " +
-      "from the repository root with `bun packages/dispatch/e2e/browser-imports.ts` and commit it."
-  ).toBe(true);
+/** A package with two specs, a stub static server and a real-stack listener, as a group's action
+ *  sees it: each file from the root. */
+const harness: Record<string, string> = {
+  "p/e2e/playwright.config.ts": `const config = { globalSetup: "./setup.ts",
+    webServer: { command: "bun e2e/stub/static-server.ts" } };`,
+  "p/e2e/setup.ts": "export default () => {};",
+  "p/e2e/stub/static-server.ts": "export const serve = 1;",
+  "p/e2e/harness-listeners.ts": `const row = { argv: ["bun", script("fake.ts")] };`,
+  "p/e2e/fake.ts": "export const fake = 1;",
+  "p/e2e/a.e2e.ts": `import './shared';`,
+  "p/e2e/b.e2e.ts": `import './only-b';`,
+  "p/e2e/shared.ts": "export const shared = 1;",
+  "p/e2e/only-b.ts": "export const onlyB = 1;",
+  "p/e2e/fixtures/a.json": "{}",
+  "p/e2e/fixtures/b.json": "{}",
+};
+const request: ClosureRequest = {
+  directory: "p",
+  stack: "stub",
+  specs: ["e2e/a.e2e.ts"],
+  reads: {
+    "e2e/shared.ts": ["p/e2e/fixtures/a.json"],
+    "e2e/only-b.ts": ["p/e2e/fixtures/b.json"],
+  },
+  files: Object.fromEntries(Object.keys(harness).map((path) => [path, path])),
+  out: "out",
+};
+
+test("a group's closure holds its stack's roots, its specs and their imports, and no other spec's", () => {
+  const read = (path: string) => harness[relative("/", path)];
+  const [stub, real] = (["stub", "real"] as const).map((stack) =>
+    groupClosure("/p/e2e", ["/p/e2e/a.e2e.ts"], stack, read).map((path) => relative("/p", path))
+  );
+  expect(stub).toEqual([
+    "e2e/a.e2e.ts",
+    "e2e/playwright.config.ts",
+    "e2e/setup.ts",
+    "e2e/shared.ts",
+    "e2e/stub/static-server.ts",
+  ]);
+  expect(real).toEqual([
+    "e2e/a.e2e.ts",
+    "e2e/fake.ts",
+    "e2e/playwright.config.ts",
+    "e2e/setup.ts",
+    "e2e/shared.ts",
+  ]);
+});
+
+test("a group's inputs add what its modules read, and leave out what other modules read", () => {
+  expect(groupInputs(request, "/", (path) => harness[relative("/", path)])).toEqual([
+    "p/e2e/a.e2e.ts",
+    "p/e2e/fixtures/a.json",
+    "p/e2e/playwright.config.ts",
+    "p/e2e/setup.ts",
+    "p/e2e/shared.ts",
+    "p/e2e/stub/static-server.ts",
+  ]);
+});
+
+test("the action copies each input's declared bytes and fails on an import of a file it does not declare", () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-imports-"));
+  // A generated input: declared under its path from the root, read from another path, as Bazel
+  // gives an action a build output (bazel-out/...). The file at the declared path is not it.
+  const generated = "bazel-out/bin/p/e2e/shared.ts";
+  const sources: Record<string, string | Uint8Array> = {
+    ...harness,
+    "p/e2e/shared.ts": `import './missing';`,
+    [generated]: `export const shared = "generated";`,
+    // A read that is no UTF-8 text, as the fonts e2e/browser-reads.bzl lists are.
+    "p/e2e/fixtures/a.bin": new Uint8Array([0xff, 0xfe, 0x00, 0x80]),
+  };
+  const action: ClosureRequest = {
+    ...request,
+    reads: { ...request.reads, "e2e/shared.ts": ["p/e2e/fixtures/a.bin", "p/e2e/fixtures/a.json"] },
+    files: {
+      ...request.files,
+      "p/e2e/shared.ts": generated,
+      "p/e2e/fixtures/a.bin": "p/e2e/fixtures/a.bin",
+    },
+  };
+  try {
+    for (const [path, bytes] of Object.entries(sources)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), bytes);
+    }
+    const expected = [
+      "p/e2e/a.e2e.ts",
+      "p/e2e/fixtures/a.bin",
+      "p/e2e/fixtures/a.json",
+      "p/e2e/playwright.config.ts",
+      "p/e2e/setup.ts",
+      "p/e2e/shared.ts",
+      "p/e2e/stub/static-server.ts",
+    ];
+    expect(writeGroupInputs(action, root)).toEqual(expected);
+    const out = join(root, "out");
+    const copied = readdirSync(out, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(out, join(entry.parentPath, entry.name)))
+      .sort();
+    expect(copied).toEqual(expected);
+    for (const path of expected) {
+      expect(readFileSync(join(out, path))).toEqual(
+        readFileSync(join(root, String(action.files[path])))
+      );
+    }
+    // shared.ts is on disk but not declared: the walk refuses it rather than reading it.
+    const undeclared = Object.fromEntries(
+      Object.entries(action.files).filter(([path]) => path !== "p/e2e/shared.ts")
+    );
+    expect(() => writeGroupInputs({ ...action, files: undeclared, out: "out2" }, root)).toThrow(
+      "unresolved relative module ./shared"
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

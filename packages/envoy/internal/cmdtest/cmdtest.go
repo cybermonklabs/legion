@@ -145,32 +145,70 @@ func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*string)(f))
 }
 
-// prebuiltCommand resolves a declared command and its flag-to-runfile variants. A missing entry
-// is a failure, not permission to build from the host checkout.
+// prebuiltEntry is one command's declared binaries in ENVOY_TEST_BINARIES: the command's name and,
+// for each set of build flags a test asks for, the runfile Bazel built with them.
+type prebuiltEntry struct {
+	Command  string `json:"command"`
+	Binaries []struct {
+		Flags []prebuiltFlag `json:"flags"`
+		Path  string         `json:"path"`
+	} `json:"binaries"`
+}
+
+// prebuiltEntries parses ENVOY_TEST_BINARIES: one command's entry, or a JSON array of entries
+// that names each command at most once.
+func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
+	text := bytes.TrimSpace([]byte(raw))
+	var entries []prebuiltEntry
+	if bytes.HasPrefix(text, []byte("[")) {
+		if err := json.Unmarshal(text, &entries); err != nil {
+			return nil, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
+		}
+	} else {
+		entries = make([]prebuiltEntry, 1)
+		if err := json.Unmarshal(text, &entries[0]); err != nil {
+			return nil, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
+		}
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.Command == "" {
+			return nil, fmt.Errorf("ENVOY_TEST_BINARIES has an entry that names no command")
+		}
+		if seen[entry.Command] {
+			return nil, fmt.Errorf("ENVOY_TEST_BINARIES names command %q more than once", entry.Command)
+		}
+		seen[entry.Command] = true
+	}
+	return entries, nil
+}
+
+// prebuiltCommand resolves a declared command and its flag-to-runfile variants from
+// ENVOY_TEST_BINARIES (prebuiltEntries), by the command's name. A configured manifest with no entry
+// for the name, or no binary for its flags, is a failure, not permission to build from the host
+// checkout. The entry stands for the command whatever its Dir and Target, which only say where the
+// host go finds the package: the test target's BUILD file names the go_binary instead. An
+// environment or an overlay changes how the package is built, which no declared binary records, so
+// either is refused.
 func prebuiltCommand(c Command) (string, bool, error) {
 	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
 	if !configured {
 		return "", false, nil
 	}
-	if c.Dir != "" || c.Target != "" || c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
-		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit directory, target, environment, or overlay", c.Name)
+	if c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
+		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit environment or overlay", c.Name)
 	}
-	var manifest struct {
-		Command  string `json:"command"`
-		Binaries []struct {
-			Flags []prebuiltFlag `json:"flags"`
-			Path  string         `json:"path"`
-		} `json:"binaries"`
+	entries, err := prebuiltEntries(raw)
+	if err != nil {
+		return "", true, err
 	}
-	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
-		return "", true, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
-	}
-	if manifest.Command == "" || c.Name != manifest.Command {
+	at := slices.IndexFunc(entries, func(entry prebuiltEntry) bool { return entry.Command == c.Name })
+	if at < 0 {
 		return "", true, fmt.Errorf("no declared binaries for command %q", c.Name)
 	}
 	var path string
 	found := false
-	for _, binary := range manifest.Binaries {
+	for _, binary := range entries[at].Binaries {
 		if binary.Flags == nil {
 			return "", true, fmt.Errorf("declared binary for %s has no flag list", c.Name)
 		}

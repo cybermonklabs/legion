@@ -2094,8 +2094,10 @@ func (f Push) BaseRepository() string {
 type BasePush struct {
 	Repo   string
 	Branch string
-	// After is the commit the push left the base branch at.
-	After string
+	// Before is the commit the push moved the base branch from, "" where the push names none, and
+	// After the commit it left the branch at.
+	Before string
+	After  string
 }
 
 func (BasePush) namedIssue() (string, bool) { return "", false }

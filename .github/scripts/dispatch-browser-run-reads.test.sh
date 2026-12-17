@@ -29,7 +29,7 @@
 # records and returns, and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-run-reads.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_browser_run_reads_test, in a test leg of ci.yaml.
 set -euo pipefail
 # The fixtures are built in command substitutions, and bash does not carry errexit into one on
 # its own: without this, a page that failed to build is read anyway and the case reports on
