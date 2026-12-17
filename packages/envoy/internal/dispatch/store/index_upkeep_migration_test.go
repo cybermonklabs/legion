@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -16,21 +17,27 @@ var indexUpkeepTables = []string{"index_upkeep", "index_upkeep_tables", "index_u
 var indexUpkeepColumns = map[string][]string{
 	"index_upkeep": {"index_name", "table_name", "index_oid", "size_bytes", "population", "tup_upd", "tup_del", "due_now",
 		"baseline_at", "rebuild_started_at", "rebuild_instance_start", "rebuild_backend", "rebuild_backend_start",
-		"rebuild_workers", "rebuild_readings"},
+		"rebuild_workers", "rebuild_readings", "rebuild_horizon"},
 	"index_upkeep_tables": {"table_name", "option_owned", "first_seen_option_off", "cycle_due_at", "held", "rebuilt",
 		"last_rebuild_at", "cleanup_started_at", "cleanup_instance_start", "cleanup_backend", "cleanup_backend_start",
-		"cleanup_readings", "cleanup_vacuum_count", "cleanup_phase", "cleanup_index_scans", "cleanup_sampled_at"},
+		"cleanup_readings", "cleanup_vacuum_count", "cleanup_phase", "cleanup_index_scans", "cleanup_sampled_at",
+		"wanted_xid", "wanted_at"},
 	"index_upkeep_state": {"singleton", "gauge", "gauge_first_pass_at", "gauge_good_at", "gauge_error", "paused"},
 }
 
+// indexUpkeepXID8Columns are the columns of indexUpkeepVersion that hold a full transaction ID:
+// the horizon of an index's last completed rebuild and the transaction of a table's pending want.
+var indexUpkeepXID8Columns = []string{"index_upkeep.rebuild_horizon", "index_upkeep_tables.wanted_xid"}
+
 // TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow: none of the three tables is there
 // before the migration; after it each is, with exactly its columns, so no record of a leftover owed,
-// a build mode, an overrun or the freeze's vacuums is kept; the CleanupVacuum calls' runs, their
-// cutoffs and the freeze's count of its vacuums have no table, since the cleanup line is a call's
-// record and a dead cleanup is found from the table's vacuum_count alone. The state row is the one
-// row of index_upkeep_state, unpaused and with no gauge, and a second state row is refused. Its down
-// migration, run as an operator runs it, leaves none of the three and no record of the version, and
-// the next migrate applies it again.
+// a build mode, an overrun or the freeze's vacuums is kept; a cleanup vacuum's cutoff and the
+// freeze's count of its vacuums have no column, since no cleanup vacuum gives the clean horizon and
+// a dead cleanup is found from the table's vacuum_count alone. An index's rebuild horizon and a
+// table's pending want are each an xid8, a full transaction ID that wraps never. The state row is the
+// one row of index_upkeep_state, unpaused and with no gauge, and a second state row is refused. Its
+// down migration, run as an operator runs it, leaves none of the three and no record of the version,
+// and the next migrate applies it again.
 func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -66,6 +73,17 @@ func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 		}
 		if !slices.Equal(columns, want) {
 			t.Errorf("%s has the columns %q, want %q", table, columns, want)
+		}
+	}
+	for _, column := range indexUpkeepXID8Columns {
+		table, name, _ := strings.Cut(column, ".")
+		var typ string
+		if err := store.Pool.QueryRow(ctx, `select format_type(atttypid, atttypmod) from pg_catalog.pg_attribute
+			where attrelid = ('public.' || $1)::regclass and attname = $2 and not attisdropped`, table, name).Scan(&typ); err != nil {
+			t.Fatalf("read the type of %s: %v", column, err)
+		}
+		if typ != "xid8" {
+			t.Errorf("%s is a %s, want an xid8", column, typ)
 		}
 	}
 	var rows int
