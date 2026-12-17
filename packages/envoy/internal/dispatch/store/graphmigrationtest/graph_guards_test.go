@@ -80,6 +80,23 @@ select graph_tx_append_tuples('{block}'::text[], '{d#b}'::text[], '{text}'::text
 	}
 }
 
+// CREATE INDEX on a protocol table is protocol-table DDL: a file above the foundation is refused by
+// the S3 rule, not only for a missing matrix row, and a file below the foundation with no receipt is
+// refused by name as a protocol write, told to take a version after the foundation (acceptance F4).
+// The control is the same index on a table the protocol does not own.
+func TestTheGraphReaderRefusesAnIndexOnAProtocolTable(t *testing.T) {
+	t.Parallel()
+	const s3 = "statement 1: S3: graph/protocol table DDL is forbidden: graph_transactions"
+	const unlisted = "unlisted migration 20261217103956_guard.up.sql predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261217103957 and the protocol"
+	below, above := guardRefusals("create index graph_transactions_opened_at on graph_transactions (opened_at);")
+	if !slices.Contains(below, unlisted) || !slices.Contains(above, s3) {
+		t.Errorf("an index on graph_transactions: refusals below=%q above=%q; want %q below and %q above", below, above, unlisted, s3)
+	}
+	if below, above := guardRefusals("create index issues_created_at on issues (created_at);"); len(below) != 0 || len(above) != 0 {
+		t.Errorf("control: an index on issues: refusals below=%q above=%q; want none", below, above)
+	}
+}
+
 // The arrival protocol's named objects are protocol objects: in a file that writes no graph data,
 // a change of graph_legacy_process_arrival or graph_legacy_build_arrival, of either arrival trigger,
 // of a graph_transaction_protocol column or its default, or of graph_commit_position_seq is
