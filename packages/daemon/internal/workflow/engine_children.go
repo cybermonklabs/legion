@@ -17,9 +17,10 @@ import (
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
 // records only roots and orphans because this runs first in intake.ApplyFact.
 //
-// A todo records the child whoever wrote it, since Dispatch is the one judge of who may write a
-// child's status: it takes the managing architect's todo only from triage, and only a person or
-// the controller moves a child to any other status it judges (R35, design row 14).
+// A todo records the child when a person, the daemon, the project controller or an architect of
+// the child's tree wrote it: those are the writers Dispatch takes a child's todo from where it
+// judges the write (R35, design row 14), and the daemon asks the same of a session itself, since
+// Dispatch judges only where the parent-status rule holds.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
 	if fact.Parent == "" {
 		return intake.Result{}, nil
@@ -43,7 +44,39 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || pending[fact.Status] {
 		return intake.Result{}, err
 	}
+	if fact.ActorSession != "" && !fact.DaemonActor {
+		writes, err := e.sessionWritesChildTodo(ctx, tx, root.Key, fact.Parent, fact.ActorSession)
+		if err != nil || !writes {
+			return intake.Result{}, err
+		}
+	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+}
+
+// sessionWritesChildTodo says whether session is one Dispatch lets write a child's todo where it
+// judges the write: the project controller, or the architect of the child's parent or of its
+// tree's root. Dispatch judges only where the parent-status rule holds, so the daemon asks this
+// itself for a session's todo it hears, and records nothing for another session's.
+func (e *Engine) sessionWritesChildTodo(ctx context.Context, tx pgx.Tx, root, parent, session string) (bool, error) {
+	controller, err := e.store.ControllerSession(ctx, tx, e.cfg.Project)
+	if err != nil || controller == session {
+		return controller == session, err
+	}
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return false, err
+	}
+	for _, issue := range []string{parent, root} {
+		token, err := claim.NewToken(project, issue, claim.RoleArchitect)
+		if err != nil {
+			return false, err
+		}
+		current, _, err := e.store.ClaimSession(ctx, tx, token)
+		if err != nil || current == session {
+			return current == session, err
+		}
+	}
+	return false, nil
 }
 
 // recordChild records an unrecorded todo child under root's live tree on the repository its event
