@@ -828,6 +828,33 @@ The elan job runs no setup-go and fills no Go family. install-elan puts elan und
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner both readers use.
 
+## The zsh packages
+
+`.github/actions/install-zsh` installs Ubuntu's two zsh packages on every test-arm64 leg of ci.yaml,
+whose runner image has no zsh. It downloaded them from ports.ubuntu.com on every leg. Between
+00:10Z and 00:12Z on 2026-12-17 eight legs of runs 49935975828, 49936824290, 49936828904 and
+49937316107 failed in that step before any test ran, each after the step's 22-second limit on a
+download. Each such failure costs a rerun of the leg.
+
+So the leg reads the packages from an Actions cache entry first. ci-caches.yaml's zsh-debs job
+downloads them on main when the entry is missing, and the key is the SHA-256 of
+`packages.txt` (`install.sh --pins`), so a new pin gets a new entry. The action holds a restored
+file to its pin as it holds a downloaded one, and refuses one with other bytes. Only an exact hit
+is read: a restore that fails part way reports a miss, and the action removes what it left.
+
+Where the entry is missing, as on a pull request that changes a pin, the leg downloads the
+packages. Each source has `ci_tools_curl`'s retry ladder (`.github/scripts/ci-tools.sh`). Where
+ports.ubuntu.com does not serve a package, the leg reads it, and every package after it, from
+Launchpad (`launchpad.net/ubuntu/+archive/primary/+files/<file>`), which serves the same files.
+Bytes other than the pin are no outage, so no second source is read after them.
+
+Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no run has read for
+7 days.
+
+zsh stays on every leg, not only on the legs whose tests read it: it is on PATH, and
+`tools/bazelci/runtimeinputs/runner_tools.txt` names it, so its bytes are in every test's
+`LEGION_RUNNER_TOOLS` key. A leg without it would give its tests other keys than every other leg's.
+
 ## The fuzz corpus family
 
 ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
