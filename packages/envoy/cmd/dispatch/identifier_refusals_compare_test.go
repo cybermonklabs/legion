@@ -527,6 +527,29 @@ type identifierCompatibilityRule struct {
 	UnwrapBody             func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (newLeft, newRight any, done bool, err error)
 }
 
+// identifierWToBListedMember is a member of a stored row that an entry of the W-to-B compatibility
+// list names: the entry's id, the row's table, and the member's path in each image of the row, its
+// column and then each member below it, joined by dots.
+type identifierWToBListedMember struct {
+	Entry, Table, Member string
+}
+
+// identifierWToBListedMembers is each stored-row member an entry of the next version of the W-to-B
+// compatibility list names, by the entry's id in its draft: B publishes an issue's events also on a
+// project-keyed subject, which its events rows name in published_destinations
+// (outbox/publisher.go:1343-1350 at B b8d58194, :1298-1300 at W 6cece6d2 naming the owner's
+// subject alone); its issue and project events carry needs and rank_revision in their payload; and
+// a subscriber removal records the body's session in the actor's act (api/subscribers.go:434-466
+// at B). In a W-to-B comparison, row pairing sets these members aside (rowSignature), so an events
+// row B writes as W does but for them pairs with W's and binds its id; each such member that
+// differs is still a difference, which only its entry may judge.
+var identifierWToBListedMembers = []identifierWToBListedMember{
+	{Entry: "P3", Table: "events", Member: "published_destinations"},
+	{Entry: "P4", Table: "events", Member: "actor.act.session"},
+	{Entry: "P10", Table: "events", Member: "payload.needs"},
+	{Entry: "P11", Table: "events", Member: "payload.rank_revision"},
+}
+
 type expectedWriteRecipients struct {
 	Known    bool
 	Items    []expectedRecipientItem
@@ -12429,6 +12452,12 @@ var identifierEffectBuildColumns = map[string]bool{
 	"issue_facts_computed.computed_build": true,
 }
 
+// identifierWToBBuildColumns names the columns a W-to-B comparison holds to each side's build as
+// it holds identifierEffectBuildColumns: the announcer inserts a server_build_announcements row
+// only for the commit its own process serves (startup.Announcer, internal/dispatch/startup/
+// started.go:206, one blob at W 6cece6d2 and B b8d58194), so each side's row names its own build.
+var identifierWToBBuildColumns = map[string]bool{"server_build_announcements.commit": true}
+
 // epochMillis binds two epoch-millisecond times each inside its own side's capture window.
 func (c *identifierEffectContext) epochMillis(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	lWin, rWin, ok := c.windows()
@@ -13914,9 +13943,9 @@ func (c *identifierEffectContext) pairOwnProofs(res *identifierComparisonResult)
 // side's database or its side's own request determines, held to its own side's value whether or
 // not the two sides' values differ: a day to its own time's UTC date (identifierRowDays), a render
 // stamp to its side's head doc_updates row, a measured duration to its own operation window
-// (identifierEffectDurations), a build to its side's build (identifierEffectBuildColumns), and a
-// keyed write's stored request_digest and ETag to the request its side sent and the answer it
-// stored.
+// (identifierEffectDurations), a build to its side's build (identifierEffectBuildColumns, and in a
+// W-to-B comparison identifierWToBBuildColumns), and a keyed write's stored request_digest and
+// ETag to the request its side sent and the answer it stored.
 func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	present := func(col string) bool { return l[col] != nil || r[col] != nil }
 	if cols, ok := identifierRowDays[table]; ok && present(cols.day) {
@@ -13953,11 +13982,11 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 				}
 				res.differ(path+" duration is no whole number of milliseconds inside its own operation window", identifierGeneratedFact("duration", path, "duration outside its own operation window", left, right))
 			}}
-		case identifierEffectBuildColumns[table+"."+col]:
+		case identifierEffectBuildColumns[table+"."+col] || c.cfg.Mode == compareWToB && identifierWToBBuildColumns[table+"."+col]:
 			times[at+"."+col] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 				lb, rb := c.lAnswer.BuildCommit, c.rAnswer.BuildCommit
 				if lb != "" && rb != "" && lb == c.lAnswer.BuiltCommit && rb == c.rAnswer.BuiltCommit && left == any(lb) && right == any(rb) {
-					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-build", Source: "build commit of each side's own process"})
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-build", Source: identifierOwnBuildsSource})
 					return
 				}
 				res.differ(path+" is not its own stack's build commit", identifierGeneratedFact("stack-build", path, "build is not its own stack's build commit", left, right))
@@ -14454,6 +14483,22 @@ func (c *identifierEffectContext) announcedMember(path, member string) (identifi
 	}}, true
 }
 
+const identifierOwnBuildsSource = "build commit of each side's own process"
+
+// bindOwnBuilds binds, in a W-to-B comparison, the commit W's process serves to the commit B's
+// serves, where each side's /healthz commit is the commit the harness built for it (BuildCommit,
+// BuiltCommit). The announcer names its own build whole in the ids of each server.started envelope
+// it publishes, dispatch-server-started-<commit>-<seq> in event_id, source_event_id, dedupe_key,
+// trace_id and the Nats-Msg-Id (started.go Envelope, :337 at W 6cece6d2 and B b8d58194), which then
+// bind through this pair as any whole id does.
+func (c *identifierEffectContext) bindOwnBuilds() {
+	l, r := c.lAnswer, c.rAnswer
+	if c.cfg.Mode != compareWToB || l.BuildCommit == "" || r.BuildCommit == "" || l.BuildCommit != l.BuiltCommit || r.BuildCommit != r.BuiltCommit {
+		return
+	}
+	_ = c.binder.BindPair(l.BuiltCommit, r.BuiltCommit, identifierOwnBuildsSource)
+}
+
 // The spans the CI reconcile's listings of a workflow's runs take from their clock
 // (cireconcile/ciresults.go, the same values at W 6cece6d2, B b8d58194 and H): CIResultsRetention,
 // the watermark's floor (:24 at W, :23 at B and H); CIResultsSweepReach, CIResultsRerunLimit,
@@ -14939,7 +14984,7 @@ func (c *identifierEffectContext) bindEnvelopeDraws(l, r map[string]any) {
 // alone, the notifications on a wake subject with its event_id: storeWakeCopies stores one
 // envelope on the shared subject and, where the registry names the session's project, on that
 // project's (wake.go:428-452). W's listener draws a wake's ids itself (identifierPublishSource), so
-// a comparison with a W side binds none of them here.
+// a comparison with a W side binds none of them here; bindWakeTraces binds a W-to-B pair's draws.
 func (c *identifierEffectContext) bindKeyedWake(l, r map[string]any) {
 	for _, role := range identifierModeRoles[c.cfg.Mode] {
 		if role != "B" && role != "H" {
@@ -14988,6 +15033,87 @@ func (c *identifierEffectContext) bindKeyedWake(l, r map[string]any) {
 		return
 	}
 	_ = c.binder.BindPair(lReport.trace, rReport.trace, "trace_id drawn with keyed wake "+lReport.event)
+}
+
+const identifierWakeTraceSource = "trace_id drawn with the wake report of the same subject and payload"
+
+// bindWakeTraces binds, in a W-to-B comparison, the trace_id of each wake report of W's window to
+// that of the report of B's window that reports the same thing. Each build's wakeReportEnvelope
+// draws a report's trace_id with id.New (cmd/listener/wake.go:196 at W 6cece6d2, :221 at B
+// b8d58194), and nothing else of the report names it. A report is its side's wake reporter's
+// notifications of one event_id (identifierPublishSource), and what it reports is its first copy's
+// subject and its payload (identifierWakeReported). It binds only where each window holds exactly
+// one report that reports it, both draws have id.New's form and differ, and each side's capture
+// holds its draw in that report's own copies alone: each side's draw is then its own report's, and
+// the pairing is one to one.
+func (c *identifierEffectContext) bindWakeTraces() {
+	if c.cfg.Mode != compareWToB {
+		return
+	}
+	type report struct {
+		trace, reported string
+		first           int64
+		copies          int
+		whole           bool
+	}
+	var reports [2]map[string][]*report
+	for i, calls := range [2][]map[string]any{c.lCalls["nats"], c.rCalls["nats"]} {
+		byEvent := map[string]*report{}
+		for index, call := range calls {
+			if index >= len(c.sources[i]) || c.sources[i][index] != "wake" {
+				continue
+			}
+			envelope := identifierPublishEnvelope(call)
+			event, _ := envelope["event_id"].(string)
+			trace, _ := envelope["trace_id"].(string)
+			number, _ := call["sequence"].(json.Number)
+			seq, seqErr := number.Int64()
+			reported, ok := identifierWakeReported(call)
+			rep := byEvent[event]
+			if rep == nil {
+				rep = &report{trace: trace, reported: reported, first: seq, whole: true}
+				byEvent[event] = rep
+			} else if seq < rep.first {
+				rep.reported, rep.first = reported, seq
+			}
+			rep.copies++
+			rep.whole = rep.whole && ok && seqErr == nil && trace == rep.trace
+		}
+		reports[i] = map[string][]*report{}
+		for _, rep := range byEvent {
+			reports[i][rep.reported] = append(reports[i][rep.reported], rep)
+		}
+	}
+	for reported, ls := range reports[0] {
+		rs := reports[1][reported]
+		if len(ls) != 1 || len(rs) != 1 {
+			continue
+		}
+		l, r := ls[0], rs[0]
+		if !l.whole || !r.whole || l.trace == r.trace || !identifierEnvelopeDraw(l.trace) || !identifierEnvelopeDraw(r.trace) ||
+			identifierCapturePlaces(c.lCalls, c.left.Tables, l.trace) != l.copies ||
+			identifierCapturePlaces(c.rCalls, c.right.Tables, r.trace) != r.copies {
+			continue
+		}
+		_ = c.binder.BindPair(l.trace, r.trace, identifierWakeTraceSource)
+	}
+}
+
+// identifierWakeReported is what a wake report's notification reports: its subject, and the
+// wakeReport its payload encodes (cmd/listener/wake.go, the same members at W 6cece6d2 and B
+// b8d58194), the kind and the role, session or topic it names, but for at, the listener's own
+// clock at the report. A payload that is no JSON object reports nothing.
+func identifierWakeReported(call map[string]any) (string, bool) {
+	subject, _ := call["subject"].(string)
+	text, _ := identifierPublishEnvelope(call)["payload"].(string)
+	decoded, err := decodeStrictJSON([]byte(text))
+	payload, object := decoded.(map[string]any)
+	if err != nil || !object {
+		return "", false
+	}
+	delete(payload, "at")
+	encoded, err := json.Marshal(payload)
+	return subject + "\x00" + string(encoded), err == nil
 }
 
 // identifierCapturePlaces counts the calls and table rows of one side's capture that hold value in
@@ -15767,6 +15893,8 @@ func identifierDecimalInteger(s string) bool {
 // the value of an unrelated column too, as an events.id pair 10/7 meets
 // artifact_versions.renderer_version 10. Such a member takes first the pair row pairing bound for
 // its kind (identifierIDBinder.keys). Any other bound value names its one row wherever it stands.
+// In a W-to-B comparison, each member a compatibility list entry names for the row's table is set
+// aside too (identifierWToBListedMembers).
 func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, left bool) string {
 	binder := c.binder
 	keyCols := identifierRowKeyColumns(row.Key)
@@ -15845,8 +15973,45 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 		}
 		return v
 	}
-	sig, _ := json.Marshal(mask("", c.ownRowValues(table, row, left)))
+	values := c.ownRowValues(table, row, left)
+	if c.cfg.Mode == compareWToB {
+		identifierWithoutListedMembers(table, values)
+	}
+	sig, _ := json.Marshal(mask("", values))
 	return string(sig)
+}
+
+// identifierWithoutListedMembers takes each member an entry names for table
+// (identifierWToBListedMembers) out of each image of columns, a row's columns as ownRowValues
+// copies them, copying each map below an image on the member's path rather than changing the row.
+func identifierWithoutListedMembers(table string, columns map[string]any) {
+	for _, listed := range identifierWToBListedMembers {
+		if listed.Table != table {
+			continue
+		}
+		path := strings.Split(listed.Member, ".")
+		for _, name := range []string{"before", "after"} {
+			if image, ok := columns[name].(map[string]any); ok {
+				identifierWithoutMember(image, path)
+			}
+		}
+	}
+}
+
+// identifierWithoutMember takes the member at path out of m, putting a copy in place of each map on
+// the way to it.
+func identifierWithoutMember(m map[string]any, path []string) {
+	if len(path) == 1 {
+		delete(m, path[0])
+		return
+	}
+	child, ok := m[path[0]].(map[string]any)
+	if !ok {
+		return
+	}
+	child = maps.Clone(child)
+	m[path[0]] = child
+	identifierWithoutMember(child, path[1:])
 }
 
 // ownRowValues is row's columns with each value its own row, its side's database or its side's
@@ -16502,6 +16667,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.keylessKeys(res)
 	ctx.countersByChange(res)
 	ctx.bindFixtureTokens()
+	ctx.bindOwnBuilds()
 	ctx.dropOneSidedTokenUses(res)
 	ctx.leaveOutSignInRefreshes(res)
 	ctx.judgeOwedSeqs(res)
@@ -16607,6 +16773,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	}
 	ctx.lCalls, ctx.rCalls = leftCalls, rightCalls
 	ctx.assignPublishes(res)
+	ctx.bindWakeTraces()
 	compareEffectCounters(leftProbes, rightProbes, res)
 	for _, name := range sortedMapKeys(leftCalls, rightCalls) {
 		l, lok := leftCalls[name]
@@ -18430,7 +18597,9 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			d.Tables["server_build_announcements"] = []r4TableRow{{Key: "seq=1", Columns: map[string]any{"operation": "changed", "before": found, "after": published}}}
 			return d
 		}
-		if res := compare(announced(window(lWin, 10, publish{11, identifierAnnouncementSubject, started}, publish{12, created, "dispatch-3"})), announced(window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, identifierAnnouncementSubject, started}))); !res.Equal {
+		// A W-to-B comparison also holds the row's commit to each side's own build
+		// (identifierWToBBuildColumns), which these windows' answers do not carry.
+		if res := compareIn(compareBToH, announced(window(lWin, 10, publish{11, identifierAnnouncementSubject, started}, publish{12, created, "dispatch-3"})), announced(window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, identifierAnnouncementSubject, started}))); !res.Equal {
 			t.Fatalf("the announcement of a row each window published is the announcer's, in its own order: %v", res.Differences)
 		}
 		if res := compare(window(lWin, 10, publish{11, identifierAnnouncementSubject, started}, publish{12, created, "dispatch-3"}), window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, identifierAnnouncementSubject, started})); !fails(res, "effect:nats-calls-right[1] has an event id of no source's form") {
@@ -19514,7 +19683,9 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			}
 			return true
 		}
-		// B publishes an issue's events on a second subject, so its rows' signatures differ from W's.
+		// B publishes an issue's events on a second subject, so outside a W-to-B comparison, which
+		// sets published_destinations aside (identifierWToBListedMembers), its rows' signatures
+		// differ from W's.
 		w := window(lWin, create, 1, 3, event(3, "message.created", "id", lMsg, "issue"), event(4, "message.delivery", "message_id", lMsg, "issue"))
 		b := window(rWin, create, 6, 10, event(10, "message.created", "id", rMsg, "issue", "project"), event(11, "message.delivery", "message_id", rMsg, "issue", "project"))
 		bound := messages()
@@ -19528,8 +19699,8 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := compare(w.Answers[create], b.Answers[create], identifierComparisonConfig{IDBinder: bound}); len(res.facts) == 0 || slices.ContainsFunc(res.facts, elsewhere) {
 			t.Fatalf("events rows numbered apart must pair, and the tuple naming one must bind, leaving the rows' own difference alone: %v", res.Differences)
 		}
-		if res := compare(w.Answers[create], b.Answers[create], identifierComparisonConfig{IDBinder: messages()}); !rowUnpaired(res, "events") {
-			t.Fatalf("the same rows with their ids unbound must not pair: %v", res.Differences)
+		if res := compareIdentifierAnswersUnrecorded(w.Answers[create], b.Answers[create], identifierComparisonConfig{Mode: compareBToH, IDBinder: messages()}); !rowUnpaired(res, "events") {
+			t.Fatalf("outside a W-to-B comparison, the same rows with their ids unbound must not pair: %v", res.Differences)
 		}
 		for _, c := range []struct {
 			name    string
@@ -19553,6 +19724,73 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			window(rWin, create, 6, 11, event(11, "message.delivery", "message_id", rMsg), event(12, "message.delivery", "message_id", rMsg)))
 		if !bindsEvents(ordered, [2]int{4, 11}, [2]int{5, 12}) {
 			t.Fatal("rows of one type and message must bind in their id order")
+		}
+	})
+
+	t.Run("w-to-b-events-rows-pair-across-the-members-list-entries-name", func(t *testing.T) {
+		const subject = "notifications.dispatch.issue.K-1.issue.updated"
+		// side is a window whose request appended events row id, its image as edit leaves it, and
+		// published it through the outbox, which names the envelope by the row's id.
+		side := func(win identifierTimeWindow, id int, edit func(image map[string]any)) identifierObservedAnswer {
+			image := map[string]any{
+				"id": json.Number(strconv.Itoa(id)), "issue_key": "K-1", "seq": json.Number("3"), "type": "issue.updated", "notify": true,
+				"actor":   map[string]any{"kind": "user", "id": "ada@example.test", "act": map[string]any{"via": "person"}},
+				"payload": map[string]any{"key": "K-1", "title": "Patched"}, "published_destinations": []any{subject},
+			}
+			if edit != nil {
+				edit(image)
+			}
+			event := "dispatch-" + strconv.Itoa(id)
+			data, err := json.Marshal(map[string]string{
+				"event_id": event, "source": "dispatch", "source_event_id": strconv.Itoa(id), "dedupe_key": event,
+				"topic": "dispatch.issue.K-1.issue.updated", "trace_id": event,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return answerOf(delta(win, 0, nil,
+				map[string][]map[string]any{"nats": {note(1, subject, string(data), header("Nats-Msg-Id", bus.ForwardMsgID(event, subject)))}},
+				map[string][]r4TableRow{"events": {{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{"operation": "added", "after": image}}}}))
+		}
+		member := func(image map[string]any, path ...string) map[string]any {
+			for _, key := range path {
+				image = image[key].(map[string]any)
+			}
+			return image
+		}
+		listed := map[string]func(image map[string]any){
+			"published_destinations": func(image map[string]any) {
+				image["published_destinations"] = []any{subject, "notifications.dispatch.issue.P.K-1.issue.updated"}
+			},
+			"actor.act.session": func(image map[string]any) {
+				member(image, "actor", "act")["session"] = "0195d1a0-3242-7000-8000-00000000a2f4"
+			},
+			"payload.needs":         func(image map[string]any) { member(image, "payload")["needs"] = []any{} },
+			"payload.rank_revision": func(image map[string]any) { member(image, "payload")["rank_revision"] = json.Number("1") },
+		}
+		for path, edit := range listed {
+			res := compare(side(lWin, 26, nil), side(rWin, 83, edit), identifierComparisonConfig{})
+			if rowUnpaired(res, "events") || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+				return b.Path == "table:events[id=26]" && b.Kind == "row-identity" && b.Source == "events.id"
+			}) {
+				t.Errorf("%s: rows that differ only by a listed member must pair and bind their ids: %v", path, res.Differences)
+			}
+			if located(res, "effect:nats-calls[0]") {
+				t.Errorf("%s: the notification of a paired row must bind through its bound id: %v", path, res.Differences)
+			}
+			if !located(res, "table:events[id=26].after."+path) {
+				t.Errorf("%s: pairing must leave the listed member's difference to its entry: %v", path, res.Differences)
+			}
+		}
+		retitled := func(image map[string]any) {
+			listed["published_destinations"](image)
+			member(image, "payload")["title"] = "Retitled"
+		}
+		if res := compare(side(lWin, 26, nil), side(rWin, 83, retitled), identifierComparisonConfig{}); !rowUnpaired(res, "events") || !located(res, "effect:nats-calls[0].data.json.event_id") {
+			t.Fatalf("rows that differ also by an unlisted member must stay unpaired, leaving their notification's ids unbound: %v", res.Differences)
+		}
+		if res := compareIdentifierAnswersUnrecorded(side(lWin, 26, nil), side(rWin, 83, listed["published_destinations"]), identifierComparisonConfig{Mode: compareBToH}); !rowUnpaired(res, "events") {
+			t.Fatalf("outside a W-to-B comparison no list entry names a member, so the rows must stay unpaired: %v", res.Differences)
 		}
 	})
 
@@ -21011,6 +21249,61 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	t.Run("w-to-b-wake-traces-bind-by-what-each-report-reports", func(t *testing.T) {
+		const wake = "notifications.legion.wake"
+		const ada, bob = "0195d1a0-3242-7000-8000-00000000a2f2", "0195d1a0-3242-7000-8000-00000000a2f3"
+		draw := func(digit string) string { return strings.Repeat(digit, 32) }
+		payload := func(win identifierTimeWindow, session string) string {
+			return fmt.Sprintf(`{"kind":"agent","session":%q,"at":%d}`, session, win.Start.Add(500*time.Millisecond).UnixMilli())
+		}
+		// w is an agent wake report of W's form, every id of it drawn; b is one of B's form, its
+		// event id made of the dedupe key that names the message it reports.
+		w := func(event, session, trace string) map[string]string {
+			return map[string]string{"event_id": event, "source": "envoy", "source_event_id": event, "dedupe_key": "legion.wake." + event,
+				"topic": wake, "trace_id": trace, "payload": payload(lWin, session)}
+		}
+		b := func(message int, session, trace string) map[string]string {
+			key := fmt.Sprintf("legion.wake.agent.%s.dispatch-%d", session, message)
+			event := identifierKeyedEventID(key)
+			return map[string]string{"event_id": event, "source": "envoy", "source_event_id": event, "dedupe_key": key,
+				"topic": wake, "trace_id": trace, "payload": payload(rWin, session)}
+		}
+		side := func(win identifierTimeWindow, envelopes ...map[string]string) identifierObservedAnswer {
+			var calls []map[string]any
+			for i, envelope := range envelopes {
+				data, err := json.Marshal(envelope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls = append(calls, note(int64(i+1), wake, string(data), nil))
+			}
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{"nats": calls}, nil))
+		}
+		const trace = "effect:nats-calls[0].data.json.trace_id"
+		drawnWith := func(res identifierComparisonResult) bool {
+			return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == trace && b.Source == identifierWakeTraceSource })
+		}
+		res := compare(side(lWin, w(draw("a"), ada, draw("5"))), side(rWin, b(101, ada, draw("6"))), identifierComparisonConfig{})
+		if !drawnWith(res) || located(res, trace) {
+			t.Fatalf("W's and B's reports of one subject and payload must bind their trace draws: %v", res.Differences)
+		}
+		for name, c := range map[string]struct{ l, r identifierObservedAnswer }{
+			"a-draw-repeated-on-two-reports-of-one-side": {
+				side(lWin, w(draw("a"), ada, draw("5")), w(draw("b"), bob, draw("5"))),
+				side(rWin, b(101, ada, draw("6")), b(102, bob, draw("7"))),
+			},
+			"a-report-with-no-counterpart": {side(lWin, w(draw("a"), ada, draw("5"))), side(rWin, b(101, bob, draw("6")))},
+			"two-reports-of-one-side-reporting-alike": {
+				side(lWin, w(draw("a"), ada, draw("5")), w(draw("b"), ada, draw("8"))),
+				side(rWin, b(101, ada, draw("6")), b(102, ada, draw("7"))),
+			},
+		} {
+			if res := compare(c.l, c.r, identifierComparisonConfig{}); drawnWith(res) || !located(res, trace) {
+				t.Errorf("%s: the trace_id must stay a difference: %v", name, res.Differences)
+			}
+		}
+	})
+
 	t.Run("alike-nodes-pair-in-the-order-of-the-tuples-naming-them", func(t *testing.T) {
 		// The ids' own order disagrees with the order the tuples state the nodes in.
 		const u1, u2 = "0195d1a0-3242-7000-8000-00000000a0a2", "0195d1a0-3242-7000-8000-00000000a0a1"
@@ -22037,6 +22330,80 @@ func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
 	} {
 		if res := compare(h); res.Equal || announcement(res, "effect:nats-calls[0]") {
 			t.Errorf("%s: compared equal or bound as each side's own announcement: %v", name, res.Differences)
+		}
+	}
+}
+
+// TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild holds a W-to-B pair of server.started
+// announcements to each side's own build: the commit of the server_build_announcements row each
+// window published (identifierWToBBuildColumns), and that commit where it stands whole in the
+// envelope's ids and its Nats-Msg-Id, which bind through the pair of the two built commits
+// (bindOwnBuilds). Each side's own commit binds; a side that announces the other side's commit or
+// a third one, or whose process the harness did not build from its /healthz commit, fails.
+func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
+	t.Parallel()
+	const wBuild, bBuild, third = "6cece6d2631cdcae657df24b08c873a9acc6e08d", "b8d5819464c5977c9f4d0c0fa59c2c2935afe957", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61"
+	start := time.Date(2026, 12, 15, 23, 31, 18, 299_900_000, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(5 * time.Second), End: start.Add(7 * time.Second)}
+	// answer is a window of a process whose /healthz reports health and which the harness built
+	// from built, holding the row announcing commit 1.3 s before the window, as the window found it
+	// unpublished and left it published, and the envelope startup.Envelope builds of that row.
+	answer := func(win identifierTimeWindow, health, built, commit string) identifierObservedAnswer {
+		t.Helper()
+		announced := win.Start.Add(-1300 * time.Millisecond)
+		envelope, err := startup.Envelope(commit, 1, announced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]any{"seq": json.Number("1"), "commit": commit, "announced_at": announced.Format(time.RFC3339Nano), "published_at": nil}
+		published := maps.Clone(found)
+		published["published_at"] = win.Start.Add(time.Second).Format(time.RFC3339Nano)
+		effects := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"server_build_announcements": {{Key: "seq=1", Columns: map[string]any{"operation": "changed", "before": found, "after": published}}}},
+			Probes: map[string]int64{}, Window: win,
+			Calls: map[string][]map[string]any{"nats": {{
+				"stream": "S", "sequence": json.Number("1"), "subject": startup.Subject,
+				"headers": map[string]any{"Nats-Msg-Id": []any{bus.ForwardMsgID(envelope.EventID, startup.Subject)}},
+				"data":    identifierEffectPayload(data),
+			}}},
+		}
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: effects, BuildCommit: health, BuiltCommit: built}
+	}
+	compare := func(b identifierObservedAnswer) identifierComparisonResult {
+		return compareIdentifierAnswersUnrecorded(answer(lWin, wBuild, wBuild, wBuild), b, identifierComparisonConfig{Mode: compareWToB, IDBinder: newIdentifierIDBinder()})
+	}
+	bound := func(res identifierComparisonResult, path, kind, source string) bool {
+		return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Kind == kind && b.Source == source })
+	}
+	res := compare(answer(rWin, bBuild, bBuild, bBuild))
+	if !res.Equal {
+		t.Fatalf("each side's announcement of its own build must bind: %v", res.Differences)
+	}
+	for _, image := range []string{"before", "after"} {
+		if path := "table:server_build_announcements[seq=1]." + image + ".commit"; !bound(res, path, "stack-build", identifierOwnBuildsSource) {
+			t.Errorf("%s must bind as each side's own build: %v", path, res.Bindings)
+		}
+	}
+	for _, member := range []string{"data.json.event_id", "data.json.source_event_id", "data.json.dedupe_key", "data.json.trace_id", "headers.Nats-Msg-Id[0]"} {
+		if path := "effect:nats-calls[0]." + member; !bound(res, path, "embedded-id-bijection", "carries "+identifierOwnBuildsSource) {
+			t.Errorf("%s must bind through the pair of each side's built commit: %v", path, res.Bindings)
+		}
+	}
+	for name, b := range map[string]identifierObservedAnswer{
+		"a-side-announcing-the-other-side's-commit": answer(rWin, bBuild, bBuild, wBuild),
+		"a-side-announcing-a-third-commit":          answer(rWin, bBuild, bBuild, third),
+		"a-process-the-harness-did-not-build":       answer(rWin, bBuild, third, bBuild),
+	} {
+		res := compare(b)
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
+			return strings.HasPrefix(d, "table:server_build_announcements[seq=1].after.commit is not its own stack's build commit")
+		}) {
+			t.Errorf("%s: the announced commit must fail as not its own side's build: %v", name, res.Differences)
 		}
 	}
 }

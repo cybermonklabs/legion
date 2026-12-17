@@ -1579,7 +1579,7 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 					}
 				}
 				if req.ExchangeHook.Read == nil {
-					req.ExchangeHook = actRowAgentPinHook(entry, env.Seq)
+					req.ExchangeHook = actRowExchangeHook(entry, env.Seq)
 				}
 				if req.AfterComparison == nil {
 					bindFn := actRowBindRouteComparison(entry, env.Seq)

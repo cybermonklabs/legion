@@ -292,7 +292,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	}
 	clean.UserAgent = actRowReadKey("clean", entry, form)
 	dirty.UserAgent = actRowReadKey("cr", entry, form)
-	if hook := actRowAgentPinHook(entry, env.Seq); hook.Read != nil {
+	if hook := actRowExchangeHook(entry, env.Seq); hook.Read != nil {
 		clean.ExchangeHook = identifierExchangeHook{Key: clean.UserAgent, Read: hook.Read}
 		dirty.ExchangeHook = identifierExchangeHook{Key: dirty.UserAgent, Read: hook.Read}
 	}
@@ -409,9 +409,11 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 							binder := newIdentifierIDBinder()
 							lRec := actRowGetCase(900002, base)
 							rRec := actRowGetCase(900002, head)
-							pinReq := identifierBuiltRequest{Method: entry.Method, ExchangeHook: identifierExchangeHook{Key: actRowReadKey(label, entry, form)}}
-							lRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](base, &pinReq)
-							rRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](head, &pinReq)
+							hookReq := identifierBuiltRequest{Method: entry.Method, ExchangeHook: identifierExchangeHook{Key: actRowReadKey(label, entry, form)}}
+							lRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](base, &hookReq)
+							rRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](head, &hookReq)
+							lRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](base, &hookReq)
+							rRec.TokenRows = identifierBoundExchangeRead[actRowTokenRows](head, &hookReq)
 							actRowBindCasePathIDs(lRec, rRec, binder)
 							if len(leftBody) > 0 && len(rightBody) > 0 {
 								if lRoot, lErr := decodeStrictJSON(leftBody); lErr == nil {

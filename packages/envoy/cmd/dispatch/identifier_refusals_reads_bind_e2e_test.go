@@ -188,7 +188,7 @@ func actRowBindReadExplicit(
 		actRowBindDefinitionList(ctx, lPool, rPool, lSeeds.DefinitionIDs, rSeeds.DefinitionIDs, "$.items", lRoot, rRoot, built, binder)
 
 	case strings.HasSuffix(pattern, "/me/agent-tokens"):
-		actRowBindTokenList(ctx, lPool, rPool, lSeeds.TokenNames, rSeeds.TokenNames, listPrefix, lRoot, rRoot, built, binder)
+		actRowBindTokenList(lRec.TokenRows, rRec.TokenRows, lSeeds.TokenNames, rSeeds.TokenNames, listPrefix, lRoot, rRoot, built, binder)
 
 	case pattern == "/api/v1/inbox" || pattern == "/api/v2/asks" ||
 		strings.HasSuffix(pattern, "/artifacts/{id}/asks") || strings.HasSuffix(pattern, "/issues/{key}/asks"):
@@ -425,8 +425,11 @@ func actRowBindDefinitionList(
 	}
 }
 
+// actRowBindTokenList binds each token both answers list under one expected name to that side's own
+// row of the name as its exchange left it (actRowCaseRecord.TokenRows): its id, prefix and
+// created_at, and its last_used_at, which a later request with the person's token can move.
 func actRowBindTokenList(
-	ctx context.Context, lPool, rPool *pgxpool.Pool,
+	lRows, rRows actRowTokenRows,
 	lExpectedNames, rExpectedNames []string,
 	prefix string, lRoot, rRoot any,
 	built *identifierBuiltRequest, binder *identifierIDBinder,
@@ -435,24 +438,6 @@ func actRowBindTokenList(
 	rArr, rok := actRowReadArrayAt(rRoot, prefix)
 	if !lok || !rok || len(lArr) != len(rArr) {
 		return
-	}
-	type tokRow struct {
-		table      string
-		id         string
-		prefix     string
-		createdAt  time.Time
-		lastUsedAt *time.Time
-	}
-	loadByName := func(pool *pgxpool.Pool, name string) (tokRow, bool) {
-		var row tokRow
-		err := pool.QueryRow(ctx, `
-			SELECT 'agent_tokens', id::text, prefix, created_at, last_used_at FROM agent_tokens
-			WHERE owner = $1 AND name = $2
-			UNION ALL
-			SELECT 'agent_read_tokens', id::text, prefix, created_at, last_used_at FROM agent_read_tokens
-			WHERE owner = $1 AND name = $2
-			LIMIT 1`, idRefPersonEmail, name).Scan(&row.table, &row.id, &row.prefix, &row.createdAt, &row.lastUsedAt)
-		return row, err == nil
 	}
 	for i := range lArr {
 		lm, lok := lArr[i].(map[string]any)
@@ -468,8 +453,8 @@ func actRowBindTokenList(
 		if !slices.Contains(lExpectedNames, lName) || !slices.Contains(rExpectedNames, rName) {
 			continue
 		}
-		lRow, lFound := loadByName(lPool, lName)
-		rRow, rFound := loadByName(rPool, rName)
+		lRow, lFound := lRows[lName]
+		rRow, rFound := rRows[rName]
 		if !lFound || !rFound || lRow.table != rRow.table {
 			continue
 		}
@@ -975,7 +960,15 @@ func TestActRowReadListBindingsRejectBadElements(t *testing.T) {
 		built := identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
 		binder := newIdentifierIDBinder()
 		entry := identifierInventoryEntry{Method: http.MethodGet, Pattern: "/api/v1/me/agent-tokens", Version: 1}
-		actRowBindReadExplicit(ctx, entry, actRowCaseRecord{}, actRowCaseRecord{},
+		var recs [2]actRowCaseRecord
+		for i, pool := range []*pgxpool.Pool{leftPool, rightPool} {
+			rows, err := actRowQueryTokenRows(ctx, pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recs[i].TokenRows = rows
+		}
+		actRowBindReadExplicit(ctx, entry, recs[0], recs[1],
 			actRowKnownSeeds{TokenNames: expectedTokens}, actRowKnownSeeds{TokenNames: expectedTokens},
 			leftPool, rightPool, lRoot, rRoot, &built, binder)
 		return compareIdentifierAnswers(
