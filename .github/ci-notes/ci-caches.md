@@ -82,7 +82,8 @@ Six Go families are keyed on the runner's OS and architecture and the Go version
 module installs; go-envoy-infra also keys on the hash of its module files. Their readers are:
 
 - go-daemon: ci.yaml's test legs, for targets that run host Go, and release.yaml's `legion_build`.
-- go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs.
+- go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs,
+  and release-envoy-listener.yaml's build, docker and dispatch_grant jobs.
 - go-envoy-test: ci.yaml's test legs, for targets that run host Go, and the browser multiprocess
   job, which builds the previous release's Dispatch server with cgo enabled.
 - go-envoy-race: ci.yaml's arm64 test legs, for the forced-order targets' and the stale-bound
@@ -1318,7 +1319,7 @@ That leaves no steady 30.9 GB of free room:
 - A push to `main` saves its new entries before the old ones go: the Go jobs save about 8.9 GB and the Bazel legs about 0.46 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
   When the two refills overlap, the total peaks at about 28.4 GB.
 
-- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap` and `index-worker-image`.
+- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap`, `index-worker-image` and `go-agent-secrets` (release-envoy-listener.yaml's release_build, about 0.45 GB for each change of the module files, about two a day; [its family](release-envoy-listener.md#go-agent-secrets-release_builds-own-go-cache)).
   `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 5.6 days, and stay there.
 
 - At the limit, GitHub evicts the entries read least recently first.
@@ -1335,6 +1336,7 @@ Who can raise the limit, and what it costs:
 
 go-envoy-darwin-vet adds one entry of about 0.77 GB (774,511,255 bytes in scratch run 49633076529), and two for the minutes between a fill's save and refill-superseded's delete ([the family](#what-the-go-envoy-darwin-vet-fill-builds)).
 On 2026-12-15 at 19:44:30Z the repository held 40,671,978,649 bytes in 549 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), main's last entry of the deleted job's family (1,012,960,314 bytes) among them, which refill-superseded deletes after the first fill: with the new entry in its place that reading is about 40.43 GB, 9.6 GB under the 50 GB limit, and past the limit GitHub evicts first the entries read least recently, as above.
+On 2026-12-17 at 13:40:53Z the repository held 44,738,564,578 bytes in 1,136 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), 5.3 GB under the limit.
 
 ## The prepush strace recorder
 
