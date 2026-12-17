@@ -397,7 +397,7 @@ func ghAirlockRefusingProxy(t *testing.T, status int, code string) string {
 	return listener.Addr().String()
 }
 
-// A broker failure costs the agent nothing (D6): where the airlock cannot carry a request, the
+// A broker failure costs the agent nothing: where the airlock cannot carry a request, the
 // relay sends the request as gh made it, direct with the directory's token, and the call's line
 // says direct-fallback and counts the request sent again. It does so where the proxy cannot be
 // reached; where it refuses the tunnel; where it answers on its own that none of the request left
