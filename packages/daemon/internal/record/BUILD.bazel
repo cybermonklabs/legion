@@ -142,6 +142,11 @@ go_library(
     ],
 )
 
+# The census of the copy's writers reads every production Go file of the daemon: it is
+# record_copy_writers_test's, whose data is //packages/daemon:tree; record_test skips it, so a
+# change to the daemon outside this package's data reaches that part alone.
+COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
+
 go_test(
     name = "record_test",
     timeout = "eternal",  # keep
@@ -316,17 +321,19 @@ go_test(
         "workspace_no_reader_test.go",
         "write_issue_fixture_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(COPY_WRITERS),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
-        "//packages/daemon:tree",  # keep
+        # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
+        "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     ],
     deadline = 900,  # keep
     embed = [":record"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [
@@ -370,5 +377,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "record_copy_writers_test",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(COPY_WRITERS),
+    ],
+    data = ["//packages/daemon:tree"],
+    # The census reads files alone, and testpg.Main opens no database until a test clones one, so
+    # it starts no Postgres.
+    tags = [
+        "no-test-services",
+        "x86_64",
     ],
 )

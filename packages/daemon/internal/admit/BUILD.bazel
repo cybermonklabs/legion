@@ -287,7 +287,13 @@ go_test_part(
         anchored(OPERATION_RACE_TESTS),
     ],
     deadline = 900,
+    job_services = [],
     race = "on",
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = ["x86_64"],
 )
 
 # keep

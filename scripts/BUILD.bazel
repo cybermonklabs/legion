@@ -48,6 +48,17 @@ harness_test(
     ],
 )
 
+# Job test-arm64.
+harness_test(
+    name = "convert_uncached_tests_test",
+    src = "convert-uncached-tests.test.sh",
+    data = [
+        "convert-uncached-tests.py",
+        "@com_github_bazelbuild_buildtools//buildozer",
+    ] + glob(["testdata/convert-uncached-tests/**"]),
+    env = {"CONVERT_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)"},
+)
+
 # Job test-arm64: the leak-guard image Job harness's test (`bash
 # scripts/leak-guard-image-job.test.sh`). It runs the harness against a stand-in kubectl, a python3
 # program it writes, that answers as a MultiKueue manager and the worker that deletes the Job's pod
