@@ -4068,16 +4068,18 @@ func unacknowledged(err error, mayHold bool) error {
 // JetStream context it read is of a connection the client has since replaced (sendStored).
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
 
-// sendStored publishes msg, its data under its headers, to the notification stream under options,
-// and names a refusal as the ErrPublishDenied, ErrTooLarge, ErrStreamFull or ErrDuplicateInProcess
-// it is. It is the one send of the stored path: its callers (publishStoredEnvelope,
-// publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx) among the options, so
-// the acknowledgement wait ends with that bound. Each send is bound to the client's connection
-// life (RequestOnConnection), so a lost acknowledgement answers ErrRequestLostWithConnection. A
-// send no stream takes (nats.ErrNoStreamResponse) is sent again while the notification stream is
-// there, its subjects capture subject, and ctx lasts (sentAgainWhileNoStream, streamWillNotTake),
-// as a stream whose leader has just taken the lead answers until the stream subscribes to its
-// subjects. A stream whose subjects do not capture subject, as a hub move's quiesce narrows a
+// sendStored publishes msg, its data under its headers, under options, to the stream its
+// expected-stream header names (nats.ExpectedStreamHdr, as PublishCI names topology.CIEventsStream), or to
+// the notification stream when it names none, and names a refusal as the ErrPublishDenied,
+// ErrTooLarge, ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored
+// path: its callers (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass
+// nats.Context(ctx) among the options, so the acknowledgement wait ends with that bound. Each send
+// is bound to the client's connection life (RequestOnConnection), so a lost acknowledgement
+// answers ErrRequestLostWithConnection. A send no stream takes (nats.ErrNoStreamResponse) is sent
+// again while that stream is there, its subjects capture subject, and ctx lasts
+// (sentAgainWhileNoStream, streamWillNotTake), as a stream whose leader has just taken the lead
+// answers until the stream subscribes to its subjects.
+// A stream whose subjects do not capture subject, as a hub move's quiesce narrows a
 // role's kept lane, cannot take it, so it is sent once. On a stream-not-found answer to
 // STREAM.INFO, which a lagging member holding the assignment can also give before building its
 // local copy, streamWillNotTake reads the meta leader's $JS.API.STREAM.NAMES filtered by subject
@@ -4196,10 +4198,14 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 			}
 		}
 	}
+	expected := msg.Header.Get(nats.ExpectedStreamHdr)
+	if expected == "" {
+		expected = Stream
+	}
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				return c.JS().StreamInfo(Stream, nats.Context(ctx))
+				return c.JS().StreamInfo(expected, nats.Context(ctx))
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
@@ -4207,7 +4213,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 					if err != nil {
 						return false, err
 					}
-					return name == Stream, nil
+					return name == expected, nil
 				})
 			},
 		)
