@@ -6039,6 +6039,7 @@ $S fixture --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --database st_f
 # R3 log applied. Runs on other clusters or machines each drive a restore of one archive of the
 # fixture instead (One fixture for every run, below). The counted base runs no lock-wait phase
 # (--lock-waits none): its measured window ends with the load span, the first --duration-s of it.
+# Its measured boot first runs under the role's limit, as a cold control's (The cold cases, below).
 $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
   --database st_base --server-commit "$BASE" --server-binary "$BIN/dispatch-base-r3" \
   --loadgen-binary "$BIN/loadgen" --lock-waits none --expect baseline \
@@ -8015,6 +8016,15 @@ it in the boot's log, or no reset, second making or replacement leaves the case 
 control whose first boot listens under the limit is stopped and booted again as its measured
 boot, under the same defaults. The head changes nothing for this.
 
+The counted base's drive (`drive --expect baseline`) boots its window the same way
+(`st_measured_boot`): its server `31c9b42d` runs the decisions step's backfill in one transaction
+past 5 s on the fixture too, and the role's limit made after the first boot (`st_timer_setup`)
+would cut its measured boot before it listens. Its first boot runs under the limit, its cut is the
+base's evidence, and the reset, measured boot, second making and replaced backends come before its
+cold window, whose timer window starts at that making. `run.json`'s `base_boot` records it, and
+`analysis.json`'s `base_boot` reports it as `cold_case.control_boot` reports a control's; a cut
+boot whose record is not whole fails the base. A head's boot is unchanged.
+
 Main has no R3 observer, which this change adds. With `--server-repo`, the drive reads the
 control's source at its commit (`short-transactions.ts r3-waiver`, under `R3_OBSERVER_PATHS`);
 where no file holds the observer's start line (`dispatch: transaction observer started`), it
@@ -8213,7 +8223,7 @@ come after the generator.
 | `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait; a drive with `--lock-waits none` writes neither |
 | `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
 | `logs/boot-parent-status-fix.log` | The log of the second server the lock-wait phase boots for R25's parent status fix (The lock-wait phase, above) |
-| `logs/boot-cut.log` | A cold control's first boot under the role's 5 s, whose cut by that limit is the base's evidence (The cold cases, above) |
+| `logs/boot-cut.log` | A base's or a cold control's first boot under the role's 5 s, whose cut by that limit is the base's evidence (The cold cases, above) |
 | `logs/boot-*.log`, `logs/command-*.log`, `logs/natsd.log`, `logs/listener.log`, `logs/dev-oidc-issuer.log` | The auxiliary and second-boot servers (always R3 sources), site commands (R3 sources when they start an observer), the NATS server, authenticated Envoy listener and local identity issuer |
 | `logs/stub-embed.log`, `logs/sampler.log`, `logs/postgresql.log` | The stub's batches, each with how many of its texts it answered from the query vectors, the sampler's output, and PostgreSQL's log with the slow statements and their plans |
 | `r3-cold.json`, `r3-cold.txt`, `r3-cold.status`, `r3.json`, `r3.txt`, `r3.status` | R3's reader verdict over the cold phase and over the measured window and tail, each as JSON, text report and exit status (0 pass, 1 nonpassing evidence, 2 unreadable) |

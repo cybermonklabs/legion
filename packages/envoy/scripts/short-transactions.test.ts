@@ -2686,6 +2686,7 @@ interface Analysis {
     memory_max_bytes: number | null;
   };
   cold_case: Record<string, unknown> | null;
+  base_boot: Record<string, unknown> | null;
   meaning_search: {
     verification: string;
     deciding_verdict: string;
@@ -8561,6 +8562,7 @@ function coldWindow(kind: "restart" | "failover", env: Record<string, string> = 
   const ran = recipeShell(
     [
       "st_cold_window",
+      "st_measured_boot",
       "st_control_boot",
       "st_restart_settings",
       "st_rfc3339_us",
@@ -25609,4 +25611,176 @@ test("F34 25: a barrier's outage ends where the restored rules first admit a new
   expect(reloaded).toBeGreaterThan(marked);
   expect(admitted).toBeGreaterThan(reloaded);
   expect(admitted).toBeLessThan(barrier.indexOf("record.release_verified_us = nowMicros();"));
+});
+
+/**
+ * MEASURED_BOOT_SHELL runs st_measured_boot for the arm $2 in $1 with stand-ins that write each
+ * step: a first boot cut by the role's limit by default, one that exits uncut under
+ * ST_TEST_BOOT=exits; then the cut and the cold window's start it set.
+ */
+const MEASURED_BOOT_SHELL = `
+set -euo pipefail
+root=$1 expect=$2
+st_work="$root/work" baseline_work="$root/work" baseline_url=http://127.0.0.1:9 baseline_pid=$$
+control_boot_cut="" control_boot_exited_us="" control_boot_measured_us="" control_boot_listened_us=""
+control_boot_cold_from_us=""
+step() { printf '%s\\n' "$*" >>"$root/steps"; }
+st_log() { :; }
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+st_reboot() {
+  step "reboot $1"
+  [[ "$1" == boot-cut ]] || return 0
+  if [[ "\${ST_TEST_BOOT:-cut}" == cut ]]; then
+    printf '%s\\n' 'level=ERROR msg="dispatch: the backfill" error="FATAL: terminating connection due to transaction timeout (SQLSTATE 25P04)"' \\
+      >"$baseline_work/logs/boot-cut.log"
+  else
+    printf '%s\\n' 'level=ERROR msg="dispatch: no such table"' >"$baseline_work/logs/boot-cut.log"
+  fi
+  exit 1
+}
+st_role_timer() { step "role-timer $1 $2"; }
+st_timer_mark() { step "timer $1 $2"; }
+st_now_us() { date +%s%6N; }
+curl() { printf '%s\\n' '{"db":true}'; }
+st_measured_boot
+step "cut=$control_boot_cut cold_from=\${control_boot_cold_from_us:+set}"
+`;
+
+function measuredBoot(arm: "baseline" | "control" | "head", env: Record<string, string> = {}) {
+  const root = join(work, `measured-boot-${runs++}`);
+  mkdirSync(join(root, "work", "logs"), { recursive: true });
+  const ran = recipeShell(
+    ["st_measured_boot", "st_control_boot", "st_stop_pid"],
+    MEASURED_BOOT_SHELL,
+    [root, arm],
+    env
+  );
+  const steps = existsSync(join(root, "steps"))
+    ? readFileSync(join(root, "steps"), "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+    : [];
+  return { ran, steps };
+}
+
+test("F34 26: a base drive's measured boot takes the cold control's route: its first boot runs under the role's limit, and where the limit cuts it the defaults are reset, the measured boot runs, the defaults are made again and the role's backends replaced before the cold window starts; the head's boot is unchanged, and the drive records the base's boot in run.json", () => {
+  const cut = [
+    "timer boot start",
+    "reboot boot-cut",
+    "timer boot end",
+    "role-timer reset boot",
+    "reboot measured",
+    "role-timer set cold",
+    "role-timer replace cold",
+    "timer cold start",
+    "cut=true cold_from=set",
+  ];
+  for (const arm of ["baseline", "control"] as const) {
+    const run = measuredBoot(arm);
+    expect(run.ran.stderr.toString()).toBe("");
+    expect(run.ran.exitCode).toBe(0);
+    expect(run.steps).toEqual(cut);
+  }
+  const head = measuredBoot("head");
+  expect(head.ran.stderr.toString()).toBe("");
+  expect(head.ran.exitCode).toBe(0);
+  expect(head.steps).toEqual(["timer cold start", "reboot measured", "cut= cold_from="]);
+  // A base's first boot that exits with no cut of the role's limit stops the run, naming the base.
+  const failed = measuredBoot("baseline", { ST_TEST_BOOT: "exits" });
+  expect(failed.ran.stderr.toString()).toBe(
+    `short-transactions.sh: the base's boot exited before it listened, and no limit of the role's cut it (logs/boot-cut.log): level=ERROR msg="dispatch: no such table"\n`
+  );
+  expect(failed.ran.exitCode).toBe(1);
+  const script = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  const start = script.indexOf("\nst_drive_window() {");
+  const driveWindow = script.slice(start, script.indexOf("\n}\n", start));
+  expect(driveWindow).toContain(
+    '  st_log_names["measured"]=measured.log\n  st_measured_boot\n  st_evidence_boot\n'
+  );
+  expect(script).toContain(
+    '        "base_boot.cut:b=$control_boot_cut"\n        "base_boot.started_us:n=$window_start"'
+  );
+});
+
+/**
+ * baseBootRun is a base drive with no lock-wait phase whose first boot the role's limit cut: the
+ * reset, the second making (unless remade is false) and the replacement in role-timer.json, and at
+ * the cold window's start one backend of the role that logged in after the second making; pgLog
+ * replaces PostgreSQL's cuts.
+ */
+function baseBootRun(given: { remade?: false; pgLog?: string[] } = {}): string {
+  const dir = noPhaseBaseRun({ timer: { pgLog: given.pgLog ?? [BOOT_CUT] } });
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  run.base_boot = CONTROL_BOOT;
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  const role = roleTimerOf(timerWindowsOf(run));
+  role.resets = [{ window: "boot", at_us: BOOT_RESET, settings: [] }];
+  if (given.remade !== false)
+    role.made.push({
+      window: "cold",
+      at_us: BOOT_REMADE,
+      transaction_timeout_ms: ROLE_TIMER.transaction_timeout_ms,
+      settings: roleSettings(ROLE_TIMER.transaction_timeout_ms),
+    });
+  const backend = (pid: number, at: number) => ({
+    pid,
+    backend_start_us: at,
+    user: "dispatch",
+    application: "dispatch-api",
+    backend_type: "client backend",
+  });
+  role.replacements = [
+    {
+      window: "cold",
+      at_us: BOOT_REMADE + 0.005 * S,
+      ended: [backend(9205, WINDOW_START + 0.045 * S)],
+      gone_us: BOOT_REMADE + 0.01 * S,
+    },
+  ];
+  const coldStart = role.marks.find((mark) => mark.window === "cold" && mark.at === "start");
+  if (coldStart !== undefined)
+    coldStart.census = [backend(9210, CONTROL_BOOT.cold_from_us - 0.005 * S)];
+  writeFileSync(join(dir, "role-timer.json"), JSON.stringify(role));
+  writeFileSync(join(dir, "logs", "boot-cut.log"), `${BOOT_CUT_LINE}\n`);
+  return dir;
+}
+
+test("F34 27: a base drive's boot cut by the role's limit is base evidence in its own window, and its reset, second boot, second making and replaced backends leave the cold and measured windows to that making; a reset not made again, or a cut not in PostgreSQL's log, fails the base", () => {
+  const dir = baseBootRun();
+  const result = analyze(dir, "baseline");
+  expect(result.failures).toEqual([]);
+  const windows = timerWindowsOf(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")));
+  expect(windows.map((window) => [window.name, window.from_us])).toEqual([
+    ["boot", CONTROL_BOOT.started_us],
+    ["cold", CONTROL_BOOT.cold_from_us],
+    ["measured", LOAD_START],
+  ]);
+  expect(result.base_boot).toMatchObject({
+    cut: true,
+    server_lines: [{ path: "dispatch: the decisions step's backfill", line: BOOT_CUT_LINE }],
+    base_evidence: [{ pid: 9201, code: "25P04" }],
+    resets: [{ window: "boot", at_us: BOOT_RESET }],
+    measured_boot: {
+      started: isoOf(CONTROL_BOOT.measured_boot_us),
+      listened: isoOf(CONTROL_BOOT.listened_us),
+    },
+    made_again: [{ window: "cold", at_us: BOOT_REMADE }],
+    replaced: [{ ended: [{ pid: 9205 }] }],
+    cold_from: isoOf(CONTROL_BOOT.cold_from_us),
+    serving: {
+      cold: { setting: isoOf(BOOT_REMADE), backends: 1, logged_in_after_setting: 1 },
+      measured: { setting: isoOf(BOOT_REMADE) },
+    },
+  });
+  const unmade = analyze(baseBootRun({ remade: false }), "baseline");
+  expect(unmade.failures).toContainEqual(
+    `cold: the role's defaults were reset at ${isoOf(BOOT_RESET)}, after their making at ${isoOf(WINDOW_START - S)} and before cold's end`
+  );
+  expect(unmade.failures).toContainEqual(
+    "role-timer.json records no reset, second making or replacement of the role's backends between the base's cut boot and its cold window"
+  );
+  const unlogged = analyze(baseBootRun({ pgLog: [] }), "baseline");
+  expect(unlogged.failures).toEqual([
+    "no evidence of the base's boot cut: PostgreSQL's log shows no 25P04 on a backend of the Dispatch role inside the boot window",
+  ]);
 });
