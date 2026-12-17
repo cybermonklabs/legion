@@ -2058,7 +2058,7 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 // its session's tie to the person it acts for (session_owners), in one statement. The session's
 // next request sends none: the process remembers the person it tied the session to. A token that
 // names a service and no person ties its session to nobody and sends no tie statement, and so does
-// a results token, whose session every run of its workflow shares.
+// a results token, whose person is not the one whose code its run executes.
 //
 // Controls: take recordSessionToken out of brokerTokenActor, and session_owners holds no tie; drop
 // the results token's skip from recordSessionToken, and it holds the workflow's session too.
