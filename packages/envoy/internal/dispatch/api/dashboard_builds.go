@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -134,7 +133,7 @@ func (s *server) oneLiveBuild(ctx context.Context) (entry string, retiresIn time
 			(select max(p.heartbeat_at) from server_processes p where p.dashboard_build <> b.build and p.dashboard_build <> '')
 		) + make_interval(secs => $2) - now())::float8
 		from dashboard_builds b
-		where b.build = $1`, builds[0], cmp.Or(s.deps.BuildRetiredAfter, buildRetiredAfter).Seconds()).Scan(&entry, &seconds)
+		where b.build = $1`, builds[0], buildRetiredAfter.Seconds()).Scan(&entry, &seconds)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && entry == "") {
 		return "", 0, false, nil
 	}

@@ -473,18 +473,6 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
 fi
 
-# How long the fleet serves one dashboard build alone before a page of another build is retired,
-# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the
-# server's own ten minutes (buildRetiredAfter, internal/dispatch/api/dashboard_builds.go), which no
-# row waits out. A caller that sets it (e2e/tab-updates.multiprocess.e2e.ts, which sees a page of
-# build B told of build A, moved by its next navigation and retired) gets that bound instead, on
-# both processes: a run that names a previous release as B leaves it unset, since that release
-# reads no such setting.
-build_retired_env=()
-if [ -n "${DISPATCH_TEST_BUILD_RETIRED_AFTER:-}" ]; then
-  build_retired_env=(DISPATCH_TEST_BUILD_RETIRED_AFTER="$DISPATCH_TEST_BUILD_RETIRED_AFTER")
-fi
-
 # Whether the server keeps a parent's status in line with its children's
 # (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
 # every e2e run keeps, since none sets it. A caller that sets it
@@ -675,7 +663,6 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
-  "${build_retired_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \

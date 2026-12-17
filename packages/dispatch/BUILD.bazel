@@ -1212,11 +1212,11 @@ step_test(
 
 # Job test-x86_64: the tab-updates row (e2e/tab-updates.multiprocess.e2e.ts), against the harness's
 # Postgres in Docker, with Dispatch A serving this tree's web app (:web_dist) and B a second build
-# of it (:web_dist_second, DISPATCH_E2E_WEB_DIST_B), and the retirement bound shortened to 20 s
-# for both (DISPATCH_TEST_BUILD_RETIRED_AFTER, under the test hooks): B stops, and an open tab of
-# B's page is told of A at once, loads A at its next navigation, and is retired after the bound.
-# e2e/playwright.config.ts runs that file only in a run that sets the bound, so :e2e_multiprocess
-# leaves it out.
+# of it (:web_dist_second, DISPATCH_E2E_WEB_DIST_B): B stops, and an open tab of B's page is told of
+# A at once, loads A at its next navigation, and is retired when A's retirement timer fires, which
+# the row brings to 15 s away by moving B's registry stamps back (e2e/seed.ts,
+# retireTheStoppedBuildIn). e2e/playwright.config.ts runs that file only in a run that names it
+# (DISPATCH_E2E_TAB_UPDATES=1), so :e2e_multiprocess leaves it out.
 step_test(
     name = "e2e_tab_updates",
     timeout = "long",
@@ -1226,15 +1226,14 @@ step_test(
         "--",
         "bash",
         "-c",
-        "DISPATCH_E2E_WEB_DIST_B=\"$$DISPATCH_E2E_SECOND_WEB_DIST\" " +
-        "DISPATCH_TEST_BUILD_RETIRED_AFTER=20s " +
+        "DISPATCH_E2E_WEB_DIST_B=\"$$DISPATCH_E2E_SECOND_WEB_DIST\" DISPATCH_E2E_TAB_UPDATES=1 " +
         "bun run e2e:multiprocess:run -- --output e2e/test-results/e2e_tab_updates tab-updates.multiprocess",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
+        "e2e/tab-updates.multiprocess.e2e.ts",
         ":e2e_harness_data",
         ":web_dist_second",
-        "e2e/tab-updates.multiprocess.e2e.ts",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [

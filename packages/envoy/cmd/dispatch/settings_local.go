@@ -80,8 +80,6 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How long a test process's stored listener answer serves issue reads' `route_status` and `GET /api/v1/agents`; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", Default: "`12s`", Required: "no",
 			Description: "How long a test process's sender keeps trying a listener that is being replaced before a send to a session that is gone settles failed; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		{Name: "DISPATCH_TEST_BUILD_RETIRED_AFTER", Default: "`10m`", Required: "no",
-			Description: "How long a test process's fleet must serve one dashboard build alone before a page of another build is retired (its live socket closed with 4002, its requests answered `410 BUILD_RETIRED`), in place of the ten minutes a deployment waits; a positive Go duration, for a browser row that drives a retirement. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DEFINE_BOUND", Default: "`2m30s`", Required: "no",
 			Description: "How long a test process lets one Define run before it ends the Define and the statement its database holds, in place of the 150 seconds a deployment allows; a positive Go duration of at most `2m30s`. Set only with `DISPATCH_TEST_HOOKS=1`. The browser harness sets `30s` where its server calls the stand-in model; `packages/dispatch/e2e/run-server.sh` sets it and says why."},
 		{Name: "DISPATCH_TEST_HORIZON_STALL_AFTER", Default: "`5s`", Required: "no",

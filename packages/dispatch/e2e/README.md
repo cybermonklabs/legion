@@ -468,7 +468,7 @@ Both servers sign cookies with one key the run generates, so a person stays sign
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode (`DISPATCH_E2E_WITNESS=1`): CI runs its rows in a job of their own ("The Playwright configuration", the paragraph of `twoProcessWitnessSpecs`).
-`e2e/tab-updates.multiprocess.e2e.ts` runs only in a run that sets `DISPATCH_TEST_BUILD_RETIRED_AFTER`, with B serving a second build of this tree: CI runs it in a target of its own (the paragraph of `tabUpdatesSpecs`).
+`e2e/tab-updates.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TAB_UPDATES=1`, and B serving a second build of this tree: CI runs it in a target of its own (the paragraph of `tabUpdatesSpecs`).
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
 Each relayed HTTP response also carries `X-Dispatch-E2E-Response`: JSON containing its `process`, upstream `origin` and unique request `id`.
@@ -1440,10 +1440,11 @@ The witness collection (the commands under "The concurrent-edit witness") sets `
 `DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand.
 
 `tabUpdatesSpecs`:
-The tab-updates file, `e2e/tab-updates.multiprocess.e2e.ts`, which two-process mode runs only where the run sets the shortened retirement bound it waits out, `DISPATCH_TEST_BUILD_RETIRED_AFTER` (`namesTabUpdates` in `e2e/playwright.config.ts`), a Go duration of whole seconds that `e2e/run-server.sh` hands both processes under the test hooks.
+The tab-updates file, `e2e/tab-updates.multiprocess.e2e.ts`, which two-process mode runs only where the run names it, under `DISPATCH_E2E_TAB_UPDATES=1` (`namesTabUpdates` in `e2e/playwright.config.ts`).
 Its one row needs B to serve a second build of this tree, whose page reads the `update_available` frame and whose entry chunk differs from A's, and fails naming what it lacks where B serves A's dist or a previous release.
-CI runs it in its own target, `//packages/dispatch:e2e_tab_updates`, which builds that second dist (`:web_dist_second`), hands it to B and sets the bound to 20 s; every other two-process run leaves the file out.
-By hand, from packages/dispatch, after `bun run build:web`: `DISPATCH_BUILD=second bunx vite build --config web/vite.config.ts --outDir "$(mktemp -d)/dist-b"`, then `DISPATCH_E2E_WEB_DIST_B=<that directory> DISPATCH_TEST_BUILD_RETIRED_AFTER=20s bun run e2e:multiprocess:run -- tab-updates.multiprocess`.
+Once B has stopped, the row moves B's registry stamps back so B retires 15 s later rather than ten minutes later, and notifies every process (`retireTheStoppedBuildIn` in `e2e/seed.ts`), so A's build watch's own timer retires B's pages.
+CI runs it in its own target, `//packages/dispatch:e2e_tab_updates`, which builds that second dist (`:web_dist_second`) and hands it to B; every other two-process run leaves the file out.
+By hand, from packages/dispatch, after `bun run build:web`: `DISPATCH_BUILD=second bunx vite build --config web/vite.config.ts --outDir "$(mktemp -d)/dist-b"`, then `DISPATCH_E2E_WEB_DIST_B=<that directory> DISPATCH_E2E_TAB_UPDATES=1 bun run e2e:multiprocess:run -- tab-updates.multiprocess`.
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:

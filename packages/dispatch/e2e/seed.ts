@@ -170,6 +170,39 @@ export async function retireTheStoppedBuild(): Promise<string> {
   return entry;
 }
 
+/** How long the fleet must serve one dashboard build alone before a page of another build is
+ *  retired, in seconds: a copy of `buildRetiredAfter` (packages/envoy/internal/dispatch/api/
+ *  dashboard_builds.go), which the servers read. */
+export const buildRetiredAfterSeconds = 600;
+
+/**
+ * Brings the retirement of the builds no live process serves to `seconds` from now, as though the
+ * fleet had served the one live build alone for all but those seconds of `buildRetiredAfterSeconds`:
+ * the live build first started two hours before it did, and every other build was last started and
+ * last live `buildRetiredAfterSeconds - seconds` before now, or earlier where it already was. It
+ * then sends the notification the registry sends when a process of a dashboard build leaves
+ * (`dispatch_dashboard_builds`, migration 20261217022734), so every process's build watch passes
+ * again, reads the nearer retirement and sets its timer for it (`runDashboardBuildWatch`,
+ * api/dashboard_build_watch.go): the pages of the other builds are retired by that timer, with no
+ * wait of the ten minutes. Every row it changes is kept first, as `retireTheStoppedBuild` keeps its
+ * own, and the next reset puts them back.
+ */
+export async function retireTheStoppedBuildIn(seconds: number): Promise<void> {
+  const servedAgo = `make_interval(secs => ${buildRetiredAfterSeconds - seconds})`;
+  await sql(`DO $$
+    BEGIN
+      ${keepBuilds("true")}
+      UPDATE dashboard_builds SET first_started_at = first_started_at - interval '2 hours'
+        WHERE build IN (${liveBuilds});
+      UPDATE dashboard_builds
+        SET last_started_at = least(last_started_at, now() - ${servedAgo}),
+          last_live_at = least(last_live_at, now() - ${servedAgo})
+        WHERE build NOT IN (${liveBuilds});
+      PERFORM pg_notify('dispatch_dashboard_builds', '');
+    END
+  $$`);
+}
+
 /** Puts back what `retireTheServedBuild` or `retireTheStoppedBuild` changed, as the next reset
  *  would. */
 export async function restoreRetiredBuilds(): Promise<void> {
