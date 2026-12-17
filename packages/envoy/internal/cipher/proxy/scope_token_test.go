@@ -186,16 +186,18 @@ func TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken(t 
 // TestAGrantCannotRevokeItsScopesTokenThroughTheProxy: a grant of a scope whose token the broker
 // serves other grants too sends GitHub's revoke of the token it holds a placeholder for (DELETE
 // /installation/token), under a kind and a profile that name no allow, as the deployment's GitHub
-// profiles do, so no allow check refuses it: plain, with a method-override header, and with a
-// _method query word, each of which GitHub revokes on. The proxy refuses each 403
-// TOKEN_REVOKE_REFUSED and carries nothing, so the other grant's next call still carries the
-// scope's token and GitHub still honours it.
+// profiles do, of a source the policy therefore does not narrow, so no allow check refuses it:
+// plain, with a method-override header, and with a _method query word, each of which GitHub
+// revokes on. The proxy refuses each 403 TOKEN_REVOKE_REFUSED and carries nothing, so the other
+// grant's next call still carries the scope's token and GitHub still honours it.
 //
 // The named reverts: drop the refusal, and the revoke reaches GitHub, which revokes the token the
 // other grant's calls carry; match the path through the allow checks' PathUnder, and the override
 // header and the _method word carry the revoke.
 func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
-	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, "null"), readWorld(), Options{})
+	world := readWorld()
+	world.stored[0] = policytest.Proxied(policytest.TypeSecret(profileSource, profileOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), profileKind)
+	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, "null"), world, Options{})
 	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
 	_, holding := pr.grant(t, profileName, profileTarget)
 	_, revoking := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, nil)
