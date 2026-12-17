@@ -257,17 +257,21 @@ type lostRowTarget struct {
 
 // repairLostRows writes, before Claude Code starts, each row an observed_row record of j names that
 // no main transcript file holds, or finishes a repair a crash cut short. A row of a turn the
-// stopped-turn repair owns (a recovery_row record of one of its frames) is left to that repair.
+// stopped-turn repair owns, one it owes (owedStoppedTurns) or has made (JournalRecoveryRepaired),
+// is left to that repair; a frame with only a recovery_row record whose turn ran on is not.
 func (b *bridge) repairLostRows(j *Journal) {
 	if j == nil {
 		return
 	}
 	records := j.Records()
 	stopped := make(map[JournalAttempt]bool)
+	for _, turn := range owedStoppedTurns(records, j) {
+		stopped[turn.attempt] = true
+	}
 	var observed []JournalRecord
 	for _, r := range records {
 		switch r.Kind {
-		case JournalRecoveryRow:
+		case JournalRecoveryRepaired:
 			stopped[JournalAttempt{ID: r.ID, UUID: r.UUID}] = true
 		case JournalObservedRow:
 			observed = append(observed, r)

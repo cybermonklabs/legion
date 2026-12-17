@@ -1140,3 +1140,22 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 // start: each row's uuid, its parent and the part its Legion label names.
 var startedOnTurn = []string{dispatchUUID + " " + repairParent + " echo", observedCall + " " + dispatchUUID + " assistant",
 	observedResult + " " + observedCall + " tool_result", observedAnswer + " " + observedResult + " assistant"}
+
+// A frame Claude Code echoed while a stop was pending gets a recovery record of its row, and the
+// stopped-turn repair owns its turn only where that turn shows nothing past the stop. Here the
+// stop did not end the turn: Claude Code showed the turn's rows, with output naming the frame,
+// and a lost write took them from the transcript. The stopped-turn repair writes nothing for such
+// a turn, so the lost-row repair writes its rows back. A repair that leaves every row of a frame
+// with a recovery record to the stopped-turn repair writes neither, and logs nothing.
+func TestAStartWritesBackTheRowsOfAFrameWithARecoveryRecordWhoseTurnRanOn(t *testing.T) {
+	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
+	seed := append(observedSeed(t),
+		rawRecord{"kind": JournalRecoveryRow, "id": "send", "uuid": dispatchUUID, "row_uuid": dispatchUUID, "row": repairParent},
+		rawRecord{"kind": JournalOutput, "handovers": turn, "message_id": "msg-ran-on"})
+	r := lostRig(t, nil, seed, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	})
+	if started, want := startedOn(r), append([]string{repairParent + " - -"}, startedOnTurn...); !slices.Equal(started, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+	}
+}
