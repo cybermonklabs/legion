@@ -187,7 +187,37 @@ func (l leg) unreported(results map[string]bool) []string {
 	return missing
 }
 
-// startedLegs is every leg the run started, and the one line to print where it had to read an
+// gateDecision is the decision of the run's pull-request gate, from <dir>/ci-gate/gate.json
+// (.github/scripts/ci-targets/gate.py), or "" where the download holds no gate record: every route
+// but a pull request's has none. A run whose gate decided anything but `test` started no test job,
+// whatever its selection's `started` says, since targets selects beside the gate
+// (.github/scripts/leg_selection.py holds the same rule). A record that is not JSON, or is another
+// run's, is an error.
+func gateDecision(dir, id string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "ci-gate", "gate.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: ci-gate/gate.json: %w", id, err)
+	}
+	var gate struct {
+		RunID    json.Number `json:"run_id"`
+		Decision *string     `json:"decision"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&gate); err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: ci-gate/gate.json: %w", id, err)
+	}
+	if gate.RunID.String() != id || gate.Decision == nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: ci-gate/gate.json is no gate record of run %s", id, id)
+	}
+	return *gate.Decision, nil
+}
+
+// startedLegs is every leg the run started (none where its pull-request gate decided that it tests
+// nothing: gateDecision), and the one line to print where it had to read an
 // older manifest. The legs are legs.<job>.<leg> of the jobs <dir>/ci-targets/selection.json names
 // in `started`: the targets job's manifest, which every leg validates before it runs and which
 // `gh run download <run> -p ci-targets -D <artifacts>/<run>` puts there. A route starts one test
@@ -233,6 +263,14 @@ func startedLegs(dir, id string) ([]leg, string, error) {
 		}
 	}
 	started, older := selection.Started, ""
+	decision, err := gateDecision(dir, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if decision != "" && decision != "test" {
+		started = []string{}
+		older = fmt.Sprintf("run %s's pull-request gate decided %s, so it started no test job", id, decision)
+	}
 	if started == nil {
 		for job, byLeg := range selection.Legs {
 			for number := range byLeg {

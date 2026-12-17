@@ -435,6 +435,46 @@ func TestOlderManifestReadsTheJobsThatKeptAnArtifact(t *testing.T) {
 	}
 }
 
+// A pull request's run whose gate decided that it tests nothing started no test job, whatever its
+// selection's `started` says: its inventory reads clean and empty, with the line that says why;
+// without the gate record the same run owes every leg, and a record of another run is refused.
+func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
+	write := func(t *testing.T, gate string) string {
+		dir := t.TempDir()
+		selection := `{"run_id": "100", "complete": true, "started": ["test-arm64", "test-x86_64"], "legs": {` +
+			`"test-arm64": {"1": {"labels": ["//:x"]}}, "test-x86_64": {"1": {"labels": []}}}}`
+		for name, text := range map[string]string{"ci-targets/selection.json": selection, "ci-gate/gate.json": gate} {
+			if text == "" {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	for _, decision := range []string{"unapproved", "draft", "held", "stale", "testing-now", "tested-before"} {
+		legs, why, err := startedLegs(write(t, `{"run_id": "100", "run_attempt": "1", "decision": "`+decision+`"}`), "100")
+		if err != nil || len(legs) != 0 || !strings.Contains(why, "gate decided "+decision+", so it started no test job") {
+			t.Fatalf("%s: legs %v, why %q, err %v", decision, legs, why, err)
+		}
+	}
+	for name, gate := range map[string]string{"test": `{"run_id": "100", "decision": "test"}`, "no record": ""} {
+		legs, why, err := startedLegs(write(t, gate), "100")
+		if err != nil || len(legs) != 2 || why != "" {
+			t.Fatalf("%s: legs %v, why %q, err %v", name, legs, why, err)
+		}
+	}
+	for gate, want := range map[string]string{`{"run_id": "101", "decision": "held"}`: "is no gate record of run 100", `{`: "ci-gate/gate.json"} {
+		if _, _, err := startedLegs(write(t, gate), "100"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("gate %s: err %v, want %q", gate, err, want)
+		}
+	}
+}
+
 func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 	for name, c := range map[string]struct{ manifest, want string }{
 		"absent":    {"", "gh run download 100 -p ci-targets -D "},
