@@ -69,6 +69,11 @@ func TestAPeerApplyErrorStillStoresWhatTheRoomParked(t *testing.T) {
 			if room.PendingStats().Items == 0 {
 				t.Fatal("the fixture did not park a successor")
 			}
+			// The read loop hands the parked bytes to the room's appender, which stores them off
+			// the read loop (handOffParked): wait for it, as Shutdown does.
+			if err := service.parkedAppends.WaitContext(context.Background()); err != nil {
+				t.Fatalf("wait for the room's appender of parked bytes: %v", err)
+			}
 			if len(state.parked) != 0 || len(store.rows) != 1 {
 				t.Fatalf("parked queue = %d, stored rows = %d, want 0 and 1", len(state.parked), len(store.rows))
 			}
