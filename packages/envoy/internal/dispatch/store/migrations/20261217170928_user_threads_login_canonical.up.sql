@@ -6,7 +6,7 @@
 -- in that form, while 0095's body lowered every letter and trimmed the ASCII white space alone.
 -- So a login holding U+212A KELVIN SIGN was read as the k of another person's login, and one
 -- padded with U+00A0 NO-BREAK SPACE as nobody's. The body now trims every character Go's
--- unicode.IsSpace reports (the set model.WhiteSpaceSQL spells) and lowers the ASCII letters alone,
+-- unicode.IsSpace reports (the set fold.WhiteSpaceSQL spells) and lowers the ASCII letters alone,
 -- as fold.Login does; api's TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes holds the two to
 -- one answer. Every ASCII login keeps the answer it had.
 --

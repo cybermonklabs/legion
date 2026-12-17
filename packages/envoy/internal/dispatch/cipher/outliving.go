@@ -5,16 +5,16 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // unrevokedTokenSQL reads whether either personal token table holds an unrevoked token of $1, a
-// canonical login. A token's owner is compared as model.CanonicalLogin spells it, the rule Dispatch
-// reads a token's owner by, so a token that acts as the person counts and one that names another
-// person does not.
+// login fold.Login folded. A token's owner is compared as fold.Login spells it, the rule Dispatch
+// reads a token's owner by (model.CanonicalLogin), so a token that acts as the person counts and
+// one that names another person does not.
 var unrevokedTokenSQL = func() string {
-	owner := model.CanonicalLoginSQL("owner")
+	owner := fold.LoginSQL("owner")
 	return `select exists (select 1 from agent_tokens where ` + owner + ` = $1 and revoked_at is null)
 		or exists (select 1 from agent_read_tokens where ` + owner + ` = $1 and revoked_at is null)`
 }()
@@ -27,7 +27,7 @@ var unrevokedTokenSQL = func() string {
 // (DISPATCH_AGENT_SECRETS_URL unset) leaves the tables' answer alone. An error means the question
 // cannot be asked, and every caller reads it as such access.
 func Outliving(ctx context.Context, q store.Queryer, client *Client, person string) (bool, error) {
-	person = model.CanonicalLogin(person)
+	person = fold.Login(person)
 	var tokens bool
 	if err := q.QueryRow(ctx, unrevokedTokenSQL, person).Scan(&tokens); err != nil {
 		return false, fmt.Errorf("read whether %s holds an unrevoked personal token: %w", person, err)
