@@ -149,6 +149,11 @@ type Page struct {
 	// Absent names, at a cut, the members of the answer the records at the cut do not give
 	// (AbsentAtACut); nil at the present.
 	Absent []string
+	// snapshot is the database snapshot the page was read under (pg_current_snapshot), which both
+	// halves must share (Read); ids the id of each entry, beside Entries, which the halves' merge
+	// breaks ties by.
+	snapshot string
+	ids      []string
 }
 
 // AbsentAtACut is what a read at a cut leaves out, as members of GET /api/v2/me/inbox's answer

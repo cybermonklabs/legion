@@ -49,7 +49,8 @@ const meInboxShapeCounts = "counts"
 type meInbox struct {
 	Items  []meInboxEntry `json:"items"`
 	Counts meInboxCounts  `json:"counts"`
-	Total  int            `json:"total"`
+	// Total counts the entries the query keeps; shape=counts, which builds no entry, leaves it out.
+	Total *int `json:"total,omitempty"`
 }
 
 // meInboxEntry is one entry: an ask that waits on somebody, carrying the item GET /api/v1/inbox
@@ -147,8 +148,12 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			AsksWaiting: page.Counts.AsksWaiting, ThreadsUnread: page.Counts.ThreadsUnread,
 			NeedsYou: page.Counts.NeedsYou, ByType: page.Counts.ByType,
 		},
-		Total: page.Total,
 	}
+	if request.CountsOnly {
+		return body, nil
+	}
+	total := page.Total
+	body.Total = &total
 	if len(page.Entries) == 0 {
 		return body, nil
 	}

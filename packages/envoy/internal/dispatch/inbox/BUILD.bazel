@@ -21,8 +21,10 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -51,6 +53,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testcleanup",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
     ],

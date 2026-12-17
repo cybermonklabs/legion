@@ -1490,6 +1490,7 @@ go_test(
         "lostedit_test.go",
         "maintenance_test.go",
         "markdown_round_trip_test.go",
+        "me_inbox_speed_test.go",
         "me_inbox_test.go",
         "meaning_vectors_fill_integration_test.go",
         "meaning_vectors_fill_test.go",

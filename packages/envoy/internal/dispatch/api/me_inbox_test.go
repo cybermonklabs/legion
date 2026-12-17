@@ -23,7 +23,7 @@ type meInboxAnswer struct {
 		PriorityRank json.RawMessage `json:"priority_rank"`
 	} `json:"items"`
 	Counts meInboxCounts `json:"counts"`
-	Total  int           `json:"total"`
+	Total  *int          `json:"total"`
 }
 
 // seedMeInbox is alice's Inbox on a server of its own: two questions waiting on her, one with a
@@ -241,8 +241,8 @@ func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 	}
 	// Two asks wait on alice's turn: the threaded question's newest reply is bob's, so its turn is
 	// the agent's.
-	if answer.Counts.AsksWaiting != 2 || answer.Counts.NeedsYou != answer.Counts.AsksWaiting+answer.Counts.ThreadsUnread || answer.Total != len(answer.Items) {
-		t.Fatalf("counts %+v, total %d of %d items", answer.Counts, answer.Total, len(answer.Items))
+	if answer.Counts.AsksWaiting != 2 || answer.Counts.NeedsYou != answer.Counts.AsksWaiting+answer.Counts.ThreadsUnread || answer.Total == nil || *answer.Total != len(answer.Items) {
+		t.Fatalf("counts %+v, total %v of %d items", answer.Counts, answer.Total, len(answer.Items))
 	}
 	for index := 1; index < len(answer.Items); index++ {
 		if answer.Items[index].At > answer.Items[index-1].At {
@@ -250,8 +250,8 @@ func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 		}
 	}
 	counts, _ := getMeInbox(t, handler, "?shape=counts", false)
-	if len(counts.Items) != 0 || !reflect.DeepEqual(counts.Counts, answer.Counts) || counts.Total != answer.Total {
-		t.Fatalf("shape=counts: %d items, counts %+v, total %d; want none, %+v and %d", len(counts.Items), counts.Counts, counts.Total, answer.Counts, answer.Total)
+	if len(counts.Items) != 0 || !reflect.DeepEqual(counts.Counts, answer.Counts) || counts.Total != nil {
+		t.Fatalf("shape=counts: %d items, counts %+v, total %v; want none, %+v and no total", len(counts.Items), counts.Counts, counts.Total, answer.Counts)
 	}
 }
 

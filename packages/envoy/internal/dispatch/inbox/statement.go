@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// statement is the one statement of a read and its arguments.
+// statement is one statement of a read and its arguments.
 type statement struct {
 	text string
 	args []any
@@ -26,6 +26,16 @@ type statement struct {
 	// cut its context carries, which reads no thread and no agent conversation.
 	counting, atCut bool
 }
+
+// half names which of the read's two statements a build writes (Read runs them side by side over
+// one snapshot): the asks that wait, with their counts and every record their items draw, or the
+// reader's threads and agent conversations, with theirs. A read at a cut writes the ask half alone.
+type half int
+
+const (
+	askHalf half = iota
+	threadHalf
+)
 
 // binder binds each new argument at the next placeholder.
 type binder struct {
@@ -84,24 +94,29 @@ func (b *binder) lazy(value any) func() string {
 	}
 }
 
-// build writes r's one statement.
+// build writes the half of r's read that which names.
 //
 // Its first three arguments are what the agent and thread fragments name as $1 to $3
 // (unreadDirectRepliesArgs): the reader's canonical login, the raw id of the actor and the
 // session an agent read narrows to, none here. Every fragment is bound to the statement's own
 // placeholders (bindFragment).
 //
-// The entries are read first, without what they draw: each open ask the Inbox lists that the
-// request keeps, each of the reader's thread rows in the request's state and each of their agent
-// conversations in it, with the moment it is ordered by. The page is cut from them, newest first,
-// and what the page's rows draw is read for them alone, each part by the statement the older read
-// sends for it, over the ids of the page's rows of its kind. A statement that counts reads no part.
-func build(ctx context.Context, r Request) (statement, error) {
+// The half's entries are read first, without what they draw: each open ask the Inbox lists that
+// the request keeps, or each of the reader's thread rows in the request's state and each of their
+// agent conversations in it, with the moment it is ordered by. What the entries draw is read for
+// them alone, each part by the statement the older read sends for it, over the ids of the half's
+// rows of its kind. A statement that counts reads no entry and no part. Both halves answer the
+// same columns, in the same order (columns, read.go), a column the other half reads as null.
+func build(ctx context.Context, r Request, which half) (statement, error) {
 	var b binder
 	login := b.bind(r.Reader)
 	rawID := b.lazy(r.Who.ID)
 	_, atCut := asof.CutFrom(ctx)
 	st := statement{counting: r.CountsOnly, atCut: atCut}
+	asks := which == askHalf
+	if atCut && !asks {
+		return statement{}, fmt.Errorf("build the inbox's thread half at a cut, which reads no thread")
+	}
 
 	var waiting any
 	switch r.WaitingOn {
@@ -111,29 +126,32 @@ func build(ctx context.Context, r Request) (statement, error) {
 	default:
 		waiting = r.WaitingOn
 	}
-	waitingOn := b.bind(waiting) + `::text`
 	var types any
 	if len(r.Types) > 0 {
 		types = r.Types
 	}
-	typesParam := b.bind(types) + `::text[]`
-	issue := b.bind(r.Issue) + `::text`
+	// The narrowing binds lazily: a statement that counts names none of it.
+	typesArg, issueArg := b.lazy(types), b.lazy(r.Issue)
 	var artifact any
 	if r.Artifact != "" {
 		artifact = r.Artifact
 	}
-	artifactParam := b.bind(artifact) + `::uuid`
+	artifactArg := b.lazy(artifact)
+	issue := func() string { return issueArg() + `::text` }
+	artifactParam := func() string { return artifactArg() + `::uuid` }
 
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = `+login
 	}
-	listed := bindFragment(inboxsql.InboxListedAsks, `''`)
-	// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
-	// the reader's snooze, read once for the entries and for the counts, which are the reader's
-	// whole Inbox whatever the request narrows.
-	ctes := `
+	var ctes, entries, needing, asksWaiting, threadsUnread string
+	if asks {
+		listed := bindFragment(inboxsql.InboxListedAsks, `''`)
+		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
+		// the reader's snooze, read once for the entries and for the counts, which are the reader's
+		// whole Inbox whatever the request narrows.
+		ctes = `
 	open_asks as materialized (
 		select a.id, a.issue_key, a.artifact_id,
 		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
@@ -142,35 +160,27 @@ func build(ctx context.Context, r Request) (statement, error) {
 		from asks a` + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
 		where ` + listed + `
 	),
+	waiting_asks as materialized (
+		select o.type from open_asks o
+		where o.person = ` + login + ` and o.turn = 'human'
+		  and (o.snoozed_until is null or o.snoozed_until <= now())
+	)`
+		if !st.counting {
+			waitingOn := b.bind(waiting) + `::text`
+			ctes += `,
 	ask_entries as (
 		select 'ask'::text as kind, o.id::text as id, o.type, o.at
 		from open_asks o
 		where (` + waitingOn + ` is null or o.person = ` + waitingOn + `)
-		  and (` + issue + ` = '' or o.issue_key = ` + issue + `)
-		  and (` + artifactParam + ` is null or o.artifact_id = ` + artifactParam + `)
+		  and (` + issue() + ` = '' or o.issue_key = ` + issue() + `)
+		  and (` + artifactParam() + ` is null or o.artifact_id = ` + artifactParam() + `)
 	)`
-	entries := `select * from ask_entries`
-	threadsUnread := `0`
-	agentsUnread := `0`
-	threadsByType := `select null::text as type where false`
-	if !atCut {
-		threadRows := inboxsql.MyRepliesInbox
-		agentRoots := inboxsql.MyAgentInboxRoots
-		if r.State == StateUnread {
-			threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRoots
 		}
-		owned := r.Issue != "" || r.Artifact != ""
-		ctes += `,
-	thread_rows as materialized (
-		select u.thread_id, u.kind, u.replied_at
-		` + bindFragment(threadRows, login, issue, artifactParam) + `
-	),
-	thread_entries as (
-		select 'thread'::text as kind, t.thread_id::text as id,
-		       coalesce((select ` + askType + ` from asks a where t.kind = 'ask' and a.id = t.thread_id), 'thread') as type,
-		       t.replied_at as at
-		from thread_rows t
-	),
+		entries = `select * from ask_entries`
+		needing = `select w.type from waiting_asks w`
+		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
+	} else {
+		ctes = `
 	unread_threads as materialized (
 		select coalesce((select ` + askType + ` from asks a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
@@ -179,10 +189,26 @@ func build(ctx context.Context, r Request) (statement, error) {
 		` + bindFragment(inboxsql.MyAgentUnreadRoots, login, rawID(), `null`) + `
 		select r.root_id from roots r
 	)`
-		entries += `
-		union all select * from thread_entries`
-		if !owned {
+		if !st.counting {
+			threadRows := inboxsql.MyRepliesInbox
+			agentRoots := inboxsql.MyAgentInboxRoots
+			if r.State == StateUnread {
+				threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRoots
+			}
 			ctes += `,
+	thread_rows as materialized (
+		select u.thread_id, u.kind, u.replied_at
+		` + bindFragment(threadRows, login, issue(), artifactParam()) + `
+	),
+	thread_entries as (
+		select 'thread'::text as kind, t.thread_id::text as id,
+		       coalesce((select ` + askType + ` from asks a where t.kind = 'ask' and a.id = t.thread_id), 'thread') as type,
+		       t.replied_at as at
+		from thread_rows t
+	)`
+			entries = `select * from thread_entries`
+			if r.Issue == "" && r.Artifact == "" {
+				ctes += `,
 	agent_rows as materialized (
 		` + bindFragment(agentRoots+inboxsql.MyAgentRowsSelect, login, rawID(), `null`) + `
 	),
@@ -190,29 +216,32 @@ func build(ctx context.Context, r Request) (statement, error) {
 		select 'agent'::text as kind, a.root_id as id, 'thread'::text as type, a.replied_at as at
 		from agent_rows a
 	)`
-			entries += `
+				entries += `
 		union all select * from agent_entries`
+			}
 		}
-		threadsUnread = `(select count(*) from unread_threads)`
-		agentsUnread = `(select count(*) from unread_agents)`
-		threadsByType = `select u.type from unread_threads u union all select 'thread' from unread_agents`
+		needing = `select u.type from unread_threads u union all select 'thread' from unread_agents`
+		asksWaiting, threadsUnread = `0`, `((select count(*) from unread_threads) + (select count(*) from unread_agents))`
 	}
-	ctes += `,
+	if !st.counting {
+		ctes += `,
 	entries as materialized (
 		select e.* from (` + entries + `) e
-		where (` + typesParam + ` is null or e.type = any(` + typesParam + `))
-	),
-	waiting_asks as materialized (
-		select o.type from open_asks o
-		where o.person = ` + login + ` and o.turn = 'human'
-		  and (o.snoozed_until is null or o.snoozed_until <= now())
-	),
-	needing as (
-		select w.type from waiting_asks w union all ` + threadsByType + `
+		where (` + typesArg() + `::text[] is null or e.type = any(` + typesArg() + `::text[]))
 	)`
+	}
+	ctes += `,
+	needing as (` + needing + `
+	)`
+	// A statement that counts reads no entry: the total is the list's, and the CTEs the entries
+	// rest on, which no select of it names, are not run.
+	total := `(select count(*) from entries)::int`
+	if st.counting {
+		total = `0`
+	}
 	head := `
-	select now(), (select count(*) from entries)::int,
-	       (select count(*) from waiting_asks)::int, (` + threadsUnread + ` + ` + agentsUnread + `)::int,
+	select now(), pg_current_snapshot()::text, ` + total + `,
+	       ` + asksWaiting + `::int, ` + threadsUnread + `::int,
 	       coalesce((select jsonb_object_agg(n.type, n.count) from (
 	           select type, count(*) as count from needing group by type) n), '{}')`
 	if st.counting {
@@ -225,56 +254,34 @@ func build(ctx context.Context, r Request) (statement, error) {
 	paged as materialized (
 		select e.kind, e.id, e.type, e.at from entries e
 		order by e.at desc, e.id desc
-	),
-	page_asks(ids) as materialized (
-		select coalesce(array_agg(p.id::uuid order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'ask'
-	),
+	)`
+	columns := []string{`array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
+	var gateKeys string
+	if asks {
+		askColumns, askCTEs, err := buildAskParts(ctx, r, &b, login, snoozeColumn, snoozeJoin, atCut)
+		if err != nil {
+			return statement{}, err
+		}
+		ctes += askCTEs
+		columns = append(columns, askColumns...)
+		gateKeys = `
+			select a.issue_key from asks a where a.id = any(` + pageAsks + `) and a.issue_key is not null`
+	} else {
+		ctes += `,
 	page_threads(ids) as materialized (
 		select coalesce(array_agg(p.id::uuid order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'thread'
 	),
 	page_roots(ids) as materialized (
 		select coalesce(array_agg(p.id order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'agent'
 	)`
-	// Each page set is cast, so `= any(...)` reads it as one array: a bare parenthesized subquery
-	// there is the subquery form of ANY, which compares an id with the whole array.
-	askIDs := `(select ids from page_asks)::uuid[]`
-	threadIDs := `(select ids from page_threads)::uuid[]`
-	replyIDs := `(select ids from reply_ids)::uuid[]`
-	rootIDs := `(select ids from page_roots)::text[]`
-	visibility := b.bind(refs.VisibilityArg(r.Who))
-
-	askBlocks, err := refs.ReplyBlocksStatement(refs.ItemAsk)
-	if err != nil {
-		return statement{}, err
-	}
-	commentBlocks, err := refs.ReplyBlocksStatement(refs.ItemComment)
-	if err != nil {
-		return statement{}, err
-	}
-	ctes += `,
-	ask_replies as materialized (
-		select * from (` + bindFragment(inboxsql.AskReplyChains, askIDs) + `) chain
-	),
-	reply_ids(ids) as materialized (
-		select coalesce(array_agg(r.id::uuid), '{}') from ask_replies r
-	),
-	ask_named as materialized (
-		select * from (` + bindFragment(askBlocks, replyIDs, visibility) + `) named
-	),
-	comment_named as materialized (
-		select * from (` + bindFragment(commentBlocks, replyIDs, visibility) + `) named
-	),
-	ask_edits(ask_id, previous, edited_by, at) as materialized (
-		select * from (` + bindFragment(inboxsql.AskEdits(ctx), askIDs+`::text[]`) + `) edit
-	)`
-
-	gateKeys := `
-			select a.issue_key from asks a where a.id = any(` + askIDs + `) and a.issue_key is not null`
-	if !atCut && r.State != StateUnread {
-		gateKeys += `
-			union all
+		columns = append(columns, nulls(askPartColumns)...)
+		gateKeys = `
+			select null::text as issue_key where false`
+		if r.State != StateUnread {
+			gateKeys = `
 			select u.issue_key from user_threads u
-			where u.login = ` + login + ` and u.thread_id = any(` + threadIDs + `) and u.issue_key is not null`
+			where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `) and u.issue_key is not null`
+		}
 	}
 	ctes += `,
 	gate_keys(keys) as materialized (
@@ -285,94 +292,22 @@ func build(ctx context.Context, r Request) (statement, error) {
 	if atCut {
 		openRequests = inboxsql.GateOpenAsksAtCut
 	}
-
-	columns := []string{
-		`array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`,
-		// The asks as listInbox reads them, each with the priority its issue resolves to, climbed
-		// once for the page from the issues of its asks (refs.IssuePriorityTerms), its identity
-		// event and its priority rank.
-		`array(select row(listed.*) from (
-			with recursive subjects as (
-				select distinct i.key from asks a join issues i on i.key = a.issue_key
-				where a.id = any(` + askIDs + `)
-			), ` + refs.IssuePriorityTerms + `
-			select ` + inboxsql.AskReadColumns + `,
-			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
-			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
-			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `
-			` + inboxsql.AskReadFrom + `
-			` + refs.IssuePriorityJoin + snoozeJoin + rankJoin(atCut, `a.issue_key`) + `
-			where a.id = any(` + askIDs + `)
-			order by array_position(` + askIDs + `, a.id)
-		) listed)`,
-		`array(select row(r.*) from ask_replies r)`,
-		`array(select row(side.*) from (` + bindFragment(inboxsql.CommentSideTables, replyIDs) + `) side)`,
-		`array(select row(b.*) from ask_named b)`,
-		`array(select row(b.*) from comment_named b)`,
-		`array(select row(e.*) from ask_edits e)`,
-		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers, askIDs) + `) f)`,
-		`array(select row(reach.*) from (` + bindFragment(inboxsql.AskReaches, askIDs) + `) reach)`,
-	}
-	if atCut {
-		columns = append(columns, `null::record[]`, `null::record[]`, `null::record[]`)
-	} else {
-		count, kinds, excluded, err := refs.BacklinkCountRead(graphstore.KindAsk, refs.AskBacklinkExclusions)
-		if err != nil {
-			return statement{}, err
-		}
-		countArgs := []string{askIDs + `::text[]`, b.bind(kinds), visibility}
-		if excluded != nil {
-			countArgs = append(countArgs, b.bind(excluded))
-		}
-		columns = append(columns,
-			`array(select row(parts.*) from (`+bindFragment(refs.AskPartRowsStatement, askIDs)+`) parts)`,
-			`array(select row(rewritten.*) from (`+bindFragment(inboxsql.AskRewrites, askIDs, b.bind(intervalOf(r.RewriteBound)))+`) rewritten)`,
-			`array(select row(counted.*) from (`+bindFragment(count, countArgs...)+`) counted)`,
-		)
-	}
 	columns = append(columns,
 		`array(select row(review.*) from (`+bindFragment(inboxsql.GateReviews, keys)+`) review)`,
 		`array(select row(request.*) from (`+bindFragment(openRequests, keys)+`) request)`,
 		`array(select row(version.*) from (`+bindFragment(inboxsql.GateVersions, keys)+`) version)`,
 	)
-	if atCut {
-		columns = append(columns, `null::record[]`, `null::record[]`, `null::record[]`, `null::record[]`, `null::record[]`)
+	if asks {
+		columns = append(columns, nulls(threadPartColumns)...)
 	} else {
-		answered := `array(select u.thread_id from user_threads u
-				where u.login = ` + login + ` and u.thread_id = any(` + threadIDs + `)
-				  and u.kind = 'ask' and u.last_reply_id = u.thread_id)`
-		agents := `null::record[]`
-		titles := `null::record[]`
-		if r.Issue == "" && r.Artifact == "" {
-			agents = `array(select row(a.*) from agent_rows a
-				where a.root_id = any(` + rootIDs + `)
-				order by array_position(` + rootIDs + `, a.root_id))`
-			titles = `array(select row(titled.*) from (` + bindFragment(delivery.ResolveSessionTitlesQuery,
-				`array(select distinct a.session_id from agent_rows a where a.root_id = any(`+rootIDs+`))`) + `) titled)`
-		}
-		columns = append(columns,
-			`array(select row(listed.*) from (
-				with recursive page as (
-					select kept.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
-					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
-					from user_threads kept
-					where kept.login = `+login+` and kept.thread_id = any(`+threadIDs+`)
-				),`+bindFragment(inboxsql.MyRepliesPageRest, login)+`
-				order by array_position(`+threadIDs+`, p.thread_id)
-			) listed)`,
-			`array(select row(answer.*) from (`+bindFragment(inboxsql.MyReplyAnswers, answered)+`) answer)`,
-			`array(select row(u.thread_id::text, rank.id, rank.title, rank.rank) from user_threads u `+rankJoin(false, `u.issue_key`)+`
-				where u.login = `+login+` and u.thread_id = any(`+threadIDs+`))`,
-			agents,
-			titles,
-		)
+		columns = append(columns, buildThreadParts(r, login)...)
 	}
-	if r.Trees {
+	if asks && r.Trees {
 		latest := b.bind(int16(pmdoc.DisplayLatest)) + `::smallint`
 		body := b.bind(int16(pmdoc.DisplayBody)) + `::smallint`
 		ctes += `,
 	page_texts as materialized (
-		select row_number() over () as n, sha256(convert_to(t.text, 'UTF8')) as sum, t.mode from (` + pageTexts(askIDs, latest, body) + `
+		select row_number() over () as n, sha256(convert_to(t.text, 'UTF8')) as sum, t.mode from (` + pageTexts(pageAsks, latest, body) + `
 		) t where t.text <> ''
 	)`
 		columns = append(columns, `array(select row(tree.*) from (`+bindFragment(texttrees.ReadStatement,
@@ -388,6 +323,140 @@ func build(ctx context.Context, r Request) (statement, error) {
 	}
 	st.args = b.args
 	return st, nil
+}
+
+// Each page set is cast, so `= any(...)` reads it as one array: a bare parenthesized subquery
+// there is the subquery form of ANY, which compares an id with the whole array.
+const (
+	pageAsks    = `(select ids from page_asks)::uuid[]`
+	pageThreads = `(select ids from page_threads)::uuid[]`
+	pageReplies = `(select ids from reply_ids)::uuid[]`
+	pageRoots   = `(select ids from page_roots)::text[]`
+)
+
+// askPartColumns and threadPartColumns are how many columns each half's own parts take (columns,
+// read.go), which the other half answers as null.
+const (
+	askPartColumns    = 11
+	threadPartColumns = 5
+)
+
+// nulls is n columns that read no record.
+func nulls(n int) []string {
+	columns := make([]string, n)
+	for index := range columns {
+		columns[index] = `null::record[]`
+	}
+	return columns
+}
+
+// buildAskParts writes the ask half's parts: the CTEs over the page's asks and the askPartColumns
+// columns, in read.go's order.
+func buildAskParts(ctx context.Context, r Request, b *binder, login, snoozeColumn, snoozeJoin string, atCut bool) ([]string, string, error) {
+	visibility := b.bind(refs.VisibilityArg(r.Who))
+	askBlocks, err := refs.ReplyBlocksStatement(refs.ItemAsk)
+	if err != nil {
+		return nil, "", err
+	}
+	commentBlocks, err := refs.ReplyBlocksStatement(refs.ItemComment)
+	if err != nil {
+		return nil, "", err
+	}
+	ctes := `,
+	page_asks(ids) as materialized (
+		select coalesce(array_agg(p.id::uuid order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'ask'
+	),
+	ask_replies as materialized (
+		select * from (` + bindFragment(inboxsql.AskReplyChains, pageAsks) + `) chain
+	),
+	reply_ids(ids) as materialized (
+		select coalesce(array_agg(r.id::uuid), '{}') from ask_replies r
+	),
+	ask_named as materialized (
+		select * from (` + bindFragment(askBlocks, pageReplies, visibility) + `) named
+	),
+	comment_named as materialized (
+		select * from (` + bindFragment(commentBlocks, pageReplies, visibility) + `) named
+	),
+	ask_edits(ask_id, previous, edited_by, at) as materialized (
+		select * from (` + bindFragment(inboxsql.AskEdits(ctx), pageAsks+`::text[]`) + `) edit
+	)`
+	columns := []string{
+		// The asks as listInbox reads them, each with the priority its issue resolves to, climbed
+		// once for the page from the issues of its asks (refs.IssuePriorityTerms), its identity
+		// event and its priority rank.
+		`array(select row(listed.*) from (
+			with recursive subjects as (
+				select distinct i.key from asks a join issues i on i.key = a.issue_key
+				where a.id = any(` + pageAsks + `)
+			), ` + refs.IssuePriorityTerms + `
+			select ` + inboxsql.AskReadColumns + `,
+			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
+			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `
+			` + inboxsql.AskReadFrom + `
+			` + refs.IssuePriorityJoin + snoozeJoin + rankJoin(atCut, `a.issue_key`) + `
+			where a.id = any(` + pageAsks + `)
+			order by array_position(` + pageAsks + `, a.id)
+		) listed)`,
+		`array(select row(r.*) from ask_replies r)`,
+		`array(select row(side.*) from (` + bindFragment(inboxsql.CommentSideTables, pageReplies) + `) side)`,
+		`array(select row(b.*) from ask_named b)`,
+		`array(select row(b.*) from comment_named b)`,
+		`array(select row(e.*) from ask_edits e)`,
+		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers, pageAsks) + `) f)`,
+		`array(select row(reach.*) from (` + bindFragment(inboxsql.AskReaches, pageAsks) + `) reach)`,
+	}
+	if atCut {
+		return append(columns, nulls(3)...), ctes, nil
+	}
+	count, kinds, excluded, err := refs.BacklinkCountRead(graphstore.KindAsk, refs.AskBacklinkExclusions)
+	if err != nil {
+		return nil, "", err
+	}
+	countArgs := []string{pageAsks + `::text[]`, b.bind(kinds), visibility}
+	if excluded != nil {
+		countArgs = append(countArgs, b.bind(excluded))
+	}
+	return append(columns,
+		`array(select row(parts.*) from (`+bindFragment(refs.AskPartRowsStatement, pageAsks)+`) parts)`,
+		`array(select row(rewritten.*) from (`+bindFragment(inboxsql.AskRewrites, pageAsks, b.bind(intervalOf(r.RewriteBound)))+`) rewritten)`,
+		`array(select row(counted.*) from (`+bindFragment(count, countArgs...)+`) counted)`,
+	), ctes, nil
+}
+
+// buildThreadParts writes the thread half's threadPartColumns columns, in read.go's order: the
+// page's thread rows as readMyReplies reads them, the answers of the asks whose newest write by
+// somebody else is that answer, each row's priority rank, and the agent rows with their sessions'
+// names, which an owner's narrowing leaves out.
+func buildThreadParts(r Request, login string) []string {
+	answered := `array(select u.thread_id from user_threads u
+				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `)
+				  and u.kind = 'ask' and u.last_reply_id = u.thread_id)`
+	agents, titles := `null::record[]`, `null::record[]`
+	if r.Issue == "" && r.Artifact == "" {
+		agents = `array(select row(a.*) from agent_rows a
+				where a.root_id = any(` + pageRoots + `)
+				order by array_position(` + pageRoots + `, a.root_id))`
+		titles = `array(select row(titled.*) from (` + bindFragment(delivery.ResolveSessionTitlesQuery,
+			`array(select distinct a.session_id from agent_rows a where a.root_id = any(`+pageRoots+`))`) + `) titled)`
+	}
+	return []string{
+		`array(select row(listed.*) from (
+				with recursive page as (
+					select kept.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
+					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
+					from user_threads kept
+					where kept.login = ` + login + ` and kept.thread_id = any(` + pageThreads + `)
+				),` + bindFragment(inboxsql.MyRepliesPageRest, login) + `
+				order by array_position(` + pageThreads + `, p.thread_id)
+			) listed)`,
+		`array(select row(answer.*) from (` + bindFragment(inboxsql.MyReplyAnswers, answered) + `) answer)`,
+		`array(select row(u.thread_id::text, rank.id, rank.title, rank.rank) from user_threads u ` + rankJoin(false, `u.issue_key`) + `
+				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `))`,
+		agents,
+		titles,
+	}
 }
 
 // rankColumns and rankJoin read an issue's priority rank (rankOf). At a cut they read none: the

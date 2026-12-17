@@ -7,10 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -86,22 +89,55 @@ func request(reader, waitingOn, state string) inbox.Request {
 	}
 }
 
-func read(t *testing.T, q store.Queryer, r inbox.Request) inbox.Page {
+func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 	t.Helper()
-	page, err := inbox.Read(t.Context(), q, r)
+	page, err := inbox.Read(t.Context(), pool, r)
 	if err != nil {
 		var failed *pgconn.PgError
 		if errors.As(err, &failed) && failed.Position > 0 {
-			statement, _, _ := inbox.StatementForTest(t.Context(), r)
-			at := int(failed.Position) - 1
-			t.Fatalf("read %+v: %v at:\n%s<<HERE>>%s", r, err, statement[max(0, at-600):at], statement[at:min(len(statement), at+200)])
+			for _, threads := range []bool{false, true} {
+				statement, _, _ := inbox.StatementForTest(t.Context(), r, threads)
+				if at := int(failed.Position) - 1; at < len(statement) {
+					t.Logf("in the half with threads %t:\n%s<<HERE>>%s", threads, statement[max(0, at-600):at], statement[at:min(len(statement), at+200)])
+				}
+			}
 		}
 		t.Fatalf("read %+v: %v", r, err)
 	}
 	return page
 }
 
-func TestReadIsOneStatement(t *testing.T) {
+// statements records the text of each statement a pool sends (a pgx.QueryTracer).
+type statements struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (s *statements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, strings.TrimSpace(data.SQL))
+	return ctx
+}
+
+func (*statements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *statements) since(from int) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.sent[from:])
+}
+
+func (s *statements) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sent)
+}
+
+// TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, a read sends two
+// statements of the Inbox, side by side in two repeatable-read transactions, the second importing
+// the snapshot the first exports; the list and the counts alone, with and without trees.
+func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	for range 497 {
@@ -114,16 +150,30 @@ func TestReadIsOneStatement(t *testing.T) {
 		select $1, gen_random_uuid(), 'comment', 'CORE', $2, now() - (n || ' seconds')::interval,
 		       case when n % 4 = 0 then now() - interval '1 day' else now() end
 		from generate_series(1, 2000) n`, alice, s.issue)
-	counter := &storetest.StatementCounter{}
-	pool := storetest.Traced(t, s.db.Pool, counter, nil)
+	recorded := &statements{}
+	pool := storetest.Traced(t, s.db.Pool, recorded, nil)
 	for _, countsOnly := range []bool{false, true} {
 		for _, trees := range []bool{false, true} {
 			r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
 			r.CountsOnly, r.Trees = countsOnly, trees
-			before := counter.Count()
+			before := recorded.count()
 			page := read(t, pool, r)
-			if sent := counter.Count() - before; sent != 1 {
-				t.Fatalf("Read with counts only %t and trees %t sent %d statements, want 1", countsOnly, trees, sent)
+			var reads, exports, imports, begins int
+			for _, sent := range recorded.since(before) {
+				switch {
+				case strings.HasPrefix(sent, "with recursive"):
+					reads++
+				case sent == "select pg_export_snapshot()":
+					exports++
+				case strings.HasPrefix(sent, "set transaction snapshot '"):
+					imports++
+				case strings.HasPrefix(sent, "begin isolation level repeatable read read only"):
+					begins++
+				}
+			}
+			if reads != 2 || exports != 1 || imports != 1 || begins != 2 {
+				t.Fatalf("counts only %t, trees %t: %d reads, %d exports, %d imports, %d repeatable-read begins; want 2, 1, 1, 2:\n%v",
+					countsOnly, trees, reads, exports, imports, begins, recorded.since(before))
 			}
 			if !countsOnly && (len(page.Asks) != 499 || len(page.Threads) < 2002) {
 				t.Fatalf("Read answered %d asks and %d threads, want 499 and at least 2,002", len(page.Asks), len(page.Threads))
@@ -196,33 +246,38 @@ func TestReadCounts(t *testing.T) {
 	}
 }
 
+// TestCountReadJoinsNoEntryColumns: the counts alone are plain counts: neither half's statement
+// plans an entry, a table only an entry draws, or the thread and agent rows the entries rest on.
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
 	r.CountsOnly, r.Trees = true, true
-	statement, args, err := inbox.StatementForTest(t.Context(), r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := s.db.Pool.Query(t.Context(), "explain "+statement, args...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var plan strings.Builder
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
+	for _, threads := range []bool{false, true} {
+		statement, args, err := inbox.StatementForTest(t.Context(), r, threads)
+		if err != nil {
 			t.Fatal(err)
 		}
-		plan.WriteString(line + "\n")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries", "ask_blocks"} {
-		if strings.Contains(plan.String(), table) {
-			t.Fatalf("the count statement reads %s, which only an entry draws:\n%s", table, plan.String())
+		rows, err := s.db.Pool.Query(t.Context(), "explain "+statement, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan strings.Builder
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan.WriteString(line + "\n")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
+			"ask_blocks", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {
+			if strings.Contains(plan.String(), read) {
+				t.Fatalf("the count statement of the half with threads %t reads %s, which only an entry draws:\n%s", threads, read, plan.String())
+			}
 		}
 	}
 }

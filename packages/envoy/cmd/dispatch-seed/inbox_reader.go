@@ -282,15 +282,15 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		if err != nil {
 			return err
 		}
+		// The message and the session's reply are one statement: the reply's in_reply_to finds the
+		// message, since a foreign key is checked at the end of the statement that writes it.
 		if _, err := tx.Exec(ctx, `
-			insert into messages (id, author, body, created_at, target) values ($1, $2::jsonb, $3, $4, 'session:' || $5);
-		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, session); err != nil {
-			return fmt.Errorf("the reader's message %s: %w", root, err)
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into messages (id, author, body, created_at, target, in_reply_to) values ($1, $2::jsonb, $3, $4, 'session:' || $5, $6)
-		`, reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute), session, root); err != nil {
-			return fmt.Errorf("the session's reply %s: %w", reply, err)
+			insert into messages (id, author, body, created_at, target, in_reply_to)
+			values ($1, $2::jsonb, $3, $4, 'session:' || $5, null),
+			       ($6, $7::jsonb, $8, $9, 'session:' || $5, $1::uuid)
+		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, session,
+			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute)); err != nil {
+			return fmt.Errorf("the reader's message %s and its reply: %w", root, err)
 		}
 		newest = at.Add(time.Minute)
 	}

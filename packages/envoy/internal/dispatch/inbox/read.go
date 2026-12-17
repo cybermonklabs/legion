@@ -4,24 +4,101 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// Read reads r's page of the reader's Inbox in one statement (build) on q and answers its rows.
-// A read at the cut ctx carries answers the asks open at the cut and the ask counts at the cut,
-// and no thread and no agent conversation, which user_threads and the agent marks keep no history
-// of.
-func Read(ctx context.Context, q store.Queryer, r Request) (Page, error) {
-	built, err := build(ctx, r)
+// Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
+// run side by side, each on its own connection, over one snapshot: the ask half's repeatable-read
+// transaction exports its snapshot and the thread half's imports it, so the two read one database
+// state, and Read refuses an answer whose halves report two snapshots. A read at the cut ctx
+// carries is the ask half alone, one statement on the pool: it answers the asks open at the cut and
+// no thread and no agent conversation, which user_threads and the agent marks keep no history of.
+func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		built, err := build(ctx, r, askHalf)
+		if err != nil {
+			return Page{}, err
+		}
+		page, err := readHalf(ctx, pool, built)
+		if err != nil {
+			return Page{}, err
+		}
+		page.AsOf = cut.Time()
+		page.Absent = AbsentAtACut
+		return page, nil
+	}
+	asks, err := build(ctx, r, askHalf)
 	if err != nil {
 		return Page{}, err
 	}
+	threads, err := build(ctx, r, threadHalf)
+	if err != nil {
+		return Page{}, err
+	}
+	exportCtx, err := poolguard.ForConcurrentRead(ctx)
+	if err != nil {
+		return Page{}, err
+	}
+	snapshotOptions := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	exporter, err := pool.BeginTx(exportCtx, snapshotOptions)
+	if err != nil {
+		return Page{}, fmt.Errorf("read the inbox: %w", err)
+	}
+	defer func() { _ = exporter.Rollback(context.WithoutCancel(exportCtx)) }()
+	var snapshot string
+	if err := exporter.QueryRow(exportCtx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
+		return Page{}, fmt.Errorf("export the inbox read's snapshot: %w", err)
+	}
+	if !snapshotID.MatchString(snapshot) {
+		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
+	}
+	var askPage, threadPage Page
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		var err error
+		askPage, err = readHalf(exportCtx, exporter, asks)
+		return err
+	})
+	group.Go(func() error {
+		importCtx, err := poolguard.ForConcurrentRead(groupCtx)
+		if err != nil {
+			return err
+		}
+		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		if err != nil {
+			return fmt.Errorf("read the inbox: %w", err)
+		}
+		defer func() { _ = importer.Rollback(context.WithoutCancel(importCtx)) }()
+		if _, err := importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`); err != nil {
+			return fmt.Errorf("import the inbox read's snapshot: %w", err)
+		}
+		threadPage, err = readHalf(importCtx, importer, threads)
+		return err
+	})
+	if err := group.Wait(); err != nil {
+		return Page{}, err
+	}
+	if askPage.snapshot != threadPage.snapshot {
+		return Page{}, fmt.Errorf("the inbox read's halves read two snapshots, %s and %s", askPage.snapshot, threadPage.snapshot)
+	}
+	return mergeHalves(askPage, threadPage), nil
+}
+
+// snapshotID is what pg_export_snapshot answers, which Read writes into the importer's SET
+// TRANSACTION SNAPSHOT: that statement takes no parameter.
+var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
+
+// readHalf runs one half's statement on q and reads its one row.
+func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, error) {
 	rows, err := q.Query(ctx, built.text, built.args...)
 	if err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
@@ -41,19 +118,63 @@ func Read(ctx context.Context, q store.Queryer, r Request) (Page, error) {
 	if err := rows.Err(); err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		page.AsOf = cut.Time()
-		page.Absent = AbsentAtACut
-	}
 	return page, nil
+}
+
+// mergeHalves is the page of the ask half and the thread half: the entries of both newest first,
+// ids breaking ties as the statements order them, the counts and the total summed, the gates of
+// both, and the time of the ask half's transaction, which exported the snapshot both read. The
+// ask half holds every ask row and the trees; the thread half every thread and agent row and the
+// sessions' names, so each entry's index stays the index of its row.
+func mergeHalves(asks, threads Page) Page {
+	page := asks
+	page.Threads, page.Agents, page.Titles = threads.Threads, threads.Agents, threads.Titles
+	page.Entries = make([]Entry, 0, len(asks.Entries)+len(threads.Entries))
+	page.ids = make([]string, 0, cap(page.Entries))
+	for a, t := 0, 0; a < len(asks.Entries) || t < len(threads.Entries); {
+		if t == len(threads.Entries) || (a < len(asks.Entries) && newerEntry(asks.Entries[a], asks.ids[a], threads.Entries[t], threads.ids[t])) {
+			page.Entries, page.ids = append(page.Entries, asks.Entries[a]), append(page.ids, asks.ids[a])
+			a++
+			continue
+		}
+		page.Entries, page.ids = append(page.Entries, threads.Entries[t]), append(page.ids, threads.ids[t])
+		t++
+	}
+	page.Gates = Gates{
+		Reviews:  append(asks.Gates.Reviews, threads.Gates.Reviews...),
+		Requests: append(asks.Gates.Requests, threads.Gates.Requests...),
+		Versions: append(asks.Gates.Versions, threads.Gates.Versions...),
+	}
+	page.Counts.AsksWaiting += threads.Counts.AsksWaiting
+	page.Counts.ThreadsUnread += threads.Counts.ThreadsUnread
+	page.Counts.NeedsYou = page.Counts.AsksWaiting + page.Counts.ThreadsUnread
+	byType := make(map[string]int, len(asks.Counts.ByType)+len(threads.Counts.ByType))
+	for _, counts := range []map[string]int{asks.Counts.ByType, threads.Counts.ByType} {
+		for kind, count := range counts {
+			byType[kind] += count
+		}
+	}
+	page.Counts.ByType = byType
+	page.Total += threads.Total
+	return page
+}
+
+// newerEntry says whether entry a, of id aID, comes before entry b, of id bID: the newer first,
+// and of two at one moment the greater id, as each half's statement orders its entries.
+func newerEntry(a Entry, aID string, b Entry, bID string) bool {
+	if !a.At.Equal(b.At) {
+		return a.At.After(b.At)
+	}
+	return aID > bID
 }
 
 // errNoRow is a statement that answered no row, which it never does: its select reads no table.
 var errNoRow = errors.New("the inbox statement answered no row")
 
-// columns is what the statement's one row holds, in its select's order (build).
+// columns is what a half's statement's one row holds, in its select's order (build).
 type columns struct {
 	asOf                                  time.Time
+	snapshot                              string
 	total, asksWaiting, threadsUnread     int
 	byType                                map[string]int
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
@@ -66,7 +187,7 @@ type columns struct {
 }
 
 func (c *columns) targets(counting bool) []any {
-	head := []any{&c.asOf, &c.total, &c.asksWaiting, &c.threadsUnread, &c.byType}
+	head := []any{&c.asOf, &c.snapshot, &c.total, &c.asksWaiting, &c.threadsUnread, &c.byType}
 	if counting {
 		return head
 	}
@@ -86,9 +207,10 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
 	page := Page{
-		Counts: Counts{AsksWaiting: c.asksWaiting, ThreadsUnread: c.threadsUnread, NeedsYou: c.asksWaiting + c.threadsUnread, ByType: c.byType},
-		Total:  c.total,
-		AsOf:   c.asOf,
+		Counts:   Counts{AsksWaiting: c.asksWaiting, ThreadsUnread: c.threadsUnread, NeedsYou: c.asksWaiting + c.threadsUnread, ByType: c.byType},
+		Total:    c.total,
+		AsOf:     c.asOf,
+		snapshot: c.snapshot,
 	}
 	if page.Counts.ByType == nil {
 		page.Counts.ByType = map[string]int{}
@@ -119,7 +241,7 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		default:
 			return Page{}, fmt.Errorf("read an inbox entry of kind %q, which is no kind", entry.Kind)
 		}
-		page.Entries = append(page.Entries, entry)
+		page.Entries, page.ids = append(page.Entries, entry), append(page.ids, id)
 	}
 	ask := func(id string) (*AskRow, error) {
 		index, held := asks[id]

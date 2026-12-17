@@ -19,8 +19,7 @@
   },
   "required": [
     "items",
-    "counts",
-    "total"
+    "counts"
   ],
   "type": "object"
 }

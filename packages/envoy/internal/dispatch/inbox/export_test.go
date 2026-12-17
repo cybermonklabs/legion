@@ -7,9 +7,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// StatementForTest is the one statement Read sends for r, and its arguments.
-func StatementForTest(ctx context.Context, r Request) (string, []any, error) {
-	built, err := build(ctx, r)
+// StatementForTest is the statement Read sends for r's ask half, or its thread half where threads
+// is true, and its arguments.
+func StatementForTest(ctx context.Context, r Request, threads bool) (string, []any, error) {
+	which := askHalf
+	if threads {
+		which = threadHalf
+	}
+	built, err := build(ctx, r, which)
 	return built.text, built.args, err
 }
 
