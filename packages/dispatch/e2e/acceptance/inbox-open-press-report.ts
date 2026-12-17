@@ -144,6 +144,7 @@ import {
   REQUIRED_PRESSES,
   type RecordedSeed,
   type ResourceEntry,
+  type ResponseEntry,
   type ResultSnapshot,
   type RumActionEvent,
   type RunHead,
@@ -153,6 +154,7 @@ import {
   SIZING_LABELS,
   SIZING_READS,
   type SizingFigure,
+  type SizingSource,
   type SizingUnit,
   THREAD_FIGURE_KINDS,
   threadViewProblems,
@@ -1218,7 +1220,13 @@ function figureProblems(stored: unknown, unit: SizingUnit): string[] {
   ];
   for (const [name, field] of provenance) if (!written(field)) problems.push(`no ${name}`);
   if (source === null || typeof source !== "object") return [...problems, "no source"];
-  const { read, request, credential, ended } = source as Partial<Record<string, unknown>>;
+  const {
+    read,
+    request,
+    credential,
+    ended,
+    unit: measured,
+  } = source as Partial<Record<keyof SizingSource, unknown>>;
   if (!written(read)) problems.push("its source names no read");
   else if (!Object.hasOwn(SIZING_READS, read)) {
     problems.push(`its source's read ${read} is not a permitted read`);
@@ -1232,8 +1240,7 @@ function figureProblems(stored: unknown, unit: SizingUnit): string[] {
       `its read used ${written(credential) ? credential : "no named access"}, not the reader's own access`
     );
   }
-  if (source.unit !== unit)
-    problems.push(`its read measured ${source.unit ?? "no unit"}, not ${unit}`);
+  if (measured !== unit) problems.push(`its read measured ${measured ?? "no unit"}, not ${unit}`);
   if (ended !== "complete" && ended !== "refused" && ended !== "partial") {
     problems.push("its source says not how its read ended");
   } else if (label === "measured" && ended !== "complete") {
