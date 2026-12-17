@@ -216,17 +216,19 @@ const searchIndexOutlivedBuildEndedLine = "dispatch: the index build that ran on
 const searchIndexOutlivedBuildUnreadLine = "dispatch: the index build that ran on past this process's stop ended with an error, and the index's state could not be read"
 
 // searchIndexBM25RepackLine is the ERROR line buildSearchIndexes writes after it builds a bm25
-// index over a search_items that held rows when the builds began, with the index, the defect
-// (searchBM25HOTRootDefect) and the repack's README section (searchBM25RepackProcedure). Such a
-// build records each HOT-updated row under its chain's root, so where a root's line pointer comes
-// after the row's live version on its page, the index's documents are out of CTID order;
-// pg_textsearch 1.5.1 merges segments as if they were in that order, and its multi-word scoring
-// then leaves a query word out of some rows' scores. A repack rebuilds every index over a heap
-// with no HOT chains; a REINDEX reads the same heap and does not.
+// index over a search_items that held a row when the call's first bm25 build began, or as it
+// leaves such a build to run on past ctx's end (no later call logs it, since the next finds the
+// index valid), with the index, the defect (searchBM25HOTRootDefect) and the repack's README
+// section (searchBM25RepackProcedure). Such a build records each HOT-updated row under its chain's
+// root, so where a root's line pointer comes after the row's live version on its page, the
+// index's documents are out of CTID order; pg_textsearch 1.5.1 merges segments as if they were in
+// that order, and its multi-word scoring then leaves a query word out of some rows' scores. A
+// repack rebuilds every index over a heap with no HOT chains; a REINDEX reads the same heap and
+// does not.
 const searchIndexBM25RepackLine = "dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores"
 
-// searchBM25HOTRootDefect is the pg_textsearch defect searchIndexBM25RepackLine names, by the
-// title of its upstream report.
+// searchBM25HOTRootDefect is the pg_textsearch defect searchIndexBM25RepackLine names: the
+// project's name, then the title of its report for the project.
 const searchBM25HOTRootDefect = "pg_textsearch: Multi-term scores leave out a term after a merge when the index was built over HOT-updated rows"
 
 // searchBM25RepackProcedure is the README section that gives the repack's command and its rules.
@@ -299,9 +301,10 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // on search_items with DROP INDEX CONCURRENTLY:
 // the leftover of a build that failed, which IF NOT EXISTS would skip over. It logs each build's
 // start, and its end with how long it took, and after a bm25 build over a search_items that held a
-// row when its first bm25 build began, searchIndexBM25RepackLine at ERROR. A build that fails
-// releases the key and connection, diagnoses any timed-out wait, then returns its error with the
-// names built before it; the next call drops the INVALID index it left and builds it again.
+// row when its first bm25 build began (or as it leaves such a build to run on past ctx's end),
+// searchIndexBM25RepackLine at ERROR. A build that fails releases the key and connection,
+// diagnoses any timed-out wait, then returns its error with the names built before it; the next
+// call drops the INVALID index it left and builds it again.
 //
 // It frees the key before it closes the connection, so the key is free when it returns; a try
 // another session's key refused takes nothing, so its connection goes back to the pool. Where ctx
@@ -370,6 +373,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		})
 		if buildErr != nil {
 			if outlived {
+				if bm25 && heldRows {
+					slog.Error(searchIndexBM25RepackLine, "index", index.Name, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
 			}
 			failedIndex = index.Name

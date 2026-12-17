@@ -233,8 +233,8 @@ func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	empty := withoutSearchIndexes(t)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	if _, err := empty.BuildSearchIndexes(ctx); err != nil {
-		t.Fatalf("the build over an empty search_items: %v", err)
+	if built, err := empty.BuildSearchIndexes(ctx); err != nil || !slices.Equal(built, searchIndexNames()) {
+		t.Fatalf("the build over an empty search_items built %q, %v; want every search index", built, err)
 	}
 	if lines := loggedLines(records, searchIndexBM25RepackLine); len(lines) != 0 {
 		t.Fatalf("the build over an empty search_items logged %d lines reading %q; want none", len(lines), searchIndexBM25RepackLine)
@@ -252,12 +252,11 @@ func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	if _, err := held.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("the build over a search_items that holds a row: %v", err)
 	}
-	var bm25 []string
-	for _, index := range searchIndexes {
-		if strings.Contains(index.Statement, searchBM25ConfigMarker) {
-			bm25 = append(bm25, index.Name)
-		}
-	}
+	// The nine bm25 indexes of searchIndexes, named outright so the expectation is not derived from
+	// the test the code under test uses.
+	bm25 := []string{"search_items_name_bm25_issue", "search_items_name_bm25_document", "search_items_name_bm25",
+		"search_items_bm25_ask", "search_items_bm25_message", "search_items_bm25_issue", "search_items_bm25_comment",
+		"search_items_bm25_document", "search_items_bm25"}
 	lines := loggedLines(after, searchIndexBM25RepackLine)
 	var named []string
 	for _, line := range lines {
@@ -705,6 +704,57 @@ func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t 
 	if builds := indexBuilds(t, store, slow.Name); len(builds) != 0 {
 		t.Fatalf("after the stop, backends build %s: %v; want none", slow.Name, builds)
 	}
+}
+
+// A bm25 build over rows that runs on past its process's context logs searchIndexBM25RepackLine as
+// buildSearchIndexes leaves it to run: no later call logs it, since the next finds the index valid
+// and skips it. The index is slowBM25SearchIndex's, a bm25 index over rows whose build takes about
+// 3 s; the test ends the call's context mid-build (endSlowBuildInMidway) and waits for the backend
+// to finish the index.
+func TestAnOutlivedBM25BuildOverRowsLogsTheRepackItNeeds(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
+	store := openTestStore(t)
+	slow := slowBM25SearchIndex(t, store)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	pid, oid := endSlowBuildInMidway(t, store, slow)
+	oneLine(t, records, searchIndexBuildOutlivedLine)
+	line := oneLine(t, records, searchIndexBM25RepackLine)
+	if line.Level != slog.LevelError {
+		t.Fatalf("the outlived bm25 build's repack line is at %s; want ERROR", line.Level)
+	}
+	if index := loggedAttr(t, line, "index").String(); index != slow.Name {
+		t.Fatalf("the outlived bm25 build's repack line names the index %q; want %q", index, slow.Name)
+	}
+	awaitIndexValid(t, store, slow.Name, oid, pid)
+}
+
+// slowBM25SearchIndexName is the name of slowBM25SearchIndex's index.
+const slowBM25SearchIndexName = "search_index_test_slow_bm25"
+
+// slowBM25SearchIndex makes a bm25 index on search_items whose concurrent build takes seconds, as
+// slowSearchIndex does for a btree: 150 rows of search_items, and a bm25 index over an immutable
+// function that sleeps 20 ms a row. Its statement holds searchBM25ConfigMarker, as every bm25
+// index of searchIndexes does, so buildSearchIndexes treats it as one.
+func slowBM25SearchIndex(t *testing.T, store *Store) SearchIndex {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := store.Pool.Exec(ctx, `create function search_index_test_slow_text(id text) returns text
+		language plpgsql immutable as $$
+		begin
+			perform pg_sleep(0.02);
+			return 'a slow build of ' || id;
+		end $$`); err != nil {
+		t.Fatalf("make the slow bm25 index's function: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'comment', 'slow-bm25-' || i, now(), 'comment', 'slow-bm25-' || i, 'a slow build', to_tsvector('english', 'a slow build')
+		from generate_series(1, 150) i`); err != nil {
+		t.Fatalf("write the slow bm25 index's rows of search_items: %v", err)
+	}
+	return SearchIndex{slowBM25SearchIndexName, `create index concurrently if not exists search_index_test_slow_bm25
+    on search_items using bm25 ((search_index_test_slow_text(id)))
+    with (text_config = ` + searchBM25ConfigMarker + `);`}
 }
 
 // A build that runs on past its context's end and then fails, in a process that still runs, logs
