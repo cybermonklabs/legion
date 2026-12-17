@@ -48,6 +48,10 @@ const (
 	FailedTargetsVersionOne = 1
 )
 
+// FailedStatuses are the test-summary statuses of a target that failed: the only statuses a
+// failed target of the file may have. A target with another status names no member.
+var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
+
 // FailedTargetsFile is the failed-target file's JSON object. Its fields:
 //
 //   - version: FailedTargetsVersion.
@@ -77,7 +81,9 @@ const (
 //     above it), so it is left out.
 //   - targets: each failed target whose inputs the producer read whole (the reader removes a
 //     member that a target names alone, so a target with part of its inputs is left out, and
-//     complete is then false), sorted by label, with label (as Bazel's build events name it),
+//     complete is then false), and only a target that failed: one that never ran or passed is
+//     left out, complete is then false, and the reader names no member from a target whose
+//     status is not one of FailedStatuses. Sorted by label, with label (as Bazel's build events name it),
 //     status (the test summary's overall status: FLAKY, FAILED, TIMEOUT, REMOTE_FAILURE or
 //     FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and failed to build)
 //     and inputs: the repository files the target reads, sorted, relative to the workspace.
@@ -221,6 +227,12 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 		c.Complete = c.Complete && f.Complete
 		rule := newReachRule(f)
 		for _, t := range f.Targets {
+			if !slices.Contains(FailedStatuses, t.Status) {
+				// A target that did not fail (one that never ran has no status) shows nothing a
+				// member broke, so it names no member, and the run is not shown whole.
+				c.Complete = false
+				continue
+			}
 			if len(t.Inputs) == 0 {
 				// Every rule reads its own BUILD file, so a target with no inputs is one whose
 				// inputs the writer could not read: it cannot show that no member reaches it.

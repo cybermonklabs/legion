@@ -38,7 +38,8 @@ of deps(label)), the same of the tools ci.yaml executes, ci.yaml's executed file
 query --output=streamed_jsonproto) and the checkout. A file it cannot show complete says so
 (complete false, reason), and the run then cannot land on it: a failed test that can read a state
 no input shows (outside the sandbox, on the network, or on a server the job's tests share) makes
-it so. A failed target whose files did not all read is left out. The file is compact JSON within
+it so. Only a target whose outcome is FAIL with a failed status goes in, and only when its files
+all read; every other target is left out, as a reason. The file is compact JSON within
 the reader's FailedTargetsLimit; past it the targets whose entries are largest are left out.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
 
@@ -48,8 +49,6 @@ var globalNames = []string{
 	"WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", "bun.lock", "go.mod", "go.sum", "go.work",
 	"go.work.sum", "package.json",
 }
-
-var failedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
 var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 
@@ -164,8 +163,15 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			reason("%s is %s, complete %t: %s", t.Label, t.Outcome, t.Complete, strings.Join(t.Reasons, "; "))
 		}
 		target := mergebot.FailedTarget{Label: t.Label, Status: t.Status}
-		if !slices.Contains(failedStatuses, target.Status) {
-			reason("%s has the status %q, none of %s", t.Label, target.Status, strings.Join(failedStatuses, ", "))
+		if !slices.Contains(mergebot.FailedStatuses, target.Status) {
+			reason("%s has the status %q, none of %s", t.Label, target.Status, strings.Join(mergebot.FailedStatuses, ", "))
+		}
+		if t.Outcome != "FAIL" || !slices.Contains(mergebot.FailedStatuses, target.Status) {
+			// A test that never ran (a build failure stops the leg's other tests) or a pass the
+			// verdict could not show whole failed nothing a member could have broken: kept, it
+			// would name a member alone whose change caused nothing.
+			reason("%s is left out, as it did not fail", t.Label)
+			continue
 		}
 		own, ok := queried[t.Label]
 		if !ok {

@@ -7,8 +7,10 @@ body: |-
   whose rule sets local = True, or one tagged job-service=<service> keeps its
   target, so a member whose change reaches it still leaves, but makes the file
   incomplete. The reader reads a version-1 file as incomplete. The writer leaves
-  out a failed target whose files did not all read, so it can no longer remove
-  the wrong member alone, and writes compact JSON within the reader's 32 MiB,
+  out a failed target whose files did not all read, and any target that did not
+  fail (a test a build failure stopped, or a pass with incomplete evidence),
+  which the reader also names no member from, so the bot can no longer remove
+  the wrong member alone; and it writes compact JSON within the reader's 32 MiB,
   leaving out the largest entries past it, so the bot still reads a run with
   many failures, as incomplete evidence no group lands on, instead of retrying a
   file it cannot read.

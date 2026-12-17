@@ -193,6 +193,33 @@ func TestMergeBotRedGroupReadsAVersionOneFileAsIncomplete(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
 }
 
+// A target whose status says it did not fail (a test that never ran has none) is no failed target:
+// a member its inputs reach caused nothing the file shows, so it names no member, and the file
+// reads as incomplete. A file whose targets all did not fail names no cause.
+func TestMergeBotRedGroupATargetThatDidNotFailNamesNoMember(t *testing.T) {
+	t.Parallel()
+	file := func(status string) []byte {
+		return []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[` +
+			`{"label":"//a:a_test","status":"FAILED_TO_BUILD","inputs":["a/BUILD.bazel","a/a.go"]},` +
+			`{"label":"//b:b_test","status":"` + status + `","inputs":["b/BUILD.bazel","b/b.go"]}]}`)
+	}
+	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
+	for _, status := range []string{"", "PASSED", "NO_STATUS"} {
+		c := mergebot.FindCause(failureEntries(file(status)), members)
+		if c.Complete {
+			t.Errorf("status %q: cause %+v reads as complete", status, c)
+		}
+		if got, leave := c.Verdict(); got != mergebot.CauseLeaves || !slices.Equal(leave, []int{1}) {
+			t.Errorf("status %q: verdict %s leaving %v; want #1 alone, as //b:b_test did not fail", status, got, leave)
+		}
+	}
+	wantVerdict(t, mergebot.FindCause(failureEntries(file("FLAKY")), members), mergebot.CauseLeaves, []int{1, 2})
+	only := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","b"],"targets":[{"label":"//b:b_test","status":"","inputs":["b/BUILD.bazel","b/b.go"]}]}`)
+	if c := mergebot.FindCause(failureEntries(only), members); c.Unknown == "" {
+		t.Fatalf("a file of a target that did not fail named a cause: %+v", c)
+	}
+}
+
 // A file of Bazel's own configuration that no graph edge reaches (the artifact's global names
 // and suffixes), and any file under a global directory (the workflows, which set every job's
 // flags and services and are no input of any target), reaches every failed target.

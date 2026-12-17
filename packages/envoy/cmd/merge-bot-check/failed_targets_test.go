@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -284,6 +285,128 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 				t.Fatalf("verdict %s leaving %v; both members may be the cause, so the group splits", verdict, leave)
 			}
 		})
+	}
+}
+
+// Only a target the verdict shows failing goes into the file. A test that never ran (CI's bazel
+// test stops a leg's other tests at a build failure) or a pass whose evidence is incomplete failed
+// nothing the file can show, so a member whose change reaches it caused nothing there: kept, it
+// would name that member alone beside the one that broke the build. The file leaves it out and is
+// not complete.
+func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
+	t.Parallel()
+	const passed = `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`
+	for _, tc := range []struct {
+		name, b  string
+		complete bool
+	}{
+		{"b never ran: the build failure of a stopped the leg", `{"label":"//b:b_test","outcome":"INCOMPLETE","complete":false,"reasons":["no result: the command stopped"],"status":""}`, false},
+		{"b passed with incomplete evidence", `{"label":"//b:b_test","outcome":"PASS","complete":false,"reasons":["an attempt has no result"],"status":"PASSED"}`, false},
+		{"control: b passed", passed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLegWorkspace(t)
+			rewrite(t, w.in.verdict, passed, tc.b)
+			rewrite(t, w.in.verdict, `"status":"FAILED"`, `"status":"FAILED_TO_BUILD"`)
+			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rules, err := os.ReadFile(w.in.rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules = append(rules, `{"type":"RULE","rule":{"name":"//b:b_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]}]}}`+"\n"...)
+			if err := os.WriteFile(w.in.rules, rules, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			file := failedTargetsFile(w.in)
+			if file.Complete != tc.complete || len(file.Targets) != 1 || file.Targets[0].Label != "//a:a_test" {
+				t.Fatalf("complete %t, targets %+v (%s); want //a:a_test alone, complete %t", file.Complete, file.Targets, file.Reason, tc.complete)
+			}
+			b, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// #1 breaks //a; #2 touches only b.
+			members := []mergebot.MemberChange{{Number: 1, Files: []string{"a/a_test.sh"}}, {Number: 2, Files: []string{"b/BUILD.bazel"}}}
+			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{1}) {
+				t.Fatalf("verdict %s leaving %v; only #1 broke a failed target", verdict, leave)
+			}
+		})
+	}
+}
+
+// limited cuts a file whose JSON and newline pass the limit: it keeps the failed targets whose
+// entries are smallest, as many as fit, in label order, with the newline at most the limit, so no
+// cut file is one byte past what the reader takes. A file that fits with its newline is unchanged.
+func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *testing.T) {
+	t.Parallel()
+	target := func(name string, inputs int) mergebot.FailedTarget {
+		files := make([]string, inputs)
+		for i := range files {
+			files[i] = fmt.Sprintf("%s/f%03d.go", name, i)
+		}
+		return mergebot.FailedTarget{Label: "//" + name + ":t", Status: "FAILED", Inputs: files}
+	}
+	file := mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"},
+		GlobalSuffixes: []string{}, GlobalDirs: []string{}, Packages: []string{""},
+		Targets: []mergebot.FailedTarget{target("a", 40), target("b", 5), target("c", 20), target("d", 10)}}
+	// By the size of their entries: b, d, c, a.
+	smallest := []mergebot.FailedTarget{file.Targets[1], file.Targets[3], file.Targets[2], file.Targets[0]}
+	whole, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, got, err := limited(file, len(whole)+1); err != nil || !bytes.Equal(data, whole) || !got.Complete {
+		t.Fatalf("a file that fits with its newline was changed: %d bytes, complete %t, %v", len(data), got.Complete, err)
+	}
+	labels := func(targets []mergebot.FailedTarget) []string {
+		var out []string
+		for _, target := range targets {
+			out = append(out, target.Label)
+		}
+		return out
+	}
+	checked := map[int]bool{}
+	for limit := 1; limit <= len(whole); limit++ {
+		data, got, err := limited(file, limit)
+		if err != nil {
+			continue
+		}
+		k := len(got.Targets)
+		checked[k] = true
+		if len(data)+1 > limit || got.Complete {
+			t.Fatalf("limit %d: %d bytes with the newline, complete %t; want an incomplete file within the limit", limit, len(data)+1, got.Complete)
+		}
+		want := labels(smallest[:k])
+		slices.Sort(want)
+		if !slices.Equal(labels(got.Targets), want) {
+			t.Fatalf("limit %d: kept %v, want the %d smallest %v", limit, labels(got.Targets), k, want)
+		}
+		if k == len(smallest) {
+			t.Fatalf("limit %d: kept every target of a file past the limit", limit)
+		}
+		// One more of the smallest would not fit.
+		more := got
+		more.Targets = slices.Clone(smallest[:k+1])
+		slices.SortFunc(more.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
+		more.Reason = strings.Replace(got.Reason, fmt.Sprintf("%d of the leg's", len(smallest)-k), fmt.Sprintf("%d of the leg's", len(smallest)-k-1), 1)
+		if k+1 == len(smallest) {
+			more = file
+		}
+		encoded, err := json.Marshal(more)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded)+1 <= limit {
+			t.Fatalf("limit %d: kept %d targets where %d fit (%d bytes with the newline)", limit, k, k+1, len(encoded)+1)
+		}
+	}
+	for k := range len(smallest) {
+		if !checked[k] {
+			t.Fatalf("no limit kept exactly %d targets; checked %v", k, checked)
+		}
 	}
 }
 
