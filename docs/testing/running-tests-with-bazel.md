@@ -62,6 +62,8 @@ Every CI job that builds or tests runs its sandboxed actions under linux-sandbox
 A service owner that reads no job's server carries `block-network`, and reuses results like any other test unless it is tagged `external`, `no-sandbox`, `requires-network` or `local`: a sandbox exit keeps it `external`, which `cacheable` lifts only for `no-sandbox` and `local`.
 One that also reads a job's server names it in `job_services`, carries `job-service=<name>`, receives `requires-network` and stays `external`.
 Any target that uses `no-sandbox`, `requires-network` or `local` is also external by default.
+`scripts/convert-uncached-tests.py` converts such tests a category at a time, from a census of what each one reached with the network blocked and no job server's URL set: a Go test that reached only the job's Postgres names `services = ["postgres"]`, and a test that reached nothing loses its sandbox exits.
+Its report names each call it converts, pins or refuses, and why; `//scripts:convert_uncached_tests_test` runs it on fixtures.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
