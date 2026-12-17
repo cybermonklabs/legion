@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The descriptions of `GET /api/v1/whoami` in `schemas/dispatch-openapi/` and of `GET /api/v2/me` in
+  `schemas/dispatch-openapi-v2/`, and the scope notes of `src/dispatch-api-user.ts` and
+  `src/dispatch-api-constants.ts`, say that the token of any account entry the broker's
+  `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, such as a project controller's, answers
+  `["issue-create"]`, not a project controller's token alone.
+time: 2026-12-17T18:09:58Z
+custom:
+  Issue: pr10162

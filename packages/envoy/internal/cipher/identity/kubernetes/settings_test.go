@@ -335,6 +335,8 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 		publicSA    = "system:serviceaccount:example-ns:example-public"
 		personless  = "system:serviceaccount:example-ns:example-personless"
 		fixed       = "system:serviceaccount:example-ns:example-fixed"
+		// otherDaemon fixes another project's daemon session, which no entry may be marked under.
+		otherDaemon = "system:serviceaccount:example-ns:example-other-daemon"
 		reader      = "system:serviceaccount:example-ns:example-reader"
 		unlisted    = "system:serviceaccount:example-ns:example-unlisted"
 	)
@@ -348,6 +350,7 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 			publicSA + "==ada@example.com",
 			personless + "==",
 			fixed + "=PROJA=ada@example.com=fixed-session",
+			otherDaemon + "=PROJA=ada@example.com=legion-daemon:PROJB",
 		}, " ")
 		e["BROKER_EXCHANGE_READ_ACCOUNTS"] = reader + "=example-reader=example-reader-session"
 		e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=PROJA"
@@ -415,6 +418,8 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", personless, "BROKER_EXCHANGE_ACCOUNTS"}},
 		{name: "daemon account entry fixing legion-daemon session", value: daemon,
 			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", daemon, "BROKER_EXCHANGE_ACCOUNTS", "legion-daemon:PROJA"}},
+		{name: "account entry fixing another project's legion-daemon session", value: otherDaemon,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", otherDaemon, "BROKER_EXCHANGE_ACCOUNTS", "legion-daemon:PROJB"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := base()

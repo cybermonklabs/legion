@@ -178,6 +178,8 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Project, e.Person, e.Job = "", "", jobList(t, project) })},
 		{name: "daemon fixed session",
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = fixedSession })},
+		{name: "another project's daemon fixed session",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = "legion-daemon:OTHER" })},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{tc.entry}})

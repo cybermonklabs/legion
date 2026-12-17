@@ -275,9 +275,10 @@ type Caller struct {
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
 	LegionStatus bool
 	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
-	// ordinary (non-consented) token. The broker grants that scope to a marked project
-	// controller's own account entry alone. This package reads the word and decides nothing with
-	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
+	// ordinary (non-consented) token. The broker grants that scope only to the token of an account
+	// entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks, such as a project controller's. This
+	// package reads the word and decides nothing with it: the reader decides what it allows
+	// (Dispatch, brokerTokenActor). A Dispatch sign-in's
 	// consented token carries its approved scopes in Consented instead.
 	IssueCreate bool
 }

@@ -82,8 +82,8 @@ const (
 	// depend on that setting. A ProjectScopeConsented token holds it when its person approved it
 	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other kind of
 	// token: the token of an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks, such as a
-	// project controller's, which names one project and a person and is no Legion daemon's own
-	// entry, for a trade that does not ask for ScopeRead. That entry decides it, never the
+	// project controller's, which names one project and a person and fixes no Legion daemon's
+	// session, for a trade that does not ask for ScopeRead. That entry decides it, never the
 	// request: the exchange client is not registered for it, so the library refuses a request
 	// that names it invalid_scope.
 	ScopeIssueCreate = "issue-create"
@@ -837,8 +837,8 @@ type Introspection struct {
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
 	// its person; ScopeResults when a result entry minted it; ScopeLegionStatus when a Legion
 	// daemon's own entry minted it and its trade did not ask for ScopeRead; ScopeIssueCreate when
-	// an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks minted it, a project
-	// controller's own, and its trade did not ask for ScopeRead. A
+	// an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks minted it, such as a project
+	// controller's, and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
 	// A confirmed box sign-in's ordinary exchange holds "person approve".

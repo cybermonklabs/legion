@@ -105,10 +105,11 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
-// issueCreateScopes is the scopes of a marked project controller's own broker token:
+// issueCreateScopes is the scopes of the broker token of an account entry
+// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks, such as a project controller's:
 // model.ScopeIssueCreate alone. It is a slice of its own, as brokerPersonScopes is, so no request
 // allocates one and nothing appends to another credential's scopes. Read it, never write it:
-// every marked controller's credential shares this one slice.
+// every such credential shares this one slice.
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
 // brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,

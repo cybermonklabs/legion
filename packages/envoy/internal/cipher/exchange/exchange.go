@@ -214,8 +214,8 @@ type Claims struct {
 	LegionStatus bool
 	// IssueCreate is true for the token of an account entry marked by
 	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: a Kubernetes service account, such as a project
-	// controller's, naming one project and a person, whose entry is not a Legion daemon's own. Such
-	// a token is ProjectScopeNamed with that one project and holds the OAuth scope
+	// controller's, naming one project and a person, whose entry fixes no Legion daemon's
+	// session. Such a token is ProjectScopeNamed with that one project and holds the OAuth scope
 	// oauthwire.ScopeIssueCreate when not narrowed to reading (oauth.writeProjectScope), which
 	// Dispatch holds strictly to that one project for issue creation. Only the kubernetes identity
 	// provider sets it, never alongside LegionStatus; a job entry, a read entry, an entry naming no

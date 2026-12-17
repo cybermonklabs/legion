@@ -33,7 +33,8 @@ type AccountEntry struct {
 	// IssueCreate marks a service account (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), such as a
 	// project controller's, whose named tokens hold the OAuth scope oauthwire.ScopeIssueCreate when
 	// not narrowed to reading. Such an entry must name one Project and a Person, must not carry
-	// Job, and must not be a Legion daemon's own (isLegionDaemon), whose token holds legion-status.
+	// Job, and must not fix a Legion daemon's session (exchange.DaemonNamed), as the daemon's own
+	// entry does, whose token holds legion-status.
 	// It may fix a Session: a controller's entry fixes none, so the controller keeps its own
 	// dynamic session across resume and fresh-session replacement.
 	IssueCreate bool
