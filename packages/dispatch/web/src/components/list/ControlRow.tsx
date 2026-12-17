@@ -81,14 +81,15 @@ interface LineLayout {
 type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
 
 /** How much narrower the row's search box can still draw: its slot's width less its placeholder's
- *  (`data-row-search-floor`), the width the slot never narrows past, and one pixel more: the box
- *  lays its field out in whole pixels, so a slot at its placeholder's fractional width would give
- *  its field a fraction less than the placeholder takes. None where the row has no search box. */
+ *  (`data-row-search-floor`), the width the slot never narrows past, and two pixels more: the
+ *  field lays its text box out in whole pixels on both sides, so a slot at its placeholder's
+ *  fractional width, or one pixel past it, can leave the field a fraction of a pixel short of the
+ *  placeholder (48 px for a 48.1 px "Search"). None where the row has no search box. */
 function searchGives(row: Element | null): number {
   const slot = row?.querySelector(":scope > [data-row-search]");
   if (slot === null || slot === undefined) return 0;
   const floor = slot.querySelector("[data-row-search-floor]")?.getBoundingClientRect().width ?? 0;
-  return Math.max(0, slot.getBoundingClientRect().width - Math.ceil(floor) - 1);
+  return Math.max(0, slot.getBoundingClientRect().width - Math.ceil(floor) - 2);
 }
 
 /**

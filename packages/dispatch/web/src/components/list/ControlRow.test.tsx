@@ -1693,7 +1693,7 @@ test("the search box gives the chips its room before any chip goes behind +N mor
   const restore = layOutLine({ width: 300 }, FOUR, { width: 0 }, search);
   const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
   try {
-    // 300 px of the chips' own and 399 the search box can give (it keeps a pixel past its
+    // 300 px of the chips' own and 398 the search box can give (it keeps two pixels past its
     // placeholder): the four chips' 424 px fit.
     expect(lineChips()).toEqual(["Alpha", "Beta", "Gamma", "Delta"]);
     expect(screen.queryByRole("button", { name: /more filters?$/ })).toBeNull();
