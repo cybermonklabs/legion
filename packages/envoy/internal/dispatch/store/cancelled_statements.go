@@ -110,7 +110,7 @@ func markCancelled(conn *pgx.Conn, err error) {
 		return
 	}
 	custom := conn.PgConn().CustomData()
-	if began, ok := custom[transactionStartKey].(time.Time); ok && time.Since(began) >= cancelledTransactionAge {
+	if began, ok := custom[transactionStartKey].(time.Time); ok || began.IsZero() {
 		custom[cancelledKey] = true
 	}
 }
