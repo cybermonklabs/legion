@@ -307,7 +307,8 @@ const unrevokableMessage = "broker: GitHub minted a token the broker cannot revo
 // whose session gets placeholders - and GitHub does not confirm the revoke of that token, followed
 // by installation=, expires_at= and error=, which never holds the token. The token of a
 // value-token profile behind the airlock is its scope's, which the broker keeps for every release
-// of the scope (requests' scope tokens), and is never handed to GiveBack.
+// of the scope (requests' scope tokens), and is handed to GiveBack only when no other release
+// holds it: a mint a reread dropped while it ran, which no other release took.
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
 // revokeInstallationToken asks GitHub to revoke token, as the token itself
@@ -457,7 +458,9 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 // (requests.Machine.GiveBacks): the broker's release of a grant that failed after this name was
 // minted, or that holds this name behind the airlock, whose session gets placeholders while the
 // proxy mints a value of its own. The broker hands it no token of a value-token profile behind the
-// airlock, which is its scope's and which every release of that scope is served. form is the
+// airlock that other releases hold, since every release of that scope is served it; a mint of such
+// a scope that a reread dropped while it ran, and that no other release took, is handed over as any
+// unheld value. form is the
 // github.value of the profile the value was minted for, which says what the value is, so nothing
 // is read off the value's text: for githubname.ValueToken the one account's bare token, for
 // githubname.ValueApp a JSON Web Token that cannot be revoked, and otherwise a JSON object of

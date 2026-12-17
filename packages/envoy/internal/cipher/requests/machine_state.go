@@ -441,6 +441,9 @@ type Machine struct {
 	// (secrets.GitHubApp.TokenLive): ScopeTokenRefused drops the token only once it answers that
 	// the token ended. nil drops none.
 	ScopeTokenCheck func(ctx context.Context, token string) (live bool, err error)
+	// ScopeTokenChecks counts each ScopeTokenCheck call by its result (NewScopeTokenChecks). nil
+	// counts nothing.
+	ScopeTokenChecks *metrics.Counter
 	// AirlockProxyURL is BROKER_AIRLOCK_PROXY_URL, the URL a command reaches that port at, and
 	// ProxyRoots the PEM roots a command trusts it by (proxy.Authority.ReleaseRoots: the root of
 	// the proxy's own chain and BROKER_PROXY_RELEASE_ROOTS_FILE's), read at each release since a

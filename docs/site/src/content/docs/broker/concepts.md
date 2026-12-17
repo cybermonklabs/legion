@@ -1473,15 +1473,18 @@ The broker evaluates every name
   left; the release that finds less mints the next one. So the proxy's calls of every grant of one
   scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
   validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
-  never revokes such a token, and its proxy refuses any call with one to `/installation/token`,
+  revokes no token other grants are served, only a mint a reread dropped while it ran that no
+  other release took, and its proxy refuses any call with one to `/installation/token`,
   GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. When GitHub answers
   401 to a call the proxy carried with such a token, the broker asks GitHub once whether the token
   still works (`GET /installation/repositories?per_page=1`) and, when that is refused too, drops
   the token, so the next call of each grant of the scope is served one minted anew: what recovers
   the scope after its App is uninstalled and installed again, which ends every token of the old
   installation. A token GitHub minted moments ago is not checked for ten seconds, and one a check
-  did not drop is not checked again for a minute. A suspended installation's token is served while
-  it lives; GitHub refuses its calls, and the check acts on 401 alone.
+  did not drop is not checked again for a minute. While a held token lives, a release is served it
+  whatever a new mint would answer now (a suspended installation, a repository the installation no
+  longer reaches, lower installation permissions, an App key deleted at GitHub): the token's calls
+  get what GitHub answers that token, and the check acts on 401 alone.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key
   for them: `{"shapeVersion": 1, "installations": {"<account login>": {"installation_id": 42,

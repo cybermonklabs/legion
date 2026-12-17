@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -625,14 +627,19 @@ func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 // ago. After that, GitHub refuses a call that carried the token for a reason of the call's own and
 // answers the broker's confirm 200, so nothing is dropped and the next release is served the same
 // token; a second refusal within ConfirmAgainAfter asks GitHub nothing. Once ConfirmAgainAfter has
-// passed and GitHub has ended the token, the next refusal asks GitHub again and drops it.
+// passed, a confirm that gets no answer drops nothing either. Once it has passed again and GitHub
+// has ended the token, the next refusal asks GitHub again and drops it. The check counter counts
+// each of the three confirms, each a call to GitHub, by its result.
 //
 // The named reverts: drop on GitHub's 401 without the confirm, and the token GitHub still honours
 // is dropped and minted again; confirm a token as soon as it is minted, and the first refusal asks
-// GitHub; trust a confirm forever, and the token GitHub ended later is never dropped.
+// GitHub; trust a confirm forever, and the token GitHub ended later is never dropped; count no
+// confirm, and the counter serves no sample.
 func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
+	registry := metrics.New()
+	f.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
 	start := time.Now()
 	clock := clocktest.New(start)
 	f.Clock = clock
@@ -654,8 +661,32 @@ func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 		t.Errorf("the release after the refusal was served another token, or minted %d tokens; want the scope's one token", f.mints())
 	}
 	clock.Set(start.Add(requests.MintedGrace + requests.ConfirmAgainAfter))
+	unanswered, cancel := context.WithCancel(t.Context())
+	cancel()
+	if names := f.ScopeTokenRefused(unanswered, token); names != nil || f.confirms.Load() != 2 {
+		t.Errorf("a refusal whose confirm got no answer dropped %v after %d asks of GitHub; want nothing after two", names, f.confirms.Load())
+	}
+	clock.Set(start.Add(requests.MintedGrace + 2*requests.ConfirmAgainAfter))
 	f.stand.EndTokens()
-	if names := f.ScopeTokenRefused(t.Context(), token); !slices.Contains(names, "GITHUB_READ") || f.confirms.Load() != 2 {
-		t.Errorf("a refusal after the confirm's minute of a token GitHub ended dropped %v after %d asks of GitHub; want GITHUB_READ after two", names, f.confirms.Load())
+	if names := f.ScopeTokenRefused(t.Context(), token); !slices.Contains(names, "GITHUB_READ") || f.confirms.Load() != 3 {
+		t.Errorf("a refusal after the confirm's minute of a token GitHub ended dropped %v after %d asks of GitHub; want GITHUB_READ after three", names, f.confirms.Load())
+	}
+
+	recorder := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	var samples []string
+	for line := range strings.Lines(recorder.Body.String()) {
+		if strings.HasPrefix(line, "broker_scope_token_checks_total{") {
+			samples = append(samples, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	slices.Sort(samples)
+	want := []string{
+		`broker_scope_token_checks_total{result="ended"} 1`,
+		`broker_scope_token_checks_total{result="error"} 1`,
+		`broker_scope_token_checks_total{result="live"} 1`,
+	}
+	if !slices.Equal(samples, want) {
+		t.Errorf("the check counter serves %q; want %q", samples, want)
 	}
 }

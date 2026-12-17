@@ -570,6 +570,7 @@ func main() {
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
+	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
 	requestMachine.Store(reqMachine)
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the

@@ -250,8 +250,10 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, c
 var errScopeMintPanicked = errors.New("the mint of the scope's token panicked")
 
 // drop forgets every token held for a scope a release of name was minted for or served, and keeps
-// any mint in flight for such a scope from being held: the next release of such a scope mints from
-// the value as the reread of name found it, rather than being served a token minted before it.
+// any mint in flight for such a scope from being held: a release of such a scope after that mint
+// settles mints from the value as the reread of name found it. A release that joins the mint while
+// it runs is served its token, which is of the same stored value (the scope's key holds the value's
+// digest) and which GitHub minted after the reread began.
 func (c *scopeTokens) drop(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -328,12 +330,31 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 // held values the proxy drops, so the next call of each grant of the scope reads its grant again
 // and is served a token minted anew: what recovers a scope whose App was uninstalled and installed
 // again, which ends every token of the old installation while a fresh mint succeeds. A machine
-// with no ScopeTokenCheck drops nothing.
+// with no ScopeTokenCheck drops nothing. Each confirm is a call to GitHub that no proxy call line
+// records, so ScopeTokenChecks counts it by its result.
 func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string {
 	if m.ScopeTokenCheck == nil {
 		return nil
 	}
-	return m.scopeTokens.refused(ctx, token, m.clock().Now(), m.ScopeTokenCheck)
+	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string) (bool, error) {
+		alive, err := m.ScopeTokenCheck(ctx, token)
+		result := "ended"
+		switch {
+		case err != nil:
+			result = "error"
+		case alive:
+			result = "live"
+		}
+		m.ScopeTokenChecks.Inc([2]string{"result", result})
+		return alive, err
+	})
+}
+
+// NewScopeTokenChecks is the counter of the broker's checks of a scope's token GitHub refused
+// (Machine.ScopeTokenChecks), registered on r as broker_scope_token_checks_total.
+func NewScopeTokenChecks(r *metrics.Registry) *metrics.Counter {
+	return r.NewCounter("broker_scope_token_checks_total",
+		"Checks of a scope's GitHub token after GitHub answered 401 to a call the proxy carried with it, one GET /installation/repositories?per_page=1 each, by the result: live, GitHub honours the token; ended, GitHub refused it too and the broker dropped it; error, any other answer or none.")
 }
 
 // DropScopeTokens drops the tokens this broker holds for scopes a release of name was minted for
