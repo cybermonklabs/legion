@@ -34,7 +34,8 @@
 #      digest to the command, and prints it; a repository of another name gives that name's path;
 #  11. where WORKER_IMAGE_CACHE_DIGEST is anything else, a tag among them, it runs the command
 #      unchanged and prints one line naming the value;
-#  12. where GITHUB_REPOSITORY is unset, it runs the command unchanged and prints one line saying so.
+#  12. where GITHUB_REPOSITORY is unset, or holds a character buildx's --cache-from list would read
+#      (`,` `=` `@`), it runs the command unchanged and prints one line saying so.
 # In each failing case the command does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
@@ -284,6 +285,13 @@ check "the command runs unchanged" \
   "docker got $(tr '\n' ' ' <"$work/norepo.log" 2>/dev/null)"
 check "it prints one line saying why" \
   "$(printed norepo "worker-image.sh: no registry cache, so every step builds: GITHUB_REPOSITORY is '', not <owner>/<name>")" \
+  "stdout $out"
+run csvrepo "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$digest" GITHUB_REPOSITORY='o/n@sha256:x,k=v' -- "${build[@]}"
+check "a repository name holding @ , = : the command runs unchanged" \
+  "$(is "$(cat "$work/csvrepo.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+  "docker got $(tr '\n' ' ' <"$work/csvrepo.log" 2>/dev/null)"
+check "it prints one line naming that value" \
+  "$(printed csvrepo "worker-image.sh: no registry cache, so every step builds: GITHUB_REPOSITORY is 'o/n@sha256:x,k=v', not <owner>/<name>")" \
   "stdout $out"
 
 if [ "$failed" -eq 0 ]; then

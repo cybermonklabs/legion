@@ -72,7 +72,7 @@ if [ -z "$digest" ]; then
   echo "$name: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is empty (a CI leg sets it from the digest main's worker-image.yaml build saved)"
 elif [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "$name: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is '$digest', not sha256:<64 hex digits>"
-elif [[ ! $repository =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]]; then
+elif [[ ! $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
   echo "$name: no registry cache, so every step builds: GITHUB_REPOSITORY is '$repository', not <owner>/<name>"
 else
   cache_repository=ghcr.io/$repository/worker-image-cache
