@@ -303,16 +303,31 @@ test("verdicts require top-level events and retain each package's worst result",
 test("a step's verdicts come out whole when its names pass the 128 KiB argument limit", () => {
   const dir = scratch();
   const log = join(dir, "step.log");
-  const names = Array.from({ length: 3200 }, (_, index) => `TestANameListLongerThanOneArgument${String(index).padStart(5, "0")}`);
+  const names = Array.from(
+    { length: 3200 },
+    (_, index) => `TestANameListLongerThanOneArgument${String(index).padStart(5, "0")}`
+  );
   const namesJSON = JSON.stringify(names);
   expect(namesJSON.length).toBeGreaterThan(128 * 1024);
-  writeFileSync(log, `${names.map((Test) => JSON.stringify({ Action: "pass", Package: "example.test/fixture/a", Test })).join("\n")}\n`);
+  writeFileSync(
+    log,
+    `${names.map((Test) => JSON.stringify({ Action: "pass", Package: "example.test/fixture/a", Test })).join("\n")}\n`
+  );
   const namesFile = join(dir, "names.json");
   writeFileSync(namesFile, namesJSON);
   // The names are read inside bash, as the runner holds them, since as an argument of bash they
   // would meet the same limit before the runner did.
   const result = Bun.spawnSync(
-    ["bash", "-c", 'source "$1"; daemon_go_results "$2" "$(cat "$3")" "$4"', "_", runner, log, namesFile, "example.test/fixture"],
+    [
+      "bash",
+      "-c",
+      'source "$1"; daemon_go_results "$2" "$(cat "$3")" "$4"',
+      "_",
+      runner,
+      log,
+      namesFile,
+      "example.test/fixture",
+    ],
     { stdout: "pipe", stderr: "pipe" }
   );
   expect(result.stderr.toString()).toBe("");
@@ -1290,7 +1305,10 @@ test("a step list past the 128 KiB argument limit reaches the Job's configuratio
   });
   // Each step stays under the limit, as one argument must; together they pass it.
   const steps = Array.from({ length: 5 }, (_, step) =>
-    Array.from({ length: 800 }, (_, index) => `TestAStepListLongerThanOneArgumentMayBe_${step}_${index}`)
+    Array.from(
+      { length: 800 },
+      (_, index) => `TestAStepListLongerThanOneArgumentMayBe_${step}_${index}`
+    )
   );
   const listed = steps.flat();
   expect(listed.join(",").length).toBeGreaterThan(128 * 1024);
@@ -1300,7 +1318,10 @@ test("a step list past the 128 KiB argument limit reaches the Job's configuratio
     [
       "--ref",
       "HEAD",
-      ...steps.flatMap((tests) => ["--step", `packages/daemon:./internal/admit:${tests.join(",")}`]),
+      ...steps.flatMap((tests) => [
+        "--step",
+        `packages/daemon:./internal/admit:${tests.join(",")}`,
+      ]),
       "--session",
       "abc",
       "--dry-run",
