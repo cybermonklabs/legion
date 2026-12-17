@@ -937,6 +937,46 @@ test("Claude projects public attachment text once in live and replay order", asy
       native("initial", "model", { text: "Legacy model" }),
       "e:initial",
     )
+    const notice = (
+      id: string,
+      name: string,
+      type: "attachment" | "system",
+      text: string,
+    ): Extract<ModEvent, { kind: "append" }> => ({
+      ...prompt(id, text),
+      at: 1_001,
+      door: "delivery",
+      message: { content: [{ text, type: "text" }], name, type },
+      origin: { kind: "engine" },
+    })
+    const reports: ModEvent[] = [
+      notice("mcp", "mcp_resource", "attachment", raw),
+      notice("private-mod", "prefix_delta", "attachment", raw),
+      notice("poll", "poll_events", "attachment", pollMod),
+      notice("poll-mod-only", "poll_events", "attachment", pollMod),
+      {
+        ...prompt("queued", "My queued input."),
+        at: 1_001,
+        door: "delivery",
+        message: {
+          content: [{ text: "My queued input.", type: "text" }],
+          name: "queued_command",
+          role: "user",
+          type: "attachment",
+        },
+        origin: { kind: "composer" },
+      },
+      notice("note", "prefix_delta", "system", "Unrelated note."),
+    ]
+    live.mod.push(...reports)
+    // Claude Code writes a delivery row after the mod reports it (`hooks/mod.ts`): the journal
+    // holds these rows only once the stream has taken every report, so the queued input is
+    // anchored before the follower reads its line and takes a whole place, not the slot kept for a
+    // row the follower reads first.
+    await waitFor(
+      async () => reports.every((report) => live.observed.includes(report)),
+      "the stream to take the mod's reports",
+    )
     await appendFile(
       path,
       [
@@ -1116,37 +1156,6 @@ test("Claude projects public attachment text once in live and replay order", asy
         native("overflow", "large_context", {}, rendered(overflow)),
         native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
       ].join(""),
-    )
-    const notice = (
-      id: string,
-      name: string,
-      type: "attachment" | "system",
-      text: string,
-    ): Extract<ModEvent, { kind: "append" }> => ({
-      ...prompt(id, text),
-      at: 1_001,
-      door: "delivery",
-      message: { content: [{ text, type: "text" }], name, type },
-      origin: { kind: "engine" },
-    })
-    live.mod.push(
-      notice("mcp", "mcp_resource", "attachment", raw),
-      notice("private-mod", "prefix_delta", "attachment", raw),
-      notice("poll", "poll_events", "attachment", pollMod),
-      notice("poll-mod-only", "poll_events", "attachment", pollMod),
-      {
-        ...prompt("queued", "My queued input."),
-        at: 1_001,
-        door: "delivery",
-        message: {
-          content: [{ text: "My queued input.", type: "text" }],
-          name: "queued_command",
-          role: "user",
-          type: "attachment",
-        },
-        origin: { kind: "composer" },
-      },
-      notice("note", "prefix_delta", "system", "Unrelated note."),
     )
     const liveMessages = () => conversation(live.frames(SESSION))
     await waitFor(
