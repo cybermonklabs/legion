@@ -1692,6 +1692,59 @@ test("the live view follows pending, unconfirmed and late written Sends without 
   expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
 });
 
+// The stream shows that the Send's turn began, not that its record was saved or that the session
+// can tell it arrived, so those words stay on its row once its frame is drawn; a written Send's
+// notice does not (the test above).
+for (const [name, fields, words] of [
+  [
+    "a take whose transcript record is not saved yet",
+    { write_receipt: "taken", taken: { reason: "row_unsaved" } },
+    "Taken by the session; its transcript record is not saved yet. It was not sent again.",
+  ],
+  [
+    "a cannot-tell reply",
+    { write_receipt: "pending", reply_reason: "transcript_unread" },
+    "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.",
+  ],
+] as const) {
+  test(`the live row of a Send whose turn the stream shows keeps the words of ${name}`, async () => {
+    const body = `A Send with ${name}`;
+    const view = renderLiveView({
+      agentState: {},
+      messages: [
+        {
+          message: message("streamed-send", body, {
+            deliveries: [
+              {
+                ...messageDeliveryFields(),
+                accepted_as: "user_turn",
+                attempt: 1,
+                created_at: "2026-09-27T21:16:16Z",
+                delivery: "steer",
+                envelope_id: "published-envelope",
+                error: null,
+                message_id: "streamed-send",
+                reply_id: null,
+                session_id: SESSION,
+                state: "sent",
+                ...fields,
+              },
+            ],
+          }),
+          replies: [],
+        },
+      ],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    await thread.findByText(words);
+    view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, "streamed-send"));
+    await waitFor(() => expect(thread.getAllByText(body)).toHaveLength(1));
+    expect(thread.getByText(words)).toBeInTheDocument();
+  });
+}
+
 test("the live view shows a failed no-envelope pending receipt immediately and a stored reply supersedes it", async () => {
   const error = "The session did not answer the listener.";
   const failed = message("failed-receipt", "A Send accepted before the listener failed", {
