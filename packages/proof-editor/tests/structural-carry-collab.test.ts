@@ -2771,10 +2771,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   // stands beside the place, both stand. Every case is read from the trace.
   // A page may carry again a kept letter an editor rewrite wrote again, a break Bob inserted or
   // deleted or texts Carol merged across a break (c, v34's thirteenth case), once, in its look,
-  // between those around it in that writer's view; Bob's page may carry a hard break he inserted,
-  // anywhere; and a page may carry again, between those around it in its
-  // writer's view, a letter that writer wrote which Alice copied, where her copy holds its look
-  // twice or more (repeated letters, v33's third case). Each letter's count, by look, must lie
+  // between those around it in that writer's view; Bob's page must carry each hard break he
+  // inserted between those around it in his view, unless the fourth case lets it go (at or below
+  // the clock of a letter of his equal to one in Alice's copy); and a page may carry again,
+  // between those around it in its writer's view, a letter that writer wrote which Alice copied,
+  // where her copy holds its look twice or more (repeated letters, v33's third case). Each letter's count, by look, must lie
   // within what that allows on every page and the server, the order must fit, and they converge.
   type Cases = Record<
     | "b"
@@ -2999,10 +3000,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // The letters Alice or Carol typed by an edit that y-prosemirror's diff wrote away from its
       // caret, read from the typing page's own update (`diffMoved`).
       const movedLetters = new Set<string>();
-      // The hard breaks Bob inserted that stay in his text.
-      const bobsBreaks = liveTokens(bob.doc, unitId).filter(
-        ({ id, letter }) => letter === undefined && sources.get(id) !== "break"
-      );
+      // Bob's text right after his edits, his inserted hard breaks among it.
+      const bobsText = liveTokens(bob.doc, unitId);
       // Bob's view, edit by edit, and each letter he took, with the tokens beside it then.
       const bobView = [...seedView];
       const bobGone = new Map<
@@ -3438,8 +3437,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // restored that Alice's copy lacks, between the tokens around it in his view; v34's
       // thirteenth case (c), one more copy of a kept letter that an editor rewrite wrote again
       // (a break Bob inserted or deleted, or texts Carol merged by typing or pasting over a
-      // break), in its own look, between the tokens around it in that writer's view; and
-      // anywhere, a hard break Bob inserted.
+      // break), in its own look, between the tokens around it in that writer's view; and each
+      // hard break Bob inserted, between the tokens around it in his view.
       const anchor = (around: readonly string[], fallback: number) => {
         for (const source of around) {
           const index = aliceModel.indexOf(source);
@@ -3480,7 +3479,18 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             : writtenLetters.has(letterOf(source))
               ? "fifth"
               : undefined;
-      const anywhere = { hi: aliceModel.length, lo: 0 };
+      // The highest clock of a letter of Bob's own client equal to one in Alice's copy: the
+      // alignment may pair her copy with it, so his items at or below it go under the fourth case.
+      const bobClient = String(bob.doc.clientID);
+      const bobBound = Math.max(
+        -1,
+        ...bobsText
+          .filter(
+            ({ id, letter }) =>
+              letter !== undefined && id.split(":")[0] === bobClient && copyLetters.has(letter)
+          )
+          .map(({ id }) => clockOf(id))
+      );
       // v33's third case: a letter a writer wrote that Alice copied, where her copy repeats it.
       const copyLooks = tally(
         aliceView.flatMap(({ look }, index) =>
@@ -3545,7 +3555,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             named: "repeated letters" as const,
             needed: false,
           })),
-        ...bobsBreaks.map(({ look }) => ({ ...anywhere, look, needed: false })),
+        // Each hard break Bob inserted, between the tokens around it in his view, lost only
+        // under the fourth case: at or below the clock of a letter of his equal to one in
+        // Alice's copy, which the alignment may pair with it.
+        ...bobView.flatMap((source, at) => {
+          if (!source.startsWith("break ")) return [];
+          const lost = clockOf(bobsText[at].id) <= bobBound;
+          return [
+            {
+              ...between(bobView, at),
+              look: bobsText[at].look,
+              named: lost ? ("fourth" as const) : undefined,
+              needed: !lost,
+            },
+          ];
+        }),
       ];
       // Whether `read` is that document: each slot in order, those not needed left out where
       // absent, one of each eighth-case pair, and each carried letter at a place it may stand,
