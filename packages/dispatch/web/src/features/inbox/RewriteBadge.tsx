@@ -28,6 +28,10 @@ const REWRITING = "Rewriting…";
 const FAILED = "Rewrite failed";
 const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";
+/** How a press of Rewrite failed is told: it tries again, or, for a run of the person's own
+ *  instructions, opens them again to change. */
+const TRY_AGAIN = "Try again (r)";
+const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
 
 /**
  * Each colour the badge draws inside `NoTooltips`, the new issue page's, by the role its colour
@@ -50,9 +54,10 @@ const ON_PAGE = {
  * when (`AskHeader`'s `badge`): **Rewriting…** while a person's Rewrite runs, **Rewritten** once
  * a rewrite is in place, and **Rewrite failed** when Dispatch did not apply one. Rewritten shows
  * the original wording in place and reads **Original** until it is pressed again (`toggleKey`,
- * where the surface has one); Rewrite failed tries again (`onRetry`, and `r`), and why it failed
- * is its tooltip alone. `onRetry` is absent where nothing can be rewritten again from the page. A
- * state this release does not know draws nothing.
+ * where the surface has one); Rewrite failed tries again (`onRetry`, and `r`), or, where the run
+ * followed the person's instructions (`changesInstructions`), opens them again to change, and why
+ * it failed is its tooltip alone. `onRetry` is absent where nothing can be rewritten again from
+ * the page. A state this release does not know draws nothing.
  *
  * Inside `NoTooltips` the badge draws no `title`: what its tooltip says - why a rewrite failed and
  * that a press tries again, or what a press shows - is its description, read after its name, as a
@@ -60,6 +65,7 @@ const ON_PAGE = {
  * Rewriting… is named by its words, and every colour is the page's (`ON_PAGE`).
  */
 export function RewriteBadge({
+  changesInstructions = false,
   onRetry,
   onToggle,
   rewrite,
@@ -67,6 +73,8 @@ export function RewriteBadge({
   showingOriginal,
   toggleKey,
 }: {
+  /** The failed run followed the person's instructions, which a press opens again. */
+  changesInstructions?: boolean;
   onRetry?: () => void;
   onToggle: () => void;
   rewrite: Pick<TextRewrite, "reason" | "state"> | undefined;
@@ -104,7 +112,11 @@ export function RewriteBadge({
   }
   if (rewrite?.state === "failed") {
     const reason = rewrite.reason ?? "Dispatch did not apply the rewrite.";
-    const tip = told(onRetry === undefined ? reason : `${reason} Try again (r)`);
+    const tip = told(
+      onRetry === undefined
+        ? reason
+        : `${reason} ${changesInstructions ? CHANGE_INSTRUCTIONS : TRY_AGAIN}`
+    );
     return (
       <>
         <button
