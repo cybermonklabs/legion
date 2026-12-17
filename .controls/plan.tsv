@@ -1,0 +1,2 @@
+head-w20-socket	HEAD	pass	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep 'whose\ document\ socket\ closes\ abnormally'
+ctl-W20-generic-close-taken-for-retirement	.controls/W20-generic-close-taken-for-retirement.patch	fail	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep 'whose\ document\ socket\ closes\ abnormally'
