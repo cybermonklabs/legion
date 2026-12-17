@@ -314,13 +314,11 @@ func (e *Engine) queuedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwners,
 	if err != nil {
 		return phaseOwners{}, err
 	}
-	return e.suspendedPhaseOwnersOf(ctx, tx, issues)
+	return e.queuedPhaseOwnersOf(ctx, tx, issues)
 }
 
-// suspendedPhaseOwnersOf is suspendedPhaseOwners over issues, every issue the store holds as the
-// caller reads it: a todo that ends a pause reads its issue at the todo, which admission records
-// only after the engine (returnFromBacklog).
-func (e *Engine) suspendedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (phaseOwners, error) {
+// queuedPhaseOwnersOf is queuedPhaseOwners over issues, every issue the store holds.
+func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (phaseOwners, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue

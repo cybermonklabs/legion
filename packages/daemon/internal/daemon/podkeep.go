@@ -239,8 +239,8 @@ type podWaitKey struct {
 // names (podMadeList). unasked is whether the
 // wait runs in a slot of another name than its role (runtime.OtherSlot) and was judged by the zero
 // podPlanRoles, which asks the plan nothing and reads that role as no role of the plan
-// (podPlanRoles.judged): a claim (awaitingPodClaims) or a start the idle release names
-// (unownedPodWaiters). Such a role can be one the issue's plan defines rather than the deployment,
+// (podPlanRoles.judged): a claim (awaitingPodClaims). Such a role can be one the issue's plan
+// defines rather than the deployment,
 // so the notice does not say the deployment defined it.
 type podWaiter struct {
 	role    claim.Role
@@ -402,7 +402,7 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 // own slot or a reading that asked the plan judged its role (podWaiter.unasked is false); "without
 // `legion working-copy`" where the pod's `legion` lacks the command a wait's role runs, which the
 // outbox's wait of such a start waits for (workingCopyWaitsForItsPod); and, where the runtime read
-// no lack of a wait (unownedPodWaiters), or read the role alone of a wait the zero reading judged in
+// no lack of a wait, or read the role alone of a wait the zero reading judged in
 // a slot of another name (podWaiter.unasked), whose role can be the plan's rather than the
 // deployment's, "without a slot, a role or a command this start needs", which names no cause the
 // runtime or the reading did not read. Each is named once, the slots first, then the roles, then

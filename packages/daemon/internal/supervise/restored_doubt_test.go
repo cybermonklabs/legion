@@ -1089,8 +1089,6 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     or released, and the next observation recovers the claim (docs/kubernetes.md, on a claim
 //     write the store refused); TestALetGoTakesARestoredDoubtBack holds the let-go of a restored
 //     doubt.
-//   - interrupted from suspendAtTimeout (suspend.go), the held suspension's deadline in the turn:
-//     row "suspendAtTimeout".
 //   - interrupted from replaceNow (repoint.go), the first step of replaceProcess: for a stale
 //     address (repoint), row "replaceNow: a stale address"; for a stale plugin (relaunchMarked,
 //     from relaunchStale), from refreshPlugin no row, since refreshPlugin holds the relaunch of
@@ -1119,7 +1117,7 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     that launch's turn: row "runWake".
 //   - interrupted from died (machine.go): no row, since the process is gone; the relaunch carries
 //     the task (TestALetGoTakesARestoredDoubtBack's death).
-//   - takeBackInterrupted from suspendOverADeadProcess (suspend.go): no row, since it suspends
+//   - takeBackInterrupted from endOverADeadProcess (end.go): no row, since it ends the session
 //     over a process a report found gone.
 //
 // Each row refuses the path's own write (refuseTheTakeBack, or refuseTheBusyTakeBack for the

@@ -168,10 +168,6 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	})
 	startRoleStep(t, pool, key, claim.RoleTester, keyed, 2)
 	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "retired")
-	if _, err := pool.Exec(context.Background(), `update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
-		string(keyed)); err != nil {
-		t.Fatalf("mark the stop after the held start: %v", err)
-	}
 	admission := newAdmission(t, 1, nil)
 	var held int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and issue = $1`, key).Scan(&held); err != nil || held != 1 {
@@ -384,18 +380,6 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 			// replace the start row this test is checking.
 			markGivenEntry(t, pool, implA, 2)
 			markGivenEntry(t, pool, implB, 1)
-			for _, retired := range []struct {
-				token claim.Token
-				state string
-			}{{implA, tc.aState}, {implB, tc.bState}} {
-				if retired.state == "retired" {
-					if _, err := pool.Exec(context.Background(),
-						`update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
-						string(retired.token)); err != nil {
-						t.Fatalf("mark %s retired after the held start: %v", retired.token, err)
-					}
-				}
-			}
 			admission := newAdmission(t, 1, nil)
 			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
@@ -480,18 +464,6 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 			seedStoredClaim(t, pool, key, key, named, claim.RoleImplementer, tc.namedState)
 			seedStoredClaim(t, pool, key, key, row, claim.RoleImplementer, tc.rowState)
 			markGivenEntry(t, pool, named, 1)
-			for _, retired := range []struct {
-				token claim.Token
-				state string
-			}{{named, tc.namedState}, {row, tc.rowState}} {
-				if retired.state == "retired" {
-					if _, err := pool.Exec(context.Background(),
-						`update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
-						string(retired.token)); err != nil {
-						t.Fatalf("mark %s retired after the held start: %v", retired.token, err)
-					}
-				}
-			}
 			a := newAdmission(t, 1, nil)
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				ctx = a.OpenFact(ctx)

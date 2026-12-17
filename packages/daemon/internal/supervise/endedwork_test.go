@@ -319,7 +319,7 @@ func TestARelaunchRecordsAnEnd(t *testing.T) {
 	})
 }
 
-// A suspension that lands over a process the daemon found gone (suspendOverADeadProcess, the
+// An end that lands over a process the daemon found gone (endOverADeadProcess, the
 // recovery a fresh session makes): either no death was judged for it, because the recovery's own
 // read is the first to find it gone, or the death that was judged could not write the take-back of
 // its task. Either way the suspension lets a dead process go, so the end is recorded as the death it
@@ -1240,8 +1240,8 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 	}
 }
 
-// The control: a daemon's suspension of the same idle claim, its report naming a subagent, is
-// decided at once, with no turn to hold it for (suspend, suspendNow), and its let-go takes no task
+// The control: a daemon's end of the same idle claim's session, its report naming a subagent, is
+// decided at once, with no turn to hold it for (ended), and its let-go takes no task
 // back. So the record names the suspension, the subagent and the report, and neither a turn nor
 // the task's turn; the task the turn confirmed is retired once the let-go has ended the wait for
 // its prompt's result (settle); and the record is told as that of a process that was in no turn.

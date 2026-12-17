@@ -656,7 +656,7 @@ func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 // `triage` wake for a root the controller is told to leave alone.
 //
 // The runner holds a real pool and the two handlers that would queue that wake (workflow.New and
-// admit.New, the pair the hand-over tests wire): with a nil pool applyRead returns before applying
+// admit.New, the pair the hand-over tests wire): with a nil pool the retry's read returns before applying
 // anything, so the wake assertion would hold whether the retry applies its read or not. The cases
 // share the pool and take a key each, so one case's wake is never read for another's.
 func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {

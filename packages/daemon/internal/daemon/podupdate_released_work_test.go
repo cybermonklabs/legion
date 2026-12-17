@@ -89,7 +89,7 @@ func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *tes
 }
 
 // Parking one role keeps the pod disk records because the issue can come back.
-// Closing the issue deletes both the marked and unmarked rows (forgetIdleRelease).
+// Closing the issue deletes both the marked and unmarked rows.
 func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

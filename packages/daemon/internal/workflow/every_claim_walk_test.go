@@ -37,7 +37,7 @@ import (
 // (beginLinger) and the close of that tree at its linger's expiry (closeTreeRows, through
 // lingerExpired), each over everyClaim/claimTargets; the start of each suspended owner of an
 // unfinished phase by the boot's resume by rule (booted, over queuedPhaseOwners' read of the
-// stored suspended claims, suspendedRuns); the review cap's prompts to every worker of its task
+// stored queued claims, queuedRuns); the review cap's prompts to every worker of its task
 // (capAgents); and the target claimTargets gives a role whose step's worker is no stored claim yet
 // (its second loop, RoleWorker), driven through Engine.suspend. A row's control narrows that walk's
 // read of the claim to the role's own token.
@@ -627,7 +627,7 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 // works no step, both stored suspended, and applies the boot's resume by rule of a claim the daemon
 // suspended (booted), which starts the suspended owners of the project's unfinished phases in
 // running trees (queuedPhaseOwners, whose read of the stored suspended claims by token is
-// suspendedRuns'). It must queue one rule resume naming the second claim and no start of the role's
+// queuedRuns'). It must queue one rule resume naming the second claim and no start of the role's
 // own claim. A read of the suspended claims narrowed to the role's own token answers no suspended
 // owner of the step, so the boot starts no numbered agent, which stays suspended with its step's
 // work undone.

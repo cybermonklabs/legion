@@ -1537,12 +1537,11 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 		t.Fatalf("the wake is due at %s after two minutes of ticks, want the turn it already held, %s", still.At, wake.At)
 	}
 
-	// The suspend of that same claim: the machine decides it the moment the row runs, and the row
-	// finishes there. The claim records no process while its wake waits, so the suspension has no
-	// process to protect and nothing to wait for (holdSuspendUntilReady): it suspends the claim
-	// where it arrives — written, so a restart relaunches nothing — and takes the wake with it,
-	// rather than answering the wait every durable caller retries on and landing at a turn tens of
-	// minutes out.
+	// The end of that same claim's session: the machine decides it the moment the row runs, and the
+	// row finishes there. The claim records no process while its wake waits, so the end has no
+	// process to protect and nothing to wait for: it ends the claim's session where it arrives —
+	// written, so a restart relaunches nothing — and takes the wake with it, rather than answering
+	// the wait every durable caller retries on and landing at a turn tens of minutes out.
 	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "end_session", Tree: tree.root.Tree,
 		Role: claim.RoleArchitect, Generation: tree.root.Generation}, tree.clock.Now())
 	tree.commit(t, "architect-suspend", suspend)

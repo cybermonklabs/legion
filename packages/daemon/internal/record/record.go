@@ -5384,7 +5384,7 @@ type QueuedSupervise struct {
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
 // last failed it (failure_cause), the tree it is in, the
 // newest start the outbox ran against it (last_start_row), the update round it is in
-// (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
+// (update_round), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
@@ -5451,14 +5451,6 @@ type RoleClaim struct {
 	ActivityAt             time.Time
 	ActivityBackground     bool
 	ActivityNextReminderAt time.Time
-	// RetiredAtWriteMark is the number outbox_write_mark_seq handed the write that recorded this
-	// claim's retirement (store's putClaim, whose doc holds what that sequence orders and what it
-	// does not), and 0 for a claim that has never retired and for one an earlier release retired,
-	// which recorded the moment nowhere. What it is for: its one reader weighs the write mark of a
-	// start row the issue owes against it, to tell a row the workflow wrote after the stop from one
-	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
-	// a claim that is not retired now, which is the only state that reader looks at.
-	RetiredAtWriteMark int64
 	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
 	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
 	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.

@@ -152,9 +152,8 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 // The pause rig counts a launch only once the fake runtime holds its call, for a spawn and for a
 // resume alike: a test that waits on launchesOf and then reads the launch's boot token from the
 // fake (lastLaunch) reads that launch, never the claim's previous one.
-// TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch dials the relaunched spawn's
-// shim with that token; with the previous launch's token the daemon refused the hello as a stale
-// worker generation.
+// A dial of the relaunched spawn's shim with that token is let in; with the previous launch's
+// token the daemon refused the hello as a stale worker generation.
 func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -857,8 +856,8 @@ func (r *pauseDaemonRig) applyFact(source, eventID string, fact intake.Fact) {
 }
 
 // awaitState waits for token's claim to reach state, both as its machine holds it and as the store
-// holds it: a machine publishes its claim before the write that persists it (supervise's
-// persistStop), and what reaches the claim through the workflow next — a listener's wake of a
+// holds it: a machine publishes its claim before the write that persists it, and what reaches the
+// claim through the workflow next — a listener's wake of a
 // stopped role — reads the store.
 func (r *pauseDaemonRig) awaitState(token claim.Token, state supervise.ClaimState, why string) supervise.Claim {
 	r.t.Helper()

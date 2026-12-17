@@ -19,8 +19,7 @@ import (
 // of the tree is open the daemon wakes that claim all the same: one start of the root's architect,
 // marked as that wake (record.SuperviseRequest.RetroWake), of the wake's kind, naming no phase and
 // no run, whose task names the topic the message was published to. Once no retro of the tree is
-// open the same message wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver
-// and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to icebox, which
+// open the same message wakes nothing, as before. A root a person moved to icebox, which
 // leaves the workflow and lingers as a close does but does not close, is woken the same way, and
 // the wake's task does not say that its tree closed.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {

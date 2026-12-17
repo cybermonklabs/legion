@@ -213,7 +213,7 @@ type IdleDecision struct {
 }
 
 // Roles is the role each of the decision's suspended claims holds (Claims), in the view's order,
-// which the workspace check reads to find the claim it tells (checkOf, checkClaim) and the close
+// which the workspace check reads to find the claim it tells (checkOf) and the close
 // records as its CloseRoles.
 func (d IdleDecision) Roles() []claim.Role {
 	roles := make([]claim.Role, len(d.Claims))

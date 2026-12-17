@@ -1372,8 +1372,8 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 					t.Fatalf("the projected owed rows %+v disagree with b's task/run fence %t", owed, tc.want)
 				}
 				token, err := start.ClaimOf("legion", rootIssue)
-				if err != nil || owed[0].Claim != token || owed[0].WriteMark == 0 {
-					t.Fatalf("the owed row %+v projects claim %s (%v), want the payload's claim and its write mark", owed[0], token, err)
+				if err != nil || owed[0].Claim != token {
+					t.Fatalf("the owed row %+v projects claim %s (%v), want the payload's claim", owed[0], token, err)
 				}
 				return nil
 			}); err != nil {

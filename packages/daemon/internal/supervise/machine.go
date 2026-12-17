@@ -299,7 +299,7 @@ type Claim struct {
 	// window holds the limit is launched no more until
 	// the oldest of them is an hour old (launchFailuresFull, waitOutLaunchFailures). It goes where
 	// Budgets.LaunchFailures goes at the agent's ready (ready, dropOutlivedRelaunch), at a retry
-	// a person or the controller asks (RequestAskedRetry, ForgetLaunchFailures) and at the first
+	// a person or the controller asks (RequestAskedRetry, PrepareAskedRetry) and at the first
 	// start of a person's re-admission that reaches the claim (takeReadmission), and nowhere else:
 	// the workflow's every other retry of a failed claim, which starts the budget over, leaves it.
 	// It is persisted (claims.launch_failure_times), so a daemon restart reads the
@@ -517,7 +517,7 @@ type Claim struct {
 	// died's guard against a second charge, the launch failure a death's relaunch charges once
 	// (deathLaunchFailureCharged), the boot's choice of the claims whose decision it replays
 	// (internal/daemon's recordedDeaths and recordedDeath) and the replay's own guard
-	// (relaunchRecordedDeath), the launch a stop owes (stopOwesLaunch), and the clear a running
+	// (relaunchRecordedDeath), and the clear a running
 	// verdict writes (reportedProcess). The rule it keeps is written where it is applied (died,
 	// endedFromOutside); what leaves a claim to be reported twice is ProcessGone's two windows
 	// above.
@@ -3411,8 +3411,7 @@ func (c Claim) ServingAt(generation uint64, at phase.Phase, role claim.Role) (ru
 // phase, so a fresh claim whose news task no turn has confirmed serves that run at entry 0
 // (ServingAt), as the completion route's fallback to a held task read it before ServingAt took
 // that fallback over. ServingAt's fallback applies it, api's heldTaskNotCurrent, which says why a
-// held task is not that run's and phase's, answers "" where it holds, and internal/daemon's
-// holdsUndeliveredNewsTask reads it for the task of news alone it keeps a backstop for.
+// held task is not that run's and phase's, answers "" where it holds.
 func HoldsTaskOf(pending *Delivery, generation uint64, at phase.Phase) bool {
 	return HoldsTask(pending) && pending.Generation == generation && pending.Phase == at
 }
@@ -3828,7 +3827,7 @@ func (m *Machine) stoppingProcess() func() {
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUnfinishedLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
-// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures and TakeReadmission;
+// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, PrepareAskedRetry and TakeReadmission;
 // each but Handle names itself as it takes mu (Machine.section),
 // so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
 // are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the two goroutine tails in
@@ -6357,7 +6356,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 //
 // A launch the claim's issue pod's gate holds leaves it as this retirement's at the end of the
 // decision, so the start the gate grants next names a retirement as what ended its wait
-// (endPodPark, podRetirement).
+// (endPodPark, podEnded).
 func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)

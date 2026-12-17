@@ -1465,13 +1465,9 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // each report of a run an event ended before the hold is taken as it is without the hold: it
 // stands at its retro, since the pass of its last step moved it there in place of the retro, as an
 // approval moves an issue into accepting, so the report of the run that pass ended is taken as it
-// is there. A task its owner stopped stands at the step the stop ended:
-// the report of a run that left that phase earlier - a review the review event moved back to
-// implementing before the stop - is taken as it is there, and the report of the role that works
-// the phase it stands at is none of a phase that role has left, so it is answered as the run the
-// stop ended (pastReportOf). A task with plan rows takes it the same way, whatever step it stands
-// at now; the test of the run itself is ranUnreported, on row, role's row where the task stands as
-// the caller read it in this transaction.
+// is there. A task with plan rows takes it the same way, whatever step it stands at now; the test
+// of the run itself is ranUnreported, on row, role's row where the task stands as the caller read
+// it in this transaction.
 //
 // Verifying is a phase no role works, so a completion there is refused like any other, but for one:
 // the merger's completion of the generation that merged, while the record still owes it
@@ -1547,8 +1543,7 @@ func (e *Engine) reportedRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact i
 // The entry's task is the durable start: enter writes it on the run with the entry, generation
 // clears remove it, and a carried run keeps it (record.RunEntry.Task). The entry alone survives a
 // clear, and a claim can exist only for a production check's look. Neither proves a started step.
-// A completion without a token reports no run. The first late report is recorded by leftItsPhase,
-// or refused and spent by lateReport when the task's stop ended that started step.
+// A completion without a token reports no run. The first late report is recorded by leftItsPhase.
 func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, entry record.Run, token claim.Token) bool {
 	if token == "" || row.Completed() {
 		return false
@@ -1691,10 +1686,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
 	// the old turn's report as the new entry's: the transition below acts on the row as it stands
 	// now, a step, a retro and a merge end with no record that says which entry's work a completion
-	// is (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
-	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
-	// stopped since would be refused as late with its record written as the row's last one
-	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
+	// is (HANDOFF_NOT_NEW holds only the phases with one), and a completion of a phase the role has
+	// left since would be recorded on the row over the run it stands on (leftItsPhase). So the
+	// route's one rule (intake.EntryFence) is judged again here, after
 	// the generation's and the architect's refusals, before any answer that writes, on the row and
 	// the pull request this transaction reads. A completion level with its row is none of the
 	// rule's (record.EntriesDiffer), and goes on as before.

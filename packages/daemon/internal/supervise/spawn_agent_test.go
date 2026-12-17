@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// A claim queued again after a launch (ReleasedLaunch) still records the session it ran, and the
+// A claim queued again after a launch still records the session it ran, and the
 // agent of that session (Claim.SessionAgent). A spawn of it for another step's agent leaves that
 // session behind, as every start of another agent does (revive): the launch spawns the new agent
 // in a session of its own and the claim records the new agent. The control, a spawn for the agent

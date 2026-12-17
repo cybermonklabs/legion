@@ -922,7 +922,7 @@ const idleRigPoll = idleRigTick
 // once and fails, where a span of its own once failed one row and left the rest of the binary its
 // time. Each wait once carried such a span (150 s for a pod, a minute for a record), and on a
 // machine at load5 1,100 to 2,000 a pod whose role process registered late outlasted its span.
-// idleRigEventually and idleRigUntil are this wait, each at the pace its callers need.
+// idleRigEventually is this wait at the pace its callers need.
 func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, testwait.Remaining(t), pace, what, condition)

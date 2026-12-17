@@ -374,18 +374,9 @@ type PauseHeldRow struct {
 // lease has lapsed is still owed, and that repair must name the token the dead lane left to
 // finish it (Store.FinishOutbox).
 type OwedStart struct {
-	Issue     string
-	CreatedAt time.Time
-	ID        int64
-	// WriteMark is the number outbox_write_mark_seq handed the write that last put this payload
-	// in the row: the insert that queued it, which takes one through the column's own default,
-	// whether that insert is an issue's first start or the one written in place of the start it
-	// already owed (Store.EnqueueStart). It is the row's side of the stop rule, which weighs it
-	// against the mark a claim's retirement took (store's putClaim) to tell a start written
-	// after the stop from one the stop outlived (admit's stopOutlivedStart). The created_at
-	// cannot do that work: a start written in place of an owed one carries that row's
-	// created_at, which is how the issue keeps its place in the line.
-	WriteMark  int64
+	Issue      string
+	CreatedAt  time.Time
+	ID         int64
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64
@@ -1539,8 +1530,7 @@ type SuperviseRequest struct {
 	// the way back of 20261116234034_phase_reviewed_head deletes the key from each row before that
 	// release boots.
 	RoundNamed bool `json:"roundNamed,omitempty"`
-	// RuleResume marks the boot's resume-by-rule start, and the boot's one-time start of a merger
-	// the `awaiting_merge` cutover left released (workflow's cutoverMergerRepair). If its resumed
+	// RuleResume marks the boot's resume-by-rule start. If its resumed
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
@@ -2051,7 +2041,7 @@ type IssueWorkspaceCheck struct {
 	TreeGeneration uint64     `json:"treeGeneration"`
 	Role           claim.Role `json:"role"`
 	// Claim is the claim whose shim is asked, the live claim that works the first of the steps the
-	// check reads for (internal/daemon's checkClaim), where it is not Role's own token
+	// check reads for (internal/daemon's checkOf), where it is not Role's own token
 	// (SuperviseClaimNamed). A row that names none asks Role's own claim (ClaimOrOwn), as a row the
 	// release before wrote does. A launcher's row names none, since no claim's shim reads it. A
 	// release before this field refuses a row that carries it (DisallowUnknownFields).

@@ -51,7 +51,7 @@ import (
 //     after the issue's close (stopIssueAfterRetro), the old tree's suspend of a left issue
 //     (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
 //     (beginLinger) and the tree's close at its linger's expiry (closeTreeRows), the boot's resume
-//     by rule (booted, over suspendedPhaseOwners and suspendedRuns), the review cap's prompts
+//     by rule (booted, over queuedPhaseOwners and queuedRuns), the review cap's prompts
 //     (capAgents), and the target of a role's step worker that no stored claim is yet
 //     (claimTargets' second loop, through Engine.suspend).
 //   - internal/store: the cancel of a release that did not finish (CancelIssueRelease), the slot

@@ -264,8 +264,8 @@ func (m *Machine) oweDurableState(state ClaimState) {
 // A failure the rule refuses drops the mark: the store, the server or the driver judged the row
 // memory holds, and would refuse the same write again, so keeping the mark would only buy the same
 // refusal at every decision from here on. The reports the mark held go with it, and the refusal's
-// line carries how many of them there were (droppedReports) and how many of the pause's stops
-// (droppedStops), because that line is the whole record of what was lost: a line naming only the
+// line carries how many of them there were (droppedReports), because that line is the whole
+// record of what was lost: a line naming only the
 // write would leave no trace that anything went with it — the states and the generations those
 // reports carried are gone from the daemon the moment the mark is. Memory does not stay ahead of
 // the row: the refusal stands for the rest of the decision (Machine.refusal), its caller decides

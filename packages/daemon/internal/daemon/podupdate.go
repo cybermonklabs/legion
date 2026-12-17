@@ -3968,8 +3968,7 @@ type podDrift struct {
 // The repository is asked once for the group, through the one helper every reader of the pod's
 // repository asks it by (podRepository), because it is the pod's and not the claim's: every role
 // of the issue runs in that one pod and works the one workspace its fetch cloned, so one
-// correction opens one round rather than one per claim, and the idle rule's repository hold
-// reads the pod through the same claim (podRepositoryDrifted). A runtime that answers nothing —
+// correction opens one round rather than one per claim. A runtime that answers nothing —
 // one whose processes share no such place, a pod that clones no repository — and a group no
 // claim of which records a process end the question there. A read that fails reads podUnread, as
 // a failed drift read does: a round opened on it would record no repository for its whole life,
@@ -4212,10 +4211,9 @@ func (l startLack) Any() bool { return l.PodLack.Any() || l.WorkingCopy }
 // where plans could not read role for a slot of another name. A claim runs no such command: only a
 // start waits for it. It is the one rule of what a pod lacks
 // of a start. waitReasons reads it, which opens the round and dates the wait (waitBegan);
-// waitingRoles and awaitingPodClaims read it, which name the wait in a notice; and so does the idle
-// release's notice (unownedPodWaiters). The walk's readers judge a start by the sweep's one reading
-// of the plan (podDrift.plans); a claim, and a start the idle release names, are judged by the zero
-// reading, by the role of the step. So one rule judges the waits that are dated and the waits that
+// waitingRoles and awaitingPodClaims read it, which name the wait in a notice. The walk's readers
+// judge a start by the sweep's one reading of the plan (podDrift.plans); a claim is judged by the
+// zero reading, by the role of the step. So one rule judges the waits that are dated and the waits that
 // are named, but each reader calls it apart: where the pod is replaced between two calls, the waits
 // one call dates and the waits another names can differ.
 func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, workingCopy bool, plans podPlanRoles) startLack {

@@ -1170,9 +1170,8 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
-// (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule and of
-// the cutover's repair of a merger the `awaiting_merge` cutover left released (resume.go's
-// startSuspendedOwner) and the silence repair (silence.go's repairSilence) share, with the marks
+// (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule
+// (resume.go's startQueuedOwner) and the silence repair (silence.go's repairSilence) share, with the marks
 // of the door the start comes through (startMarks). A mark names that door and not the task's
 // text, so what a claim behind its entry is sent is composed in one place however the start is
 // made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
@@ -1184,7 +1183,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // Every start it writes is a re-assertion (startMarks.reasserts), whichever door it came
 // through: the admission pass's sweep of the claims behind their entry, on every pass and on the
 // sweep of its own each minute, its repair of a slot whose worker has no task, readyWorkerTask,
-// the boot's resume by rule, the cutover's repair and the silence repair. Each of them sends work the record already
+// the boot's resume by rule and the silence repair. Each of them sends work the record already
 // owes the role — the entry and its task were written by the fact that raised the number, and
 // that fact marked the issue moved where it wrote them (enter's two callers, start and
 // StartPromotedWorker, both come through started as news of the issue) — so the movement is the
@@ -1327,7 +1326,7 @@ type startMarks struct {
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
 	// mid-phase worker sets it (StartPromotedWorker), and so do the boot's resume and the silence
-	// repair of a claim level with the entry its run names (startSuspendedOwner, repairSilence).
+	// repair of a claim level with the entry its run names (startQueuedOwner, repairSilence).
 	resumeTask bool
 	// roundNamed says the task ends with the daemon's sentences of the round already
 	// (record.SuperviseRequest.RoundNamed), so the queue adds none (queuedRow). The three starts
@@ -1342,7 +1341,7 @@ type startMarks struct {
 	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
 	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on its resume by rule
 	// (booted), whether it sends the work of the entry or the phase's resume task
-	// (startSuspendedOwner).
+	// (startQueuedOwner).
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -1362,7 +1361,7 @@ type startMarks struct {
 	// rides on no request: started reads it to tell startOrOwe which movement the start is, and
 	// the outbox never sees it. sendOwedEntry sets it on every start it writes, which is where
 	// the rule for the sends of an owed entry stands. The boot's resume by rule and the silence
-	// repair set it when they send a level claim the phase's resume task (startSuspendedOwner,
+	// repair set it when they send a level claim the phase's resume task (startQueuedOwner,
 	// repairSilence), since that resume is the same work sent again. The other starts are news of
 	// the issue and
 	// leave it unset: a transition's start and the promotion's start of a mid-phase worker, each
@@ -1412,7 +1411,7 @@ type startMarks struct {
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
 // whose agent has just reported ready while its claim stands below the entry its run
 // names (catch_up.go), which the boot's resume by rule calls for a suspended claim standing below
-// it (startSuspendedOwner), and which the silence repair calls for a silent claim standing below it
+// it (startQueuedOwner), and which the silence repair calls for a silent claim standing below it
 // (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
 // the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
@@ -1668,8 +1667,8 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// and it is marked here rather than at each caller because this is where every start of a
 	// phase worker is written: every one of them is built by Engine.started, which a transition's
 	// start, the held phase's retry, admission's start of a mid-phase member, the sends of an
-	// owed entry and the three resumes of a claim level with its entry (the boot's, the cutover
-	// repair's and the silence repair's) all go through. The moment
+	// owed entry and the two resumes of a claim level with its entry (the boot's and the silence
+	// repair's) all go through. The moment
 	// is the one the caller was handed, the fact's own, not a clock read again here.
 	//
 	// It is marked whether or not the row written takes out one the issue already owes: an issue
@@ -2267,7 +2266,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // for a run with plan rows, its task and its step. It is the one place every resume the engine sends
 // is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
 // resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// catch-up's resume and the silence repair.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged

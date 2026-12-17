@@ -22,7 +22,7 @@
 // The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
 // (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each agent that
 // takes a step whose task opens with `legion working-copy --branch <task branch>` runs it
-// (runWorkingCopy), which makes that task's working copy beside the issue's (workspace.TaskDir),
+// (runWorkingCopy), which makes that task's working copy beside the issue's (workspace.CopyDir),
 // from the branch as GitHub holds it, as that command does, and logs the commit it started at
 // (copies). Every git command in the pod
 // takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of

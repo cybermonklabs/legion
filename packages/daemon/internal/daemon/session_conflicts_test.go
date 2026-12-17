@@ -148,11 +148,11 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 			t.Errorf("%s failed saying %q, want the conflict that failed it, one of %v", tok, got.Failure.Detail, named)
 		}
 	}
-	// The boot restores the queued claim, a launch at generation 1 with no process, as
-	// launch_uncertain (supervisor.restore, supervise.Claim.ReleasedLaunch), and its relaunch pass
-	// puts it back to queued on a goroutine of its own once the daemon serves (relaunchUnfinished),
-	// so the read waits for that release rather than race it.
-	released := testwait.Until(t, string(queued)+" released from launch_uncertain by the boot's relaunch pass", func() (string, bool) {
+	// The boot restores the queued claim, a launch at generation 1 with no process, as launching
+	// (supervisor.restore), and its relaunch pass puts it back to queued on a goroutine of its own
+	// once the daemon serves (relaunchUnfinished), so the read waits for that release rather than
+	// race it.
+	released := testwait.Until(t, string(queued)+" released from launching by the boot's relaunch pass", func() (string, bool) {
 		state := d.claim(queued).State
 		return state, state != string(supervise.StateLaunching)
 	})

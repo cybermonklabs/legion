@@ -247,9 +247,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
 // may take: the tree move that carries a child and the statuses that take an issue out of the
-// workflow. TestTheStoreRecordsWhoSuspendedAClaim covers a root's exit, and
-// TestAnOpenIssueThatIsWorkingHasNoClaimStopped that an open issue whose pod is working takes
-// none of these.
+// workflow. TestAnOpenIssueThatIsWorkingHasNoClaimStopped covers an open issue whose pod is
+// working, which takes none of these.
 func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Parallel()
 

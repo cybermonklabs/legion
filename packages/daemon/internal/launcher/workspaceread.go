@@ -96,8 +96,8 @@ const workspaceReadAnswerBytes = 1 << 20
 // no user Git configuration (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null), so Git reads the
 // clone's repository configuration alone; and a graft file in that home that does not exist
 // (GIT_GRAFT_FILE), so the entries of the clone's .git/info/grafts, which Git would read as each
-// commit's parents and which no option of Git's turns off, change no commit's parents in the read
-// (TestTheAllHeadReadCountsACommitTheClonesGitFilesHide). A file that exists, even an empty one
+// commit's parents and which no option of Git's turns off, change no commit's parents in the read.
+// A file that exists, even an empty one
 // such as /dev/null, has git 2.47.3 print its graft deprecation hint on every walk, which would
 // open the reason every failed read gives. No other variable of the launcher's reaches jj or git.
 func launcherReadEnv(home string) []string {

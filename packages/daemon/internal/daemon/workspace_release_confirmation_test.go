@@ -129,7 +129,7 @@ func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 	// The sweeps after the keep settle the round's end, and the implementer's turn after them lets
 	// the next round's ask reach its session again, as in round_unread_disk_test.go; the person
 	// confirms after that turn, so it is no turn after the confirmation. This rig's asks start no
-	// turn of their own, which a live session's would (TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne).
+	// turn of their own, which a live session's would.
 	rig.noRoundOver("after the keep", claim.RoleImplementer, claim.RoleTester)
 	rig.turn(claim.RoleImplementer, nil)
 	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)

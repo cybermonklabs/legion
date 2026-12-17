@@ -815,10 +815,9 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 // (the INFRA-264 race), or once the send returned acknowledged and the prompt waits on its result.
 // Either way the turn may be an Envoy notice's, whose busy answer, at the send or as the prompt's
 // own answer, the let-go fences out. The turn is then cut off before that answer: the process dies
-// in it (died, which records the end before it takes the task back), a held suspension's deadline
-// stops it (suspendAtTimeout), or a stale address replaces its process (repoint, through
-// replaceProcess and replaceNow); the last two take the task back first and write launch 1's
-// record untold with it (interrupted). Each way launch 1's record goes back to untold, the let-go's
+// in it (died, which records the end before it takes the task back), or a stale address replaces
+// its process (repoint, through replaceProcess and replaceNow), which takes the task back first
+// and writes launch 1's record untold with it (interrupted). Each way launch 1's record goes back to untold, the let-go's
 // own record joins it (recordEnd, joined), and the task is sent again naming launch 1's subagent
 // beside the cut turn. The control is the same turn ended with the prompt's result, which settles
 // the task, and then a let-go of the idle process: launch 1's record stays told by that delivery

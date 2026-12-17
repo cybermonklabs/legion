@@ -499,7 +499,7 @@ func TestCopyNamesOfReservedAgentsAndOfAnEarlierReleasesSharedCopyOfSlugAgent(t 
 // Remove takes one of them whole and nothing of the issue's or another task's: of an issue with
 // the working copies of legion/WIDGETS-42.b and legion/WIDGETS-42.c.2 beside its own, and the
 // directory of another issue's task (widgets-420.b), the two are listed, the issue's own and the
-// other issue's are not, and TaskLocation names b's as TaskCopies lists it; Remove of b's deletes
+// other issue's are not, and TaskLocations names b's as TaskCopies lists it; Remove of b's deletes
 // its directory, forgets its jj workspace and deletes its git worktree entry, and c's working copy
 // and the issue's own stand with their files, their workspaces and their entries. A workspace that
 // is not on its issue's own branch is refused, and TaskLocations refuses the issue's own branch and

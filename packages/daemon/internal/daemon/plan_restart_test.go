@@ -190,8 +190,8 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // no start queued and no launch, and its hold stands. The control puts the parent's task running
 // at reviewing again before the second boot, the issue standing in reviewing on it (seedIssueAt),
 // its reviewer's approval taken away (the phases row's decision, verdict and completion, which the
-// task attestations migration clears the same way), and its reviewer's claim suspended by the
-// daemon's own rule, which the boot's resume by rule reads (the workflow's suspendedPhaseOwners): a
+// task attestations migration clears the same way), and its reviewer's claim queued, whose session
+// the daemon ended, which the boot's resume by rule reads (the workflow's queuedPhaseOwners): a
 // held parent's step is no running step (record.Issue.Running), and a running one is. The boot's
 // resume by rule then starts the reviewer again.
 func TestABootResumesNoHeldParent(t *testing.T) {
@@ -229,7 +229,7 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 					where issue = $1 and role = 'reviewer'`, parent); err != nil {
 					return err
 				}
-				_, err = tx.Exec(ctx, `update claims set state = 'suspended', suspended_by = 'daemon' where token = $1`, string(r.tokenOf(parent, claim.RoleReviewer)))
+				_, err = tx.Exec(ctx, `update claims set state = 'queued' where token = $1`, string(r.tokenOf(parent, claim.RoleReviewer)))
 				return err
 			}); err != nil {
 				t.Fatalf("clear the hold of %s: %v", parent, err)

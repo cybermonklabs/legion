@@ -22,9 +22,9 @@ import (
 )
 
 // The windows both of the controller's claim recoveries are read in, and the fixtures that
-// build them. A claim stored working under a parked relaunch and one a suspension is held over
-// read the same to the compaction and to the fresh session, and each is answered by one
-// sentence both of them give (api's refuseWorkingClaim, refuseInATurn, refuseHeldSuspension).
+// build them. A claim stored working under a parked relaunch reads the same to the compaction and
+// to the fresh session, and is answered by one sentence both of them give (api's
+// refuseWorkingClaim, refuseInATurn).
 // A claim stored working that no process stands behind is where the two part: the fresh
 // session stops it where the request arrives and starts it again, and the compaction, which
 // has no agent to ask, names that door instead (deadProcessWindows). The tests here hold both

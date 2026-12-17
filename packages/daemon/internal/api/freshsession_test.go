@@ -718,7 +718,7 @@ func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsIt
 			h.ready(token, "ses_tester", 1)
 			workingIssue(t, h, phase.Testing)
 			// The issue holds its admission slot, so the restart's start waits for none and the
-			// answer names no wait (TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns).
+			// answer names no wait.
 			slotOf(t, h, "LEGION-209")
 			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return record.NewStore().PutProductionCheck(ctx, tx, record.ProductionCheck{

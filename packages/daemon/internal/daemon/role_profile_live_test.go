@@ -1404,7 +1404,7 @@ func (l *roleProfileLeg) session(token claim.Token) string {
 }
 
 // deliver gives c a task of the proof's own through the operator's API, the route that starts a
-// queued claim again (supervise's deliverResuming).
+// queued claim again.
 func (l *roleProfileLeg) deliver(c *roleProfileCheck, w *roleProfileClaim) {
 	l.operator(c, w, "deliver", api.DeliverRequest{Task: "Role profile proof " + randomSuffix(l.run.t) + ": end your turn."})
 }

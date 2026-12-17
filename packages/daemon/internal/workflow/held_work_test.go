@@ -69,8 +69,7 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 // which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
 // work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
 // queuedPhaseOwners) and the silence repair (workerSilent, through phaseWorkerRecord). The
-// fourth path, a re-admission's promotion, is admission's (admit's
-// TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each path's twins, issues on today's plan
+// fourth path, a re-admission's promotion, is admission's. Each path's twins, issues on today's plan
 // in the same phases, are resumed as today.
 func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Parallel()

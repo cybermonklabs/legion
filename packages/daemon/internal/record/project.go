@@ -1240,7 +1240,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // release, the line, the waits, the held words — reads the one rule its reader was given rather
 // than one of its own choosing. It is how each reader of the slot rule that reads its own facts
 // sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
-// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
+// its own (workflow's queuedPhaseOwners), and the state projection with the one it was handed
 // (projection.Inputs.SlotRule), which for the daemon is its own.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,

@@ -352,8 +352,7 @@ func lanesSkipped(id int64) []record.AttemptRun {
 // adds a new run concluded success beside the three skipped runs of (a); (f) a head's first
 // settlement with skipped runs among its checks, of a head that never settled and of a head a
 // push left after a settlement of the head before it was told; and one that changes a commit
-// status beside new skipped runs. What a newer run of a told check by each word tells, alone or
-// beside skipped runs, TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says holds.
+// status beside new skipped runs.
 //
 // Negative control: with a rule that turns away a settlement with any changed run of a check not
 // named skipped, (h) is told; with a rule that also lets a run of a check new to the head stand

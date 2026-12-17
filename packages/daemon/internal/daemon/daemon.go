@@ -763,8 +763,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
-		// built from the repository the issue has left by (supervision.repositoryDrift) and the
-		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
+		// built from the repository the issue has left by (supervision.repositoryDrift). It is
 		// on the plan, as every other answer the workflow lends supervision is, so a supervision
 		// built from this plan holds it however it was built: a relaunched one of a test's rig
 		// copies the plan and would otherwise read no drift at all.
@@ -1734,9 +1733,8 @@ type plan struct {
 	// for an issue no record holds (recordedRepositoryOf, over workflowRuntime.recordedIssue);
 	// nil without a workflow, which records no issue's repository and so has nothing a pod could
 	// disagree with. It is the whole of the record the update-round sweep needs to read a pod
-	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift) and
-	// the idle rule's repository hold reads it through that same comparison
-	// (supervision.podRepositoryDrifted). A function for the reason enqueue is one: threading
+	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift). A
+	// function for the reason enqueue is one: threading
 	// the workflow's record store into supervision to read one column would tie every claim
 	// decision to the workflow. A nil field adds no reason, as an issue the record does not hold
 	// adds none.
@@ -3121,10 +3119,8 @@ func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
 // for that decision.
 //
 // pauses is the project's pause (projectPause, nil without a workflow): the machines read its flag
-// (Deps.Paused, the service's one atomic load), stamp each paced launch's let-out moment through
-// it (Deps.WakeLetOut) and
-// tell it each paced launch that begins to wait (Deps.WakeQueued); it reads the machines this
-// supervisor holds for its catch-up and its resume.
+// (Deps.Paused, the service's one atomic load); it reads the machines this supervisor holds for
+// its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, pauses *projectPause) (*supervision, error) {
 	// The boot builds a machine for every claim of the project, queued and failed ones too, so an

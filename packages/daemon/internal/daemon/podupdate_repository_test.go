@@ -329,12 +329,11 @@ func TestTheRenamePassAndTheEventAfterItNamingTheOldNameCorrectNothingAndReplace
 }
 
 // The pod of an issue is asked its repository through one claim, the one that records a process
-// and has the lowest token (podRepository), whatever order the claims come in. The idle rule
-// reads them in the order the daemon supervises them (issuePodRepository) and the update-round
-// sweep in the order the store answered them (supervision.groupDrift), and the two must ask the
-// same claim: a release that held a pod read through one claim, and a sweep that replaced it
-// read through another, would disagree whenever the two answers differ. The two claims here
-// answer two repositories so that a read through the wrong one shows.
+// and has the lowest token (podRepository), whatever order the claims come in. The update-round
+// sweep reads them in the order the store answered them (supervision.groupDrift), and every read
+// must ask the same claim: two reads of one pod through two claims would disagree whenever the
+// two answers differ. The two claims here answer two repositories so that a read through the
+// wrong one shows.
 func TestThePodsRepositoryIsReadThroughTheSameClaimInAnyOrder(t *testing.T) {
 	t.Parallel()
 	rt := fake.NewRuntime()

@@ -248,7 +248,7 @@ func daemonDecisions() []daemonDecision {
 			// The read of the process is the first report of its death, so no death was judged
 			// and the suspension sends the dead session's clean stop itself, once its record is
 			// written: before the runtime's stop of the dead process, whatever that stop answers
-			// (suspendOverADeadProcess). The take-back of the dead turn's task is written before
+			// (endOverADeadProcess). The take-back of the dead turn's task is written before
 			// the record, and lands. The control: the clean stop sent once the take-back has
 			// landed, before the suspension's record, records that stop in the refused row.
 			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,

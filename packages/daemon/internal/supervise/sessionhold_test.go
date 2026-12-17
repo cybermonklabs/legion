@@ -985,7 +985,7 @@ func TestAHoldsLinesNameTheClaimOnce(t *testing.T) {
 // Relaunched, its every launch would be refused by the hold at start and the claim would fail
 // within its launch budget. A rule's resume that names no agent, or the agent whose session the
 // claim records, leaves it suspended the same way; one for another step's agent leaves that session
-// behind instead (resumeByRule). A claim holding its session resumes.
+// behind instead. A claim holding its session resumes.
 //
 // The control (the pull request records the run): resume with no resumeRefusal: the operator's
 // resume answers no refusal and the claim is launched into the hold's refusal.
@@ -1082,7 +1082,7 @@ func wantRefusedResume(t *testing.T, h *harness, err error) {
 // retry for another step's agent is refused nothing, whether or not the claim holds the session:
 // the admission leaves that session behind and spawns the new agent in one of its own (revive).
 //
-// The control (the pull request records the run): retry and deliverResuming without resumeRefusal:
+// The control (the pull request records the run): retry and deliver without resumeRefusal:
 // each answers no refusal and relaunches the claim into the hold's refusal. The control for the
 // another-agent case: resumeRefusal without its start, which refuses the retry for a session the
 // admission would leave behind.

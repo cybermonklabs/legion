@@ -486,7 +486,7 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 
 // clearLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes):
 // the agent's ready (ready, and the drop of a relaunch that stands in for one,
-// dropOutlivedRelaunch), a retry a person or the controller asks (retry, ForgetLaunchFailures)
+// dropOutlivedRelaunch), a retry a person or the controller asks (retry, PrepareAskedRetry)
 // and a re-admission the claim has not taken (takeReadmission) end the episode it counts.
 func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
 
@@ -594,7 +594,7 @@ func (m *Machine) TakeReadmission(ctx context.Context, r Readmission) error {
 }
 
 // endLaunchFailureHold ends the hold of the claim's launch for its failed launches
-// (waitOutLaunchFailures) once its window is emptied outside a retry (ForgetLaunchFailures,
+// (waitOutLaunchFailures) once its window is emptied outside a retry (PrepareAskedRetry,
 // TakeReadmission): the held retry is raised now, and launches the claim at its turn of the pacing,
 // as at the hour's end. A launch that is not held is left as it stands. The caller holds mu.
 func (m *Machine) endLaunchFailureHold() {

@@ -155,7 +155,7 @@ func (m *Machine) endNow(ctx context.Context) error {
 //
 // A launch its issue pod's gate holds leaves the gate as this end's at the end of the decision,
 // so the start the gate grants next names an end as what ended its wait (endPodPark,
-// podSuspension).
+// podEnded).
 func (m *Machine) ended(ctx context.Context, cause string, stops endStops) error {
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, cause)

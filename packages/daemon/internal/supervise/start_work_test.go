@@ -705,8 +705,8 @@ func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
 	}
 }
 
-// The boot launches again a launch the previous daemon left, which it released to queued
-// (Claim.ReleasedLaunch), and judges its start where the restart's wait ends (startLeftWhileParked),
+// The boot launches again a launch the previous daemon left, which it released to queued, and
+// judges its start where the restart's wait ends (startLeftWhileParked),
 // and nothing else makes that relaunch again before the next restart. So a judge whose read fails
 // once — the read of the start's work, or of the task the claim holds once the start's work is
 // left — leaves the launch to the machine: the relaunch's own decision is answered the read's

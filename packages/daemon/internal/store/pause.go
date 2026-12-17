@@ -445,7 +445,7 @@ func readOpenPause(ctx context.Context, tx pgx.Tx, project, lock string) (Pause,
 // It is the one statement of why a path that acts for a claim, its pod or its resume reads the
 // pause by the daemon's own project token and never by the claim's issue key's prefix, and each
 // such path names it rather than saying it again, whether it calls this function or reads the
-// table in a statement of its own (readIdleView, podResumesWithoutAFirstTurn): a claim of another
+// table in a statement of its own (readIdleView): a claim of another
 // project's issue, which the operator's spawn makes under this project's token, is part of this
 // project's pause, whatever project its issue's key names.
 func readOpenPauseByToken(ctx context.Context, tx pgx.Tx, token, lock string) (Pause, bool, error) {
@@ -486,19 +486,6 @@ func (s *Store) OpenPause(ctx context.Context, project string) (Pause, bool, err
 // waits for the stop transaction to commit.
 func LockOpenPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, bool, error) {
 	return readOpenPause(ctx, tx, project, " for share")
-}
-
-// LockOpenPauseByTokenTx is the open pause of the project whose token is token
-// (readOpenPauseByToken) with its row locked for share, and whether one is open. A wake reads it
-// to mark a wake the pause holds (decision 15 of dispatch://INFRA-3759, PodRecords.PauseOfWake),
-// and a cancel of an idle release reads it to record the roles it would resume as stopped by the
-// pause (decision 12, CancelIssueRelease). The resume's end of that pause then waits for the
-// caller to commit, and sets the stuck clock of a held wake it wrote (SetProjectResumeClocksTx).
-// A release's record locks it too, before it writes the wakes taken under its mark and their
-// starts, so that the record and the resume do not write those rows in opposite orders at once
-// (Store.RecordPodRelease).
-func LockOpenPauseByTokenTx(ctx context.Context, tx pgx.Tx, token string) (Pause, bool, error) {
-	return readOpenPauseByToken(ctx, tx, token, " for share")
 }
 
 // LockPauseTx is pause id read with its row locked for share: the asking of a pause's stops takes

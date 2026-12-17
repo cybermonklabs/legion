@@ -1508,9 +1508,8 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
 // a generation, next change, branch start generation or tree generation below zero, each of which the row's own
-// CHECK keeps any write from storing. A write that reads the record on its way, a project pause's
-// stop among them (internal/daemon's stopTx), meets it again for as long as the row holds it, so
-// that write reads it as refused.
+// CHECK keeps any write from storing. A write that reads the record on its way meets it again for
+// as long as the row holds it, so that write reads it as refused.
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
@@ -6341,15 +6340,6 @@ const phaseStartRow = `kind = 'supervise'
 // later one, which would delete the later task with nothing to re-place it: the issue's pending
 // delivery holds the resume pass off (StillWorked) and every completion of it is refused.
 //
-// Every insert takes a fresh number from outbox_write_mark_seq through the column's own default.
-// A row written over the one an issue owed keeps the created_at that holds its place in the
-// line, so its created_at says when the issue first came to wait and nothing about when this
-// payload was written; the write mark says the second, which is what the stop rule needs of it
-// (admit's stopOutlivedStart, and store's putClaim for what the sequence orders). A row that
-// carried the earlier row's mark would hand that rule a start written after an operator's stop
-// under the number the row took before it, and the rule would end the start the retry had just
-// written.
-//
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
 // task into it. Its wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
@@ -6432,7 +6422,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
 			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
@@ -6444,7 +6434,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	return owed, nil
 }
 
-var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
+var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
 		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
@@ -7661,13 +7651,6 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // answer, which is the nil claim RoleRuns reports for it. It saves admit's caller RoleRuns' first
 // statement, which selects and strictly decodes every supervise row of every issue that owes a
 // start, once per admission pass.
-//
-// Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
-// claims must be read after the owed rows they are judged against, so that a stop made between
-// the two reads is in the claim read here and the rule acts on this pass rather than the next.
-// The mark it weighs each owed row against is RoleClaim.RetiredAtWriteMark, taken in store's
-// putClaim, whose doc holds what the sequence behind it orders. That is where the call sits —
-// the pass reads its owed rows into record.LineFacts first, and weighs them here after.
 func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*RoleClaim, error) {
 	held := make(map[claim.Token]*RoleClaim, len(tokens))
 	if len(tokens) == 0 {
@@ -7748,7 +7731,7 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
-		c.tree, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
+		c.tree, c.last_start_row, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
@@ -7791,7 +7774,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
-		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow, &held.RetiredAtWriteMark,
+		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
