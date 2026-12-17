@@ -44,8 +44,8 @@ When GitHub refuses a read of this part, what it reads is unknown: tell the arch
 
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
    No list names a running check, so before a push of a base merge read the head's runs on GitHub, and push none while a required check with no pass runs.
-4. **A required `ci-ok` that failed:** read why before you call it red. Its `.output.title` is empty: read the check run's annotations, `repos/<o>/<r>/check-runs/<id>/annotations`, or the `gate-record:` line in the log of its run's `gate` job.
-   A `ci-ok` whose annotation is titled "Not tested: the merge window holds this pull request" (the record's decision `held`), whether or not the hold still stands, or one from a run of the head while the pull request was a draft, tested nothing: it is no red job.
+4. **A required `ci-ok` that failed:** read why before you call it red. Its `.output.title` is empty, so read one of: its failed job's log (`gh run view <run> --log-failed`), whose error line names the gate's decision; the check run's annotations, `repos/<o>/<r>/check-runs/<id>/annotations`; or the `gate-record:` line in the log of its run's `gate` job.
+   A `ci-ok` that failed as "Not tested: the merge window holds this pull request" (the error line's start and the annotation's title; `ci-ok fails, gate decision held` in the error line; decision `held` in the record), whether or not the hold still stands, or one from a run of the head while the pull request was a draft, tested nothing: it is no red job.
    It holds no review, no tester's pass and no handoff, and a `ci_check` result derived from it counts as no result.
    The hold holds only the merge: an approval given under it starts that head's tests when the hold ends, and the test's `ci-ok` replaces the failure.
    Re-run nothing and push nothing for it. Any other failed `ci-ok` is red.

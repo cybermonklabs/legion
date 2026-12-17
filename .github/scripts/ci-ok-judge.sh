@@ -38,7 +38,9 @@ case ${DECISION:-} in
         stale) title="Not tested: a newer head exists" ;;
         *) title="Not tested: the gate decided $DECISION" ;;
       esac
-      echo "::error title=$title::ci-ok fails, gate decision $DECISION: ${WHY:-the gate gave no reason}"
+      # The title leads the message too: GitHub keeps a check run's output.title empty here and
+      # shows the title only as an annotation's, while the job log carries the message alone.
+      echo "::error title=$title::$title. ci-ok fails, gate decision $DECISION: ${WHY:-the gate gave no reason}"
       summary "$title"
       exit 1
     fi

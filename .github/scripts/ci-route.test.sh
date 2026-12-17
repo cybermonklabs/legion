@@ -1558,16 +1558,20 @@ class Gate(unittest.TestCase):
 
     def test_the_judge_reads_each_decision(self):
         for decision, check, status, line in (
-                ("held", "ci-ok", 1, "::error title=Not tested: the merge window holds this pull request::ci-ok fails, gate decision held: "),
-                ("stale", "ci-ok", 1, "::error title=Not tested: a newer head exists::ci-ok fails, gate decision stale: "),
+                # The title leads the message as well, so the job log, which carries the message
+                # alone, and the annotation both hold the text the roles' skill names.
+                ("held", "ci-ok", 1, "::error title=Not tested: the merge window holds this pull request::Not tested: the merge "
+                                     "window holds this pull request. ci-ok fails, gate decision held: "),
+                ("stale", "ci-ok", 1, "::error title=Not tested: a newer head exists::Not tested: a newer head exists. ci-ok "
+                                      "fails, gate decision stale: "),
                 ("held", GATE.NOT_TESTED["held"], 0, f"::notice title={GATE.NOT_TESTED['held']}::"),
                 ("unapproved", GATE.NOT_TESTED["unapproved"], 0, f"::notice title={GATE.NOT_TESTED['unapproved']}::"),
                 ("draft", GATE.NOT_TESTED["draft"], 0, f"::notice title={GATE.NOT_TESTED['draft']}::"),
                 ("testing-now", "ci-ok (run 8 tests this head)", 0, "::notice title=ci-ok (run 8 tests this head)::"),
                 ("tested-before", "ci-ok", 0, "::notice::ci-ok judges this run's jobs: "),
                 ("test", "ci-ok", 0, None), ("", "", 0, None),
-                ("shrugged", "ci-ok", 1, "::error title=Not tested: the gate decided shrugged::"),
-                ("shrugged", "", 1, "::error title=Not tested: the gate decided shrugged::")):
+                ("shrugged", "ci-ok", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. "),
+                ("shrugged", "", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. ")):
             with self.subTest(decision=decision, check=check):
                 ran = self.judged(decision, check)
                 self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
@@ -1576,6 +1580,12 @@ class Gate(unittest.TestCase):
         # tested-before still judges the jobs: a failed pr-title fails it.
         results = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"pr-title": "failure"}
         self.assertEqual(Verdict().verdict(results, decision="tested-before", check="ci-ok").returncode, 1)
+        # The control: the judge's line before the title led its message carries the title only
+        # as the annotation's, so the job log a role reads would not name the hold.
+        old = Verdict().broken("::$title. ci-ok fails, gate decision", "::ci-ok fails, gate decision")
+        held = self.judged("held", "ci-ok", old)
+        self.assertEqual(held.returncode, 1)
+        self.assertNotIn("::Not tested: the merge window holds this pull request. ci-ok fails", held.stdout)
 
     def test_the_gate_job_reads_decides_and_cancels_first_and_alone_holds_the_writes(self):
         document = load(CI_TEXT)
