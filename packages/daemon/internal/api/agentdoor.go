@@ -42,15 +42,6 @@ type ClaimRequest struct {
 // sentence of its own: it is the one thing a refused caller can act on, since the claim's state
 // is published and this says which door that state belongs to (askAgainLater).
 //
-// liveStates is the live half of reaches on its own — the states of a claim in which the action
-// reaches a running agent — for the one refusal that writes its own sentence around it, the
-// held suspension's (refuseHeldSuspension). The two recoveries take different sets there, so
-// each carries its own: a registered agent is one the fresh session suspends and the
-// compaction has no session to ask yet (agentRunning, supervise's onCompact rows), and a
-// sentence that named one set for both doors would be short by `registered` at one of them.
-// TestEachDoorNamesTheStatesItsOwnPredicatesReach holds both fields to the predicates that
-// decide them.
-//
 // No field says which action a paused project refuses: each door that starts a turn refuses it
 // itself, 409 PROJECT_PAUSED with the pause that stands, after the door and before an event for the
 // agent action is posted to its machine (refusedWhilePaused), as the operator's doors do: the
@@ -65,7 +56,6 @@ type agentAction struct {
 	did         string
 	cutsTheTurn string
 	reaches     string
-	liveStates  string
 }
 
 // claimTarget is the claim of the agent an action of the agent door named, read and

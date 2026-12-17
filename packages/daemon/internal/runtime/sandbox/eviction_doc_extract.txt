@@ -114,7 +114,7 @@ So a pod evicted because a neighbour's memory or disk use drove its node into pr
 That is chosen: the role cannot fix a cause outside its pod, and charging such ends at a limit would only turn a loop of restarts into a claim that runs nothing.
 Such an end ends the turn it interrupted, as a charged death does, since the agent that turn belonged to is gone and never ends it, so a later death of the relaunched agent is not charged against that turn.
 Each claim writes its own line for what it got, at info, once it is decided:
-`supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading; a claim that owes nothing writes `supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start` instead, and a claim whose held suspension the end completes writes neither.
+`supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading; a claim that owes nothing writes `supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start` instead.
 
 An end of neither reading is one of the pod's own, or one the daemon cannot place.
 An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](#liveness-rules)):

@@ -276,7 +276,7 @@ func (m *Machine) rereadWait() error {
 // giveBackHeld is the first half of the rebuild, run before the read so that a read that fails
 // leaves nothing held either: what the refused decision held, given back through each one's own
 // owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
-// placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
+// placeTimer), the wake, a relaunch left waiting, a stale-plugin relaunch's
 // mark and the plugin intent, the send in flight and the prompts outstanding (forgetSend,
 // forgetOutstanding), and what the refused decision was to do outside the machine once its record
 // was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that

@@ -74,8 +74,8 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 // recovers a stale one: nothing is charged, neither a launch failure nor a death with work
 // outstanding, and the claim's session is relaunched at once where the claim owes work
 // (relaunchIfOwed). A turn the process was in is lost, and its task goes back to waiting, sent
-// again once the session resumes; a held suspension ends in a suspension, and so does a claim that
-// owes nothing. The process is gone, so a compaction running over it is dropped before this runs
+// again once the session resumes; a claim that owes nothing has its session ended, kept. The
+// process is gone, so a compaction running over it is dropped before this runs
 // and its end gives the claim back nothing (judge,
 // compactionLostProcess). It and endedFromOutside are the recoveries that carry an out-of-memory
 // end's note (runtime.Observation.OutOfMemory), since a pod the daemon replaced can also have run

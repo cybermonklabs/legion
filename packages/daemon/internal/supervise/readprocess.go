@@ -167,8 +167,8 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 				"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
 		}
 	}
-	// The give-back can let the process go, as a held suspension it runs does, so the log names
-	// the process the read was of.
+	// The give-back can let the process go, as a stale plugin's relaunch it runs does, so the log
+	// names the process the read was of.
 	incarnation := m.claim.Locator.Incarnation
 	if clearErr == nil && observation.Kind == runtime.Alive {
 		if err := m.returnDroppedCompaction(ctx, observation.Kind, true); err != nil {

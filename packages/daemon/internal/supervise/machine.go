@@ -2156,8 +2156,8 @@ type Machine struct {
 	// staleRelaunch is the stale-plugin relaunch held for the agent's turn to end, naming the pass
 	// that found the claim ("boot", "sweep"); nil for none. Relaunching a stale claim where it
 	// stands would end a turn whose worker the stale-plugin lane asked nothing of, so the relaunch
-	// waits for the turn (refreshPlugin, turnEnded). It is memory only, as the held suspension's
-	// deadline timer is: a restart's boot pass posts StalePlugin again for a claim whose turn is
+	// waits for the turn (refreshPlugin, turnEnded). It is memory only: a restart's boot pass posts
+	// StalePlugin again for a claim whose turn is
 	// still running, since that turn began before the new daemon started (refreshStalePlugins in
 	// internal/daemon, RelaunchesWithoutATask), and letGo drops it with the process it was made
 	// for.
@@ -2236,7 +2236,7 @@ type Machine struct {
 	// compacting is the compaction the claim is in (Machine.Compact), nil for none: the claim is
 	// working for as long as one runs, and this is what tells that working apart from a turn's —
 	// a turn that ends under a compaction leaves the claim where it is (turnEnded), and only
-	// CompactEnded gives it back. It is memory only, as the held suspension is: a daemon that
+	// CompactEnded gives it back. It is memory only: a daemon that
 	// restarts mid-compaction leaves a claim stored working, whose agent's own get_state answer
 	// then ends it (askTurnOver).
 	compacting *compacting
@@ -5722,7 +5722,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // a wake's turn away. The take-back follows whatever the claim's state, an idle claim's task whose
 // prompt's result is still to come included, so a confirmed task is marked as taken by this
 // decision before the record is read (Machine.cutTurnOf), and the record says its turn was cut
-// off. The let-go that follows — the launch, the held suspension's or the failure's — finds this
+// off. The let-go that follows — the launch's or the failure's — finds this
 // launch's record standing, or the end decided, and adds none (recordEnd). The record says it is
 // of a death died judged (EndedWork.Died), so a later report of the process read as from outside
 // the pod, which can come before the decision where the take-back's write is owed, comes back
@@ -6625,8 +6625,8 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 // longer comes, and before the guard, since a launch that waits for any other cause holds the
 // task back itself (sendPending's launchWaits). A clear whose write failed ends the report before
 // the return (returnDroppedCompaction says when a later verdict makes it, and what a refused write
-// leaves). A give-back that lets the process go — a held suspension it runs, or a stale plugin's
-// relaunch held for the compaction's end (afterTurn) — leaves this an observation of a process the
+// leaves). A give-back that lets the process go — a stale plugin's relaunch held for the
+// compaction's end (afterTurn) — leaves this an observation of a process the
 // claim no longer records, so judge returns nil there: such an observation decides nothing more,
 // as the fence decides one (Machine.fence).
 //

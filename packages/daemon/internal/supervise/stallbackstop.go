@@ -108,9 +108,9 @@ type StallBackstopStop struct {
 // the turn's task taken back with the relaunch parked on the pacing, and the turn ended — are
 // not the same news. What is told is the end the machine reached and never whether the writes
 // that end needed all landed (replaceProcess, ProcessEnd): a launch whose write the store
-// refused, a launch that ran the claim's budget out, and a held suspension whose write failed
-// have each ended the worker's turn, and the one thing the owner must not be left with is a
-// worker that stopped and nobody told. The one end told to nobody is the replacement that
+// refused and a launch that ran the claim's budget out have each ended the worker's turn, and the
+// one thing the owner must not be left with is a worker that stopped and nobody told. The one end
+// told to nobody is the replacement that
 // changed nothing — the take-back refused or the lifecycle recheck refused (EndNotMade) — which
 // leaves the record as it found it, so the next sweep posts over it again.
 //

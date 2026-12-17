@@ -3324,8 +3324,8 @@ func (m *Machine) armRestoredResult() {
 // doubt. A write the rule owes leaves the task unsaved, as takeBackPending leaves it, and one the
 // rule refuses builds the machine again over the row, which still holds the doubt, so the next
 // bound logs the line a second time for the same delivery. The send follows (afterTurn) and keeps
-// its own rules: a project pause or a held suspension holds it, and an answered update round holds
-// it until the round ends.
+// its own rules: a project pause holds it, and an answered update round holds it until the round
+// ends.
 func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
 	if !m.restoredResultWaits() {
 		return nil

@@ -101,13 +101,12 @@ const askAgainLater = "Ask again later; `read_state` (`legion claims list`) show
 // the claim stored working that the read of its process at the request finds nothing behind
 // (storedWorking, refuseWorkingClaim). That last one is named by what the read found and not
 // by the state alone, because the state alone is true of a claim in a turn as well, which the
-// operation does not reach. liveStates is the first of those three sets alone (agentRunning).
+// operation does not reach.
 var freshSessionOp = agentAction{
 	name:        "a fresh session",
 	invalidRole: "its own agent takes no fresh session",
 	cutsTheTurn: "a fresh session would cut that turn off",
 	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is queued, failed or retired, and one whose claim is stored working and that no process stands behind",
-	liveStates:  "registered, ready or idle",
 }
 
 // claimFreshSession is the agent door's fresh session (freshSession). The effect is the
@@ -530,8 +529,8 @@ func (s *server) refuseMovedClaim(w http.ResponseWriter, r *http.Request, token 
 // (refuseWorkingClaim), which both recoveries give. Most often the read itself moved it: the
 // claim was working for a compaction a gone verdict had dropped with its process, and the read
 // is the running verdict that gives the claim back from it (supervise.Machine.ReadProcess). A
-// held suspension that give-back runs, or another decision of the claim between the read and the
-// view, can move it too, and the door cannot tell those apart, so the sentence names no cause:
+// decision of the claim between the read and the view can move it too, and the door cannot tell
+// those apart, so the sentence names no cause:
 // it says what the door knows — the read found the process running, and the claim is state now.
 //
 // It is not refuseMovedClaim, whose "nothing of it changed" this request's own read can make
@@ -539,8 +538,8 @@ func (s *server) refuseMovedClaim(w http.ResponseWriter, r *http.Request, token 
 // process the read at the request finds running (packages/contracts/src/legion-claim-recovery.ts):
 // the read found the process running, and only the sentence differs because refuseInATurn's says
 // the claim is stored working, which it is no longer — the give-back may have sent its task, held
-// that send (supervise's sendPending), run a held suspension, or started a stale-plugin relaunch
-// (supervise's afterTurn), or another decision may have moved it. This request does not chase the
+// that send (supervise's sendPending), or started a stale-plugin relaunch (supervise's
+// afterTurn), or another decision may have moved it. This request does not chase the
 // claim into its new state: the caller reads the state and asks again (askAgainLater).
 func (s *server) refuseNoLongerWorking(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, state supervise.ClaimState) {
 	s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(

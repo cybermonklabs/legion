@@ -95,16 +95,14 @@ const compactInstructions = "Write the summary as text. " +
 // compactOp is the compaction in the words its own refusals name it by, which both of its doors
 // give: the role `controller` the controller's door may not name (claimCompact), the claim in a
 // turn, in which Oh My Pi refuses the handoff a compaction asks for, and the states a compaction
-// does reach (refuseState). Those states are the two the machine itself takes a compaction in,
-// which is all a compaction reaches live, so reaches and liveStates name the same pair here where
-// the fresh session's differ (supervise.TakesCompaction, agentAction). The type is every agent
-// action's own (agentAction, freshsession.go).
+// does reach (refuseState). Those states are the two the machine itself takes a compaction in
+// (supervise.TakesCompaction). The type is every agent action's own (agentAction,
+// freshsession.go).
 var compactOp = agentAction{
 	name:        "a compaction",
 	invalidRole: "the controller does not compact its own session",
 	cutsTheTurn: "Oh My Pi refuses a compaction's handoff in that turn",
 	reaches:     "A compaction reaches an agent that is ready or idle",
-	liveStates:  "ready or idle",
 }
 
 // claimCompact is the agent door's compaction (compact). The effect is the operator's own, and so

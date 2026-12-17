@@ -1857,7 +1857,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the hello, for a claim
   whose turn ended while the daemon was down), or by the end of the write window after a refused
   write if that is later, so the daemon took the task back and sends it again. The line records
-  that decision: a pause, a held suspension or an answered update round holds the send, and a
+  that decision: a pause or an answered update round holds the send, and a
   refused write of the take-back logs the line again for the same delivery. A shim that still
   holds the delivery answers the send from its record, the turn's result included, so the agent
   does not run the task twice; it never loses it.

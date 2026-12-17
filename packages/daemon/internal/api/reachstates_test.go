@@ -205,18 +205,13 @@ func (d reachDoor) reaches(state supervise.ClaimState) bool {
 
 // Each door's words for the states it reaches are the states its own predicates admit, over
 // every state a claim can be in: the sentence every refusal that ends in askAgainLater carries
-// (agentAction.reaches), and the live half the held suspension's refusal writes its own
-// sentence around (agentAction.liveStates). A door that named the other door's set, or a set
-// that had gone stale against the predicate, fails here whatever the surrounding wording is.
+// (agentAction.reaches). A door that named the other door's set, or a set that had gone stale
+// against the predicate, fails here whatever the surrounding wording is.
 func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
 	all := claimStates(t)
 	for _, door := range reachDoors() {
 		t.Run(door.op.name, func(t *testing.T) {
 			live := statesTaken(all, door.live)
-			if door.op.liveStates != stateWords(live) {
-				t.Errorf("liveStates = %q, want %q, the states %s reaches while an agent runs",
-					door.op.liveStates, stateWords(live), door.op.name)
-			}
 			if clause := "an agent that is " + stateWords(live); !strings.Contains(door.op.reaches, clause) {
 				t.Errorf("reaches = %q, want it to carry %q", door.op.reaches, clause)
 			}
