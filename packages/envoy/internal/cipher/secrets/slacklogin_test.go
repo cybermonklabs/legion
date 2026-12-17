@@ -601,3 +601,54 @@ func TestARefreshTheBrokerCouldNotStoreFailsItsReleaseNamingTheCase(t *testing.T
 		t.Fatalf("the next release sent %v; want one refresh, of the refresh token Slack had replaced", sent)
 	}
 }
+
+// TestARefreshOutlivesACallerThatWentAway: a release whose caller goes away while Slack is
+// refreshing still reads Slack's answer and stores the pair, since Slack has already rotated the
+// chain and the refresh token it replaced lapses: the next release serves the stored token, and the
+// refresh after it sends the refresh token Slack rotated to, not the replaced one.
+func TestARefreshOutlivesACallerThatWentAway(t *testing.T) {
+	arrived, answer := make(chan struct{}, 1), make(chan struct{})
+	var mu sync.Mutex
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		sent = append(sent, r.PostForm.Get("ref"+"resh_token"))
+		n := len(sent)
+		mu.Unlock()
+		if n == 1 {
+			arrived <- struct{}{}
+			<-answer
+		}
+		_, _ = w.Write([]byte(rotated("access-"+string(rune('1'+n)), "refresh-"+string(rune('1'+n))).body))
+	}))
+	t.Cleanup(server.Close)
+	clock := slackNow
+	minter := &secrets.SlackLogin{Chains: &memoryChains{}, TokenURL: server.URL, HTTP: server.Client(), Now: func() time.Time { return clock }}
+	value := slackValue(t, map[string]any{"expires_at": slackNow.Format(time.RFC3339)})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = minter.Mint(ctx, slackRequest(value))
+	}()
+	<-arrived
+	cancel()
+	close(answer)
+	<-done
+
+	minted, err := minter.Mint(t.Context(), slackRequest(value))
+	if err != nil || minted.Value != "access-2" {
+		t.Fatalf("the release after the caller went away = %+v, %v; want the token the refresh stored", minted, err)
+	}
+	clock = slackNow.Add(11*time.Hour + time.Minute)
+	if _, err := minter.Mint(t.Context(), slackRequest(value)); err != nil {
+		t.Fatalf("the next refresh: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 2 || sent[1] != "refresh-2" {
+		t.Fatalf("the refreshes sent %v; want the refresh token Slack rotated to second", sent)
+	}
+}
