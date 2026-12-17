@@ -440,8 +440,11 @@ go_test(
     # Its tests use a Postgres server of the target's own (services), and the census its args skip
     # is the one test of the package that runs a go command (api_census_test). So it runs in the
     # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    # TestEveryEntryHasOneFixture lists the contract fixtures through testcheckout, in the tree of
+    # its declared files (source_tree), whose files are real ones and not runfile links.
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
