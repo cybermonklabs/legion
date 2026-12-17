@@ -131,11 +131,21 @@ Wakes reach it as they reach the operator's controller: the daemon publishes eac
 **Switching back.**
 To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.
 At boot, before it re-adopts or relaunches anything, that daemon stops the controller's claim the earlier boot left, unless it is retired already:
-its Sandbox is released and the claim retires (`legion claims list` shows it `retired`), logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
+its Sandbox is released and the claim retires, logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
 leaves the controller to its operator`.
 Then, whether it stopped the claim at this boot or found it retired, it ends the controller record's registration while the record still names that claim's session, minting it a capability nobody holds, logged as `controller: ending the registration of the
 controller an earlier boot under controller: daemon launched; this daemon leaves the controller to
 its operator`; a record naming another session, the operator's controller's once it has registered, or none, is left as it is.
+An unfiltered `legion claims list` does not show a retired controller, because that claim has no tree.
+To read it, set `DAEMON_URL` to the daemon's reachable URL, `OPERATOR_TOKEN_FILE` to the operator-token file, and `PROJECT_TOKEN` to the project token.
+With shell tracing off, send the token-keyed request:
+
+```sh
+printf 'Authorization: Bearer %s' "$(cat "$OPERATOR_TOKEN_FILE")" |
+  curl -fsS -H @- "$DAEMON_URL/legion/v1/operator/claims?token=legion-$PROJECT_TOKEN-controller"
+```
+
+The answer's `claims` array holds the controller claim and its state.
 The file store left a residual here — a controller whose session died with its volume, switched back before its fresh launch registered, left the record naming a dead session the switch back would not end
 — and the table closes it: a session outlives the pod and the volume it ran on, so the claim this daemon stops still records the session the record names.
 A daemon that cannot stop the claim refuses to boot, naming it (`stop legion-<project>-controller, …`), with the record untouched;
@@ -164,13 +174,13 @@ A revert that cannot be avoided goes in this order:
    Do not skip this boot: only this release ends the stopped controller's registration.
    It also releases the controller's Sandbox and volume itself, which the earlier release's orphan sweep would otherwise do at its first boot:
    that sweep counts no retired claim as known, so it takes a retired claim's Sandbox as readily as one whose row is gone.
-   The boot is done when `legion claims list` shows `legion-<project>-controller` `retired`.
+   The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `retired`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
 2. Stop that daemon: the earlier release must not run beside it for the same project, and while it runs it still holds the claim in memory, so any write of that claim would put the row back.
 
 3. Read the row, then delete it.
-   `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`; `legion claims list` shows it.
+   `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.
    Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `retired`.
    Then run `delete from claims where token = 'legion-<project>-controller';` and check it answers `DELETE 1`;
    its pending delivery, if any, goes with it (`on delete cascade`).

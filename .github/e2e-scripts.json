@@ -163,7 +163,7 @@
       "omp": false,
       "evidence_variable": "BROKER_BOOT_RECOVERY_EVIDENCE_DIR",
       "timeout_minutes": 300,
-      "why_hosted": "The runner gives it Docker for the two CPU-quota nginx sidecars, Go to build cipherd, Dispatch, the sign-in issuer and both daemon drivers, and a loopback PostgreSQL service for its fixture databases. It reaches GitHub only for the anonymous compare, the base commit and the nginx copy on ghcr.io. With a distinct actual base, the five timeline arms retain their 45-minute driver bounds and stall/cancel retain 15 minutes each: 255 minutes total. The 300-minute enclosing job allows another 45 minutes for setup, compilation and evidence handling, not longer observations. It runs only by dispatch because a nightly at main has no distinct actual-base comparison.",
+      "why_hosted": "The runner gives it Docker for the two CPU-quota nginx sidecars, Go to build cipherd, Dispatch, the sign-in issuer and both daemon drivers, and a loopback PostgreSQL service for its fixture databases. It reaches GitHub only for main's history, the base commit and the nginx copy on ghcr.io. With a distinct actual base, the five timeline arms retain their 45-minute driver bounds and stall/cancel retain 15 minutes each: 255 minutes total. The 300-minute enclosing job allows another 45 minutes for setup, compilation and evidence handling, not longer observations. It runs only by dispatch because a nightly at main has no distinct actual-base comparison.",
       "jj": false,
       "dispatch_only": true
     },
@@ -198,7 +198,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 30,
-      "why_hosted": "The hosted pgvector service supplies a database server; the proof builds both Dispatch binaries and its sign-in issuer and reaches GitHub only for the anonymous compare and the base commit. It runs only by dispatch because main's nightly has no distinct merge base.",
+      "why_hosted": "The hosted pgvector service supplies a database server; the proof builds both Dispatch binaries and its sign-in issuer and reaches GitHub only for main's history and the base commit. It runs only by dispatch because main's nightly has no distinct merge base.",
       "jj": false,
       "dispatch_only": true
     },
@@ -541,7 +541,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 20,
-      "why_hosted": "The daemon refuses to start without tmux on PATH, and CI's tmux is the runner's apt binary; with LEGION_E2E_PG_DSN set the script starts no container of its own, which is how ci.yaml's daemon-go job already runs it",
+      "why_hosted": "The daemon refuses to start without tmux on PATH, and CI's tmux is the runner's apt binary; with LEGION_E2E_PG_DSN set the script starts no container of its own, which is how its Bazel test, //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs, runs it",
       "jj": false
     },
     {
@@ -715,7 +715,7 @@
       "omp": false,
       "evidence_variable": "ISSUE_POD_START_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which it reads from GitHub's anonymous compare answer, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image, and `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind` checks that head out, where the nightly checks out main's head, whose image release.yaml builds only for a push whose paths call it",
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which git reads from main's history, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image, and `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind` checks that head out, where the nightly checks out main's head, whose image release.yaml builds only for a push whose paths call it",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true

@@ -73,10 +73,9 @@ registry: ghcr.io/cybermonklabs/legion/ci
 images:
   # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2), an index
   # for linux/amd64 and linux/arm64: the base of .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-  # (the row below), the Postgres of scripts/e2e/role-profile-kind.sh and
-  # scripts/e2e/automatic-upgrade-kind.sh, the native ask-card job's stack in
-  # .github/workflows/dispatch-browser.yaml, and internal/ompsessions' owned PostgreSQL 18 opening
-  # and left-setting fixtures.
+  # (the row below), the Postgres of scripts/e2e/role-profile-kind.sh,
+  # scripts/e2e/automatic-upgrade-kind.sh and scripts/e2e/claude-plugin-layout-kind.sh, and
+  # internal/ompsessions' owned PostgreSQL 18 opening and left-setting fixtures.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -92,10 +91,10 @@ images:
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
-  # (packages/daemon/internal/ompsessions/searchpath_test.go) names this copy by digest, and the
-  # daemon-go job pulls it first. 1.25.2 refuses search_path as a startup parameter, and 1.26.0
-  # and later accept it, so the row stays at 1.25.2 while a pool the session database is reached
-  # through does.
+  # (packages/daemon/internal/ompsessions/searchpath_test.go) names this copy by digest, and
+  # ci.yaml's test-x86_64 legs pull it first. 1.25.2 refuses search_path as a startup parameter,
+  # and 1.26.0 and later accept it, so the row stays at 1.25.2 while a pool the session database
+  # is reached through does.
   - upstream: docker.io/edoburu/pgbouncer:v1.25.2-p0
     tag: pgbouncer-v1.25.2-p0-7d7a27d9
     digest: sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340
@@ -110,15 +109,15 @@ images:
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
 
-  # NATS 2.10: the envoy-client and claude-envoy jobs' pre-pulls, packages/envoy-client/test/nats-server.ts
-  # and packages/envoy's testnats.LegacyImage, the older server the listener's refusal tests and
-  # internal/bus's natslive rows of the consumer cap's two pre-2.15 cases run on.
+  # NATS 2.10: packages/envoy-client/test/nats-server.ts and packages/envoy's testnats.LegacyImage,
+  # the older server the listener's refusal tests and internal/bus's natslive rows of the consumer
+  # cap's two pre-2.15 cases run on.
   - upstream: docker.io/library/nats:2.10
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
-  # NATS 2.15.1, the release the VM hub runs: the `services:` NATS of the pi-envoy and pi-legion
-  # jobs, and packages/envoy's testnats.Image.
+  # NATS 2.15.1, the release the VM hub runs: the `services:` NATS of ci.yaml's test-x86_64
+  # legs, and packages/envoy's testnats.Image.
   - upstream: docker.io/library/nats:2.15.1@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
     tag: nats-2.15.1-023a08c4
     digest: sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
@@ -135,7 +134,7 @@ images:
     tag: nats-2.15.3-alpine-558394a2
     digest: sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
 
-  # The S3-compatible server the envoy-go job starts: tests3.Image. No dispatch job starts it:
+  # The S3-compatible server ci.yaml's test-arm64 legs pull for their tests: tests3.Image. No dispatch job starts it:
   # a job inside a container cannot start a container it could reach, so
   # the `.github/docker/browser.Dockerfile#weed` stage copies /usr/bin/weed out of this image and
   # the shard job of .github/workflows/dispatch-browser.yaml starts that baked binary instead.
@@ -218,14 +217,12 @@ images:
     tag: buildkit-buildx-stable-1-cec9f139
     digest: sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-  # actionlint, the workflow-file checker two steps run in a `run:` that names this copy by
-  # digest: the `ci-filters` job of .github/workflows/ci.yaml, and
-  # .github/workflows/workflow-files.yaml. A third step names it the same way and runs the
-  # shellcheck it carries: the lint job's step "Check the daemon API contract: no numbered entry
-  # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
-  # every shell file the change adds or edits with ShellCheck at error severity", in
-  # .github/workflows/ci-job-lint.yaml, and the quality report's ShellCheck runs it too, through
-  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
+  # actionlint, the workflow-file checker two runs name by digest: the Bazel test
+  # //.github/scripts:actionlint, which a test leg of .github/workflows/ci.yaml runs, and a step of
+  # .github/workflows/workflow-files.yaml. Two more run the shellcheck it carries, through
+  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`: the Bazel test
+  # //.github/scripts:shellcheck_changed, every shell file the change adds or edits with
+  # ShellCheck at error severity, and the quality report's ShellCheck.
   # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
   # as a command rather than a service, a base or a builder. It carries the shellcheck
   # actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI
@@ -242,8 +239,9 @@ images:
     tag: sqruff-v0.44.0-15cd95b8
     digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
 
-  # Squawk 2.75.0, the PostgreSQL migration linter the envoy-go-build job runs over each migration
-  # a change adds under a migrations directory of packages/envoy, with the repository's .squawk.toml.
+  # Squawk 2.75.0, the PostgreSQL migration linter //packages/envoy:squawk_migrations runs over each
+  # migration a change adds under a migrations directory of packages/envoy, with the repository's
+  # .squawk.toml.
   # sbdchd publishes it on ghcr.io for linux/amd64 alone, and its entrypoint is squawk. With
   # actionlint and sqruff, one of the three images of this file run as a command.
   - upstream: ghcr.io/sbdchd/squawk:2.75.0
@@ -251,7 +249,8 @@ images:
     digest: sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
 
   # The Postgres the Stage 1 live proof starts when no DSN is given: PostgreSQL 18, the major
-  # version CI's `services:` Postgres and Cloud SQL run. The `test` job gives the script a DSN
+  # version CI's `services:` Postgres and Cloud SQL run. Its Bazel test,
+  # //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs, gives the script a DSN
   # (LEGION_E2E_PG_DSN), so CI does not reach this pull today; the devbox does, and it was the
   # one reference in a file CI runs that went to Docker Hub direct.
   - upstream: docker.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
