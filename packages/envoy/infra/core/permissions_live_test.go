@@ -349,7 +349,7 @@ func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 // its own relay subject, the subject the listener that owns the session publishes the session's
 // consumer messages on, and answers that frame on the inbox the listener named in it; the server
 // refuses it every notification topic beside that one, a subscribe to the reply inboxes and a
-// JetStream API request, on nats:2.15.1 (testnats.Image) and on testnats.HubImage (2.15.3). A
+// JetStream API request, on nats:2.15.4 (testnats.Image) and on testnats.HubImage (2.15.4-alpine). A
 // session takes no message from a notification subscription of its own: not notifications.>, not
 // the agent subjects (notifications.agent.*), not even its own agent subject. Request/reply from
 // such a session is refused by design, and it reads the stream through no call of its own.
