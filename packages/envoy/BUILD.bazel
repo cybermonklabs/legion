@@ -930,8 +930,10 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it, and
+# @go_module_proxy_envoy and @go_module_proxy_envoy_infra (MODULE.bazel), the trees of the modules
+# this module, and envoy-infra through its replace, build with.
 # keep
 exports_files(
     ["go.mod"],
@@ -940,15 +942,20 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+        "@go_module_proxy_envoy//:__pkg__",
+        "@go_module_proxy_envoy_infra//:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the two
+# module trees above.
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
+        "@go_module_proxy_envoy//:__pkg__",
+        "@go_module_proxy_envoy_infra//:__pkg__",
     ],
 )
 
@@ -975,9 +982,11 @@ exports_files(
 # the tree of them that tools/pinned's go.sum pins. go.sum, which holds every module each go
 # command of the build reads, keeps those commands off the checksum database in readonly mode, and
 # GOSUMDB=off keeps any later one off it too. The tree is a Bazel action, cached remotely; on a
-# cache miss (a new pinned go.mod or go.sum, Go SDK or check script) it downloads the modules from
-# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The runtime
-# stage's apt-get and the two base images still come from the network: requires-network.
+# cache miss (for example a new pinned go.mod or go.sum, Go SDK, check script or action script, an
+# evicted cache entry, or a pull request from a fork, which runs with no remote cache) it downloads
+# the modules from proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does.
+# The runtime stage's apt-get and the two base images still come from the network:
+# requires-network.
 # keep
 step_test(
     name = "merge_window_image",
@@ -1042,7 +1051,15 @@ harness_test(
 # that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
+# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree, and
+# the two module trees the build stage reads as its go-licenses-modules and go-modules contexts
+# (@go_module_proxy_go_licenses and @go_module_proxy_envoy, MODULE.bazel), with GOPROXY=off, so
+# the build's go-licenses build and `go mod download` read no module proxy; go.sum keeps them off
+# the checksum database in readonly mode, and GOSUMDB=off keeps any later go command off it too.
+# Each tree is a Bazel action, cached remotely; on a cache miss it downloads its modules from
+# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The web stage's
+# installs, the runtime stage's packages and the base images still come from the network:
+# requires-network.
 # keep
 step_test(
     name = "smoke_image",
@@ -1055,6 +1072,14 @@ step_test(
         "--provenance=false",
         "--tag",
         "$${ENVOY_SMOKE_IMAGE}",
+        "--build-arg",
+        "GOPROXY=off",
+        "--build-arg",
+        "GOSUMDB=off",
+        "--build-context",
+        "go-licenses-modules=$${TEST_SRCDIR}/$${ENVOY_GO_LICENSES_MODULES}",
+        "--build-context",
+        "go-modules=$${TEST_SRCDIR}/$${ENVOY_GO_MODULES}",
         "--file",
         "packages/envoy/docker/Dockerfile",
         ".",
@@ -1075,8 +1100,14 @@ step_test(
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
         "//tools:pinned_go_licenses",
+        "@go_module_proxy_envoy//:proxy",
+        "@go_module_proxy_go_licenses//:proxy",
     ],
     deadline = 1200,
+    env = {
+        "ENVOY_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)",
+        "ENVOY_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy//:proxy)",
+    },
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "ci-shared-image",
