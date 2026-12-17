@@ -538,6 +538,16 @@ and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
 (see [Permission sets](../README.md#permission-sets)).
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
+The listener's user also holds a grant on the `envoy_refusals` bucket,
+which is for the refusal history of each stored message a session refused.
+No listener opens this bucket yet: the listener of dispatch://INFRA-9217 will.
+By a key write, each user may write only its own machine's records there,
+`refusal.listener-<machine id>.*.*`, and request a read of no other machine's
+(`natsgrant.Refusals`), with the machine id spelled as in `envoy_listener`'s keys.
+Every listener user can purge it and change its configuration as it can the two buckets above.
+[Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub,
+and that a hub takes it before the listener that uses it runs.
+
 ### The listener's broker check
 
 `listener.agentSecretsUrl`, `listener.agentSecretsAudience` and `listener.publicUrl` are what
@@ -956,6 +966,18 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that grants `envoy_refusals` adds its calls (`natsgrant.Refusals`) to
+`ListenerPermissions`, and so to `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`HostPermissions` and `DispatchPermissions`, which changes the rendered users of every hub with a
+`listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
+hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
+clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The same release adds `notifications.envoy.refused_message_end.*` to `EdgePermissions`, which no
+user kind of the hub renders. Upgrade the hub, and the auth service where the hub has
+`authCallout` ([The auth service](#the-auth-service)), before you run the listener of
+dispatch://INFRA-9217, which uses both: a listener whose user lacks the bucket's calls keeps its
+refusals in its own process, and the server refuses each `refused_message_end` event of an edge
+listener whose user lacks the lane.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

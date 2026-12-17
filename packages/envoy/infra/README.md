@@ -6100,8 +6100,11 @@ So every session on a host can write another session's record in any of the seve
 buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
 its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
 in `envoy_last_seen`.
-In `envoy_listener` it can write, by a key write, the keys of the machine its host user names,
-and no other machine's.
+In `envoy_listener` and `envoy_refusals` it can write, by a key write, the keys of the machine its
+host user names, and no other machine's: that machine's delivery lease, and its refusal records.
+So such a session can write the record that marks a stored message ended before that machine's
+listener pods do, and the listener of dispatch://INFRA-9217 will then emit no
+`refused_message_end` event for that message.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
@@ -6281,8 +6284,8 @@ no other, its publish deny included: it denies Dispatch's lane and GitHub's lane
 built on the listener grant does, since an edge listener publishes neither. Its publish list names
 neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
 the list grows.
-It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+It holds none of the subjects of the listener state bucket `envoy_listener`, of the refusals bucket
+`envoy_refusals` or of the last-seen bucket `envoy_last_seen`, which `ListenerPermissions` holds.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
@@ -6296,11 +6299,12 @@ listener serving a session's relay socket answers on the family of the machine h
 session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped);
 `notifications.envoy.exceptions.notifications.agent.>` and
 `notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
-report, and an unheld role's refusal); and `notifications.envoy.refused_message_end.>` (each
-`refused_message_end` event the edge listener of dispatch://INFRA-9217 will publish; no listener
-of this release publishes there). So a direct publish of the edge's reaches no Dispatch,
-GitHub, Slack, team or Legion event, no other project's role lane and no role lane in the form
-that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
+report, and an unheld role's refusal); and `notifications.envoy.refused_message_end.*` (each
+`refused_message_end` event the edge listener of dispatch://INFRA-9217 will publish, under the
+session's token, one token after the prefix; no listener of this release publishes there). So a
+direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no other
+project's role lane and no role lane in the form that names no project, nothing on the kept role
+lane `notifications.envoy.kept.>` and no other
 exception lane. A message on a role lane of its own project that names a role of another project
 is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
 (`roleLaneProjectError`). It holds no `$JS.API.STREAM.CREATE` or `UPDATE` of

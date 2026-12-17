@@ -282,7 +282,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     subject (cmd/listener's isControlTopic covers the role subjects alone);
 //   - the refused-message end lane (bus.RefusedMessageEndSubjectPrefix), on which the edge listener
 //     of dispatch://INFRA-9217 publishes each refused_message_end event its session relay emits,
-//     under the session's token. No listener of this build publishes there.
+//     under the session's token: one token after the prefix, and no subject deeper. No listener
+//     of this build publishes there.
 //
 // So a direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no
 // other project's role lane and no role lane in the form that names no project, nothing on the
@@ -448,7 +449,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		bus.RelayReplyPrefix+">",
 		bus.SessionResumeSubjectPrefix+">",
 		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
-		bus.RefusedMessageEndSubjectPrefix+">",
+		bus.RefusedMessageEndSubjectPrefix+"*",
 	)
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
@@ -603,9 +604,9 @@ func ListenerState(machineID string) []string {
 	)
 }
 
-// keyedBucketCalls are the subjects ListenerState and LastSeen grant on bucket, for a user that
-// opens it and reads and writes its keys by key alone: its stream's info, create and update, then
-// a direct get of each of keys, then a write of each, in the order keys come.
+// keyedBucketCalls are the subjects ListenerState, Refusals and LastSeen grant on bucket, for a
+// user that opens it and reads and writes its keys by key alone: its stream's info, create and
+// update, then a direct get of each of keys, then a write of each, in the order keys come.
 func keyedBucketCalls(bucket string, keys ...string) []string {
 	stream := kvStream + bucket
 	calls := []string{
@@ -660,8 +661,8 @@ func LastSeen() []string {
 // function, as ListenerState's are:
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_refusals: the open's lookups and its read of a found bucket,
-//     the copy and leader waits, the handle's open, the age raise's read (bus.RaiseMaxAge), an
-//     update's read-back and the keeper's raise, as for the listener state bucket.
+//     the copy and leader waits, the handle's open, the read of an age raise, an update's
+//     read-back and the keeper's raise, as for the listener state bucket.
 //   - $JS.API.STREAM.CREATE.KV_envoy_refusals: the create of an absent bucket
 //     (bus.EnsureKeyValue).
 //   - $JS.API.STREAM.UPDATE.KV_envoy_refusals: the copy raise, the age raise, the keeper's raise

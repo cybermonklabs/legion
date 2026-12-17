@@ -933,9 +933,10 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // Edge is Listener with the edge's changes and nothing else. In publish: in place of every
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
 // project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
-// lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
-// create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
-// the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
+// lane, the exception lane of the agent subjects, the refused-message end lane one token deep, and
+// the exception lanes of each project's role subjects - and no create or update of the stream or
+// of any bucket's stream, no direct get of any bucket, none of the calls of the listener state
+// bucket (ListenerState), of the refusals bucket (Refusals) or of the last-seen bucket (LastSeen),
 // all of which Listener holds and the edge's grant never does.
 // In place of the write of every key of the selection bucket, it holds a
 // session's record (a key of one token) and its own durable's record. In subscribe: its own
@@ -961,7 +962,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			for _, project := range projects {
 				own = append(own, "notifications.role."+project+".>")
 			}
-			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.refused_message_end.>")
+			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.refused_message_end.*")
 			for _, project := range projects {
 				own = append(own, "notifications.envoy.exceptions.notifications.role."+project+".>")
 			}
@@ -1040,10 +1041,10 @@ func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 
 // The edge publishes each of its own lanes and nothing else of the notification topics: no event
 // of another source, no Legion wake, no role subject of another project or in the form that names
-// none, no kept role lane or drain cursor, no exception lane but its own two, no reply to another
-// client's request and no agent stream subject, and it subscribes no agent stream subject either.
-// The listener's own grant admits each publish the edge's refuses, which shows the matcher can
-// find one.
+// none, no kept role lane or drain cursor, no exception lane but its own two, no refused-message
+// end subject deeper than one token after its prefix, no reply to another client's request and no
+// agent stream subject, and it subscribes no agent stream subject either. The listener's own grant
+// admits each publish the edge's refuses, which shows the matcher can find one.
 func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
 	for _, subject := range []string{
@@ -1062,6 +1063,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.relayreply",
 		"notifications.envoy.refused_message_end",
 		"notifications.envoy.refused_message_endx.ses_a",
+		"notifications.envoy.refused_message_end.a.b",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",

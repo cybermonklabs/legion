@@ -322,9 +322,10 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 }
 
 // edgeOwnLanes is one subject of each lane natsgrant.Edge("m", ["PRIV"]) publishes among the
-// notification topics: the agent subjects, project PRIV's role subjects, the relay subjects, the
-// relay receipts - another machine's here, which the listener serving a relay socket answers on -,
-// the resume lane, and the exception lanes of the agent subjects and of PRIV's role subjects.
+// notification topics, in the order the grant lists them: the agent subjects, project PRIV's role
+// subjects, the relay subjects, the relay receipts - another machine's here, which the listener
+// serving a relay socket answers on -, the resume lane, the exception lane of the agent subjects,
+// the refused-message end lane, and the exception lane of PRIV's role subjects.
 var edgeOwnLanes = []string{
 	"notifications.agent.x",
 	"notifications.role.PRIV.x",
@@ -332,12 +333,14 @@ var edgeOwnLanes = []string{
 	"notifications.envoy.relayreply.other.x",
 	"notifications.envoy.resume.x",
 	"notifications.envoy.exceptions.notifications.agent.x",
+	"notifications.envoy.refused_message_end.x",
 	"notifications.envoy.exceptions.notifications.role.PRIV.x",
 }
 
 // edgeRefusedLanes are notification topics the edge's grant does not publish: the kept role lane
 // and its drain cursors, a role of another project, a role in the form that names no project, the
-// Legion wake topic, a Slack topic, and the exception lane of a GitHub topic.
+// Legion wake topic, a Slack topic, the exception lane of a GitHub topic, and a refused-message end
+// subject two tokens after its prefix, where the lane takes one.
 var edgeRefusedLanes = []string{
 	"notifications.envoy.kept.role.x",
 	"notifications.envoy.kept.cursor.x",
@@ -346,6 +349,7 @@ var edgeRefusedLanes = []string{
 	"notifications.legion.wake",
 	"notifications.slack.x",
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
+	"notifications.envoy.refused_message_end.x.y",
 }
 
 // publishOutcome publishes once on each of subjects, in order, as the nkey user whose seed is
