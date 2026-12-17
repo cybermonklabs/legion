@@ -215,17 +215,21 @@ type Config struct {
 	// never the token. So two Dispatches that share one broker each read back their own
 	// deployment's tokens and not the other's, which nothing in a token names otherwise: its holder
 	// signs the URL its DPoP proof names. List every resource server that reads the entry's
-	// tokens, since a Dispatch and the Envoy listener its sessions call each introspect them. An
-	// entry the setting names no account for mints tokens every listed caller reads back, as before
-	// the setting, and a workflow's token, a person's sign-in and a machine login's own token are
-	// bound to no account. The NATS auth service reads a token inside the broker, through no listed
-	// account, and is held to no binding. A token records its binding when it is minted, so a
-	// change reaches the tokens minted after it, every earlier one ending within
+	// tokens, since a Dispatch and the Envoy listener its sessions call each introspect them. Among
+	// those accounts the word nats names this broker's own NATS auth service (NATSAuthReaderWord),
+	// which introspects a session's token as the reader NATSAuthReader: a token whose entry binds it
+	// to accounts that leave nats out is refused at the hub, as it is answered not live to a listed
+	// caller its entry does not name, and the refusal is logged the same way. An entry the setting
+	// names no account for mints tokens every listed caller and the auth service read back, as
+	// before the setting, and a workflow's token, a person's sign-in and a machine login's own
+	// token are bound to no account. A token records its binding when it is minted, so a change
+	// reaches the tokens minted after it, every earlier one ending within
 	// BROKER_ACCESS_TOKEN_SECONDS, and a broker of a build older than this setting neither records
 	// nor checks one: the binding holds once every replica runs this build. The boot refuses,
 	// naming the entry: an entry of another form; an account no exchange entry lists; an API account
 	// BROKER_API_ACCOUNTS does not list, or lists under a name that reads no token back
-	// (access-review); an account bound twice; and an API account named twice for one account.
+	// (access-review); nats on a broker that runs no NATS auth service (BROKER_NATS_URLS unset);
+	// an account bound twice; and an API account, or nats, named twice for one account.
 	// Introspectors is keyed by the account whose tokens it binds, each answering the listed
 	// accounts that read them back, in the order given. Unset, no token is bound.
 	Introspectors map[identity.Account][]identity.Account
@@ -2044,17 +2048,29 @@ func apiAccountForm(setting, text string) error {
 	return fmt.Errorf("%s must be %s entries, each caller lowercase letters, digits and hyphens, at most 64, got %q", setting, strings.Join(forms, " or "), text)
 }
 
+// NATSAuthReaderWord is the word a BROKER_EXCHANGE_INTROSPECTORS entry names this broker's own NATS
+// auth service by among the accounts that read its tokens back, and NATSAuthReader the reader that
+// service introspects a session's token as (cmd/cipherd's natsIntrospect). No identity provider
+// reads the kind nats, so no listed caller's account spells the same reader.
+const NATSAuthReaderWord = "nats"
+
+// NATSAuthReader is the reader NATSAuthReaderWord stands for.
+var NATSAuthReader = identity.Account{Kind: "nats", Address: "auth"}
+
 // parseIntrospectors reads setting's whitespace-separated <account>=<API account>[,<API account>…]
 // entries, BROKER_EXCHANGE_INTROSPECTORS, keyed by the account whose tokens each binds, each
 // answering the listed accounts that read them back, in the order given. Every account is written
-// as BROKER_API_ACCOUNTS writes one (ParseAccount). It refuses, naming setting and the entry: one
-// with no "=", nothing after it or an empty account among the accounts (introspectorsForm); an
-// account no provider reads, or one its provider refuses; a bound account no exchange setting of
-// its provider lists (identities.Mentions), whose tokens no binding could reach; an API account
-// callers, BROKER_API_ACCOUNTS, does not list, which reads no token back at all; one whose caller
-// name reads no token back (api.Account.ReadsTokensBack), which would leave the entry's tokens
-// live to nobody; an account bound twice; and an API account named twice for one account. No entry
-// answers a nil map, as an unset setting does.
+// as BROKER_API_ACCOUNTS writes one (ParseAccount), and the word nats (NATSAuthReaderWord) among
+// the accounts that read tokens back stands for the NATS auth service, read as NATSAuthReader;
+// whether this broker runs one is Load's to check, once it has read the service's settings
+// (natsAuthBindingRefusal). It refuses, naming setting and the entry: one with no "=", nothing
+// after it or an empty account among the accounts (introspectorsForm); an account no provider
+// reads, or one its provider refuses; a bound account no exchange setting of its provider lists
+// (identities.Mentions), whose tokens no binding could reach; an API account callers,
+// BROKER_API_ACCOUNTS, does not list, which reads no token back at all; one whose caller name
+// reads no token back (api.Account.ReadsTokensBack), which would leave the entry's tokens live to
+// nobody; an account bound twice; and an API account, or nats, named twice for one account. No
+// entry answers a nil map, as an unset setting does.
 func parseIntrospectors(setting, value string, identities boot.Settings, callers map[identity.Account]api.Account) (map[identity.Account][]identity.Account, error) {
 	var bindings map[identity.Account][]identity.Account
 	for _, text := range strings.Fields(value) {
@@ -2077,16 +2093,21 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 			if name == "" {
 				return nil, introspectorsForm(setting, text)
 			}
-			reader, err := introspectorAccount(setting, text, name)
-			if err != nil {
-				return nil, err
-			}
-			caller, listed := callers[reader]
-			if !listed {
-				return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS does not list, got %q: only a listed caller reads a token back, so list it there or name a listed one", setting, head, name, text)
-			}
-			if !caller.ReadsTokensBack() {
-				return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS lists as the caller %q, and that caller reads no token back, got %q: name a dispatch or listener caller", setting, head, name, caller.Name, text)
+			var reader identity.Account
+			if name == NATSAuthReaderWord {
+				reader = NATSAuthReader
+			} else {
+				reader, err = introspectorAccount(setting, text, name)
+				if err != nil {
+					return nil, err
+				}
+				caller, listed := callers[reader]
+				if !listed {
+					return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS does not list, got %q: only a listed caller reads a token back, so list it there or name a listed one", setting, head, name, text)
+				}
+				if !caller.ReadsTokensBack() {
+					return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS lists as the caller %q, and that caller reads no token back, got %q: name a dispatch or listener caller", setting, head, name, caller.Name, text)
+				}
 			}
 			if slices.Contains(readers, reader) {
 				return nil, fmt.Errorf("%s names %s twice for the tokens of %s, got %q; name each account once", setting, name, head, text)
@@ -2099,6 +2120,22 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 		bindings[account] = readers
 	}
 	return bindings, nil
+}
+
+// natsAuthBindingRefusal refuses, naming setting and the account whose tokens the binding is for,
+// a binding that names the NATS auth service (NATSAuthReader) on a broker that runs none
+// (NATSCallout.Enabled): no reader would ever answer as nats, so the operator meant a hub this
+// broker does not serve. It answers nil for every other binding.
+func natsAuthBindingRefusal(setting string, bindings map[identity.Account][]identity.Account, nats NATSCallout) error {
+	if nats.Enabled() {
+		return nil
+	}
+	for _, account := range slices.SortedFunc(maps.Keys(bindings), func(a, b identity.Account) int { return strings.Compare(a.Address, b.Address) }) {
+		if slices.Contains(bindings[account], NATSAuthReader) {
+			return fmt.Errorf("%s binds the tokens of %s to %s, the NATS auth service, and this broker runs none (BROKER_NATS_URLS is unset): set the auth service's settings, or take %s out of the entry", setting, account.Address, NATSAuthReaderWord, NATSAuthReaderWord)
+		}
+	}
+	return nil
 }
 
 // introspectorAccount reads account, one side of setting's entry text, as BROKER_API_ACCOUNTS
@@ -3821,6 +3858,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := natsAuthBindingRefusal("BROKER_EXCHANGE_INTROSPECTORS", cfg.Introspectors, cfg.NATS); err != nil {
 		return Config{}, err
 	}
 	// An edge listener is a caller of the API too (GET /v1/project-repositories), whether or not
