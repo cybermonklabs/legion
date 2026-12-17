@@ -15,20 +15,26 @@ import (
 // LEGION's decision of 2026-12-17 05:01Z (INFRA-3570): a Settle loads the own pull request of a task
 // that stands at its merge's gate, so the move into its merge takes a merge already made and owes no
 // merger start. The Lean copy states it as the loader's contract on a Settle's state
-// (Cores/Workflow/MergedGate.lean GatePullLoaded; Faults/MergedGateUnloaded.lean breaks it).
+// (Cores/Workflow/MergedGate.lean GatePullLoaded; Faults/MergedGateUnloaded.lean breaks it). A task
+// signed off at its owner's acceptance comes after those two: the settle's sign-off pass moves it into
+// the step after the acceptance, whose start reads its pull request as a report's does.
 func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
 	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
+	accept := workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Claim: "owner", Owner: true}
 	done := workflow.Task{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskDone}
 	atGate := workflow.Task{ID: "m", Line: []workflow.LineStep{impl, merge}, At: 1, State: workflow.TaskRunning,
 		Wait: workflow.WaitAttestation}
 	running := atGate
 	running.Wait = ""
 	held := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskHeldForChildren}
+	accepting := workflow.Task{ID: "s", Line: []workflow.LineStep{impl, accept, merge}, At: 2, State: workflow.TaskRunning}
+	signedOff := []workflow.Row{{Task: "s", Place: 2, Role: workflow.Architect, Completed: 100}}
 	for _, c := range []struct {
 		name  string
 		tasks []workflow.Task
+		rows  []workflow.Row
 		want  string
 		ok    bool
 	}{
@@ -36,10 +42,13 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		{name: "a task held for its children", tasks: []workflow.Task{done, held}, want: "h", ok: true},
 		{name: "the task at its merge gate before a held task", tasks: []workflow.Task{held, atGate}, want: "m", ok: true},
 		{name: "a task at its last step that waits for nothing", tasks: []workflow.Task{done, running}, want: "", ok: false},
+		{name: "a task signed off at its owner's acceptance", tasks: []workflow.Task{done, accepting}, rows: signedOff, want: "s", ok: true},
+		{name: "a task at its owner's acceptance with no sign-off", tasks: []workflow.Task{done, accepting}, want: "", ok: false},
+		{name: "a held task before a signed-off task", tasks: []workflow.Task{accepting, held}, rows: signedOff, want: "h", ok: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if got, ok := workflowcore.SettleSubject(c.tasks); got != c.want || ok != c.ok {
+			if got, ok := workflowcore.SettleSubject(workflow.State{Tasks: c.tasks, Rows: c.rows}); got != c.want || ok != c.ok {
 				t.Errorf("the Settle loads the pull request of %q (%v), want %q (%v)", got, ok, c.want, c.ok)
 			}
 		})
