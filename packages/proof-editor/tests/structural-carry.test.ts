@@ -128,7 +128,7 @@ class Books {
  * Plans the carry of each remote transaction `doc` applies, inside `afterTransaction` as the page
  * does, with every client id the document has had as its own. With `books`, it records each
  * local transaction into the log as the page does, and settles each plan into the pending
- * records; without, it reads an empty log and no pending record.
+ * records and the log's moves; without, it reads an empty log and no pending record.
  */
 function watchCarry(doc: Y.Doc, books?: Books): Watch {
   const watch: Watch = {

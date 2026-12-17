@@ -343,24 +343,6 @@ function readUnit(doc: Y.Doc, unitId: string) {
   };
 }
 
-/** Each live character of `element`'s texts with its item id, in order. */
-function liveTextItems(
-  element: Y.XmlElement
-): { text: string; id: { client: number; clock: number } }[] {
-  const characters: { text: string; id: { client: number; clock: number } }[] = [];
-  for (const child of element.toArray()) {
-    if (!(child instanceof Y.XmlText)) continue;
-    for (let item = child._start; item !== null; item = item.right) {
-      if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
-      const { client, clock } = item.id;
-      [...item.content.str].forEach((text, offset) => {
-        characters.push({ id: { client, clock: clock + offset }, text });
-      });
-    }
-  }
-  return characters;
-}
-
 function caretAt(view: EditorView, pos: number): void {
   view.dom.focus();
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
@@ -862,22 +844,22 @@ describe("the caret follows the carried text", () => {
   }
 });
 
+/** A list the first batch builds, and enough paragraphs after it for several batches. */
+const LONG = `${TAB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
+const LONG_AZB = `${AZB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
+
+/** A build held after its first batch until `release` is called. */
+function heldBuild() {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  return {
+    betweenBatches: async (batchesDone: number) => {
+      if (batchesDone === 1) await promise;
+    },
+    release: () => resolve(),
+  };
+}
+
 describe("carries during the progressive build", () => {
-  /** A list the first batch builds, and enough paragraphs after it for several batches. */
-  const LONG = `${TAB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
-  const LONG_AZB = `${AZB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
-
-  /** A build held after its first batch until `release` is called. */
-  function heldBuild() {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    return {
-      betweenBatches: async (batchesDone: number) => {
-        if (batchesDone === 1) await promise;
-      },
-      release: () => resolve(),
-    };
-  }
-
   for (const delivery of DELIVERIES) {
     const relay = delivery === "the sender relay" ? "sender" : "room";
     test(`the inserts go in through the build's writer, through ${delivery}`, async () => {
@@ -1152,11 +1134,9 @@ describe("the carry's own deletes do not enter the log, and an entry they explai
         if (delivery === "a reconnect") room.reconnect(bob);
         await room.settle();
         expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
-        const copy = elementById(bob.doc, unitId);
-        const visible = liveTextItems(copy);
-        expect(visible.map(({ text }) => text)).toEqual(["a", "b"]);
-        const [a, b] = visible.map(({ id }) => id);
-        const item = copy._item;
+        const item = elementById(bob.doc, unitId)._item;
+        const [a] = liveCharacterIds(bob.doc, unitId, "a");
+        const [b] = liveCharacterIds(bob.doc, unitId, "b");
         if (a === undefined || b === undefined || item === null) throw new Error("no copy to read");
         const { client, clock } = item.id;
         expect(log.characters(unitId)).toEqual([
@@ -1323,6 +1303,55 @@ describe("a deliberate delete holds through two stale replacements whose frames 
             }
             expect(findElement(room.server, unitId)).toBeUndefined();
           });
+        });
+      }
+    }
+  }
+});
+
+describe("a deliberate delete holds through two stale replacements while the page's build is held", () => {
+  for (const [name, first, second] of SECOND_REPLACEMENTS) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const [what, remove] of [
+        ["z", deletesTheZ],
+        ["item", deletesTheItem],
+      ] as const) {
+        test(`${name}, each in a task of its own: Bob's deleted ${what} stays deleted, through the ${relay} relay`, async () => {
+          const held = heldBuild();
+          await withRoom(
+            LONG_AZB,
+            { bob: { betweenBatches: held.betweenBatches }, relay },
+            async (room) => {
+              const { alice, bob } = room;
+              await endOfTask();
+              expect(bob.handle).toBeUndefined();
+              const unitId = textblockId(bob.view.state.doc, "azb");
+              remove(bob.view, unitId);
+              first(room, unitId);
+              room.send(alice);
+              await endOfTask();
+              second(room, unitId);
+              room.send(alice);
+              await endOfTask();
+              room.send(bob);
+              await room.settle();
+              held.release();
+              await bob.bound;
+              await room.settle();
+              expectConverged(room);
+              if (what === "z") {
+                for (const doc of [alice.doc, bob.doc, room.server]) {
+                  expect(textOf(elementById(doc, unitId))).toBe("ab");
+                }
+                return;
+              }
+              for (const page of room.pages) {
+                expect(markdownOf(page)).not.toContain("azb");
+                expect(findElement(page.doc, unitId)).toBeUndefined();
+              }
+              expect(findElement(room.server, unitId)).toBeUndefined();
+            }
+          );
         });
       }
     }

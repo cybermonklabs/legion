@@ -6,11 +6,13 @@
  *
  * The page records each of its local transactions into the log inside `afterTransaction`, before
  * Yjs collects what the transaction deleted, and settles each plan `planCarry` returns into the
- * pending records. Both read the time from the `now` they are given, and both hold their entries
- * for 60 s: a copy of what the page deleted, or the paste of a cut, that arrives later is left
- * alone, as at `main`. The log holds at most 10,000 entries in all and the pending records at
- * most 200; what either drops at its count bound, and a pending record that ages out, goes with a
- * `console.warn` line, while a log entry that ages out is the window working and ends without one.
+ * pending records and into the log, whose entries follow the plan's `moves` into the copies the
+ * carry deletes their characters in. Both read the time from the `now` they are given, and both
+ * hold their entries for 60 s: a copy of what the page deleted, or the paste of a cut, that
+ * arrives later is left alone, as at `main`. The log holds at most 10,000 entries in all and the
+ * pending records at most 200; what either drops at its count bound, and a pending record that
+ * ages out, goes with a `console.warn` line, while a log entry that ages out is the window working
+ * and ends without one.
  */
 
 import * as Y from "yjs";
@@ -89,7 +91,9 @@ function idKey({ client, clock }: ItemId): string {
 /**
  * The log of the page's deliberate deletes: the list items and rows it deleted whose block id
  * it wrote onto no other element, and the characters it deleted inside a textblock it kept that
- * a list item or row holds. Reads answer only the entries within their 60 s.
+ * a list item or row holds. A character's entry follows each copy the carry deletes it in
+ * (`follow`), so a later replacement of that copy finds it. Reads answer only the entries within
+ * their 60 s.
  */
 export class DeliberateDeleteLog implements DeletionLog {
   private next = 0;
@@ -201,13 +205,14 @@ export class DeliberateDeleteLog implements DeletionLog {
    * Moves each entry a plan's `moves` names into the copy the carry deleted it in, under the same
    * number, so it keeps its place among the entries, its content and its time: the count bound and
    * the 60 s from the page's own delete hold as before. An entry the log no longer holds, aged out
-   * or dropped, stays gone.
+   * or dropped, stays gone, and so does a second move of one entry, which names the value the
+   * first move replaced: a character two copies explain follows the first.
    */
   follow(moves: readonly CharacterMove[]): void {
     for (const { after, before, entry, unit, unitBlockId } of moves) {
       const number = this.numberOf(entry);
       if (number === undefined) continue;
-      this.unindex(number);
+      this.unindex(number, entry);
       const value: LoggedCharacter = { ...entry, after, before, unit, unitBlockId };
       this.entries.set(number, { kind: "character", value });
       this.index(number, value);
@@ -235,7 +240,7 @@ export class DeliberateDeleteLog implements DeletionLog {
       if (this.elements.get(entry.value.blockId) === number)
         this.elements.delete(entry.value.blockId);
     } else {
-      this.unindex(number);
+      this.unindex(number, entry.value);
     }
     this.entries.delete(number);
   }
@@ -251,11 +256,9 @@ export class DeliberateDeleteLog implements DeletionLog {
     else item.count += 1;
   }
 
-  /** Takes character entry `number` out of `index`'s files; the entry itself stays. */
-  private unindex(number: number): void {
-    const entry = this.entries.get(number);
-    if (entry?.kind !== "character") return;
-    const { unit, unitBlockId } = entry.value;
+  /** Takes character entry `number`, `value`, out of `index`'s files; the entry itself stays. */
+  private unindex(number: number, value: LoggedCharacter): void {
+    const { unit, unitBlockId } = value;
     const characters = this.characterEntries.get(unitBlockId);
     characters?.delete(number);
     if (characters?.size === 0) this.characterEntries.delete(unitBlockId);
@@ -263,14 +266,16 @@ export class DeliberateDeleteLog implements DeletionLog {
     if (item !== undefined && --item.count === 0) this.unitItems.delete(idKey(unit));
   }
 
-  /** Retires the oldest entry of `unitBlockId` that `character` restores. */
+  /**
+   * Retires the oldest entry of `unitBlockId` that `character` restores: the lowest number, since
+   * an entry that followed a copy is filed after the entries it was logged before.
+   */
   private retireCharacter(unitBlockId: string, character: Restored): void {
+    let oldest: number | undefined;
     for (const [number, logged] of this.characterEntries.get(unitBlockId) ?? []) {
-      if (restores(character, logged)) {
-        this.remove(number);
-        return;
-      }
+      if (restores(character, logged) && (oldest === undefined || number < oldest)) oldest = number;
     }
+    if (oldest !== undefined) this.remove(oldest);
   }
 }
 

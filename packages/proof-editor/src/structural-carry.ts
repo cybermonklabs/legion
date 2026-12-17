@@ -127,7 +127,7 @@ export interface CarryPlan {
   readonly fallbacks: readonly (readonly [number, number])[];
   /**
    * The logged characters whose copies `deletes` deletes, each to follow its copy: the page hands
-   * them to its log as it settles the plan. A character two copies explain follows the first.
+   * them to its log as it settles the plan (`DeliberateDeleteLog.follow`).
    */
   readonly moves: readonly CharacterMove[];
 }
@@ -476,7 +476,7 @@ class Carry {
       blocks: this.blocks(blocks, aligned),
       deletes: [...aligned.flatMap(({ deletes }) => deletes), ...this.pasteDeletes()],
       fallbacks: aligned.flatMap(({ fallback }) => (fallback === undefined ? [] : [fallback])),
-      moves: firstMoves(aligned.flatMap(({ moves }) => moves)),
+      moves: aligned.flatMap(({ moves }) => moves),
       pending,
       taken: pastes.map(({ record }) => record.unitBlockId),
       units: aligned.flatMap((unit) => {
@@ -1409,16 +1409,6 @@ class Carry {
     }
     return false;
   }
-}
-
-/** `moves` with each logged character once, as its first move says. */
-function firstMoves(moves: readonly CharacterMove[]): CharacterMove[] {
-  const seen = new Set<LoggedCharacter>();
-  return moves.filter(({ entry }) => {
-    if (seen.has(entry)) return false;
-    seen.add(entry);
-    return true;
-  });
 }
 
 /**
