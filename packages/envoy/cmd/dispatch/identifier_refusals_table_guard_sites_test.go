@@ -3567,12 +3567,13 @@ func TestIdentifierR4WindowComparesItsCalls(t *testing.T) {
 	})
 }
 
-// TestIdentifierR4WindowJudgesTheTokensTheRigPresents holds an R4 stack's senders to the ledger
+// TestIdentifierR4WindowJudgesTheTokensTheRigPresents holds the harness's senders to the ledger
 // of presented credentials its windows judge token rows by (identifierRecordPresentation): a
-// token that a request presents to a process registered as an R4 stack's launch registers its own
-// (identifierServesDatabase), sent by the prepared rig's call or by r4PreparedSend, each with the
-// User-Agent its access line repeats, may move its row's last_used_at where that line names the
-// token's owner, and a token no request presented still may not.
+// token that a request presents to a process registered as a stack's launch registers its own
+// (identifierServesDatabase), sent by the prepared rig's call, by r4PreparedSend or through a
+// client's proxy (famClientForward), each with the User-Agent its access line repeats, may move
+// its row's last_used_at where that line names the token's owner, and a token no request
+// presented still may not.
 func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -3586,7 +3587,7 @@ func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokens := map[string]string{"called": "dsp_r4-window-called", "sent": "dsp_r4-window-sent", "unpresented": "dsp_r4-window-unpresented"}
+	tokens := map[string]string{"called": "dsp_r4-window-called", "sent": "dsp_r4-window-sent", "proxied": "dsp_r4-window-proxied", "unpresented": "dsp_r4-window-unpresented"}
 	s := &r4PreparedStack{
 		identifierRoleStack: &identifierRoleStack{
 			Role:        "B",
@@ -3611,6 +3612,21 @@ func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
 	request.Header.Set("User-Agent", "r4-window-sent")
 	if sent := r4PreparedSend(server.Client(), request); sent.err != nil || sent.answer.status != http.StatusNoContent {
 		t.Fatalf("r4PreparedSend: status=%d err=%v", sent.answer.status, sent.err)
+	}
+	proxy := famClientStartProxy(t, s.identifierRoleStack, "/api/v1/projects/R4WIN/artifacts", nil)
+	proxied, err := http.NewRequest(http.MethodGet, proxy.server.URL+"/api/v1/issues", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxied.Header.Set("Authorization", "Bearer "+tokens["proxied"])
+	proxied.Header.Set("User-Agent", "r4-window-proxied")
+	answer, err := server.Client().Do(proxied)
+	if err != nil {
+		t.Fatalf("the client's call through the proxy: %v", err)
+	}
+	_ = answer.Body.Close()
+	if answer.StatusCode != http.StatusNoContent {
+		t.Fatalf("the client's call through the proxy: status=%d", answer.StatusCode)
 	}
 	window.End = time.Now()
 	used := window.End.UTC().Format(time.RFC3339Nano)
