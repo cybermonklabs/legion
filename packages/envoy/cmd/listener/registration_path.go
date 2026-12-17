@@ -84,7 +84,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	// Rebuild the known fields from the body and carry only the retained entry's gap and unknown
 	// keys, without merging onto the cache or reading the bucket.
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, registered.entry)
-	written, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
+	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {
 		m.registrations.mark(body.SessionID)
@@ -93,6 +93,8 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		}
 		return registeredSession{}, nil
 	}
+	// The renewal stamps the claims at the time this write stamped, not the kept registration's.
+	registered.registeredAt = registeredAt
 	m.registrations.written(body.SessionID, generation, written)
 	return registered, nil
 }

@@ -365,7 +365,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe stream message gets: %v", err)
 	}
-	if err := watcher.Conn.Flush(); err != nil {
+	if err := watcher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 

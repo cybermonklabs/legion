@@ -224,7 +224,7 @@ func (r *productionCounterRig) seedKnown(t *testing.T, chunked bool) {
 
 func (r *productionCounterRig) reap(t *testing.T) {
 	t.Helper()
-	if _, err := r.harness.registry.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace); err != nil {
+	if _, err := r.harness.registry.Reap(testwait.Context(t), func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace); err != nil {
 		t.Fatal(err)
 	}
 }

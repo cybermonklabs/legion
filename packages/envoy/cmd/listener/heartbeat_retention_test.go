@@ -31,7 +31,7 @@ import (
 func (c *clockedCase) interestPass(t *testing.T) store.InterestSweep {
 	t.Helper()
 	sessions := c.a.harness.sessions
-	sweep, err := c.a.harness.registry.Reap(func(sessionID string) (bool, error) {
+	sweep, err := c.a.harness.registry.Reap(testwait.Context(t), func(sessionID string) (bool, error) {
 		return sessionMayBeLive(clock.Real(), sessions, sessionID)
 	}, sessionLastHeartbeat(sessions), store.InterestReapGrace)
 	if err != nil {

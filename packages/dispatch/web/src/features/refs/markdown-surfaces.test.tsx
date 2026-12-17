@@ -174,6 +174,7 @@ function Transcript({ messages }: { messages: KeyedMessage[] }): ReactNode {
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
         commands={undefined}
+        composer={runtime.thread.composer}
         contentIds={messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id))}
         empty="Nothing yet."
         front
@@ -293,6 +294,8 @@ test("the agent transcript renders assistant and reasoning text as Markdown", as
   try {
     const turn = await within(view.container).findByTestId("agent-message-assistant");
     const reasoning = within(turn).getByTestId("agent-reasoning");
+    // A settled turn's reasoning is folded away until a press opens it.
+    await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
     await waitFor(() => expect(turn.querySelectorAll(CORE_1_DRAWN)).toHaveLength(2));
     // Both parts are full bodies, not previews: the heading and list render as blocks (so the
     // text runs together where blocks meet), and nothing of the syntax survives.
@@ -821,7 +824,10 @@ describe("a Dispatch picture on every surface", () => {
     );
     try {
       const assistant = await within(view.container).findByTestId("agent-message-assistant");
-      await expectBlockPicture(within(assistant).getByTestId("agent-reasoning"));
+      const reasoning = within(assistant).getByTestId("agent-reasoning");
+      // A settled turn's reasoning is folded away until a press opens it.
+      await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
+      await expectBlockPicture(reasoning);
       expect(within(assistant).getAllByRole("img", { name: "shot.png" })).toHaveLength(2);
       for (const testId of ["agent-message-user", "agent-message-other", "agent-dispatch-reply"]) {
         await expectBlockPicture(await within(view.container).findByTestId(testId));

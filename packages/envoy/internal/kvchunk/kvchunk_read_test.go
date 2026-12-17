@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // sendCount counts the sends a counting handle makes.
@@ -43,7 +44,7 @@ func TestAChunkCallGivenNoSeriesCountsOnTheHandlesOwn(t *testing.T) {
 		t.Helper()
 		written, err := kvchunk.Write(t.Context(), handle, key, record, nil, kvchunk.Layout{}, func(ctx context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 			return kv.PutWithin(ctx, key, head)
-		}, time.Now, slog.Default(), "record", sent)
+		}, stillClock(), slog.Default(), "record", sent)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
 			t.Fatalf("write %s: %+v (%v), want a chunked record stored", key, written, err)
 		}
@@ -86,6 +87,14 @@ func TestAChunkCallGivenNoSeriesCountsOnTheHandlesOwn(t *testing.T) {
 	}
 }
 
+// stillClock is a clock that reads the instant it was made at every call: a test's write reads no
+// time of its own, so kvchunk.WriteBound, read off the clock it is handed, cannot end a write a
+// loaded machine paused between its chunks and its head.
+func stillClock() func() time.Time {
+	at := time.Now()
+	return func() time.Time { return at }
+}
+
 // A damaged chunked record is answered with no layout, so no store deletes the chunks its manifest
 // names: they were never proved to be its own, and a manifest any writer of the bucket can store
 // may name another record's. Read answers it so on every damage it can meet - a chunk missing at
@@ -93,7 +102,7 @@ func TestAChunkCallGivenNoSeriesCountsOnTheHandlesOwn(t *testing.T) {
 // and a record it reads whole is the control, answered with its layout.
 func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -106,7 +115,7 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 		t.Helper()
 		written, err := kvchunk.Write(t.Context(), kv, key, record, nil, kvchunk.Layout{}, func(_ context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 			return kv.Put(key, head)
-		}, time.Now, slog.Default(), "record", nil)
+		}, stillClock(), slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
 			t.Fatalf("write %s: %+v (%v), want a chunked record stored", key, written, err)
 		}
@@ -155,7 +164,7 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 // same old manifest after the key is deleted, which is answered as no record at all.
 func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -167,7 +176,7 @@ func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 		t.Helper()
 		written, err := kvchunk.Write(t.Context(), kv, "rewritten", record, nil, replaced, func(_ context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 			return kv.Put("rewritten", head)
-		}, time.Now, slog.Default(), "record", nil)
+		}, stillClock(), slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
 			t.Fatalf("write the record: %+v (%v), want a chunked record stored", written, err)
 		}

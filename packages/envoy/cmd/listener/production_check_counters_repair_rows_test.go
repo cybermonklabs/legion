@@ -109,7 +109,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		m.beforeConsumerDelete = func(string) { prepare() }
 		m.beforeDeleteRepair = func(string) {
 			if strings.Contains(site, "already created") {
-				want, finding := m.registeredTarget(ctx, r.deps, id, 0)
+				want, finding, _ := m.registeredTarget(ctx, r.deps, id, 0)
 				if finding != registeredTargetBuilt {
 					t.Errorf("target before the competing create = %v", finding)
 					return
