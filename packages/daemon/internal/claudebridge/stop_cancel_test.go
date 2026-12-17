@@ -810,9 +810,12 @@ func pressedWithin(r *rig) bool {
 }
 
 // While the journal records, the stop sends its cancel and its interrupt only once the records of
-// its turn are durable, and logs that wait. A store that does not answer within pressBound has the
-// stop press at that bound anyway, with the records pending; the stop names F once those records
-// and F's withdrawal are durable.
+// its turn are durable, and logs that wait, and names F once F's withdrawal is durable too. A store
+// that does not answer within pressBound has the stop press at that bound anyway, with the records
+// pending: Claude Code's answers to the cancel, removing F, and to the interrupt, and the aborted
+// result of its own turn wait behind those records, and the stop is answered stopped from them at
+// once, naming nothing, since F's withdrawal is not durable (settleHeld); F's line is answered
+// withdrawn once the records are.
 func TestAStopPressesOnlyOnceItsRecordsAreDurableWithinItsBound(t *testing.T) {
 	for _, slow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the records become durable", true: "the store does not answer"}[slow], func(t *testing.T) {
@@ -836,10 +839,15 @@ func TestAStopPressesOnlyOnceItsRecordsAreDurableWithinItsBound(t *testing.T) {
 			}
 			r.waitInterrupts(1)
 			cancelledBeforeInterrupt(t, r, cancelF)
+			if slow {
+				stop.stopAnswer("stop", "stopped")
+			}
 			holding(files, false)
 			records.free()
 			freeHeldSyncs(files)
-			stop.stopAnswer("stop", "stopped", "dispatch-f")
+			if !slow {
+				stop.stopAnswer("stop", "stopped", "dispatch-f")
+			}
 			fc.deliveryAnswer("f", "withdrawn by a stop of turn "+turn, "withdrawn")
 		})
 	}
@@ -1113,6 +1121,150 @@ func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *
 		t.Fatalf("the stop was answered %+v, want stopped naming nothing", got)
 	}
 	r.takenOnceSynced(fc, "f")
+}
+
+// stalledStop is a stop pressed while the store takes no append of its records (stopStallStore),
+// with F, a person's Send, handed over as the first step of the stop's turn: the rig and its clock,
+// the store, release, which has the store take appends again, the turns watch w, F's connection fc,
+// the stop's connection, and the turn.
+type stalledStop struct {
+	r           *rig
+	clock       *stopClock
+	sink        *stopStallStore
+	release     func()
+	w, fc, stop *inboxClient
+	turn        string
+}
+
+// pressWhileTheStoreStalls hands F over with script, which has a line:F-queued step, and requests a
+// stop of F's turn once the bridge has read that line. The store holds the stop's records, so the
+// stop waits pressBound for them and then writes its cancel of F and its interrupt with them pending.
+func pressWhileTheStoreStalls(t *testing.T, script string) *stalledStop {
+	t.Helper()
+	s := &stalledStop{clock: &stopClock{}, sink: &stopStallStore{kind: JournalStopTarget, entered: make(chan struct{}), release: make(chan struct{})}}
+	s.release = sync.OnceFunc(func() { close(s.sink.release) })
+	t.Cleanup(s.release)
+	s.r = cancelRig(t, s.clock, func(cfg *Config) { cfg.JournalSink = s.sink })
+	s.w = s.r.idleWatch()
+	s.fc = s.r.dialInbox()
+	s.fc.writeLine(marked("f", cancelF, script))
+	s.turn = s.w.turnState("watch", true)
+	s.r.logged(notJSONLogged("F-queued"))
+	s.stop = s.r.requestStop("stop", s.turn)
+	testwait.Receive(t, "the store to hold the stop's records", s.sink.entered)
+	s.clock.raise(pressBound)
+	s.r.logged("they were not durable within " + pressBound.String())
+	s.r.waitInterrupts(1)
+	cancelledBeforeInterrupt(t, s.r, cancelF)
+	return s
+}
+
+// answeredStopped fails t unless the stop is answered stopped, naming nothing, with the clock still
+// at pressBound, well inside the stop's bound, and while the store holds none of its records.
+func (s *stalledStop) answeredStopped(t *testing.T) {
+	t.Helper()
+	got, answered := s.stop.answerWithin(interruptBound)
+	if !answered {
+		t.Fatalf("the stop got no answer with its records pending and its bound not reached; the bridge logged:\n%s", s.r.log)
+	}
+	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || got.Withdrawn == nil || len(got.Withdrawn) != 0 {
+		t.Fatalf("the stop was answered %+v, want stopped naming nothing", got)
+	}
+	if slices.ContainsFunc(s.sink.stored(t), func(record JournalRecord) bool { return record.Kind == JournalStopTarget }) {
+		t.Fatalf("the store holds a record of the stop's, which this row needs pending:\n%+v", s.sink.stored(t))
+	}
+}
+
+// stoppedInAnOutage is how Claude Code 2.1.310 met the Stop of served row stop-stall: it holds F
+// queued and runs no turn, removes F at the stop's cancel, answering it true with F's cancelled
+// state first, answers the interrupt, and writes no result, having run no turn.
+const stoppedInAnOutage = "cancelscript queued,line:F-queued,cancel:true,waitinterrupt"
+
+// A Stop in a store outage, with F handed over and queued in Claude Code: the store stalls on the
+// stop's records, so the stop presses at pressBound with them pending, and Claude Code's answers to
+// its cancel and interrupt wait behind them (stoppedInAnOutage). The answer that Claude Code removed
+// F unrun, with no turn run on F's step, ends that step, so the stop is answered stopped well inside
+// its bound while its records stay pending. It names nothing, since F's withdrawal is not durable,
+// and F's line has no answer yet; the bridge wrote F once. A bridge that reads no held answer to a
+// cancel answers the stop only at its bound, not_taken, and one that waits for the stop's own
+// records answers it only at its bound.
+func TestAStopInAStoreOutageWithASendQueuedInClaudeCodeIsAnsweredStopped(t *testing.T) {
+	s := pressWhileTheStoreStalls(t, stoppedInAnOutage)
+	s.answeredStopped(t)
+	s.fc.noAnswer()
+	if n := s.r.writes(cancelF); n != 1 {
+		t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(s.r.recorded()))
+	}
+}
+
+// The store of the outage Stop above records again only after the stop's answer, and the bridge acts
+// on Claude Code's held lines in order. Nothing is answered twice: the stop gets no second answer,
+// and F's line one, withdrawn, once the journal holds F's withdrawal, which no stop's answer named.
+// F's drop ends its step, on which no turn ran, and the turn with it, so the turns watch reports the
+// turn ended, and N, which comes after, starts a turn at once. F is never handed over again: the
+// journal holds one handover of F and no released record of it, and the bridge wrote F once. A
+// bridge that leaves the step of a stop settled from held lines open at that drop never ends the
+// turn.
+func TestAStopAnsweredInAStoreOutageAnswersNothingTwiceOnceTheStoreRecords(t *testing.T) {
+	s := pressWhileTheStoreStalls(t, stoppedInAnOutage)
+	s.answeredStopped(t)
+	s.release()
+	s.fc.deliveryAnswer("f", "withdrawn by a stop of turn "+s.turn, "withdrawn")
+	// The watch's next line after the turn's start is its end (publishTurn).
+	if got, ended := s.w.answerWithin(interruptBound); !ended || got.ID != "watch" {
+		t.Fatalf("the turns watch reported %+v (%t), want the turn's end; the bridge logged:\n%s", got, ended, s.r.log)
+	}
+	s.stop.noAnswer()
+	s.fc.noAnswer()
+	runsNext(t, s.r)
+	handovers := 0
+	for _, record := range s.r.journal() {
+		if record.Kind == JournalHandover && record.UUID == cancelF {
+			handovers++
+		}
+	}
+	if handovers != 1 || s.r.journalHolds(JournalReleased, cancelF) != nil || s.r.journalHolds(JournalWithdrawn, cancelF) == nil {
+		t.Fatalf("the journal holds %d handovers of F, a released record %t and a withdrawal %t; want one, none and one:\n%+v",
+			handovers, s.r.journalHolds(JournalReleased, cancelF) != nil, s.r.journalHolds(JournalWithdrawn, cancelF) != nil, s.r.journal())
+	}
+	if n := s.r.writes(cancelF); n != 1 {
+		t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(s.r.recorded()))
+	}
+}
+
+// A Stop in a store outage settles from Claude Code's held lines at once, well inside its bound,
+// while its records stay pending. F waits queued behind Claude Code's own turn; Claude Code removes F
+// at the stop's cancel, answering it true, answers the interrupt and ends its own turn aborted, all
+// behind the stop's records. With F removed, its step ends with that result, so the stop is answered
+// stopped, naming nothing. Once the store records again, F's line is answered withdrawn, the held
+// result ends the turn, and N starts a turn at once. A bridge that settles on a held result only
+// where the step takes no frame, or that waits for the stop's own records, answers only at its bound.
+func TestAStopSettledFromHeldLinesAnswersWellInsideItsBoundWithItsRecordsPending(t *testing.T) {
+	s := pressWhileTheStoreStalls(t, "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted")
+	s.answeredStopped(t)
+	s.release()
+	s.fc.deliveryAnswer("f", "withdrawn by a stop of turn "+s.turn, "withdrawn")
+	s.w.turnState("watch", false)
+	runsNext(t, s.r)
+}
+
+// One frame of the stop's step has no answer to its cancel: F waits queued behind Claude Code's own
+// turn, and Claude Code holds the stop's cancel unanswered, answers the interrupt and ends its own
+// turn aborted, all behind the stop's stalled records. That held result alone does not settle the
+// stop stopped: Claude Code never said it removed F, which may yet run, so the stop has no answer
+// before its bound and is not answered stopped at it. A bridge that settles a stop on a held
+// interrupted result whatever its step is taking answers it stopped at once.
+func TestAHeldResultAloneDoesNotSettleAStopWhoseFrameHasNoCancelAnswer(t *testing.T) {
+	s := pressWhileTheStoreStalls(t, "cancelscript queued,init,line:F-queued,cancel:hold,waitinterrupt,aborted")
+	if got, answered := s.stop.answerWithin(time.Second); answered {
+		t.Fatalf("the stop was answered %+v while F's cancel has no answer; the bridge logged:\n%s", got, s.r.log)
+	}
+	s.clock.raise(stopBound)
+	got, answered := s.stop.answerWithin(interruptBound)
+	if !answered || got.ID != "stop" || !got.OK || got.Outcome == "stopped" {
+		t.Fatalf("the stop was answered %+v (%t) at its bound, want an answer that is not stopped; the bridge logged:\n%s", got, answered, s.r.log)
+	}
+	s.release()
 }
 
 // A Send a restart's failed read left owed, which a stop then targets with its intent to withdraw
@@ -1669,11 +1821,12 @@ func endsOnCleanup(t *testing.T, r *rig) {
 // bound. A claude-envoy 7.3.0 card waits on Dispatch's read, so the stop withdraws it in the batch
 // it makes durable before its interrupt, and the store stalls on that batch. The stop presses at
 // pressBound with it pending, and the interrupt ends F's turn, whose result, held behind the
-// stalled batch, settles the stop (settleHeld), which then waits on its records, past its bound.
-// At that bound it is answered stopped, naming nothing, since no withdrawal of it is durable. Once
-// the store takes the batch the card is answered withdrawn, its Send's withdrawal is posted to
-// Dispatch, which no answer told, and the Send never runs. A bridge that waits on the bound that
-// already fired answers only once the store confirms the batch.
+// stalled batch, settles the stop (settleHeld), which then waits for the card's withdrawal record,
+// past its bound, though not for the records of its turn beside it. At that bound it is answered
+// stopped, naming nothing, since no withdrawal of it is durable. Once the store takes the batch the
+// card is answered withdrawn, its Send's withdrawal is posted to Dispatch, which no answer told, and
+// the Send never runs. A bridge that waits on the bound that already fired answers only once the
+// store confirms the batch.
 func TestAStopWhoseBoundPassesWhileItSettlesWithARecordPendingAnswersAtItsBound(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
 		return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
@@ -1695,7 +1848,7 @@ func TestAStopWhoseBoundPassesWhileItSettlesWithARecordPendingAnswersAtItsBound(
 	testwait.Receive(t, "the store to hold the stop's records", sink.entered)
 	clock.raise(pressBound)
 	r.waitInterrupts(1)
-	r.logged("stop stop waits for what Claude Code does with the frames it cancelled")
+	r.logged("stop stop answers once the journal holds what it withdraws durable")
 	stop.noAnswer()
 	clock.raise(stopBound)
 	got, answered := stop.answerWithin(time.Second)
