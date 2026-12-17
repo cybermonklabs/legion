@@ -119,6 +119,32 @@ func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-serve.golden"), data["serve.json"])
 }
 
+// Construct decodes the secret reference's plain name and key, and keeps the callback at the
+// canonical public origin even when the front door serves a second origin.
+func TestConstructRendersTheGitHubLinkSecretReferenceAndCallback(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	setConstructApp(inputs)
+	inputs["publicOrigin"] = property.New(dispatchPublicOrigin)
+	unset, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CLIENT_SECRET")
+	require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CALLBACK_URL")
+
+	inputs["githubLinkClientSecretName"] = property.New(dispatchGitHubLinkSecretName)
+	inputs["githubLinkClientSecretKey"] = property.New(dispatchGitHubLinkSecretKey)
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.Equal(t, map[string]any{"name": dispatchGitHubLinkSecretName, "key": dispatchGitHubLinkSecretKey}, env["DISPATCH_GITHUB_LINK_CLIENT_SECRET"])
+	require.Equal(t, dispatchPublicOrigin+"/auth/github/callback", env["DISPATCH_GITHUB_LINK_CALLBACK_URL"])
+	require.NotContains(t, env, "DISPATCH_GITHUB_WEB_ORIGIN")
+	require.Equal(t, dispatchSecretData(t, unset), dispatchSecretData(t, m))
+	for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
+		require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
+	}
+}
+
 // Construct decodes the identity's three plain fields before registration. Without a key input
 // the front door still renders, but the component must not register an auth-key Secret.
 func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {

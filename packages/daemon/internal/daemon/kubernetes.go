@@ -213,10 +213,15 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// it carries every other option; the plan holds it by pointer, as it holds the two holders
 	// above.
 	p.launchRounds = &launchRounds{}
+	// The holder the runtime's repository cache sweep reads the project's pause through, made
+	// here and filled once the pause is built with the workflow (pauseFlag, daemon.run), held by
+	// the plan by pointer as the three holders above are.
+	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
+	opts.Paused = p.pauseFlag.paused
 	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
 		p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck

@@ -3,8 +3,10 @@
 # Docker. First the two-builds rows, with Dispatch B serving the previous release's dashboard and
 # the retention build on DISPATCH_E2E_RETENTION_BUILD (no DISPATCH_E2E_PG_STALL_DIR: only the stall
 # row reads it); then the dashboard against two server processes, both serving this tree's
-# dashboard; then a sign-in across them. e2e/playwright.config.ts runs the two-builds spec only in
-# a run that names a B.
+# dashboard; then a sign-in across them, which names its one spec: the same OIDC profile also
+# selects the verified GitHub specs, which //packages/dispatch:e2e_verified_github runs with the
+# webhook listener and the signed-IAP server they need. e2e/playwright.config.ts runs the
+# two-builds spec only in a run that names a B.
 #
 #   e2e/multiprocess-run.sh
 #
@@ -49,4 +51,5 @@ env -u DISPATCH_E2E_PG_STALL_DIR DISPATCH_E2E_WEB_DIST_B="$previous/web" \
 bun run e2e:multiprocess:run -- --output "$output/two-processes"
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in"
+  bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \
+  e2e/signin.multiprocess.e2e.ts
