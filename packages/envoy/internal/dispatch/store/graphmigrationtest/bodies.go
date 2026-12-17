@@ -19,6 +19,7 @@ const (
 	computedExecuteRefusal   = "PL/pgSQL EXECUTE computes its SQL; write it as one static statement, or as format() with a literal template"
 	formatRawRefusal         = "PL/pgSQL EXECUTE format() puts a %s argument into its SQL as raw text; use %I for a name and %L for a value"
 	formatTemplateRefusal    = "PL/pgSQL EXECUTE format() template does not parse with its arguments in place"
+	formatTokenRefusal       = "PL/pgSQL EXECUTE format() puts a %I or %L inside a string, a quoted identifier, a dollar quote or a comment of its template, where the quote it adds closes that text and the argument runs as SQL; put the specifier where a name or a value stands on its own"
 	formatNamesObjectRefusal = "PL/pgSQL EXECUTE format() puts an argument where SQL names a relation, sequence or function; name the object in the template"
 )
 
@@ -144,9 +145,13 @@ func plpgsqlRowTypes(input string) string {
 	return deparsed
 }
 
-// formatArgument is the word the reader puts in place of each %I of a format() template, and,
-// quoted, of each %L (formatTemplate).
-const formatArgument = "graph_reader_format_argument"
+// The words the reader puts in place of a format() template's arguments: formatArgument for each
+// %I, and formatValue, quoted, for each %L (formatTemplate). They differ so the token scan can
+// hold each to its own kind, a bare identifier and a whole string.
+const (
+	formatArgument = "graph_reader_format_argument"
+	formatValue    = "graph_reader_format_value"
+)
 
 // formatSpecifier matches one format() specifier: an optional argument position, the - flag and a
 // width, then s, I, L or %; or a lone % that begins none.
@@ -179,7 +184,7 @@ func formatTemplate(value *pg_query.Node) (string, string) {
 		case specifier == "%%":
 			return "%"
 		case strings.HasSuffix(specifier, "L") && len(specifier) > 1:
-			return "'" + formatArgument + "'"
+			return "'" + formatValue + "'"
 		case strings.HasSuffix(specifier, "I") && len(specifier) > 1:
 			return formatArgument
 		case strings.HasSuffix(specifier, "s") && len(specifier) > 1:
@@ -192,14 +197,50 @@ func formatTemplate(value *pg_query.Node) (string, string) {
 	return sql, failure
 }
 
-// formatArgumentPlaces is each place, a message and its field, where a format() argument may
-// stand: a role, the database of ALTER ROLE … IN DATABASE, a literal, a column and an alias. An
-// argument anywhere else may name a relation, sequence or function the reader cannot see.
-var formatArgumentPlaces = []string{"RoleSpec.rolename", "AlterRoleSetStmt.database", "A_Const.sval", "ColumnRef.fields", "ResTarget.name", "Alias.aliasname", "Alias.colnames"}
+// formatPlaceholdersAreWholeTokens says whether every placeholder formatTemplate put into sql is a
+// token of its own: each %I a whole identifier token, and each %L a whole string token. A
+// specifier inside a string constant, a quoted identifier, a dollar quote or a comment of the
+// template is not: the quote %I or %L adds closes the template's own literal, so the argument's
+// text runs as SQL, and a graph write in the argument would reach the database unread. It also
+// answers the number of each kind the scan found, so a placeholder the scanner drops, as one in a
+// comment, is refused too.
+func formatPlaceholdersAreWholeTokens(sql string) (identifiers, values int, whole bool) {
+	scanned, err := pgquery.Scan(sql)
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, token := range scanned.GetTokens() {
+		text := sql[token.GetStart():token.GetEnd()]
+		switch {
+		case text == formatArgument:
+			if token.GetToken() != pg_query.Token_IDENT {
+				return 0, 0, false
+			}
+			identifiers++
+		case text == "'"+formatValue+"'":
+			if token.GetToken() != pg_query.Token_SCONST {
+				return 0, 0, false
+			}
+			values++
+		case strings.Contains(text, formatArgument) || strings.Contains(text, formatValue):
+			return 0, 0, false
+		}
+	}
+	return identifiers, values, true
+}
 
-// formatArgumentNamesObject says whether formatArgument stands in statements outside
-// formatArgumentPlaces, or in a literal that names a sequence or relation: an argument of nextval,
-// setval, currval, pg_get_serial_sequence or a to_reg function, or a value cast to a reg type.
+// formatArgumentPlaces is each place, a message and its field, where a %I argument may stand: a
+// role, the database of ALTER ROLE … IN DATABASE, a column and an alias. An argument anywhere else
+// may name a relation, sequence or function the reader cannot see. A %L argument is a value, so it
+// stands in a literal (A_Const.sval) and nowhere else.
+var (
+	formatArgumentPlaces = []string{"RoleSpec.rolename", "AlterRoleSetStmt.database", "ColumnRef.fields", "ResTarget.name", "Alias.aliasname", "Alias.colnames"}
+	formatValuePlaces    = []string{"A_Const.sval"}
+)
+
+// formatArgumentNamesObject says whether a placeholder stands in statements outside its own
+// places, or in a literal that names a sequence or relation: an argument of nextval, setval,
+// currval, pg_get_serial_sequence or a to_reg function, or a value cast to a reg type.
 func formatArgumentNamesObject(statements []sqlStatement) bool {
 	var visit func(m protoreflect.Message, place string, object bool) bool
 	visit = func(m protoreflect.Message, place string, object bool) bool {
@@ -224,8 +265,13 @@ func formatArgumentNamesObject(statements []sqlStatement) bool {
 				inObject = inObject || (field.Name() == "arg" && len(parts) > 0 && strings.HasPrefix(parts[len(parts)-1], "reg"))
 			}
 			switch {
-			case field.Kind() == protoreflect.StringKind && !field.IsList():
-				named = strings.Contains(value.String(), formatArgument) && (inObject || !slices.Contains(formatArgumentPlaces, here))
+			case field.Kind() != protoreflect.StringKind || field.IsList():
+			case strings.Contains(value.String(), formatArgument):
+				named = inObject || !slices.Contains(formatArgumentPlaces, here)
+			case strings.Contains(value.String(), formatValue):
+				named = inObject || !slices.Contains(formatValuePlaces, here)
+			}
+			switch {
 			case field.Kind() == protoreflect.MessageKind && field.IsList():
 				for i := 0; i < value.List().Len() && !named; i++ {
 					named = visit(value.List().Get(i).Message(), here, inObject)
@@ -353,6 +399,18 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 						case !ok:
 							failure = "PL/pgSQL EXECUTE literal does not parse"
 							return
+						}
+						if formatted {
+							// Each placeholder must be a token of its own: inside a string, a
+							// quoted identifier, a dollar quote or a comment of the template, the
+							// quote %I or %L adds closes it and the argument's text runs as SQL.
+							if identifiers, values, whole := formatPlaceholdersAreWholeTokens(literal); !whole ||
+								identifiers+values != strings.Count(literal, formatArgument)+strings.Count(literal, formatValue) {
+								failure = formatTokenRefusal
+								return
+							}
+						}
+						switch {
 						case formatted && formatArgumentNamesObject(read):
 							failure = formatNamesObjectRefusal
 							return

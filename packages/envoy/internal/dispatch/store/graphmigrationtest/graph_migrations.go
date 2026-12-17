@@ -239,29 +239,44 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []sqlStatement, hidden map[string]bool, scope graphSafetyScope) string {
 	scope.graphWriting = true
 	var reasons []string
-	protocolDDL := false
+	protocolDDL, trigger := false, false
 	for i, s := range statements {
 		named := len(reasons)
 		for _, why := range graphStatementSafety(s, i == 0 && migrationFileMarker(s, m.Name), false, scope) {
-			reasons = append(reasons, fmt.Sprintf("statement %d: %s", i+1, why))
-			if table, ddl := strings.CutPrefix(why, "S3: graph/protocol table DDL is forbidden: "); ddl && table != "graph_nodes" && table != "graph_tuples" {
+			table, ddl := strings.CutPrefix(why, "S3: graph/protocol table DDL is forbidden: ")
+			switch {
+			case ddl && table != "graph_nodes" && table != "graph_tuples":
 				protocolDDL = true
+			case ddl && s.node == "CreateTrigStmt":
+				trigger = true
+				why = "adds a trigger on " + table + " the reader cannot read as schema"
 			}
+			reasons = append(reasons, fmt.Sprintf("statement %d: %s", i+1, why))
 		}
 		if name := callOfHiddenWriter(s, hidden); name != "" {
 			reasons = append(reasons, fmt.Sprintf("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name))
 		}
-		if table := graphWriteTable(s); len(reasons) == named && table != "" && graphSchemaForms(s, scope.schema) == nil {
-			reasons = append(reasons, fmt.Sprintf("statement %d writes %s outside the graph transaction protocol", i+1, table))
+		table := graphWriteTable(s)
+		if len(reasons) != named || table == "" || graphSchemaForms(s, scope.schema) != nil {
+			continue
 		}
+		if s.node == "CreateTrigStmt" {
+			trigger = true
+			reasons = append(reasons, fmt.Sprintf("statement %d adds a trigger on %s the reader cannot read as schema", i+1, table))
+			continue
+		}
+		reasons = append(reasons, fmt.Sprintf("statement %d writes %s outside the graph transaction protocol", i+1, table))
 	}
 	found := ""
 	if len(reasons) > 0 {
 		found = " (" + strings.Join(reasons, "; ") + ")"
 	}
 	fix := fmt.Sprintf("give it a version after foundation %d and the protocol", foundation)
-	if protocolDDL {
+	switch {
+	case protocolDDL:
 		fix = "protocol-table DDL is forbidden in any version"
+	case trigger:
+		fix = "a trigger on a graph data table is admitted in any version only as schema: a row-level BEFORE trigger only on INSERT or UPDATE, whose function returns new and assigns no field of NEW but a column the same file adds, and every other trigger of a function the same file defines that writes no graph data"
 	}
 	return fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table%s; %s", m.Name, found, fix)
 }

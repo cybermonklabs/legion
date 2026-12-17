@@ -43,6 +43,13 @@ declare tail text := '1; insert into graph_tuples (kind) values (''hidden'')';
 begin execute format('select %s', tail); end $$;`, formatRawRefusal, false},
 		{"a delete hidden in a %s argument in DO", `do $$ declare tail text := '1; delete from graph_tuples'; begin execute format('select %s', tail); end $$;`, formatRawRefusal, false},
 		{"a column put in by %s", do(`execute format('select %s from public.issues limit 0', 'key');`), formatRawRefusal, false},
+		{"a %I inside a string of the template", `create function f() returns void language plpgsql as $$
+declare tail text := 'x''; insert into graph_tuples (kind) values (''hidden''); select ''';
+begin execute format('select ''%I''', tail); end $$;`, formatTokenRefusal, false},
+		{"a %L inside a dollar quote of the template", `do $$ declare tail text := '$q$; delete from graph_tuples; select $q$'; begin execute format('select $q$%L$q$', tail); end $$;`, formatTokenRefusal, false},
+		{"a %I inside a quoted identifier of the template", do(`execute format('select 1 as "%I"', 'alias');`), formatTokenRefusal, false},
+		{"a %L of a value", do(`execute format('select %L as value', 'x');`), "", false},
+		{"a %I of a column", do(`execute format('select %I from public.issues limit 0', 'key');`), "", false},
 		{"an unknown specifier", do(`execute format('select %d', 1);`), formatTemplateRefusal, false},
 		{"a computed template", function(`execute format(p_template, p_value);`), computedExecuteRefusal, false},
 		{"a SQL text another function makes", function(`execute public.format_probe_sql(p_template);`), computedExecuteRefusal, false},

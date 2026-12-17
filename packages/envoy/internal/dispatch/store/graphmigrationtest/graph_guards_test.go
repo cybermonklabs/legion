@@ -16,10 +16,10 @@ func unlistedWriterMessage(file string, foundation int, reasons ...string) strin
 }
 
 // unlistedWriter says whether refusals is the one refusal of an unlisted graph-writing file below
-// foundation, whatever reasons it names, with the re-version fix.
-func unlistedWriter(refusals []string, file string, foundation int) bool {
+// foundation, whatever reasons it names and whichever fix it gives.
+func unlistedWriter(refusals []string, file string) bool {
 	return len(refusals) == 1 && strings.HasPrefix(refusals[0], "unlisted migration "+file+" predates the graph transaction protocol and writes a graph or protocol table (") &&
-		strings.HasSuffix(refusals[0], fmt.Sprintf("); give it a version after foundation %d and the protocol", foundation))
+		strings.Contains(refusals[0], "); ")
 }
 
 // guardFoundation is the foundation these tests read files against, a file one version below it
@@ -108,6 +108,30 @@ func TestTheGraphReaderRefusesAnIndexOnAProtocolTable(t *testing.T) {
 	}
 	if below, above := guardRefusals("create index issues_created_at on issues (created_at);"); len(below) != 0 || len(above) != 0 {
 		t.Errorf("control: an index on issues: refusals below=%q above=%q; want none", below, above)
+	}
+}
+
+// A trigger on a graph data table that the reader cannot read as schema is refused by name below
+// the foundation with the rule and the fix, not told merely to take a later version: a row-level
+// BEFORE DELETE trigger whose function returns old and writes only another table is one, and
+// above the foundation S3 refuses it as graph-table DDL (acceptance round 2). The control is the
+// same function behind an AFTER trigger, which is schema.
+func TestTheGraphReaderNamesTheTriggerRuleBelowTheFoundation(t *testing.T) {
+	t.Parallel()
+	const function = `create function public.graph_tuples_mark() returns trigger language plpgsql as $$ begin insert into public.backlink_marks (relation) values (tg_table_name); return old; end $$;
+`
+	const rowBefore = `create trigger graph_tuples_mark before delete on public.graph_tuples for each row execute function public.graph_tuples_mark();`
+	below, above := guardRefusals(function + rowBefore)
+	rule := "adds a trigger on graph_tuples the reader cannot read as schema"
+	fix := "a trigger on a graph data table is admitted in any version only as schema"
+	if len(below) != 1 || !strings.Contains(below[0], rule) || !strings.Contains(below[0], fix) {
+		t.Errorf("a row-level BEFORE DELETE trigger below the foundation: refusals=%q; want one naming %q and %q", below, rule, fix)
+	}
+	if want := "statement 2: S3: graph/protocol table DDL is forbidden: graph_tuples"; !slices.Contains(above, want) {
+		t.Errorf("the same file above the foundation: refusals=%q; want %q", above, want)
+	}
+	if below, above := guardRefusals(function + strings.Replace(rowBefore, "before delete", "after delete", 1)); len(below) != 0 || len(above) != 0 {
+		t.Errorf("control: the same function behind an AFTER trigger: refusals below=%q above=%q; want none", below, above)
 	}
 }
 

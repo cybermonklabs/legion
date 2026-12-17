@@ -818,7 +818,7 @@ select graph_reader_index();`, true, []GraphSchemaForm{form("graph_tuples", Grap
 						t.Errorf("refusals=%q; want none", got)
 					}
 				case mode.version < foundation:
-					if !unlistedWriter(got, file, foundation) {
+					if !unlistedWriter(got, file) {
 						t.Errorf("refusals=%q; want the refusal of an unlisted graph writer with the re-version fix", got)
 					}
 				case !slices.ContainsFunc(got, func(refusal string) bool {
