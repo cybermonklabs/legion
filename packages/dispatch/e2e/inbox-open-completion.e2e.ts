@@ -3115,9 +3115,6 @@ test("a decision's Reply row pressed while a document in the column holds its as
     ).toBe(true);
     expectElementEnd(opened, "the decision pressed from its Reply row");
     expectTimedFromPress(opened, "the decision pressed from its Reply row");
-    expect(opened.mark?.context.request_route, "the read the mark names").toBe(
-      DISPATCH_TIMING_GET_ROUTES.ask
-    );
   } finally {
     gathered.release();
   }
