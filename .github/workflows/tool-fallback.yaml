@@ -73,34 +73,6 @@ jobs:
       - name: Start the machine watch over every faulted install
         run: .github/scripts/disk_watch.py start --path "$RUNNER_TEMP" --state "$RUNNER_TEMP/disk-watch.json"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-20-and-why-it-runs-before-the-fault
-      - name: Corrupt nothing at the origin for the jj-primary case
-        run: .github/scripts/ci-tools-proof.sh corrupt
-
-      - name: Seed mise's install of jj with the staged binary, one byte changed
-        run: |
-          set -euo pipefail
-          proof=.github/scripts/ci-tools-proof.sh
-          corrupted="$RUNNER_TEMP/jj-one-byte-changed"
-          cp -- "$("$proof" payload-path jj)" "$corrupted"
-          "$proof" flip-last-byte "$corrupted"
-          "$proof" seed-mise-jj "$corrupted"
-          rm -f "$corrupted"
-
-      - id: jj-primary
-        continue-on-error: true
-        timeout-minutes: 11
-        uses: ./.github/actions/install-jj
-        env:
-          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
-
-      - name: Read the jj-primary case
-        run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release
-
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-mises-install-directory-is-taken-away-again
-      - name: Take mise's install away again, so the faulted install must read the copy
-        run: rm -rf "$HOME/.local/share/mise"
-
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-stand-in-curl-what-it-shortens-and-why-it-is-installed-at-this-position
       - name: Shorten the ladder of every fetch this job arranges to fail
         run: .github/scripts/ci-tools-proof.sh shorten-ladder
@@ -370,15 +342,26 @@ jobs:
       - name: Read the changie-second-source case
         run: .github/scripts/ci-tools-proof.sh report changie-second-source --outcome ${{ steps.changie-second-source.outcome }} --row changie --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-20-and-what-the-case-before-it-left
-      - name: Corrupt the jj copy for its second-source case
+      # Case 5 of 20: jj's primary serves its tarball with one byte changed, and the copy must stay
+      # untried. The changed byte trips the row's `primary_digest`, before the member is taken out.
+      - name: Corrupt jj for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt jj
 
-      - name: Remove mise's data directory, so its install must reach the faulted host
-        run: |
-          set -euo pipefail
-          rm -rf "$HOME/.local/share/mise"
-          echo "$HOME/.local/share/mise is gone, so mise must install jj rather than find it installed"
+      - id: jj-primary
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-jj
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the jj-primary case
+        run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release --expect-untried ghcr-mirror
+
+      # Case 6 of 20: jj's copy serves one byte changed, after the primary — the real host, which
+      # the fault holds — did not serve the tarball at all.
+      - name: Corrupt the jj copy for its second-source case
+        run: .github/scripts/ci-tools-proof.sh corrupt jj
 
       - id: jj-second-source
         continue-on-error: true
@@ -412,7 +395,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Read the bun-primary case
-        run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-source github-release
+        run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-untried npm
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-8-of-20-and-why-it-takes-the-bun-pair-away-itself
       - name: Take any Bun away, so the second source must serve this case
@@ -672,16 +655,14 @@ jobs:
     # ci_tools_curl). Before the stand-in curl that is the release asset of each healthy install,
     # which is the outage this job exists to survive; after it, the primary of each faulted
     # install is refused at once by the fault and cut to about a second by the stand-in, and the
-    # slow source left is its ghcr copy. install-jj makes two fetches each time, mise's archive
-    # and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so
-    # the five healthy and five faulted installs make (5 + 1) × 2 = 12 fetches: 12 × 124 s,
-    # 24.8 minutes (25). The five probes that mark the log before these faulted installs each
-    # make two requests bounded at 15 s (3). The probe that reads the fault before any install
-    # meets it is already in the Bun halves' 15. The rest of these cases, the readings, the
-    # stand-in and the removals, took 2 s in run 44073112404 and 1 s in the every-job run
-    # 46131305951 at 8cc4da41 (1). That is 29, and with the Bun halves' 15 it is 44, so the limit
-    # is the next minute up, 45. setup-bazel's three arm64 rows are the job below's, for the
-    # reason its comment gives.
+    # slow source left is its ghcr copy. So the five healthy and five faulted installs make
+    # 5 × 2 = 10 fetches: 10 × 124 s, 20.7 minutes (21). The five probes that mark the log before
+    # these faulted installs each make two requests bounded at 15 s (3). The probe that reads the
+    # fault before any install meets it is already in the Bun halves' 15. The rest of these
+    # cases, the readings, the stand-in and the removals, took 2 s in run 44073112404 and 1 s in
+    # the every-job run 46131305951 at 8cc4da41 (1). That is 25, and with the Bun halves' 15 it
+    # is 40, so the limit is the next minute up, 41. setup-bazel's three arm64 rows are the job
+    # below's, for the reason its comment gives.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which reads as a failed proof on exactly the day the copies are
     # doing their work.
@@ -694,12 +675,12 @@ jobs:
     # `continue-on-error`, so a held install here is loud by itself: the bound fails the job at
     # about 11.5 minutes, the steps after it are skipped, and the job uploads its log. The last
     # install of the job started 72 s into run 44073112404, so its bound ends near 12.7 minutes
-    # in, and the limit of 45 is reached first only when the steps before an install take more
-    # than about 33 minutes. Either way this job has a log. The twenty-nine
+    # in, and the limit of 41 is reached first only when the steps before an install take more
+    # than about 29 minutes. Either way this job has a log. The twenty-nine
     # timed installs of tool-fallback need their own clock to distinguish a timeout from a refusal.
-    timeout-minutes: 45
+    timeout-minutes: 41
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 41 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -723,9 +704,7 @@ jobs:
 
       # The healthy path of the other arm64 rows, with nothing faulted: each action picks its
       # -aarch64 row from `uname -m`, reads the release asset that row names, and holds the
-      # bytes to the row's digest before it puts the tool on PATH. install-jj does that twice:
-      # the mise it installs jj with is the mise-aarch64 row, and the jj mise installs is held
-      # to the jj-aarch64 row.
+      # bytes to the row's digest before it puts the tool on PATH.
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
@@ -753,7 +732,6 @@ jobs:
           "$proof" version-answers crane-aarch64 "$(crane version)" || wrong="$wrong crane-aarch64"
           "$proof" version-answers changie-aarch64 "$(changie --version)" || wrong="$wrong changie-aarch64"
           "$proof" version-answers gotestsum-aarch64 "$(gotestsum --version)" || wrong="$wrong gotestsum-aarch64"
-          "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           "$proof" version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
@@ -845,28 +823,22 @@ jobs:
       - name: Mark the fault's log before the faulted jj install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      # mise's own install of jj goes, so the faulted install must reach the release host and
-      # read the copy, as in the tool-fallback job.
-      - name: Take mise's install away, so the faulted install must read the copy
-        run: rm -rf "$HOME/.local/share/mise"
-
-      # Two rows meet the fault here: the mise-aarch64 archive the action's first step fetches,
-      # and the jj-aarch64 binary mise cannot fetch, which the second step reads from its copy.
+      # The jj-aarch64 row's release asset meets the fault here, so the action reads the binary
+      # from its copy.
       - timeout-minutes: 11
         uses: ./.github/actions/install-jj
 
-      - name: Read the mise and the jj the copies served
+      - name: Read the jj the copy served
         run: |
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
           . .github/scripts/ci-tools.sh
           proof=.github/scripts/ci-tools-proof.sh
           wrong=""
-          "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
           if [ -n "$wrong" ]; then
-            echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
+            echo "::error::the jj the copy served answers something other than the jj-aarch64 row it was held to:$wrong" >&2
             exit 1
           fi
           "$proof" refusals github.com
@@ -903,7 +875,7 @@ jobs:
   # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
   # proved as the job above proves its other rows: once from their release assets and once more
   # under the fault, from their ghcr copies. A job of its own because the job above's budget is
-  # 44 of its 45 minutes (no change raises a job's ceiling), and
+  # 40 of its 41 minutes (no change raises a job's ceiling), and
   # these six fetches would add 12.4 minutes to it.
   # The budget, added up as the job above adds up its own, from the slowest run that still
   # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch

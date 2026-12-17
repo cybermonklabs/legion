@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "indexupkeep",
+    srcs = [
+        "cleanup_vacuum.go",
+        "config.go",
+        "guards.go",
+        "key.go",
+        "lines.go",
+        "outcome.go",
+        "upkeep.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/indexupkeep",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/dbgauge",
+        "//packages/envoy/internal/dispatch/hnswfreeze",
+        "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/vacuumreport",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgconn/ctxwatch",
+    ],
+)
+
+go_test(
+    name = "indexupkeep_test",
+    srcs = [
+        "cleanup_vacuum_test.go",
+        "config_test.go",
+        "guards_test.go",
+        "key_test.go",
+        "lines_test.go",
+        "main_test.go",
+        "outcome_test.go",
+        "upkeep_test.go",
+    ],
+    embed = [":indexupkeep"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/dbgauge",
+        "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/vacuumreport",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

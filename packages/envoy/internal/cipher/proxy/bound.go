@@ -820,18 +820,38 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the
 	// call before it answered (refuse).
 	answerOf(w).carry()
+	// logCarried writes the call's one line once the service's answer has been carried. A copy of
+	// that answer that fails part way - the command went away, the service broke off its answer,
+	// or the watcher ended the call - makes ReverseProxy abort this handler with
+	// http.ErrAbortHandler. The service has answered such a call, and a reader that counts the
+	// calls a service answered (a GitHub GET it charged) reads this line, so the line is written
+	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
+	// that panicked.
+	logCarried := func(aborted bool) {
+		fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+		if result.upstreamStatus != 0 {
+			fields = append(fields, "upstream_status", result.upstreamStatus)
+		}
+		if result.cache != "" {
+			fields = append(fields, "cache", result.cache)
+		}
+		if aborted {
+			fields = append(fields, "aborted", true)
+		}
+		s.log.Info(callMessage, fields...)
+	}
+	returned := false
+	defer func() {
+		if !returned {
+			logCarried(true)
+		}
+	}()
 	proxy.ServeHTTP(served, out)
+	returned = true
 	if refusedByCut {
 		return
 	}
-	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
-	if result.upstreamStatus != 0 {
-		fields = append(fields, "upstream_status", result.upstreamStatus)
-	}
-	if result.cache != "" {
-		fields = append(fields, "cache", result.cache)
-	}
-	s.log.Info(callMessage, fields...)
+	logCarried(false)
 }
 
 // webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
@@ -978,8 +998,9 @@ const joinMessage = "airlock proxy: a joined connection its grant no longer carr
 // carrying logs: a streamed answer, a long poll, a gRPC call whose answers stream. It says why the
 // call was ended, as joinMessage does for a joined connection. A call cut before its service
 // answered is refused after it (serveBound's ErrorHandler), and its refusal record is its call's
-// one line; one cut while its answer streams logs this line alone, since ReverseProxy aborts the
-// handler that was copying it.
+// one line; one cut while its answer streams logs this line beside its call line, which serveBound
+// writes marked aborted as ReverseProxy aborts the handler that was copying it, so this one is no
+// second call line either.
 const cutMessage = "airlock proxy: a carried call its grant no longer carries"
 
 // cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
@@ -1178,8 +1199,9 @@ func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall
 }
 
 // callMessage is the message of the one line a call to a bound host logs that the airlock carried
-// or failed. A call it refused logs the refusal's line in its place (refuse), so every such call
-// still logs exactly one.
+// or failed, a call whose answer's copy was cut part way among them (marked aborted). A call it
+// refused logs the refusal's line in its place (refuse), so every such call still logs exactly
+// one.
 const callMessage = "airlock proxy: a call to a bound host"
 
 // call is what is known of a call when the proxy answers it, for the answer's line: the grant
