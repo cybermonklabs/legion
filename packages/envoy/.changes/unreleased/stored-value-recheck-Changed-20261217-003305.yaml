@@ -10,10 +10,14 @@ body: |-
   next check (at most 15 seconds and one read later), and the pod drops the value. A read that
   fails leaves the grant holding no values, so the next request reads it again.
 
-  An AWS call the proxy signs and a Limited Slack post are read in whole before anything of them
-  leaves, so the proxy now reads the grant's values again once such a body has come, and refuses
-  the call if the release checks refuse the grant by then. Before, a command could hold the body
-  open past the refusal and still have the call signed with the key the call started with.
+  An AWS call the proxy signs that carries no payload-hash header, and a Limited Slack post, are
+  read in whole before anything of them leaves, so the proxy now reads the grant's values again
+  once such a body has come. It refuses the call if the release checks refuse the grant by then,
+  and refuses a post whose channel the project's owner took off the list meanwhile. Before, a
+  command could hold the body open past the refusal and still have the call signed with the key,
+  or the post sent with the token, that the call started with. An AWS call that carries its
+  payload hash or `UNSIGNED-PAYLOAD`, as an S3 upload does, streams through as before, held to its
+  grant by the call's watcher.
 
   A minted value whose answer carries no expiry is held ten minutes too, and a minted capability's
   value is still held to its grant's end. Since a read covers the whole grant, a grant that holds

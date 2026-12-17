@@ -7,13 +7,13 @@
 diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -1020,6 +1020,10 @@
- // checks refused meanwhile would otherwise sign an action the command chose after the refusal. A
- // read whose values are still held reads nothing. It answers whether the request may go on.
- func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info connInfo, chosen pair) bool {
+@@ -1049,6 +1049,10 @@
+ // held reads nothing. It answers the name's value as this read holds it, which a Limited post's
+ // channel is held to, and whether the request may go on.
+ func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info connInfo, chosen pair) (requests.AirlockSecret, bool) {
 +	// MUTANT: the values the request started with are sent, with no read after its body.
 +	if true {
-+		return true
++		return requests.AirlockSecret{}, true
 +	}
  	reads, endReads := s.grantReads(r.Context())
  	defer endReads()
