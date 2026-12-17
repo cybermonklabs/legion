@@ -268,7 +268,7 @@ func identifierSweepPassesOn(databaseURL string) []identifierSweepPass {
 	identifierPresentedMu.Unlock()
 	var passes []identifierSweepPass
 	for _, output := range outputs {
-		passes = append(passes, identifierSweepPassesIn(output())...)
+		passes = append(passes, identifierSweepPassesIn(output.String())...)
 	}
 	return passes
 }

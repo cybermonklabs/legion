@@ -791,9 +791,10 @@ var identifierSignInRefreshColumns = []string{"confirmed_at", "refresh_token"}
 // any earlier snapshot of the same database read (Floor), and whether any earlier snapshot of it
 // held the row (Held), as for each cursor table (identifierCursorTables). For a table of
 // identifierOwnRequestTables, the database (a digest of its
-// URL) and how many credentials the harness had presented to it when the snapshot was read
-// (PresentedAt), so the presentations between two snapshots are the ledger's entries between their
-// two counts.
+// URL), how many requests the harness had sent to it when the snapshot was read (PresentedAt), so
+// the presentations between two snapshots are the ledger's entries between their two counts, and
+// how long the output of each process the stack launched on it was then (AccessLinesAt), so the
+// access lines written after a snapshot are those past its lengths (identifierAccessLinesSince).
 type identifierTableImage struct {
 	Rows          map[string]map[string]any `json:"rows"`
 	LogMax        *json.Number              `json:"log_max,omitempty"`
@@ -802,6 +803,7 @@ type identifierTableImage struct {
 	Held          bool                      `json:"held,omitempty"`
 	Database      string                    `json:"database,omitempty"`
 	PresentedAt   int                       `json:"presented_at,omitempty"`
+	AccessLinesAt []int                     `json:"access_lines_at,omitempty"`
 }
 
 // identifierImageSQL is the expression, over a table aliased r whose rows key reads, that reads
@@ -829,8 +831,8 @@ func identifierDecodeImage(raw string) (*identifierTableImage, error) {
 // identifierCompleteImage is the image a snapshot of the database at databaseURL read of table
 // (raw), with what the harness itself knows beside it: event_horizon's Floor, which it then raises
 // to the safe this image holds; for event_horizon and each cursor table (identifierCursorTables),
-// Held, which it then raises where this image holds a row; and an own-request table's database
-// and PresentedAt.
+// Held, which it then raises where this image holds a row; and an own-request table's database,
+// PresentedAt and AccessLinesAt.
 func identifierCompleteImage(databaseURL, table, raw string) (string, error) {
 	image, err := identifierDecodeImage(raw)
 	if err != nil {
@@ -853,6 +855,7 @@ func identifierCompleteImage(databaseURL, table, raw string) (string, error) {
 		}
 	case identifierOwnRequestTables[table]:
 		image.Database, image.PresentedAt = database, len(identifierPresentedTo[database])
+		image.AccessLinesAt = identifierAccessOffsetsLocked(database)
 	}
 	identifierPresentedMu.Unlock()
 	out, err := json.Marshal(image)
@@ -913,7 +916,7 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 	default:
 		presented := identifierPresentedBetween(old, next)
 		owed := identifierAccessLinesOwed(table, presented, old.Rows, next.Rows)
-		lines := identifierAwaitAccessLines(func() []identifierAccessLine { return identifierAccessLinesFor(next.Database) }, owed, identifierAccessLineBound)
+		lines := identifierAwaitAccessLines(func() []identifierAccessLine { return identifierAccessLinesSince(next.Database, old.AccessLinesAt) }, owed, identifierAccessLineBound)
 		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, presented, lines, window, false), true
 	}
 }
@@ -921,7 +924,8 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 // identifierPresentation is what one request presented to a Dispatch process: the claims of the
 // DPoP proof it carried, the SHA-256 of the token its Authorization carried, never the token, and
 // whether it carried a cookie, with the User-Agent it carried, which its access line repeats
-// (identifierAccessOf).
+// (identifierAccessOf). A request that carried none of the three is recorded too, by its
+// User-Agent, since its access line counts among that User-Agent's lines.
 type identifierPresentation struct {
 	JTI         string `json:"jti,omitempty"`
 	HTU         string `json:"htu,omitempty"`
@@ -956,9 +960,10 @@ func identifierServesDatabase(origin, databaseURL string) {
 }
 
 // identifierRecordPresentation records what a request to target presents (header's DPoP proof,
-// Authorization token and cookie) against the database the process at target's origin serves,
-// before the request is sent, so a snapshot read after any write it makes counts it. A request to
-// no such process records nothing.
+// Authorization token and cookie) and the User-Agent it carries against the database the process
+// at target's origin serves, before the request is sent, so a snapshot read after any write it
+// makes counts it. A request to no such process, or one that carries nothing of the four, records
+// nothing.
 func identifierRecordPresentation(target string, header http.Header) {
 	parsed, err := url.Parse(target)
 	if err != nil {
@@ -980,8 +985,8 @@ func identifierRecordPresentation(target string, header http.Header) {
 			_ = json.Unmarshal(payload, &presented)
 		}
 	}
+	presented.UserAgent = header.Get("User-Agent")
 	if presented != (identifierPresentation{}) {
-		presented.UserAgent = header.Get("User-Agent")
 		identifierPresentedTo[database] = append(identifierPresentedTo[database], presented)
 	}
 }
@@ -1177,10 +1182,10 @@ func identifierSignInRefreshProblems(row, next map[string]any, moved []string, p
 // identifierSignInRefreshFailures is what keeps a people row's change, from row to next (moved, its
 // changed columns), from holding a sign-in refresh in window, whatever else it changed: a
 // confirmed_at that did not move or lies outside the window, or the row of a person whom no request
-// in the window that carried a cookie was taken for, by its one access line naming that person as
-// its user (identifierAccessOf). A request whose access line cannot be tied is named only where no
-// tied line names the person. No value of refresh_token is named: it is the person's sealed
-// credential.
+// in the window that carried a cookie was taken for, by an access line tied to it naming that
+// person as its user (identifierAccessOf). A request whose access lines cannot be tied is named
+// only where no tied line names the person. No value of refresh_token is named: it is the person's
+// sealed credential.
 func identifierSignInRefreshFailures(row, next map[string]any, moved []string, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
 	var problems []string
 	confirmed, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["confirmed_at"]))
@@ -1198,12 +1203,12 @@ func identifierSignInRefreshFailures(row, next map[string]any, moved []string, p
 		if !p.Cookie {
 			continue
 		}
-		line, err := identifierAccessOf(p, lines)
+		tied, err := identifierAccessOf(p, presented, lines)
 		if err != nil {
 			untied = append(untied, err.Error())
 			continue
 		}
-		if line.CallerKind == "user" && line.Caller == email {
+		if slices.ContainsFunc(tied, func(line identifierAccessLine) bool { return line.CallerKind == "user" && line.Caller == email }) {
 			return problems
 		}
 	}
@@ -1301,17 +1306,51 @@ func identifierAccessLinesOf(output string) []identifierAccessLine {
 	return lines
 }
 
-// identifierAccessLinesFor is every access line the processes the stack launched on the database
-// named database (identifierDatabaseKey) have written.
-func identifierAccessLinesFor(database string) []identifierAccessLine {
+// identifierAccessLinesSince is every access line the processes the stack launched on the database
+// named database (identifierDatabaseKey) wrote past at, each launch's output length when a snapshot
+// was read (identifierAccessOffsetsLocked); a launch that at holds no length for started after that
+// snapshot and is read whole. A line a process was still writing at that moment began before it
+// and is skipped.
+func identifierAccessLinesSince(database string, at []int) []identifierAccessLine {
 	identifierPresentedMu.Lock()
 	outputs := slices.Clone(identifierLaunches[database])
 	identifierPresentedMu.Unlock()
 	var lines []identifierAccessLine
-	for _, output := range outputs {
-		lines = append(lines, identifierAccessLinesOf(output())...)
+	for i, output := range outputs {
+		text := output.String()
+		from := 0
+		if i < len(at) {
+			from = min(at[i], len(text))
+			if from > 0 && text[from-1] != '\n' {
+				if end := strings.IndexByte(text[from:], '\n'); end >= 0 {
+					from += end + 1
+				} else {
+					from = len(text)
+				}
+			}
+		}
+		lines = append(lines, identifierAccessLinesOf(text[from:])...)
 	}
 	return lines
+}
+
+// identifierAccessOffsetsLocked is the output length of each process the stack launched on the
+// database named database, in launch order. Its caller holds identifierPresentedMu.
+func identifierAccessOffsetsLocked(database string) []int {
+	outputs := identifierLaunches[database]
+	at := make([]int, len(outputs))
+	for i, output := range outputs {
+		at[i] = output.Len()
+	}
+	return at
+}
+
+// identifierAccessOffsets is identifierAccessOffsetsLocked for the database at databaseURL, read
+// when a window opens beside its count of presentations (identifierPresentedCount).
+func identifierAccessOffsets(databaseURL string) []int {
+	identifierPresentedMu.Lock()
+	defer identifierPresentedMu.Unlock()
+	return identifierAccessOffsetsLocked(identifierDatabaseKey(databaseURL))
 }
 
 // identifierAccessLineBound is how long a request's access line may take to reach its process's
@@ -1333,12 +1372,13 @@ func identifierAwait(bound time.Duration, arrived func() bool) bool {
 }
 
 // identifierAccessLinesOwed is the User-Agent of each request of presented whose access line the
-// rule of table reads between its rows before and after: for agent_tokens and agent_read_tokens,
-// each request that presented the token of a row of before (its token_hash); for people, where a
-// row changed, each request that carried a cookie. A request that carried no User-Agent is owed
-// none, and fails where the rule ties it (identifierAccessOf).
+// rule of table reads between its rows before and after, named once for each request of presented
+// that carried it: for agent_tokens and agent_read_tokens, the User-Agent of each request that
+// presented the token of a row of before (its token_hash); for people, where a row changed, that of
+// each request that carried a cookie. A request that carried no User-Agent is owed none, and fails
+// where the rule ties it (identifierAccessOf).
 func identifierAccessLinesOwed(table string, presented []identifierPresentation, before, after map[string]map[string]any) []string {
-	var owed []string
+	read := map[string]bool{}
 	switch {
 	case slices.Contains(identifierTokenTables, table):
 		hashes := map[string]bool{}
@@ -1347,32 +1387,47 @@ func identifierAccessLinesOwed(table string, presented []identifierPresentation,
 		}
 		for _, p := range presented {
 			if p.TokenSHA256 != "" && p.UserAgent != "" && hashes[`\x`+p.TokenSHA256] {
-				owed = append(owed, p.UserAgent)
+				read[p.UserAgent] = true
 			}
 		}
 	case table == "people" && !maps.EqualFunc(before, after, func(l, r map[string]any) bool { return maps.EqualFunc(l, r, jsonEqualExact) }):
 		for _, p := range presented {
 			if p.Cookie && p.UserAgent != "" {
-				owed = append(owed, p.UserAgent)
+				read[p.UserAgent] = true
 			}
+		}
+	}
+	var owed []string
+	for _, p := range presented {
+		if read[p.UserAgent] {
+			owed = append(owed, p.UserAgent)
 		}
 	}
 	return owed
 }
 
-// identifierAwaitAccessLines reads the access lines (read) until a line carries each User-Agent of
-// owed (identifierAccessLinesOwed), or bound has passed, and answers the last reading; where none
-// is owed, it reads nothing. These are the only lines the own-request rule reads for its rows; a
-// line still missing at the bound fails there, naming the request's User-Agent.
+// identifierAwaitAccessLines reads the access lines (read) until they carry each User-Agent of owed
+// (identifierAccessLinesOwed) at least as often as owed names it, or bound has passed, and answers
+// the last reading; where none is owed, it reads nothing. These are the only lines the own-request
+// rule reads for its rows; a User-Agent whose lines are still fewer than its requests at the bound
+// fails there (identifierAccessOf), naming it and both counts.
 func identifierAwaitAccessLines(read func() []identifierAccessLine, owed []string, bound time.Duration) []identifierAccessLine {
 	if len(owed) == 0 {
 		return nil
 	}
+	want := map[string]int{}
+	for _, userAgent := range owed {
+		want[userAgent]++
+	}
 	var lines []identifierAccessLine
 	identifierAwait(bound, func() bool {
 		lines = read()
-		for _, userAgent := range owed {
-			if !slices.ContainsFunc(lines, func(line identifierAccessLine) bool { return line.UserAgent == userAgent }) {
+		got := map[string]int{}
+		for _, line := range lines {
+			got[line.UserAgent]++
+		}
+		for userAgent, requests := range want {
+			if got[userAgent] < requests {
 				return false
 			}
 		}
@@ -1381,11 +1436,21 @@ func identifierAwaitAccessLines(read func() []identifierAccessLine, owed []strin
 	return lines
 }
 
-// identifierAccessOf is the one access line of lines tied to presented, by the User-Agent the
-// request carried; a request that carried none, no line, or more than one is no tie.
-func identifierAccessOf(presented identifierPresentation, lines []identifierAccessLine) (identifierAccessLine, error) {
+// identifierAccessOf is the access lines of lines tied to presented by the User-Agent it carried:
+// the requests of the window (requests) that carried that User-Agent tie, as one group, to the
+// lines that carry it, exactly one line for each request, so a client that sends one User-Agent
+// on all its requests ties within the window its lines are read from (identifierAccessLinesSince).
+// A request that carried no User-Agent, or a group with more or fewer lines than requests, is no
+// tie.
+func identifierAccessOf(presented identifierPresentation, requests []identifierPresentation, lines []identifierAccessLine) ([]identifierAccessLine, error) {
 	if presented.UserAgent == "" {
-		return identifierAccessLine{}, fmt.Errorf("the request that presented the credential carried no User-Agent to tie its access line to")
+		return nil, fmt.Errorf("the request that presented the credential carried no User-Agent to tie its access line to")
+	}
+	sent := 0
+	for _, request := range requests {
+		if request.UserAgent == presented.UserAgent {
+			sent++
+		}
 	}
 	var tied []identifierAccessLine
 	for _, line := range lines {
@@ -1393,10 +1458,10 @@ func identifierAccessOf(presented identifierPresentation, lines []identifierAcce
 			tied = append(tied, line)
 		}
 	}
-	if len(tied) != 1 {
-		return identifierAccessLine{}, fmt.Errorf("the request with User-Agent %q that presented the credential has %d access lines, not exactly one", presented.UserAgent, len(tied))
+	if len(tied) != sent {
+		return nil, fmt.Errorf("the window's %d requests with User-Agent %q have %d access lines, not one for each", sent, presented.UserAgent, len(tied))
 	}
-	return tied[0], nil
+	return tied, nil
 }
 
 // identifierAccessNamesOwner reports whether line names owner as the personal token's owner: as
@@ -1406,22 +1471,30 @@ func identifierAccessNamesOwner(line identifierAccessLine, owner string) bool {
 }
 
 // identifierTokenAuthenticated reports whether a request that presented the personal token of row
-// (its token_hash and owner) wrote an access line naming the owner, each such request tied to
-// exactly one line (identifierAccessOf). A request the build answered without resolving the token
-// (a route it does not mount, a refusal before authentication) writes an anonymous line, and
-// only an authenticated use stamps the token's last use (api/agent_tokens.go agentTokenUse,
-// :444-446 at W, :442-444 at B and H).
+// (its token_hash and owner) wrote an access line naming the owner, among the lines tied to its
+// User-Agent (identifierAccessOf). Those lines are the token's own only where every request of
+// that User-Agent in the window that carried a token carried this one: two tokens under one
+// User-Agent are no tie. A request the build answered without resolving the token (a route it does
+// not mount, a refusal before authentication) writes an anonymous line, and only an authenticated
+// use stamps the token's last use (api/agent_tokens.go agentTokenUse, :444-446 at W, :442-444 at B
+// and H).
 func identifierTokenAuthenticated(row map[string]any, presented []identifierPresentation, lines []identifierAccessLine) (bool, error) {
+	hash, owner := fmt.Sprint(row["token_hash"]), fmt.Sprint(row["owner"])
 	authenticated := false
 	for _, p := range presented {
-		if p.TokenSHA256 == "" || `\x`+p.TokenSHA256 != fmt.Sprint(row["token_hash"]) {
+		if p.TokenSHA256 == "" || `\x`+p.TokenSHA256 != hash {
 			continue
 		}
-		line, err := identifierAccessOf(p, lines)
+		tied, err := identifierAccessOf(p, presented, lines)
 		if err != nil {
 			return false, err
 		}
-		if identifierAccessNamesOwner(line, fmt.Sprint(row["owner"])) {
+		if slices.ContainsFunc(presented, func(other identifierPresentation) bool {
+			return other.UserAgent == p.UserAgent && other.TokenSHA256 != "" && other.TokenSHA256 != p.TokenSHA256
+		}) {
+			return false, fmt.Errorf("requests with User-Agent %q in the window presented more than one token, so its access lines tie to none of them", p.UserAgent)
+		}
+		if slices.ContainsFunc(tied, func(line identifierAccessLine) bool { return identifierAccessNamesOwner(line, owner) }) {
 			authenticated = true
 		}
 	}
@@ -1706,13 +1779,14 @@ func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (
 // failure. Where the stack stopped or launched a process, changes is the set of what those
 // processes did (identifierProcessChanges), which the window's delta carries for the comparison
 // across sides. It also judges what the window's own credentials wrote (identifierOwnRequestTables,
-// identifierOwnRequestRowChanges, against presented), a token table's columns other than its use
-// left to the comparison where the window's case compares that table (caseTables). What they wrote
+// identifierOwnRequestRowChanges, against presented and the access lines written past linesAt,
+// identifierAccessLinesSince), a token table's columns other than its use left to the comparison
+// where the window's case compares that table (caseTables). What they wrote
 // stays in the delta for the comparison across sides: a proof and a token's use to bind, and each
 // people row whose change holds a sign-in refresh, named in refreshes
 // (identifierSignInRefreshesOf), to have its refresh columns left out (leaveOutSignInRefreshes).
 // The window runs from before's snapshot to closed.
-func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, processes []identifierStackProcess, presented []identifierPresentation, closed time.Time, caseTables []string) (violations, drop, changes, refreshes []string) {
+func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, processes []identifierStackProcess, presented []identifierPresentation, linesAt []int, closed time.Time, caseTables []string) (violations, drop, changes, refreshes []string) {
 	window := identifierTimeWindow{Start: before.At, End: closed}
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
@@ -1756,7 +1830,9 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 			judged(table, identifierCursorViolations(table, beforeImages[table], afterImages[table], beforeImages["event_horizon"], afterImages["event_horizon"], fillHolders, window))
 		}
 	}
-	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(databaseURL)) }
+	read := func() []identifierAccessLine {
+		return identifierAccessLinesSince(identifierDatabaseKey(databaseURL), linesAt)
+	}
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRequestTables)) {
 		beforeRows, afterRows := identifierSnapshotRowsOf(before, table), identifierSnapshotRowsOf(after, table)
 		lines := identifierAwaitAccessLines(read, identifierAccessLinesOwed(table, presented, beforeRows, afterRows), identifierAccessLineBound)
@@ -2571,13 +2647,20 @@ func identifierProcessChangeRows(changes []string) []r4TableRow {
 	return rows
 }
 
+// identifierLaunchOutput is a launched process's output: the whole of it so far, and its length,
+// which marks a place in it (identifierAccessOffsetsLocked).
+type identifierLaunchOutput interface {
+	String() string
+	Len() int
+}
+
 // The launch ledger: every Dispatch process a stack launched on each database, by
-// identifierDatabaseKey, as a reader of its whole output so far.
-var identifierLaunches = map[string][]func() string{}
+// identifierDatabaseKey, as its output.
+var identifierLaunches = map[string][]identifierLaunchOutput{}
 
 // identifierRecordLaunch records a Dispatch process the stack launched on the database at
 // databaseURL, read through output, so a window on that database can name it from its own log.
-func identifierRecordLaunch(databaseURL string, output func() string) {
+func identifierRecordLaunch(databaseURL string, output identifierLaunchOutput) {
 	identifierPresentedMu.Lock()
 	defer identifierPresentedMu.Unlock()
 	key := identifierDatabaseKey(databaseURL)
@@ -2592,7 +2675,7 @@ func identifierLaunchedProcesses(databaseURL string) []identifierStackProcess {
 	identifierPresentedMu.Unlock()
 	processes := make([]identifierStackProcess, 0, len(outputs))
 	for _, output := range outputs {
-		processes = append(processes, identifierStackProcessOf(output()))
+		processes = append(processes, identifierStackProcessOf(output.String()))
 	}
 	return processes
 }
@@ -3667,17 +3750,23 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // request, a proof's expires_at outside its bounds, a last use outside the window, a move the
 // earlier value owed that is missing, a move it forbade, another token's row moving, a token that
 // moved under an anonymous line or one naming another caller, and a request tied to no access line
-// or to two fail. An access line that reaches the log within the bound is waited for and passes;
-// one that never does fails by the request's User-Agent (identifierAwaitAccessLines). A cookie
-// request's sign-in refresh of its own person's row inside the window passes; another person's row,
-// a column the refresh does not write, a confirmed_at outside the window, an ended membership and a
-// line that names no user fail, and a people table that did not change owes no access line. The
-// rows whose change holds a passing refresh (identifierSignInRefreshesOf) are the caller's refreshed
-// row, with or without a column the refresh does not write beside it, and no other. In a
+// or to two fail. Requests that share one User-Agent tie as a group, one line each: two requests
+// of one token with a line each, or a token's request beside one that carried no credential, pass;
+// two requests with one line, and two tokens under one User-Agent, fail. Only the lines written
+// past the window's offsets are read (identifierAccessLinesSince): a line of the same User-Agent
+// written before the window, or still being written as it opened, is not counted. An access line
+// that reaches the log within the bound is waited for and passes; one that never does fails by the
+// request's User-Agent (identifierAwaitAccessLines). A cookie request's sign-in refresh of its own
+// person's row inside the window passes; another person's row, a column the refresh does not
+// write, a confirmed_at outside the window, an ended membership and a line that names no user
+// fail, and a people table that did not change owes no access line. The rows whose change holds a
+// passing refresh (identifierSignInRefreshesOf) are the caller's refreshed row, with or without a
+// column the refresh does not write beside it, and no other. In a
 // case whose compared set holds agent_tokens, a revoke beside the presented token's owed use and a
 // row the case's request added pass; the same revoke whose owed use is missing, and a use of a token
 // no request presented, fail, and so does the same revoke in a case whose set has no agent_tokens.
-// A request's cookie is recorded as presented.
+// A request's cookie is recorded as presented, a request that carried no credential by its
+// User-Agent alone, and one that carried neither not at all.
 func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -3733,6 +3822,48 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 			}
 		})
 	}
+	t.Run("requests that share a User-Agent", func(t *testing.T) {
+		before, after := token("aa", at(-5*time.Minute)), token("aa", at(time.Second))
+		for _, c := range []struct {
+			name     string
+			requests []identifierPresentation
+			lines    []identifierAccessLine
+			fails    bool
+		}{
+			{"two requests of one token with a line each", append(slices.Clone(presented), presented[1]), append(slices.Clone(authenticated), authenticated...), false},
+			{"a token's request beside one that carried no credential, a line each", append(slices.Clone(presented), identifierPresentation{UserAgent: "idref-case"}),
+				append(slices.Clone(authenticated), anonymous...), false},
+			{"two requests of one token with one line", append(slices.Clone(presented), presented[1]), authenticated, true},
+			{"two tokens under one User-Agent", append(slices.Clone(presented), identifierPresentation{TokenSHA256: "bb", UserAgent: "idref-case"}),
+				append(slices.Clone(authenticated), authenticated...), true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				got := identifierOwnRequestRowChanges("agent_tokens", before, after, c.requests, c.lines, window, false)
+				if c.fails != (len(got) > 0) {
+					t.Errorf("violations=%q, want fails=%t", got, c.fails)
+				}
+			})
+		}
+	})
+	t.Run("only the window's access lines are read", func(t *testing.T) {
+		const line = `time=2026-12-15T01:00:00.500Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues path=/api/v1/issues caller_kind=token caller=` + owner + ` user_agent=idref-case status=200` + "\n"
+		database := "postgres://lines-since/" + url.PathEscape(t.Name())
+		var output strings.Builder
+		output.WriteString(line)
+		output.WriteString(line[:40])
+		identifierRecordLaunch(database, &output)
+		opened := identifierAccessOffsets(database)
+		output.WriteString(line[40:])
+		output.WriteString(line)
+		lines := identifierAccessLinesSince(identifierDatabaseKey(database), opened)
+		if !slices.Equal(lines, authenticated) {
+			t.Fatalf("lines=%+v, want only the line written after the window opened: %+v", lines, authenticated)
+		}
+		before, after := token("aa", at(-5*time.Minute)), token("aa", at(time.Second))
+		if got := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window, false); len(got) > 0 {
+			t.Errorf("the window's one request with its one line: violations=%q, want none", got)
+		}
+	})
 	t.Run("a late access line is waited for up to the bound", func(t *testing.T) {
 		before, after := token("aa", at(-5*time.Minute)), token("aa", at(time.Second))
 		reads := 0
@@ -3845,14 +3976,15 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 			t.Errorf("the same revoke in a case whose set has no agent_tokens: violations=%q, want one naming revoked_at", got)
 		}
 	})
-	t.Run("a request's cookie is recorded as presented", func(t *testing.T) {
+	t.Run("a request's cookie is recorded as presented, and a bare request by its User-Agent", func(t *testing.T) {
 		const origin = "https://cookie-presentation.example"
 		database := "postgres://control/cookie-presentation"
 		identifierServesDatabase(origin, database)
 		from := identifierPresentedCount(database)
 		identifierRecordPresentation(origin+"/api/v1/issues", http.Header{"Cookie": {"dsession=v"}, "User-Agent": {"idref-cookie"}})
 		identifierRecordPresentation(origin+"/api/v1/issues", http.Header{"User-Agent": {"idref-bare"}})
-		want := []identifierPresentation{{Cookie: true, UserAgent: "idref-cookie"}}
+		identifierRecordPresentation(origin+"/api/v1/issues", http.Header{})
+		want := []identifierPresentation{{Cookie: true, UserAgent: "idref-cookie"}, {UserAgent: "idref-bare"}}
 		if got := identifierPresentedSince(database, from); !slices.Equal(got, want) {
 			t.Errorf("presented=%+v, want %+v", got, want)
 		}
@@ -3995,14 +4127,16 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 	check := func(t *testing.T, before, after map[string][]map[string]any, presented []identifierPresentation, caseTables []string, accessLines string, fails bool, dropped, kept, refreshed []string) {
 		database := "postgres://control/" + url.PathEscape(t.Name())
 		if accessLines != "" {
-			identifierRecordLaunch(database, func() string { return accessLines })
+			var output strings.Builder
+			output.WriteString(accessLines)
+			identifierRecordLaunch(database, &output)
 		}
 		beforeSnap := snapshot(start, before)
 		beforeImages, err := identifierWindowImages(database, beforeSnap)
 		if err != nil {
 			t.Fatal(err)
 		}
-		violations, drop, _, refreshes := identifierJudgeR4Window(database, beforeSnap, snapshot(start.Add(2*time.Second), after), beforeImages, nil, presented, start.Add(2*time.Second), caseTables)
+		violations, drop, _, refreshes := identifierJudgeR4Window(database, beforeSnap, snapshot(start.Add(2*time.Second), after), beforeImages, nil, presented, nil, start.Add(2*time.Second), caseTables)
 		if !slices.Equal(refreshes, refreshed) {
 			t.Errorf("refreshes=%q, want %q", refreshes, refreshed)
 		}

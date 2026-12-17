@@ -267,7 +267,7 @@ func famMiscRunStructuredMember(t *testing.T, h *identifierRefusalsHarness) {
 		})
 		auxH.waitHealthy(t)
 		identifierServesDatabase(auxH.url(""), upgraded.DatabaseURL)
-		identifierRecordLaunch(upgraded.DatabaseURL, auxH.Output.String)
+		identifierRecordLaunch(upgraded.DatabaseURL, auxH.Output)
 		defer func() {
 			auxH.Terminate(t)
 			auxH.WaitExit(t, "stop structured-member aux H")

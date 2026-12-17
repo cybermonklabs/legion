@@ -128,6 +128,7 @@ type identifierR4Window struct {
 	before      identifierEffectSnapshot
 	images      map[string]*identifierTableImage
 	presentedAt int
+	linesAt     []int
 	// caseTables are the tables the window's case compares beside the window
 	// (identifierDeclaredTables), whose token tables the window's own-request judgment leaves to
 	// that comparison but for a token's use (identifierJudgeR4Window); nil where the window alone is
@@ -235,6 +236,7 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 		t.Fatalf("%s R4 window images: %v", label, err)
 	}
 	w.images, w.presentedAt = images, identifierPresentedCount(pool.Config().ConnString())
+	w.linesAt = identifierAccessOffsets(pool.Config().ConnString())
 	if w.stack != nil {
 		w.readyReports, w.appStarted = w.stack.listenerReadyReports(), w.stack.githubWindowStart
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -512,7 +514,7 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			if !w.readyAt.IsZero() {
 				w.serving.logWindowSpan(t, identifierWindowSpan{label: w.label, span: after.At.Sub(w.readyAt), bound: w.bound})
 			}
-			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), closed, w.caseTables)
+			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), w.linesAt, closed, w.caseTables)
 			_, launched := identifierWindowProcesses(processes, identifierTimeWindow{Start: w.before.At, End: closed})
 			delta.SignInRefreshes, delta.Launched = refreshes, len(launched)
 			for _, violation := range violations {
