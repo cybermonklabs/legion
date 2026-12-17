@@ -1116,11 +1116,6 @@ test("Claude projects public attachment text once in live and replay order", asy
         native("overflow", "large_context", {}, rendered(overflow)),
       ].join(""),
     )
-    const liveMessages = () => conversation(live.frames(SESSION))
-    await waitFor(
-      async () => liveMessages().some(({ id }) => id === "e:overflow"),
-      "the last journal row",
-    )
     const notice = (
       id: string,
       name: string,
@@ -1161,9 +1156,12 @@ test("Claude projects public attachment text once in live and replay order", asy
       path,
       native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
     )
+    const liveMessages = () => conversation(live.frames(SESSION))
     await waitFor(
-      async () => liveMessages().some(({ id }) => id === "u:queued"),
-      "the queued input",
+      async () =>
+        liveMessages().some(({ id }) => id === "e:overflow") &&
+        liveMessages().some(({ id }) => id === "u:queued"),
+      "the last journal row and the queued input",
     )
     await live.control(SESSION, replayRequest, "_INBOX.attachments")
     await waitFor(
