@@ -10,7 +10,9 @@ body: |-
   `changes`; under `approve` it submits `APPROVE` for `approve` and `REQUEST_CHANGES` for
   `changes`, as before. Every role's text, and the `legion-pr-state` skill, now name the merge of
   the base on a strict base with no merge queue as due once the head's review passed, where they
-  said once the head is approved.
+  said once the head is approved. Every role's text also says that a pull request's CI tests its
+  head once the review the repository gates its tests on stands, and that a role runs a change's
+  tests in its own pod or box until the change's review has passed, where both named an approval.
 time: 2026-12-16T09:09:23Z
 custom:
     Issue: INFRA-4192

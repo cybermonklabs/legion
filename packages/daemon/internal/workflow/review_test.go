@@ -1400,8 +1400,9 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 //
 // Under `review_on_github: comment` (Config.CommentReviews) no review of the review App decides,
 // the reviewer's own included: its APPROVE and its REQUEST_CHANGES leave the round as stuck as a
-// stranger's, refused at every head so the daemon's read of the list judges them once, and the
-// architect is told that the reviewer's verdict decides. A writer's review decides as before.
+// stranger's, refused at every head for that reason, whether or not the reviewer's claim records a
+// session yet, so the daemon's read of the list judges them once, and the architect is told that
+// the reviewer's verdict decides. A writer's review decides as before.
 func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
@@ -1445,9 +1446,11 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 				review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 8, SubmittedAt: submitted.Add(time.Minute), State: tc.state,
 					CommitID: headOne, Author: tc.author, AuthorCanWrite: tc.canWrite, Body: reviewBodyOf(tc.author, "the review", headOne)}
 				if comment && tc.author == testReviewApp {
-					refusal := engine.RefusesRound(review, record.PullRequest{HeadSHA: headOne}, "ses-reviewer")
-					if refusal.Reason == "" || refusal.Lasts != RefusedAtEveryHead {
-						t.Errorf("the reviewer's own review under comment reviews is refused %+v, want a refusal at every head", refusal)
+					for _, session := range []string{"ses-reviewer", ""} {
+						refusal := engine.RefusesRound(review, record.PullRequest{HeadSHA: headOne}, session)
+						if !strings.Contains(refusal.Reason, commentReviewsDecideNothing) || refusal.Lasts != RefusedAtEveryHead {
+							t.Errorf("the reviewer's own review under comment reviews, its claim's session %q, is refused %+v, want a refusal at every head because %s", session, refusal, commentReviewsDecideNothing)
+						}
 					}
 				}
 				apply("review", review)
@@ -1464,6 +1467,39 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 					CommitID: headOne, Author: testReviewApp, Body: reviewBody("the decision", headOne)})
 				if got := issuePhase(t, pool); got != decision {
 					t.Fatalf("after the review App's approval the issue is in %s, want %s", got, decision)
+				}
+			})
+		}
+	}
+}
+
+// A round stuck on an approval of other code - the reviewer's approval of an earlier head, or a
+// person's approval of the head where the reviewer completed at another - tells the architect what
+// ends it: under `review_on_github: comment` (Config.CommentReviews) the reviewer's verdict at its
+// completion (verdictEnds), and otherwise an APPROVE of the head.
+func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		decision record.ReviewDecision
+	}{
+		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
+		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
+	} {
+		for _, comment := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {
+				t.Parallel()
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine.cfg.CommentReviews = comment
+				decision := tc.decision
+				row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, HandoffCommit: headOne, Decision: &decision}
+				pr := record.PullRequest{State: record.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}
+				r := engine.pullRound(phase.Reviewing, row, &pr, true)
+				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
+					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
+				}
+				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != comment {
+					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, comment, r.reason)
 				}
 			})
 		}
