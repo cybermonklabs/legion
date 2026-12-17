@@ -825,6 +825,11 @@ theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsD
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
 
+/-- The owner's sign-offs move tasks on through `moveOn` and write nothing else a task's done reads (INFRA-6532 S4). -/
+theorem KeepsDone.settleSignOffs {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settleSignOffs x) := by
+  ok_unfold [Workflow.settleSignOffs]
+  repeat' kd_step
+
 theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
     KeepsDone a (settleAttestations x) := by
   ok_unfold [Workflow.settleAttestations]
