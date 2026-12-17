@@ -95,8 +95,15 @@ class Decide(unittest.TestCase):
         # over it fails the plain ci-ok as it does over a test run.
         ("a hold over a head whose tested-before run has not ended", event("labeled", HELD), state(labels=[HELD]),
          head_runs((), (8, "in_progress", "tested-before")), "held", "ci-ok", 8),
+        # The same at a head with no approving review: a run decides `test` there where its state
+        # read fails, and the hold's end decides `tested-before` before it reads the approval.
+        ("a hold over a head whose test run has not ended, unapproved", event("labeled", HELD),
+         state(labels=[HELD], review="REVIEW_REQUIRED"), head_runs((), (8, "in_progress", "test")), "held", "ci-ok", 8),
+        ("a hold over a head whose tested-before run has not ended, unapproved", event("labeled", HELD),
+         state(labels=[HELD], review="REVIEW_REQUIRED"), head_runs((), (8, "in_progress", "tested-before")), "held",
+         "ci-ok", 8),
         # A run that cannot post a plain pass needs no failing ci-ok of its own: one would stay the
-        # head's verdict after the hold ends, since the next run posts under its own name.
+        # head's verdict after the hold ends wherever the hold's end posts under a name of its own.
         ("a hold over a head whose unapproved run has not ended", event("labeled", HELD),
          state(labels=[HELD], review="REVIEW_REQUIRED"), head_runs((), (8, "in_progress", "unapproved")), "held",
          NOT_TESTED["held"], None),
@@ -281,6 +288,15 @@ class Decide(unittest.TestCase):
                  'run["decision"] in CAN_PASS)]', "a hold over a head whose run has not decided, approved"),
                 ('CAN_PASS = ("test", "tested-before")', 'CAN_PASS = ("test",)',
                  "a hold over a head whose tested-before run has not ended"),
+                # W1d3: a test or tested-before run counts only while an approving review stands.
+                ('    return [run["id"] for run in head_runs["runs"] if run["status"] != "completed"\n',
+                 '    return [run["id"] for run in head_runs["runs"] if run["status"] != "completed" and (run["decision"] '
+                 'not in CAN_PASS or state["review_decision"] == APPROVED)\n',
+                 "a hold over a head whose test run has not ended, unapproved"),
+                ('    return [run["id"] for run in head_runs["runs"] if run["status"] != "completed"\n',
+                 '    return [run["id"] for run in head_runs["runs"] if run["status"] != "completed" and (run["decision"] '
+                 'not in CAN_PASS or state["review_decision"] == APPROVED)\n',
+                 "a hold over a head whose tested-before run has not ended, unapproved"),
                 ('    if state["review_decision"] != APPROVED:\n        return ("unapproved"',
                  '    if False:\n        return ("unapproved"', "no approving review"),
                 # A push run reads no other run of its head and decides no hold's end: both guards at once.

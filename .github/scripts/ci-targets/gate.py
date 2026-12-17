@@ -170,7 +170,8 @@ def could_pass(head_runs, state):
     first: those that decided one of CAN_PASS, and those whose decision is unknown, at any review
     state. A run that decided `draft`, `unapproved`, `held`, `stale` or `testing-now` posts no
     plain pass, so a hold over it needs no failing ci-ok of its own: one would stay the head's
-    verdict after the hold ends, since the next run posts under its own name.
+    verdict after the hold ends wherever the hold's end posts under a name of its own, as
+    `ci-ok (not tested: needs an approving review at this head)` on an unapproved head.
 
     An unknown decision (no record yet, or one that could not be read) counts whatever the review
     says, because a run can still decide `test` on an unapproved head: `decide_run` tests where it
