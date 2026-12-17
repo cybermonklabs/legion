@@ -2,6 +2,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_tes
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
+load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
 _PACKAGE = glob(
     ["**"],
@@ -63,31 +64,31 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job test-x86_64: the package's test script, two `bun run`s. `test:main` runs in three lanes below,
+# Job test-x86_64: the package's test script, two `bun run`s. `test:main` runs in the lanes below,
 # each a copy that holds only its own test files: bun_test_plugin, the files that run no Go;
-# bun_test, the files that build or run Go (the rig and the Dispatch server); and
-# bun_test_external, the files that need the runner's Docker or GitHub. `test:score` is
-# bun_test_score. Each lane's `before` holds the script to those two `bun run`s, so a command the
-# script gains fails here rather than running in no target; then it commits its copy (below).
+# bun_test, the files that build or run Go (the rig and the Dispatch server); bun_test_replay, the
+# replay files; bun_test_controller_p0; and bun_test_external, the file that needs the runner's
+# Docker. `test:score` is bun_test_score. Each lane's `before` holds the script to those two
+# `bun run`s, so a command the script gains fails here rather than running in no target; then it
+# commits its copy (below).
 _LANES_BEFORE = same_test_script(
     "packages/pi-legion",
     "bun run test:main && bun run test:score",
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
-# The test files of `test:main` that read what no sandbox reaches. Two start containers on the
-# runner's Docker: rig.sh judge-omp's judges (rig-judge-omp.test.ts), and the controller-p0 runs'
-# Postgres and NATS (controller-p0-run.test.ts), which the rig starts in Docker unless the NATS it
-# is given runs JetStream (controller-p0-services.ts), and the nats service does not. Three build
-# Dispatch's parser at the commit Dispatch served their cases, 36267ca7, which no checkout of
-# depth 1 holds: they fetch it from github.com (dispatch-fixtures.ts checkoutServed) and build its
-# packages/envoy with its own go.sum's modules, which the declared module tree does not hold.
-# bun_test_external runs them, and no other lane's copy holds them.
-_EXTERNAL_TESTS = [
+# The test file of `test:main` that reads what no sandbox reaches: rig.sh judge-omp's judges start
+# containers on the runner's Docker (rig-judge-omp.test.ts). bun_test_external runs it, and no other
+# lane's copy holds it.
+_EXTERNAL_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
+
+_CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
+
+# The replay tests, which read the builds of the commits production Dispatch served
+# (:served_parsers). bun_test_replay runs them.
+_REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
-    "scripts/skill-scenarios/controller-p0-run.test.ts",
     "scripts/skill-scenarios/replay-write-contracts.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
-    "scripts/skill-scenarios/rig-judge-omp.test.ts",
 ]
 
 # The test files of `test:main` that build or run Go: the skill scenarios (the rig's Go programs,
@@ -96,7 +97,7 @@ _EXTERNAL_TESTS = [
 # bun_test runs them, and no other lane's copy holds them.
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/score.test.ts"] + _EXTERNAL_TESTS,
+    exclude = ["scripts/skill-scenarios/score.test.ts"] + _EXTERNAL_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-records.test.ts",
@@ -196,7 +197,7 @@ _RIG_ENV = dict(
 # empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the Dispatch server passed the rows'
 # 300 s guard, and the tester pane's daemon-pane.go its 240 s bound on a loaded machine. Each
 # BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree, as _RIG_ENV's do. The
-# rig's own programs (_RIG_BINARIES) are bun_test_external's: rig.sh runs them only under
+# rig's own programs (_RIG_BINARIES) are bun_test_controller_p0's: rig.sh runs them only under
 # SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets, so bun_test's rig rows
 # build theirs with go.
 _ROW_PROGRAMS = {
@@ -216,6 +217,71 @@ daemon_pane_programs(
         "scripts/skill-scenarios/testdata/daemon-pane_test.go",
         "//:go_work",
         "//packages/daemon:daemon_pane_go_srcs",
+    ],
+)
+
+# What served-parsers.ts reads to build a parser and an ask oracle: its import closure and the Go
+# sources its parser build overlays, so an edit elsewhere in the skill scenarios leaves the builds
+# cached.
+_PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
+    "scripts/skill-scenarios/ask-oracle.ts",
+    "scripts/skill-scenarios/block-schema.ts",
+    "scripts/skill-scenarios/case-patch.ts",
+    "scripts/skill-scenarios/deployment-roles.ts",
+    "scripts/skill-scenarios/dispatch-blocks.ts",
+    "scripts/skill-scenarios/dispatch-blocks-environment.ts",
+    "scripts/skill-scenarios/dispatch-blocks-glue.ts",
+    "scripts/skill-scenarios/go-overlay.ts",
+    "scripts/skill-scenarios/json-text.ts",
+    "scripts/skill-scenarios/label-features-contracts.ts",
+    "scripts/skill-scenarios/owner-cases-contracts.ts",
+    "scripts/skill-scenarios/plan-refusal.ts",
+    "scripts/skill-scenarios/plan-tasks.ts",
+    "scripts/skill-scenarios/production-dispatch.ts",
+    "scripts/skill-scenarios/record-values.ts",
+    "scripts/skill-scenarios/scored-runs-contracts.ts",
+    "scripts/skill-scenarios/scored-scenarios.ts",
+    "scripts/skill-scenarios/served-checkout.ts",
+    "scripts/skill-scenarios/served-parsers.ts",
+    "scripts/skill-scenarios/test-limit.ts",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+# The commits production Dispatch served that the replay tests read (captured-asks.test.ts,
+# replay-writes.test.ts and replay-write-contracts.test.ts): each one's Dispatch parser, the
+# captured-ask tests' oracle and the sources the glues read, built once by an action Bazel caches
+# (scripts/skill-scenarios/served-parsers.ts) from the commit's declared source
+# (@legion_served_<commit>, this repository's archive of it, held to its digest) and the served
+# commits' module tree (@go_module_proxy_served), which holds the commit's modules because
+# bazel/tools/served-modules/<commit> names them. No action and no test reaches the network. In the
+# sandbox, a test that asks for a commit this does not name fails, since no checkout there holds it
+# (served-checkout.ts checkoutServed); from a full clone, dispatch-fixtures.ts builds it there.
+served_parsers(
+    name = "served_parsers",
+    srcs = _PARSER_SRCS,
+    pinned = [
+        "//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
+        "//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
+    ],
+    served = {
+        "@legion_served_36267ca7//:envoy": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+    },
+)
+
+# This checkout's builds the replay tests read: the tests' Dispatch parser, the same with the
+# document-text glue's undeclared form (replay-write-contracts.test.ts calls the upload handler
+# through it) and the captured-ask tests' oracle in its nodes form, built once by an action Bazel
+# caches (served-parsers.ts) from the declared Go sources of what they import and //:go_work, with
+# @go_module_proxy's modules, and no network. They name no commit (served-checkout.ts
+# REPOSITORY_BUILD), so their bytes change only with the sources they are built from.
+repository_parsers(
+    name = "repository_parsers",
+    srcs = _PARSER_SRCS + [
+        "//:go_work",
+        "//packages/envoy:pi_legion_parser_go_srcs",
     ],
 )
 
@@ -299,23 +365,72 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-# The rest of `test:main`: _EXTERNAL_TESTS, outside the sandbox, in four workers as `test:main` runs
-# them, on the runner's Docker and github.com, reading the job's Postgres (LEGION_TEST_PG_DSN) and
-# NATS (LEGION_TEST_NATS_URL) as controller-p0-run.test.ts names them. Its go is the job's (PATH,
-# GOPROXY), not the declared one: the served commit's go.sum names modules the declared module tree
-# does not hold. None of its files is in another lane's copy.
+# controller-p0-run.test.ts, in the sandbox on servers of its own: the rig's batches (rows T36 and
+# T37) take the Postgres and NATS they are given when that NATS runs JetStream
+# (controller-p0-services.ts), which nats_jetstream does, so no row starts a container. Its rig runs
+# Bazel's builds of the rig's programs (_RIG_BINARIES), which it keys by the tree's label-texts key
+# (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
 bun_test(
-    name = "bun_test_external",
-    srcs = _EXTERNAL_TESTS,
+    name = "bun_test_controller_p0",
+    srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
-    bun_args = ["--parallel=4"] + _EXTERNAL_TESTS,
+    bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
     git_index = True,
     script = None,
+    services = [
+        "nats_jetstream",
+        "postgres_bun",
+    ],
+    tags = ["x86_64"],
+    tools = _GO_TOOLS,
+)
+
+# The replay tests, in the sandbox under block-network, in four workers, which cpu:4 reserves as it
+# does for bun_test: each reads the built parser, ask oracle and kept sources of the commit Dispatch
+# served its cases (:served_parsers), and this checkout's parsers and oracle (:repository_parsers),
+# so no row fetches a commit or builds one, and the lane holds no go. Of this checkout's Go it reads
+# the docs package's sources alone, whose ask glue a captured-ask row selects.
+bun_test(
+    name = "bun_test_replay",
+    srcs = _REPLAY_TESTS,
+    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    bun_args = ["--parallel=4"] + _REPLAY_TESTS,
+    data = _RIG_DATA + [
+        ":repository_parsers",
+        ":served_parsers",
+        "//packages/envoy/internal/dispatch/docs:go_files",
+    ],
+    deadline = 1800,
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
+        "BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
+        "SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
+        "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
+    },
+    git_index = True,
+    script = None,
     tags = [
+        "block-network",
         "cpu:4",
+        "x86_64",
+    ],
+)
+
+# The rest of `test:main`: _EXTERNAL_TESTS, outside the sandbox, on the runner's Docker, which no
+# sandbox reaches. Its file is in no other lane's copy.
+bun_test(
+    name = "bun_test_external",
+    srcs = _EXTERNAL_TESTS,
+    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    bun_args = _EXTERNAL_TESTS,
+    data = _RIG_DATA,
+    deadline = 1200,
+    git_index = True,
+    script = None,
+    tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
