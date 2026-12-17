@@ -8,9 +8,12 @@ Each typed table keeps one row for each event under its owner's id, also when th
 It is a ReplacingMergeTree on that id, so until ClickHouse merges its parts a table can hold the same event twice.
 Read it with `FINAL`, or count its owner ids, to count each event once.
 
-Every table and view is in the database `events`, which the deployment makes before the first migration.
+Every table and view is in the database `events`, which the deployment makes before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
+The deployment must also keep ClickHouse's access entities (roles, settings profiles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`.
+A server that keeps them in `local_directory` holds each one on the replica that made it alone, and the migrations run once, so a replica the autoscaler adds later has no reader role and refuses a reader's query.
 The role `legion_reader` reads every table below but the NATS tables.
 The role `legion_dispatch_reader` reads the same with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails.
+A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit.
 The deployment makes the users and grants them these roles.
 
 ## Tables

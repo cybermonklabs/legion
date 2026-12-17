@@ -472,38 +472,51 @@ FROM events.nats_ci;
 -- would take messages from the durable; legion_dispatch_reader reads the same under the limits of
 -- Dispatch's reads: a page waits on its read, so a read past them fails rather than slow the page,
 -- the importers or the dashboards. The deployment makes the users and grants them these roles.
-CREATE ROLE IF NOT EXISTS legion_reader;
+--
+-- Each limit is written MIN 1 MAX <n>, never MAX alone: ClickHouse reads 0 as no limit, and 0 is
+-- not above the maximum, so a query of the role could lift the limit with `SETTINGS <name> = 0`.
+-- With the minimum, a query may lower a limit and no query may raise or remove one. The two modes
+-- are CONST: a query that may not raise a limit may not turn its overflow into an empty answer
+-- either. max_threads keeps MAX alone, since ClickHouse reads its 0 as the core count, which the
+-- maximum refuses.
+--
+-- A role, a settings profile and a grant are the server's own, not the Replicated database's, so
+-- each statement runs ON CLUSTER events, the cluster of that database, and reaches every replica
+-- the database has now. A server that holds them in local_directory forgets them when a replica is
+-- added, so the deployment keeps access entities in replicated storage (a <replicated> entry of
+-- <user_directories>), as DISPATCH_CLICKHOUSE_URL's description and REFERENCE.md require.
+CREATE ROLE IF NOT EXISTS legion_reader ON CLUSTER events;
 
-CREATE SETTINGS PROFILE IF NOT EXISTS legion_dispatch_reader SETTINGS
-    max_execution_time = 5 MAX 5,
+CREATE SETTINGS PROFILE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events SETTINGS
+    max_execution_time = 5 MIN 1 MAX 5,
     timeout_overflow_mode = 'throw' CONST,
     max_threads = 2 MAX 2,
-    max_memory_usage = 2000000000 MAX 2000000000,
-    max_bytes_to_read = 200000000 MAX 200000000,
+    max_memory_usage = 2000000000 MIN 1 MAX 2000000000,
+    max_bytes_to_read = 200000000 MIN 1 MAX 200000000,
     read_overflow_mode = 'throw' CONST,
-    max_result_rows = 100000 MAX 100000,
+    max_result_rows = 100000 MIN 1 MAX 100000,
     result_overflow_mode = 'throw' CONST;
 
-CREATE ROLE IF NOT EXISTS legion_dispatch_reader SETTINGS PROFILE 'legion_dispatch_reader';
+CREATE ROLE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events SETTINGS PROFILE 'legion_dispatch_reader';
 
-GRANT SELECT ON events.legion_schema_versions TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.legion_schema_versions TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.bus TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.bus TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.dispatch_events TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.dispatch_events TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.dispatch_records TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.dispatch_records TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.legion_state_events TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.legion_state_events TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.legion_worker_events TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.legion_worker_events TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.github_deliveries TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.github_deliveries TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.ci_jobs TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.ci_jobs TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.ci_runs TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.ci_runs TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.ci_markers TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.ci_markers TO legion_reader, legion_dispatch_reader;
 
-GRANT SELECT ON events.envoy_delivery_ends TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.envoy_delivery_ends TO legion_reader, legion_dispatch_reader;

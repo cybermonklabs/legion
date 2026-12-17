@@ -307,8 +307,9 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 
 // legion_reader reads every table of the migrations but the NATS tables, a read of which would
 // take messages from the durable; legion_dispatch_reader reads the same under Dispatch's read
-// limits, which a query can lower and cannot raise, and which fail a read past them. Each limit's
-// control is the same query as legion_reader, which runs under no such limit and answers it.
+// limits, which a query can lower, cannot raise, and cannot take away by setting one to 0, which
+// ClickHouse reads as no limit; a read past a limit fails. Each limit's control is the same query
+// as legion_reader, which runs under no such limit and answers it.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine NOT IN ('MaterializedView', 'NATS') ORDER BY name"))
@@ -336,6 +337,12 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		{"an answer past 100,000 rows", "SELECT number FROM numbers(100001) FORMAT Null", tooManyRows},
 		{"a read past 200 MB", "SELECT sum(number) FROM numbers(40000000)", tooManyBytes},
 		{"a raised row limit", "SELECT 1 SETTINGS max_result_rows = 200000", constraintViolation},
+		// ClickHouse reads 0 as no limit, and 0 is under every maximum, so a limit written MAX
+		// alone is one a query takes away with 0. Each of the four is written MIN 1 MAX <n>.
+		{"a query that turns off its time limit", "SELECT 1 SETTINGS max_execution_time = 0", constraintViolation},
+		{"a query that turns off its memory limit", "SELECT 1 SETTINGS max_memory_usage = 0", constraintViolation},
+		{"a query that turns off its read limit", "SELECT sum(number) FROM numbers(40000000) SETTINGS max_bytes_to_read = 0", constraintViolation},
+		{"a query that turns off its row limit", "SELECT number FROM numbers(100001) SETTINGS max_result_rows = 0 FORMAT Null", constraintViolation},
 	} {
 		if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), row.query); !telemetry.IsCode(err, row.code) {
 			t.Errorf("legion_dispatch_reader: %s = %v, want exception %d", row.what, err, row.code)
