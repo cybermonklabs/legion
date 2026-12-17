@@ -582,7 +582,11 @@ func normalizedPredicate(expression string) string {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			space = true
 			continue
-		case strings.EqualFold(expression[i:min(i+len("public."), len(expression))], "public.") && (i == 0 || !rlsNameByte(expression[i-1])):
+		case strings.EqualFold(expression[i:min(i+len("public.dispatch_"), len(expression))], "public.dispatch_") && (i == 0 || !rlsNameByte(expression[i-1])):
+			// Only the schema of a function slice 1a or a later slice makes (dispatch_…), which pg_get_expr
+			// prints or leaves out as the search path decides; any other public. qualification can name
+			// a different function from its unqualified name (public.cardinality against the built-in),
+			// so it stays.
 			i += len("public.") - 1
 			continue
 		}
@@ -638,8 +642,9 @@ func TestEachTableHoldsItsSlicesPolicy(t *testing.T) {
 		if !rlsDropSlices[slice] {
 			t.Errorf("store.RowSecurityWrapperDrops says slice %q drops the wrapper %s (%s), which is no slice: a flip slice 2 to 10, rm1 to rm3, 11, or \"\" for none", slice, name, classOf(name))
 		}
-		if strings.HasPrefix(name, "dispatch_limited_rule_") && slice != "11" {
-			t.Errorf("store.RowSecurityWrapperDrops says slice %q drops the limited wrapper %s (%s), want slice 11, which drops every limited wrapper", slice, name, classOf(name))
+		if strings.HasPrefix(name, "dispatch_limited_rule_") && slice != rlsLimitedDropSlice(name) {
+			t.Errorf("store.RowSecurityWrapperDrops says slice %q drops the limited wrapper %s (%s), want slice %s: slice 11 drops every limited wrapper whose last caller it removes, and a removal slice (store.RowSecurityTableDrops) drops one whose every caller is a table it drops",
+				slice, name, classOf(name), rlsLimitedDropSlice(name))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(wrappers)) {
@@ -749,6 +754,29 @@ func TestEachTableHoldsItsSlicesPolicy(t *testing.T) {
 			t.Errorf("no policy of any table calls the wrapper %s (%s): the slice that removes a wrapper's last caller drops it in the same change", name, classOf(name))
 		}
 	}
+}
+
+// rlsLimitedDropSlice is the slice that drops the limited wrapper name: the removal slice of
+// store.RowSecurityTableDrops where every table whose limited_reader policy calls it is a table that
+// one slice drops, since no policy calls the wrapper once those tables are gone, and slice 11
+// otherwise, which replaces the limited_reader policies of every table that stays.
+func rlsLimitedDropSlice(name string) string {
+	drop := ""
+	for _, table := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
+		_, limited, ok := RowSecurityRuleOf(table)
+		if !ok || limited != name {
+			continue
+		}
+		slice, dropped := RowSecurityTableDrops[table]
+		if !dropped || (drop != "" && slice != drop) {
+			return "11"
+		}
+		drop = slice
+	}
+	if drop == "" {
+		return "11"
+	}
+	return drop
 }
 
 // rlsOneTableMigration is the name of a one-table row-security migration, its group 1 the table it

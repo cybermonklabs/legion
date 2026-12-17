@@ -234,13 +234,27 @@ func RowSecurityRuleOf(table string) (rule, limited string, ok bool) {
 // policy's predicate as its flip slice writes it. Empty in slice 1a.
 var RowSecurityLivePolicies = map[string]string{}
 
+// RowSecurityTableDrops is each classed table a removal slice drops, by the slice that drops it: no
+// release reads pull_request_texts (rm1); slice 6 stops reading the three session tables (rm2); slices
+// 8m and 8n merge and stop reading the three delivery tables (rm3). A wrapper whose every caller is
+// one of these goes in that slice (RowSecurityWrapperDrops).
+var RowSecurityTableDrops = map[string]string{
+	"merge_bot_staging_prefixes":    "rm3",
+	"merge_window_queues":           "rm3",
+	"pull_request_deploys":          "rm3",
+	"pull_request_texts":            "rm1",
+	"route_roster_session_projects": "rm2",
+	"session_projects":              "rm2",
+	"session_reached_projects":      "rm2",
+}
+
 // RowSecurityWrapperDrops is every wrapper slice 1a makes, by name, and the slice that drops it, the
 // one that removes the last policy calling it: a class's viewer wrapper in the class's flip slice, but
 // dispatch_rule_s and dispatch_rule_rr in slice rm2, which drops session_projects,
 // session_reached_projects and route_roster_session_projects; dispatch_rule_r_repo in slice rm3,
 // which drops merge_window_queues, merge_bot_staging_prefixes and pull_request_deploys; and
-// dispatch_rule_pull_request_texts in slice rm1, which drops its table. Every limited wrapper goes in
-// slice 11, after rm1 to rm3. dispatch_rule_w and dispatch_rule_x map to "": the policies of classes W
+// dispatch_rule_pull_request_texts and dispatch_limited_rule_pull_request_texts in slice rm1, which
+// drops their one table. Every other limited wrapper goes in slice 11, after rm1 to rm3. dispatch_rule_w and dispatch_rule_x map to "": the policies of classes W
 // and X never change, so no slice drops them. TestEachTableHoldsItsSlicesPolicy holds the catalog's
 // wrappers to these names.
 var RowSecurityWrapperDrops = map[string]string{
@@ -278,7 +292,7 @@ var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_limited_rule_pull_request_heads":             "11",
 	"dispatch_limited_rule_pull_request_link_reads":        "11",
 	"dispatch_limited_rule_pull_request_reads_owed":        "11",
-	"dispatch_limited_rule_pull_request_texts":             "11",
+	"dispatch_limited_rule_pull_request_texts":             "rm1",
 	"dispatch_limited_rule_r":                              "11",
 	"dispatch_limited_rule_r_repo":                         "11",
 	"dispatch_limited_rule_rr":                             "11",
