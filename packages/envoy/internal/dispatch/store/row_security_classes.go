@@ -524,11 +524,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"broadcasts": {RowSecurityBroadcasts, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, target_project_keys text[], held by trigger on the copies' insert; the reader sees every target", "", "id, author", nil},
 
 	// S: a session's rows.
-	// agent_sessions is made in its stored-key form, so its entry's Live records its viewer policy
-	// from the start: the owner form, the session owning its own row: a row keyed by a project the
-	// viewer sees, or a row of no project to a full member and to the session itself
-	// (migrations/20261217062943_row_security_agent_sessions.up.sql). No release before reads the
-	// table under another rule.
 	"agent_sessions": {RowSecuritySessions, "the session's own row (slice 2k): the one project a proven token holds the session to, or none; made in its stored-key form, the owner form with the session as its row's owner, so its Live policy holds before class S's flip slice 6", "", "id", &RowSecurityPolicy{
 		Form:      "owner",
 		Columns:   "project_key, id",

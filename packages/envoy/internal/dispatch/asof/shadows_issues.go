@@ -337,9 +337,7 @@ func IssuesNamingBlocker(target string) string {
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
 // inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
 // present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood. Its
-// keys are the two issues' projects, which no write moves (the key trigger issue_links_keys copies
-// them), so they stood at the cut as they stand now.
+// row was written again since takes the time of the payload's own event, at which it stood.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
@@ -356,8 +354,7 @@ func issueLinksShadow(cut string) string {
 
 // issueExternalLinksShadow is each external link the issue's newest payload at the cut names. A
 // link the request gave no kind is stored as 'url' (api/issue_patch.go), and the payload, read
-// back from the table, carries the stored kind. Its key is the issue's project, which no write
-// moves.
+// back from the table, carries the stored kind.
 func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
@@ -376,8 +373,7 @@ func issueExternalLinksShadow(cut string) string {
 // the row or updates it in place (writeIssueComponents, api/issue_components.go); a present row
 // last written at or before the cut gives its times, and one written again since takes the time
 // of the payload's own event. The members of an explicit attachment are issue_component_members,
-// which no shadow holds: the component split is left out at a cut (reason M). Its key is the
-// issue's project, which no write moves.
+// which no shadow holds: the component split is left out at a cut (reason M).
 func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,

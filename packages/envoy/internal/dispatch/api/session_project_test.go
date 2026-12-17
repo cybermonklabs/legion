@@ -112,8 +112,6 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 		t.Errorf("a new token's list wrote listed %v at %v, want %v at a new time", row.listed, row.at, []string{brokerTestProject, "SOLO"})
 	}
 
-	// A later token whose list is the one an earlier token wrote still writes: the memory holds
-	// one state per session, the newest, not every state the session ever had.
 	narrowed := liveNamedToken(caller.jkt)
 	narrowed.IssuedAt = brokerIssuedAt(minted.Add(2 * time.Minute))
 	rig.broker.Says("narrowed-token", narrowed)

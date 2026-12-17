@@ -31,9 +31,8 @@ import (
 // security`, `create policy … on <t>` or `alter policy … on <t>`, each naming the one held table t
 // the lock is on; or a key migration that only keys that one table (keyMigrationTableOf): `alter
 // table <t> add column … text`, its key trigger, and foreign keys from <t> added not valid, whose
-// column add takes ACCESS EXCLUSIVE on t for a catalog write. Each of those statements takes ACCESS
-// EXCLUSIVE on its table, and no other form gives a table row security or a key column. The
-// admission is safe because it is one table per migration: such a migration holds no other table's
+// column add takes ACCESS EXCLUSIVE on t for a catalog write. The admission is safe because it is
+// one table per migration: such a migration holds no other table's
 // ACCESS EXCLUSIVE lock while it waits (a key migration's foreign key takes SHARE ROW EXCLUSIVE on
 // its parent, after its column add), the runner bounds each wait by pgmigrate.LockTimeout, which it
 // cannot raise since it holds no statement but those, and a wait that times out is tried again

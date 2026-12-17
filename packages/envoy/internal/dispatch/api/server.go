@@ -1160,7 +1160,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
-	s.sessionProjects = newSessionProjectMemory()
+	s.recordedSessionTokens = newRecordedSessionTokenCache()
 	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)

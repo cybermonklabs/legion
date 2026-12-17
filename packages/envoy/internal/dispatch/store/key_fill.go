@@ -22,7 +22,7 @@ import (
 // Fill is one statement that keys the next batch past the cursor from the same parent read the
 // table's key trigger makes. It takes $1, the cursor as a JSON array of the keyset's columns (SQL
 // null before the first batch), and $2, the batch size; walks the next $2 rows past the cursor by
-// Keyset, the table's primary key, never by offset; writes only rows whose key and owner are both
+// the table's primary key, never by offset; writes only rows whose key and owner are both
 // null, so a row its trigger keyed is never written again; and answers one row: how many rows it
 // keyed, the last row it took as the next cursor (null where it took none, which is the fill
 // done), and notes, each a row it took and could not key, which the fill logs.
@@ -33,7 +33,6 @@ import (
 // its fill's done_at alone.
 type keyFill struct {
 	Table  string
-	Keyset []string
 	Batch  int
 	Fill   string
 	Census string
@@ -49,9 +48,8 @@ const keyFillFloor = 100
 // keyFillPause is how long a fill waits before it tries a batch that ran out of time again.
 const keyFillPause = time.Second
 
-// keyFillProgressEvery is how often a running fill logs where it has got to. It is a variable only
-// so that a test sees a progress line without a deployment's worth of rows.
-var keyFillProgressEvery = time.Minute
+// keyFillProgressEvery is how often a running fill logs where it has got to.
+const keyFillProgressEvery = time.Minute
 
 // keyFillSettings are each batch's own. A writer of a row the batch holds waits at most one batch;
 // a batch that waits past lock_timeout for a lock or runs past statement_timeout is tried again at
@@ -73,9 +71,8 @@ var ErrKeyFillsGone = errors.New("the key fills have no key_fills table to recor
 var keyFills = []keyFill{
 	keyedFromIssue("check_results", []string{"id::uuid"}, "issue_key", "check_issue_key"),
 	{
-		Table:  "check_result_retractions",
-		Keyset: []string{"result_id"},
-		Batch:  keyFillBatch,
+		Table: "check_result_retractions",
+		Batch: keyFillBatch,
 		Fill: keysetFill("check_result_retractions", []string{"result_id::uuid"}, nil,
 			`project_key = i.project_key, target_project_key = j.project_key`,
 			`join public.check_results r on r.id = b.result_id
@@ -107,9 +104,8 @@ var keyFills = []keyFill{
 	keyedFromIssue("search_text_versions_spec", []string{"id", "event_seq::integer"}, "id", ""),
 	keyedFromIssue("user_issue_state", []string{"login", "issue_key"}, "issue_key", ""),
 	{
-		Table:  "write_suggestions",
-		Keyset: []string{"id"},
-		Batch:  keyFillBatch,
+		Table: "write_suggestions",
+		Batch: keyFillBatch,
 		Fill: keysetFill("write_suggestions", []string{"id::uuid"},
 			[]string{"source_issue_key", "source_artifact_id", "source_ask_id", "suggested_kind", "suggested_id"},
 			`project_key = keys.project_key, target_project_key = keys.target_project_key`,
@@ -129,9 +125,8 @@ var keyFills = []keyFill{
 				or t.target_project_key is distinct from public.dispatch_project_of_item(t.suggested_kind, t.suggested_id)`,
 	},
 	{
-		Table:  "word_questions",
-		Keyset: []string{"id"},
-		Batch:  keyFillBatch,
+		Table: "word_questions",
+		Batch: keyFillBatch,
 		Fill: keysetFill("word_questions", []string{"id::bigint"}, []string{"person"},
 			`owner = case when b.person is null then 'deployment' else 'person:' || b.person end,
 			parties = case when b.person is null then '{}'::text[] else array['person:' || b.person] end`,
@@ -142,10 +137,9 @@ var keyFills = []keyFill{
 				and t.owner is distinct from case when t.person is null then 'deployment' else 'person:' || t.person end`,
 	},
 	{
-		Table:  "agent_sessions",
-		Keyset: []string{"id"},
-		Batch:  keyFillBatch,
-		Fill:   agentSessionsFill,
+		Table: "agent_sessions",
+		Batch: keyFillBatch,
+		Fill:  agentSessionsFill,
 	},
 }
 
@@ -161,9 +155,9 @@ var keyFills = []keyFill{
 const agentSessionsFill = `
 	with placed as (
 		select c.session as session_id, c.project_key from public.project_controllers c where c.session is not null
-		union
+		union all
 		select c.published_session, c.project_key from public.project_controllers c where c.published_session is not null
-		union
+		union all
 		select h.session, i.project_key from public.issue_role_holders h join public.issues i on i.key = h.issue_key
 		where h.daemon_proven
 	), batch as materialized (
@@ -218,7 +212,6 @@ func keyedFromIssue(table string, keyset []string, issueColumn, targetColumn str
 	}
 	return keyFill{
 		Table:  table,
-		Keyset: keysetColumns(keyset),
 		Batch:  keyFillBatch,
 		Fill:   keysetFill(table, keyset, carried, set, join, unfilled),
 		Census: census,
@@ -457,17 +450,12 @@ func KeyCensus(ctx context.Context, q Queryer) ([]KeyCensusRow, error) {
 		return nil, fmt.Errorf("read the key fills: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
 	finished := map[string]time.Time{}
-	for rows.Next() {
-		var table string
-		var doneAt time.Time
-		if err := rows.Scan(&table, &doneAt); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read the key fills: %w", err)
-		}
+	var table string
+	var doneAt time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&table, &doneAt}, func() error {
 		finished[table] = doneAt
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("read the key fills: %w", err)
 	}
 	census := make([]KeyCensusRow, 0, len(keyFills))

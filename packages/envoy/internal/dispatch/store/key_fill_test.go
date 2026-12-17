@@ -574,6 +574,70 @@ func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
 	checkCensus(t, ctx, database, "after PUB-1 moved to MOVE")
 }
 
+// TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom: a move takes, before it locks any
+// issue row, the ROW EXCLUSIVE lock of every table whose key trigger reads its issue `for key
+// share` (issues_move_lock_order), so a writer that holds such a table and waits on an issue never
+// meets a move that holds the issue and waits on the table. The tables are read from the installed
+// triggers: each `<table>_keys` trigger whose function is a dispatch_keys_* function but the
+// unlocked one (search_coverage_issues', which a move must not wait on) and word_questions' (which
+// keys by its own column and reads no issue). A zero-row update of issues.project_key fires the
+// statement trigger, which takes the locks, and the test reads them from pg_locks in that
+// transaction. A key trigger added to a table the statement trigger does not lock fails it,
+// naming the table.
+//
+// Control: issues_move_lock_order dropped, and every table is named.
+func TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname::text from pg_catalog.pg_trigger g
+		join pg_catalog.pg_class c on c.oid = g.tgrelid
+		join pg_catalog.pg_proc p on p.oid = g.tgfoid
+		where not g.tgisinternal and c.relnamespace = 'public'::regnamespace
+			and g.tgname::text = c.relname::text || '_keys'
+			and p.proname like 'dispatch\_keys\_%'
+			and p.proname not in ('dispatch_keys_from_issue_unlocked', 'dispatch_keys_of_word_question')
+		order by 1`)
+	if err != nil {
+		t.Fatalf("read the tables whose key trigger locks an issue: %v", err)
+	}
+	locking, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the tables whose key trigger locks an issue: %v", err)
+	}
+	if len(locking) == 0 {
+		t.Fatal("no key trigger of schema public locks an issue, so this test reads no lock")
+	}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the move: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	keyExec(t, ctx, tx, "move no issue", `update issues set project_key = project_key where false`)
+	rows, err = tx.Query(ctx, `
+		select c.relname::text from pg_catalog.pg_locks l join pg_catalog.pg_class c on c.oid = l.relation
+		where l.pid = pg_backend_pid() and l.mode = 'RowExclusiveLock' and l.granted`)
+	if err != nil {
+		t.Fatalf("read the move's locks: %v", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the move's locks: %v", err)
+	}
+	var missing []string
+	for _, table := range locking {
+		if !slices.Contains(held, table) {
+			missing = append(missing, table)
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("a move took no ROW EXCLUSIVE lock on %s, whose key trigger locks its issue, before it locked an issue row: add each to issues_move_lock_order's function",
+			strings.Join(missing, ", "))
+	}
+}
+
 // TestTheIssueSessionsFillAndAnIssueMoveDoNotDeadlock: the release before this one fills
 // issue_sessions by taking EXCLUSIVE on the table and then inserting a batch of rows, whose key
 // trigger locks each row's issue (`for key share`); a move holds its issue's row and re-keys the

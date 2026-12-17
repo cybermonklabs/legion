@@ -27,9 +27,6 @@
 -- move still never waits on an embedding write. word_questions keys by its own project column and
 -- holds no issue, and issue_component_members and priority_members have no key trigger.
 --
--- A later key slice that gives another table a locking key trigger adds it here, in the function's
--- fixed order.
---
 -- This makes a function and a trigger. Making the trigger takes SHARE ROW EXCLUSIVE on issues for
 -- its catalog write and reads no row. It rewrites and refuses no row, and the release before moves
 -- no issue, so it fires for no statement of that release. Rollback is an image rollback; the

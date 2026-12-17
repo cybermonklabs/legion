@@ -28,8 +28,8 @@ type serverRouteState struct {
 	// layers of its own route (referenceReadsMux, reference_reads.go), built by register from the
 	// table it mounts; nil on a server a test builds without register.
 	referenceReads *http.ServeMux
-	// sessionProjects remembers each session, project and token list recordSessionProject wrote
-	// to agent_sessions, so a session's later requests on one token write nothing; made by
-	// register, nil on a server a test builds without it, which writes on every request.
-	sessionProjects *bytelru.Cache[string, string]
+	// recordedSessionTokens holds the session and token digest of each token
+	// recordSessionProject wrote agent_sessions for; nil on a server a test builds without
+	// register, which writes on every request.
+	recordedSessionTokens *bytelru.Cache[string, string]
 }

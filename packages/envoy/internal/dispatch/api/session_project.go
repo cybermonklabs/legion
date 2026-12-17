@@ -29,9 +29,9 @@ const sessionProjectMemoryBytes = 4096 * sessionProjectEntryBytes
 // writes it, rather than spending the caller's lifetime on bookkeeping.
 const sessionProjectWriteTimeout = 2 * time.Second
 
-// newSessionProjectMemory is an empty memory of the tokens recordSessionProject wrote a session's
-// row for, by session and the token's digest.
-func newSessionProjectMemory() *bytelru.Cache[string, string] {
+// newRecordedSessionTokenCache is an empty cache of the tokens recordSessionProject wrote a
+// session's row for, by session and the token's digest.
+func newRecordedSessionTokenCache() *bytelru.Cache[string, string] {
 	return bytelru.New[string, string](sessionProjectMemoryBytes)
 }
 
@@ -127,8 +127,8 @@ func (s *server) recordSessionProject(r *http.Request, actor model.Actor, minted
 		sum := sha256.Sum256([]byte(token))
 		digest = hex.EncodeToString(sum[:])
 		key = credential.Session + "\x00" + digest
-		if s.sessionProjects != nil {
-			if _, written := s.sessionProjects.Get(key); written {
+		if s.recordedSessionTokens != nil {
+			if _, written := s.recordedSessionTokens.Get(key); written {
 				return
 			}
 		}
@@ -148,7 +148,7 @@ func (s *server) recordSessionProject(r *http.Request, actor model.Actor, minted
 		slog.Warn("dispatch: a session's token names a project other than the one the session keeps; the session keeps its first",
 			"session_id", credential.Session, "token_project", *held, "session_project", *kept)
 	}
-	if key != "" && s.sessionProjects != nil {
-		s.sessionProjects.PutSize(key, "", int64(max(len(key), sessionProjectEntryBytes)))
+	if key != "" && s.recordedSessionTokens != nil {
+		s.recordedSessionTokens.PutSize(key, "", int64(max(len(key), sessionProjectEntryBytes)))
 	}
 }
