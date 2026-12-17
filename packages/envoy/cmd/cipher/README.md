@@ -618,6 +618,26 @@ declares and in the variable of its own name where that name is a shell name. An
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
 
+The command a use command runs holds the grant it runs under: its id in `CIPHER_GRANT_ID`, and its
+end in `CIPHER_GRANT_EXPIRES_AT`, in RFC 3339 as `self` prints it, or empty for a grant that lasts
+until its session ends. The run writes both over whatever the command would inherit there, and no
+`NAME=VARIABLE` and no release may name either (exit 2). A command that keeps using a grant after
+the run, such as one that keeps its placeholder, asks for a successor of it before that end:
+
+```sh
+agent-secrets DEMO_API_KEY --ttl 12h --replaces <grant_id> -- ./keep.sh
+agent-secrets request DEMO_API_KEY --ttl 12h --replaces <grant_id> --json
+```
+
+`--replaces` names a live grant of the session's own with the same names, `--ttl` and `--target`.
+The broker decides the request as it decides a new one, and hands back a grant that ends later than
+that grant, which stays live until its own end: the use command runs its command under the
+successor, and `request --json` prints the successor's `grant_id`. An id that is no live grant of
+the session's own (one no grant has, another session's, a revoked or an expired one) is refused
+`NOT_FOUND`, another lifetime `REQUEST_INVALID`, a grant that lasts until its session ends
+`GRANT_NEVER_ENDS`, and a successor that would end no later `SUCCESSOR_NOT_LATER`; each exits 1
+and runs nothing. An empty `--replaces` names no grant, and exits 2 before anything is asked.
+
 From your own shell (outside every agent session), under this machine's login:
 
 ```sh

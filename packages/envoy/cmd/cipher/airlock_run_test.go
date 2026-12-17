@@ -713,10 +713,11 @@ func tooOldLine(src, dotted string) string {
 // TestAMalformedVariableFormIsRefusedBeforeTheRequest: the refusals before the request that need
 // no broker. An empty VARIABLE, a VARIABLE that is no shell name, a name given twice, a VARIABLE
 // among the session variables the parent holds (runAgentSecrets gives the parent
-// AGENT_SECRETS_URL, which the command keeps as the session's own), the VARIABLE
-// CIPHER_GIT_PLACEHOLDER, which the run writes itself for git's credential helper, and a word that
-// names no secret before its = each exit 2 with their own line, and the stand-in takes no POST
-// /v1/requests. Two names of their own run.
+// AGENT_SECRETS_URL, which the command keeps as the session's own), a VARIABLE the run writes
+// itself (CIPHER_GIT_PLACEHOLDER for git's credential helper, CIPHER_GRANT_ID and
+// CIPHER_GRANT_EXPIRES_AT with its grant's id and end), and a word that names no secret before its
+// = each exit 2 with their own line, and the stand-in takes no POST /v1/requests. Two names of
+// their own run.
 func TestAMalformedVariableFormIsRefusedBeforeTheRequest(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -734,6 +735,10 @@ func TestAMalformedVariableFormIsRefusedBeforeTheRequest(t *testing.T) {
 			"agent-secrets: FOO=AGENT_SECRETS_URL names AGENT_SECRETS_URL, which the command keeps as this session's own; nothing was asked\n"},
 		{"the variable git's credential helper prints", []string{"FOO=CIPHER_GIT_PLACEHOLDER"},
 			"agent-secrets: FOO=CIPHER_GIT_PLACEHOLDER names CIPHER_GIT_PLACEHOLDER, which the run writes itself for git's credential helper; nothing was asked\n"},
+		{"the variable the run writes its grant's id in", []string{"FOO=CIPHER_GRANT_ID"},
+			"agent-secrets: FOO=CIPHER_GRANT_ID names CIPHER_GRANT_ID, which the run writes itself with its grant's id; nothing was asked\n"},
+		{"the variable the run writes its grant's end in", []string{"FOO=CIPHER_GRANT_EXPIRES_AT"},
+			"agent-secrets: FOO=CIPHER_GRANT_EXPIRES_AT names CIPHER_GRANT_EXPIRES_AT, which the run writes itself with its grant's end; nothing was asked\n"},
 		{"a variable with no name before its =", []string{"=FOO"},
 			"agent-secrets: a word before -- names no secret: each is NAME or NAME=VARIABLE; nothing was asked\n"},
 	} {

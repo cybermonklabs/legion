@@ -82,6 +82,12 @@ func helperVariableLine(name string) string {
 	return "agent-secrets: " + name + " would change the variable CIPHER_GIT_PLACEHOLDER, which the run writes itself for git's credential helper; nothing was run\n"
 }
 
+// grantVariableLine is the refusal of name, whose release would fill or take away variable, one
+// the run writes itself with what holds says: its grant's id or its grant's end.
+func grantVariableLine(name, variable, holds string) string {
+	return "agent-secrets: " + name + " would change the variable " + variable + ", which the run writes itself with " + holds + "; nothing was run\n"
+}
+
 // bundleClashText is the refusal of name, which would go in variable, one the trust bundle is
 // named in, as prepareProxyTrustForCommand answers it.
 func bundleClashText(name, variable string) string {
@@ -995,8 +1001,8 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 }
 
 // TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun checks collisions with the
-// session's own variables, the proxy variables, git's configuration and the variable git's
-// credential helper prints in the built binary.
+// session's own variables, the proxy variables, git's configuration, the variable git's
+// credential helper prints and the variables of the run's grant in the built binary.
 func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1136,5 +1142,19 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		s := newCipherStandIn(t)
 		s.answerReleaseCapture(t, "release-value-only.json", map[string]string{"CIPHER_GIT_PLACEHOLDER": "AIRLOCK_PLAIN_GITHUB"})
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{"CIPHER_GIT_PLACEHOLDER=" + capturePlaceholder(1)}, helperVariableLine("CIPHER_GIT_PLACEHOLDER"), "CIPHER_GIT_PLACEHOLDER")
+	})
+
+	// The variables of the grant the run runs its command under, which every run writes itself:
+	// no release may fill them or take them away either.
+	t.Run("a value named CIPHER_GRANT_ID on a value-only grant", func(t *testing.T) {
+		t.Parallel()
+		s := newCipherStandIn(t)
+		s.answerReleaseCapture(t, "release-value-only.json", map[string]string{"CIPHER_GRANT_ID": "AIRLOCK_PLAIN_GITHUB"})
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, grantVariableLine("CIPHER_GRANT_ID", "CIPHER_GRANT_ID", "its grant's id"), "CIPHER_GRANT_ID")
+	})
+	t.Run("UONE=OTHER whose release names CIPHER_GRANT_EXPIRES_AT", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "CIPHER_GRANT_EXPIRES_AT")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, grantVariableLine("UONE", "CIPHER_GRANT_EXPIRES_AT", "its grant's end"), "UONE=OTHER")
 	})
 }

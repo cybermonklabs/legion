@@ -877,8 +877,29 @@ const githubHost = "github.com"
 // gitPlaceholderVar is the variable a run with a GitHub name writes that name's placeholder in,
 // which the run's helper prints (gitCredentialHelper). It is outside the AGENT_SECRETS_ prefix, so
 // the command of a nested run inherits it (buildChildEnv), and no release and no NAME=VARIABLE may
-// name it (refuseNameArgs, releasedVariables), so only a run's own GitHub name sets it.
+// name it (runVariables), so only a run's own GitHub name sets it.
 const gitPlaceholderVar = "CIPHER_GIT_PLACEHOLDER"
+
+// grantIDVar and grantExpiresAtVar are where every run of the exec form tells its command the grant
+// it runs under: its id, which --replaces names to ask for a successor, and its end (expiresText),
+// empty for a grant that lasts until its session ends. A command that keeps using the grant after
+// the run, such as one that keeps its placeholder, reads them to know which grant to replace and by
+// when. They are outside the AGENT_SECRETS_ prefix, which names what configures agent-secrets
+// itself and what a nested run's command does not inherit (buildChildEnv), and no release and no
+// NAME=VARIABLE may name them (runVariables).
+const (
+	grantIDVar        = "CIPHER_GRANT_ID"
+	grantExpiresAtVar = "CIPHER_GRANT_EXPIRES_AT"
+)
+
+// runVariables are the variables a run writes itself, each with the words its refusals say the
+// run writes it with. No NAME=VARIABLE (refuseNameArgs) and no release (releasedVariables) may
+// name one, so what the command holds there is the run's own.
+var runVariables = map[string]string{
+	gitPlaceholderVar: "for git's credential helper",
+	grantIDVar:        "with its grant's id",
+	grantExpiresAtVar: "with its grant's end",
+}
 
 // gitProxyPairs are the variables an airlock release adds to the command's environment for git:
 // from n, the inherited GIT_CONFIG_COUNT as git reads it (inherited), GIT_CONFIG_KEY_n and
@@ -1297,12 +1318,12 @@ func kindOf(name string, kinds []SettingsKind) (SettingsKind, bool) {
 // their variables, and two names that claim one variable (claims). The rules of one name come
 // after them: a VARIABLE that is empty or no shell name, a VARIABLE among sessionIdentityVars that
 // the parent holds (buildChildEnv keeps the parent's value there on every run, so the two always
-// collide), the VARIABLE gitPlaceholderVar, which the run writes itself for git's credential
-// helper, a dotted name of no kind with no VARIABLE, which nothing names a variable for, and a
-// VARIABLE for a dotted name whose kind declares more than one variable, which it cannot stand in
-// for. So a pair refused whatever its variables is named whole, even where one of its VARIABLEs is
-// refused on its own too. A VARIABLE that is no shell name is not printed: such a word may be a
-// credential pasted in the wrong place.
+// collide), a VARIABLE of runVariables, which the run writes itself (for git's credential helper,
+// or with its grant's id or end), a dotted name of no kind with no VARIABLE, which nothing names a
+// variable for, and a VARIABLE for a dotted name whose kind declares more than one variable, which
+// it cannot stand in for. So a pair refused whatever its variables is named whole, even where one
+// of its VARIABLEs is refused on its own too. A VARIABLE that is no shell name is not printed: such
+// a word may be a credential pasted in the wrong place.
 func refuseNameArgs(args []nameArg, kinds []SettingsKind, environ []string) error {
 	for i, arg := range args {
 		for _, other := range args[i+1:] {
@@ -1353,8 +1374,8 @@ func refuseNameArgs(args []nameArg, kinds []SettingsKind, environ []string) erro
 			return nil
 		},
 		func(arg nameArg) error {
-			if arg.Variable == gitPlaceholderVar {
-				return fmt.Errorf("%s=%s names %s, which the run writes itself for git's credential helper", arg.Name, arg.Variable, arg.Variable)
+			if holds, written := runVariables[arg.Variable]; written {
+				return fmt.Errorf("%s=%s names %s, which the run writes itself %s", arg.Name, arg.Variable, arg.Variable, holds)
 			}
 			return nil
 		},
@@ -1655,10 +1676,10 @@ func keptSessionVariable(environ []string, variable string) bool {
 // one run takes one credential for github.com. The refusals of one name come after them: a
 // VARIABLE for an entry that names more than one variable, or for an AWS key pair; then a dotted
 // name handed over as a value with no VARIABLE, which nothing names a variable for; then, whatever
-// the release holds, a name that would fill or take away gitPlaceholderVar, which only the run
-// writes, for its helper; then, on a release with an airlock entry, a name that would go in a
-// variable the run sets for the proxy (airlockProxyVars) or for git (inheritedGitConfig.writes), or
-// would fill or take away a variable the command keeps as the session's own or as git's
+// the release holds, a name that would fill or take away a variable of runVariables, which only
+// the run writes; then, on a release with an airlock entry, a name that would go in a variable the
+// run sets for the proxy (airlockProxyVars) or for git (inheritedGitConfig.writes), or would fill
+// or take away a variable the command keeps as the session's own or as git's
 // (keptSessionVariable, inheritedGitConfig.keeps, and GIT_CONFIG_PARAMETERS, which a release may
 // never fill); then a GitHub name whose placeholder holds a character git's credential protocol
 // cannot carry (gitUncarried); and last an inherited GIT_CONFIG_COUNT that leaves no room below
@@ -1739,8 +1760,10 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 	// Every variable a name fills is one it takes away too (newReleasedName), so its drops hold
 	// the name itself, its VARIABLE and each variable its entry names.
 	for _, n := range names {
-		if slices.Contains(n.drops, gitPlaceholderVar) {
-			return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself for git's credential helper", n.Name, variableWords(gitPlaceholderVar))
+		for _, variable := range n.drops {
+			if holds, written := runVariables[variable]; written {
+				return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself %s", n.Name, variableWords(variable), holds)
+			}
 		}
 	}
 	if release != nil {

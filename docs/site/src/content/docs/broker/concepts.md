@@ -1777,6 +1777,13 @@ The broker evaluates every name
   Acquiring a successor does not revoke the old grant: keep it for in-flight calls, then revoke
   it when those calls finish. An ordinary request without `replaces` keeps ordinary reuse.
   Deploy and pin a broker release that supports both fields before a service uses this protocol.
+  The CLI sends it for a session: `agent-secrets NAME... --replaces GRANT -- <command>` and
+  `agent-secrets request NAME... --replaces GRANT`.
+  Each exits 1 on any of these refusals, and an empty `--replaces` exits 2 before asking anything.
+  The run form's command holds the grant it runs under: its id in `CIPHER_GRANT_ID`, and its end in
+  `CIPHER_GRANT_EXPIRES_AT`, in RFC 3339, or empty for a grant that lasts until its session ends,
+  so a command that keeps using a grant after its run knows which grant to replace and by when.
+  The run writes both itself, and no `NAME=VARIABLE` and no release may name either.
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to

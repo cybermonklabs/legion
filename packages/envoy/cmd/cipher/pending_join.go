@@ -249,14 +249,15 @@ type waited struct {
 }
 
 // askAndWait asks for names and locations, or joins a request already pending that asks for them
-// (askOrWait), and waits up to wait for its decision. A joined request that comes back expired or
+// (askOrWait), and waits up to wait for its decision. replaces is the grant the command asks a
+// successor of (--replaces), nil for none. A joined request that comes back expired or
 // cancelled was no person's answer to it: a pending request past its deadline still reads as
 // pending until the sweep expires it, and its session may cancel it. The command then asks once
 // for its own request, under the same --wait.
-func askAndWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, wait time.Duration, src func() source, stderr io.Writer) (waited, askEnd) {
+func askAndWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, replaces *string, wait time.Duration, src func() source, stderr io.Writer) (waited, askEnd) {
 	w := &waitClock{wait: wait}
 	for retried := false; ; retried = true {
-		result, joined, end := askOrWait(ctx, c, signer, names, locations, reason, ttl, w, src, stderr)
+		result, joined, end := askOrWait(ctx, c, signer, names, locations, reason, ttl, replaces, w, src, stderr)
 		if end != askGoesOn {
 			return waited{}, end
 		}
@@ -299,7 +300,7 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 // nothing; else the broker's answer to the command's own POST /v1/requests. While a request that
 // holds one of names but is not known to ask for exactly them and locations waits for a decision,
 // the command asks nothing and waits for that decision first (waitBehind), then asks.
-func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, w *waitClock, src func() source, stderr io.Writer) (RequestResult, bool, askEnd) {
+func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, replaces *string, w *waitClock, src func() source, stderr io.Writer) (RequestResult, bool, askEnd) {
 	// waitedOut is each request the command has waited out: a refusal that names one of them
 	// again is refused as it came, so a broker that answers otherwise than the requests it reads
 	// never keeps the command asking.
@@ -307,7 +308,7 @@ func askOrWait(ctx context.Context, c *client, signer Signer, names, locations [
 	for {
 		blocker, found := recordedPending(ctx, c, signer, names, locations)
 		if !found {
-			asked, _, err := c.CreateRequest(ctx, signer, names, reason, ttl, requestSessionID(), locations)
+			asked, _, err := c.CreateRequest(ctx, signer, names, reason, ttl, requestSessionID(), locations, replaces)
 			if err == nil {
 				return asked, false, askGoesOn
 			}

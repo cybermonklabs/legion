@@ -430,12 +430,15 @@ type RequestResult struct {
 }
 
 // createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
-// request object plus one optional, unsigned field, session_id (wake-only). The v8 top-level
-// "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead,
-// as does a run's target (its one detail's locations).
+// request object plus two optional, unsigned fields, session_id (wake-only) and replaces. The v8
+// top-level "secrets"/"reason"/"issue" fields are gone — they live inside the signed request
+// object instead, as does a run's target (its one detail's locations). replaces is left out
+// unless --replaces gives it, since a broker from before the field refuses every body that holds
+// it, null included.
 type createRequestBody struct {
 	Request   string  `json:"request"`
 	SessionID *string `json:"session_id"`
+	Replaces  *string `json:"replaces,omitempty"`
 }
 
 // CreateRequest builds and signs a credential-request object carrying one
@@ -443,10 +446,12 @@ type createRequestBody struct {
 // for none), and lifetimeSeconds, the grant's lifetime (nil for until the session ends)
 // (Signer.SignRequestObject, audience == the broker's own base URL), then calls POST /v1/requests
 // with that object nested in the body and the outer call still authenticated with a session Proof
-// header. It returns both the decoded result and the exact raw response bytes, for --json's
-// "print the response body verbatim" requirement. When the session registers again on the way
-// (doProofBuilt), the object is signed again, by the key the session now holds.
-func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string) (RequestResult, []byte, error) {
+// header. replaces is the grant of the session's own the request asks a successor of, which must
+// have the request's names, target and lifetime (nil for an ordinary request). It returns both the
+// decoded result and the exact raw response bytes, for --json's "print the response body verbatim"
+// requirement. When the session registers again on the way (doProofBuilt), the object is signed
+// again, by the key the session now holds.
+func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, replaces *string) (RequestResult, []byte, error) {
 	sign := func() (string, error) {
 		requestObject, err := signer.SignRequestObject(c.baseURL, names, reason, lifetimeSeconds, locations)
 		if err != nil {
@@ -470,7 +475,7 @@ func (c *client) CreateRequest(ctx context.Context, signer Signer, names []strin
 			}
 			requestObject = signed
 		}
-		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr})
+		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr, Replaces: replaces})
 	})
 }
 
