@@ -63,7 +63,8 @@
         "statusShapes",
         "statusTone",
         "statusGlyphClassName",
-        "MOVING_STATUSES"
+        "MOVING_STATUSES",
+        "drawnInProgress"
       ],
       "retiredNames": [],
       "forms": [

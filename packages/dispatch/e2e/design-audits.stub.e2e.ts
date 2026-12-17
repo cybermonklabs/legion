@@ -79,14 +79,14 @@ function fired(found: Partial<Record<DesignAudit, string[]>>): DesignAudit[] {
   return (Object.keys(found) as DesignAudit[]).filter((audit) => (found[audit] ?? []).length > 0);
 }
 
-test("a page in the design language passes every audit at 1440 px", async ({ page }) => {
+test("a page in the design language passes every audit at 1440 px @pr", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   expect(await read(page, pageOf())).toEqual(
     Object.fromEntries(MOUSE_AUDITS.map((audit) => [audit, []]))
   );
 });
 
-test("an audit that reads nothing says so, and is no pass", async ({ page }) => {
+test("an audit that reads nothing says so, and is no pass @pr", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.setContent(pageOf());
   for (const audit of MOUSE_AUDITS) {
@@ -149,7 +149,7 @@ const FAULTS: readonly { audit: DesignAudit; name: string; parts: Parts; finds: 
 ];
 
 for (const { audit, finds, name, parts } of FAULTS) {
-  test(`${name} fails the ${audit} audit and no other`, async ({ page }) => {
+  test(`${name} fails the ${audit} audit and no other @pr`, async ({ page }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
     const found = await read(page, pageOf(parts));
     expect(fired(found)).toEqual([audit]);
@@ -166,7 +166,7 @@ const PRESS_SQUARE_STYLE = `<style>
   }
 </style>`;
 
-test("with a finger at 390 px, a 36 px design control with its press square passes, and one without it fails the presses audit alone @phone @phone-only", async ({
+test("with a finger at 390 px, a 36 px design control with its press square passes, and one without it fails the presses audit alone @phone @phone-only @pr", async ({
   page,
 }) => {
   const control = pageOf({ button: "height: 36px" }).replace(
@@ -187,4 +187,10 @@ test("with a finger at 390 px, a 36 px design control with its press square pass
     audits
   );
   expect(fired(short)).toEqual(["controls"]);
+  // A surface that draws no design control has no press square to read, and the audit says so
+  // rather than passing on nothing.
+  await page.setContent(narrow(pageOf({ button: "height: 36px" })));
+  expect(await designFindings(page, ROOT, "presses")).toEqual([
+    `nothing read: no drawn design control under ${ROOT}`,
+  ]);
 });

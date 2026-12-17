@@ -17,6 +17,7 @@ import {
   pageMarkBg,
   pagePaperBg,
   pageRowHoverBg,
+  selectedCardBg,
   surfaceMutedHoverBg,
   textPrimaryOnSurfaceMuted,
   textSecondaryOnSurfaceMuted,
@@ -65,7 +66,7 @@ import { useTooltips } from "./tooltips";
  * ternary.
  */
 const ON_PAGE = {
-  active: pageMarkBg,
+  active: `${pageMarkBg} ring-1 ring-page-ink ring-inset`,
   checked: `${pageInkBorder} ${pageInkFill}`,
   choice: `${pageInkText} ${pageRowHoverBg}`,
   failure: pageFailedText,
@@ -284,7 +285,10 @@ export function FieldMark({
  * with the props the list gives it (its role, its id, its press). Its words end in an ellipsis
  * with their whole text as the tooltip; inside `NoTooltips`, where no tooltip gives back what an
  * ellipsis cut, they wrap and are read whole. A held choice, one no pick takes, draws its words
- * in the quiet colour.
+ * in the quiet colour. The choice the keys mark active (`active`, which Enter takes) is drawn
+ * apart from the one under the pointer, which only fills: the selected card's blue ground, or
+ * inside `NoTooltips` the page's mark grey inside an ink rule, so a reader who sees two rows
+ * marked knows which one Enter takes.
  */
 export function FieldChoice({
   active,
@@ -302,7 +306,7 @@ export function FieldChoice({
 }): ReactNode {
   const tooltips = useTooltips();
   const colours = tooltips
-    ? `${held ? textMutedOnSurface : textSecondaryOnSurfaceMuted} ${surfaceMutedHoverBg} ${active ? surfaceMutedBg : ""}`
+    ? `${held ? textMutedOnSurface : textSecondaryOnSurfaceMuted} ${surfaceMutedHoverBg} ${active ? selectedCardBg : ""}`
     : `${held ? ON_PAGE.quiet : ON_PAGE.choice} ${active ? ON_PAGE.active : ""}`;
   return (
     <button {...button} className={`${FIELD_CHOICE_SHAPE} ${colours}`} type="button">
@@ -377,15 +381,19 @@ export function FieldSearch({
 }
 
 /** A refusal of the list's read or of a pick, on the choices' grid in the danger colour, with a
- *  quiet Retry under it where the host offers one. */
+ *  quiet Retry under it where the host offers one. A Retry that clears the refusal takes its own
+ *  button off the page, so the host hands the focus on at the press (`onRetryCapture`), as Clear
+ *  and the Create row do, and Escape still reaches the list. */
 export function FieldFailure({
   id,
   message,
   onRetry,
+  onRetryCapture,
 }: {
   id: string;
   message: string;
   onRetry: (() => void) | undefined;
+  onRetryCapture?: (event: { readonly currentTarget: EventTarget }) => void;
 }): ReactNode {
   const tooltips = useTooltips();
   return (
@@ -394,7 +402,12 @@ export function FieldFailure({
         {message}
       </FieldNote>
       {onRetry === undefined ? null : (
-        <button className={`${FIELD_CHOICE} ${linkText}`} onClick={onRetry} type="button">
+        <button
+          className={`${FIELD_CHOICE} ${linkText}`}
+          onClick={onRetry}
+          onClickCapture={onRetryCapture}
+          type="button"
+        >
           <span />
           Retry
         </button>

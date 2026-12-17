@@ -1,15 +1,17 @@
 import type { ReactNode } from "react";
 
-import { dsGhostHoverOnHead } from "../theme/classes";
+import { dsGhostHoverOnHead, dsGhostRefused } from "../theme/classes";
 import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
 
 /**
  * The design language's controls (the design's Part 3 and Part 5, rule 3): one height, 28 px from
  * 768 px up and 36 px on a phone; the ghost look, words that fill with the hairline grey under the
- * pointer; and `ds-control`, which keeps that height at every width and gives a finger a 44 px
- * press square that takes no room in the layout (`styles.css`).
+ * pointer while the control can be pressed and take the disabled shade, with no fill, while it
+ * cannot (`disabled` or `aria-disabled`, `refused:` in `styles.css`); and `ds-control`, which
+ * keeps that height at every width and gives a finger a 44 px press square that takes no room in
+ * the layout (`styles.css`).
  */
-export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
 /** A ghost control that starts a line: the same box, pulled left by its own 8 px of padding, so
  *  its words begin at the content edge with the words under them. A control after something
@@ -37,7 +39,7 @@ export const dsGhostTriggerFace = "flex items-center";
 /** The same trigger for a value a reader wrote - the login a question is asked of - rather than
  *  the page's own words: it shrinks with its row and grows past one line where the value is
  *  longer than the room, so the value wraps inside its card rather than runs past it. */
-export const dsGhostTriggerValue = `ds-control inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:min-h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+export const dsGhostTriggerValue = `ds-control inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:min-h-9 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
 /** A 16 px stroke icon, the design language's one icon size, hidden from assistive technology:
  *  the control that holds it names it. */

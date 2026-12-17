@@ -102,7 +102,7 @@ async function markOf(mark: Locator) {
   });
 }
 
-test("a reference in a comment draws its issue status's own rings icon, 16 px square, named and with no word", async ({
+test("a reference in a comment draws its issue status's own rings icon, 16 px square, named and with no word @pr", async ({
   page,
   scene,
 }) => {
@@ -150,7 +150,7 @@ async function colourOfClass(page: Page, className: string): Promise<string> {
   }, className);
 }
 
-test("the Inbox draws every priority in one grey, and urgency grey but for Blocking's red", async ({
+test("the Inbox draws every priority in one grey, and urgency grey but for Blocking's red @pr", async ({
   page,
   scene,
 }) => {

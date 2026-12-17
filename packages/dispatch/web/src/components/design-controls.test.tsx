@@ -49,6 +49,22 @@ test("a ghost control that starts a line hangs its own 8 px of padding outside i
   expect(tokens(dsGhostTriggerFace)).toEqual(["flex", "items-center"]);
 });
 
+// A ghost control that cannot be pressed - the issue header's priority "+" on a closed issue or
+// while a save runs - takes the disabled shade and does not fill under the pointer; one that can
+// fills with the hairline grey.
+test("a ghost control fills under the pointer only while it can be pressed, and looks disabled while it cannot", () => {
+  for (const look of [dsGhostControl, dsGhostTriggerValue]) {
+    expect(tokens(look)).toEqual(
+      expect.arrayContaining([
+        "not-refused:hover:bg-page-hair",
+        "refused:text-ink-disabled",
+        "refused:cursor-not-allowed",
+      ])
+    );
+    expect(tokens(look)).not.toContain("hover:bg-page-hair");
+  }
+});
+
 // The design language has one icon size, 16 px, and an icon names nothing: the control that
 // holds it does.
 test("each icon is 16 px, drawn in the text's colour and hidden from assistive technology", () => {

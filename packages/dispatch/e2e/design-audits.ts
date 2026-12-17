@@ -161,8 +161,11 @@ export async function designFindings(
       }
 
       if (audit === "presses") {
-        for (const element of elements) {
-          if (!element.matches(".ds-control") || !drawn(element)) continue;
+        const pressed = [...elements].filter(
+          (element) => element.matches(".ds-control") && drawn(element)
+        );
+        if (pressed.length === 0) return [`nothing read: no drawn design control under ${roots}`];
+        for (const element of pressed) {
           const box = element.getBoundingClientRect();
           const across = Math.max(box.width, pressSquare);
           const down = Math.max(box.height, pressSquare);
@@ -380,19 +383,28 @@ export async function designFindings(
   );
 }
 
+/** Whether a surface carries no design control (`ds-control`), so it has no press square to read:
+ *  a row that audits one says so by name (`{ pressSquares: "none" }`), and the omission shows in
+ *  the row rather than in a silent pass. */
+export interface AuditOptions {
+  readonly pressSquares?: "none";
+}
+
 /** Every audit of `DESIGN_AUDITS` on `roots`, each a soft expectation named by `surface` and
  *  the window's width, so one row reports every audit that fails rather than the first. The
- *  `presses` audit reads only in a window with a coarse pointer, where the press square stands. */
+ *  `presses` audit reads only in a window with a coarse pointer, where the press square stands,
+ *  and fails on a surface that draws no design control unless the row opts out by name. */
 export async function expectDesignAudits(
   page: Page,
   roots: string,
-  surface: string
+  surface: string,
+  options: AuditOptions = {}
 ): Promise<void> {
   const width = page.viewportSize()?.width ?? 0;
   // The pointer is the Playwright project's own and never changes while the page is open.
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   for (const audit of DESIGN_AUDITS) {
-    if (audit === "presses" && !coarse) continue;
+    if (audit === "presses" && (!coarse || options.pressSquares === "none")) continue;
     expect
       .soft(
         await designFindings(page, roots, audit),

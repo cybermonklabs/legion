@@ -8,7 +8,7 @@ import {
   pageStatusProgressText,
 } from "../../theme/classes";
 import { StatusGlyph } from "./status";
-import { statusGlyphElement } from "./status-glyph";
+import { drawnInProgress, statusGlyphElement } from "./status-glyph";
 
 /** The rings set's icons, each shape as its tag and the attribute that tells it from the others:
  *  the ring's radius and dashes, a dot's radius, a pie's path, the icebox's bar, done's disc and
@@ -157,5 +157,18 @@ test("a decorative icon is hidden, names nothing and takes its slot's colour", (
     });
   } finally {
     view.unmount();
+  }
+});
+
+// The status mark and Dashboard's children's bar read one rule for the yellow, so a retro child is
+// yellow in both (`dashboard/ProgressTiles.tsx`).
+test("the yellow statuses are the moving ones and retro, the ones the mark draws yellow", () => {
+  const yellow = issueStatuses.filter((status) => drawnInProgress(status));
+  expect([...yellow].sort()).toEqual(["in_progress", "needs_review", "retro", "testing"]);
+  for (const status of issueStatuses) {
+    expect({ status, yellow: TONES[status] === pageStatusProgressText }).toEqual({
+      status,
+      yellow: drawnInProgress(status),
+    });
   }
 });

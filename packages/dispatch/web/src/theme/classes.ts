@@ -1011,7 +1011,13 @@ export const pageDecisionText = "text-page-decision";
  */
 export const dsCardFrame = "border-page-line bg-page-pane";
 export const dsCardHead = `${pageMarkBg}`;
-export const dsGhostHoverOnHead = "hover:bg-page-hair";
+/** A ghost control's fill under the pointer while it can be pressed: `not-refused:` (`styles.css`)
+ *  skips a `disabled` control and one held with `aria-disabled` alike, so a control that cannot
+ *  be pressed does not light. */
+export const dsGhostHoverOnHead = "not-refused:hover:bg-page-hair";
+/** A ghost control that cannot be pressed, `disabled` or held with `aria-disabled`: the disabled
+ *  shade, which WCAG does not hold to a contrast ratio (SC 1.4.3 exempts an inactive control). */
+export const dsGhostRefused = "refused:cursor-not-allowed refused:text-ink-disabled";
 export const dsStrokePaper = "stroke-page-paper";
 export const dsRedText = `${pageFailedText}`;
 export const dsOrangeText = "text-page-waiting-text";

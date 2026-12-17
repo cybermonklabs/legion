@@ -570,9 +570,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // drawn: the rows scroll under both.
   const headRef = useRef<HTMLDivElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
-  // The part of the list's box, in the window, that shows a row whole: from the bottom of the text
-  // box to the top of the Clear foot, or to the box's own bottom where no foot is drawn, which is
-  // measured only then; null while no list is drawn.
+  // The part of the list's box, in the window, that shows a row whole: from the text box's bottom
+  // (or the box's top where the list holds none) to the Clear foot's top (or the box's bottom,
+  // measured only then); null while no list is drawn.
+  const listBox = () => headRef.current?.parentElement ?? listboxRef.current?.parentElement ?? null;
   const rowsShown = () => {
     // Inline, the listbox is the box that scrolls, under the search line that stands over it.
     if (inline) {
@@ -581,10 +582,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       const { bottom, top } = shownSpan(box);
       return { bottom, box, top };
     }
-    const head = headRef.current;
-    const box = head?.parentElement ?? null;
-    if (head === null || box === null) return null;
-    const top = head.getBoundingClientRect().bottom;
+    const box = listBox();
+    if (box === null) return null;
+    const top = headRef.current?.getBoundingClientRect().bottom ?? shownSpan(box).top;
     const bottom = footRef.current?.getBoundingClientRect().top ?? shownSpan(box).bottom;
     return { bottom, box, top };
   };
@@ -605,20 +605,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     setActiveValue(value);
     showOption(value);
   };
-  // Four changes of the reader's show the option the list then marks active whole, as the arrows
-  // do, in the commit that draws what answers them (`awaiting`), before it paints: a word typed or
-  // cleared marks the first option it leaves; the empty search a multi-select's Create row starts
-  // marks the value it made; a multi-select's Enter, or a key's press of a focused row, ticks or
-  // unticks that row; Clear keeps the option it finds active. The host's pick that answers a tick
-  // can draw the Clear foot over the box's bottom or move the option (a host that lists picked
-  // values first, the Delivery page's facets), and it comes in the host's own time, so the list
-  // waits for the commit in which the pick holds the value otherwise, or nothing after Clear.
-  //
-  // A pointer's press of a row ticks it and marks it active but scrolls nothing, since a scroll
-  // moves the rows under the pointer. Once the pick answers it, the list keeps that option active
-  // where it stands whole between the search line and the foot (`rowsShown`), else marks the first
-  // option that does, else none, so the next Enter takes an option the reader sees. Single picks
-  // set no wait; arrows and the close cancel it; another pick, Clear or a word typed replaces it.
+  // Four changes of the reader's show the option then marked active whole, as the arrows do, in
+  // the commit that draws what answers them (`awaiting`): a word typed or cleared marks the first
+  // option it leaves; a Create row's empty search marks the value it made; a multi-select's Enter
+  // or a key's press of a focused row ticks it; Clear keeps the active option. The host's pick
+  // that answers a tick comes in its own time and may move the option or draw the Clear foot, so
+  // the list waits for the commit in which the pick holds the value otherwise. A pointer's press
+  // ticks a row and marks it active but scrolls nothing (a scroll moves the rows under the
+  // pointer); once answered, the list keeps it active where it stands whole (`rowsShown`), else
+  // the first option that does, else none. Single picks set no wait; arrows, the close, another
+  // pick, Clear or a word typed cancel or replace it.
   useLayoutEffect(() => {
     const awaited = awaiting.current;
     if (awaited === null) return;
@@ -675,15 +671,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // phase, before anything inside can stop them, and passively, so no scroll waits on them.
   useEffect(() => {
     const head = headRef.current;
-    const box = head?.parentElement ?? null;
+    const box = listBox();
     const kept = opening.current;
-    if (!open || kept === null || head === null || box === null) return;
+    if (!open || kept === null || box === null) return;
     const resized = new ResizeObserver(() => showOption(kept.value));
     resized.observe(box);
     kept.resized = resized;
     const moved = () => letGo(opening);
     const outsideHead = (event: Event) => {
-      if (!(event.target instanceof Node && head.contains(event.target))) moved();
+      if (!(event.target instanceof Node && head?.contains(event.target) === true)) moved();
     };
     const keyed = (event: globalThis.KeyboardEvent) => {
       const paging = event.key === "PageUp" || event.key === "PageDown";
@@ -901,7 +897,14 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           />
         )}
       </div>
-      {error === null ? null : <FieldFailure id={errorId} message={error} onRetry={onRetry} />}
+      {error === null ? null : (
+        <FieldFailure
+          id={errorId}
+          message={error}
+          onRetry={onRetry}
+          onRetryCapture={focusSearchFirst}
+        />
+      )}
       {props.mode === "single" || !drawsFoot ? null : (
         <FieldClear
           disabled={disabled}

@@ -254,6 +254,46 @@ test("a refused read says why on the choices' grid and offers Retry", async () =
   }
 });
 
+/** A host whose read fails once and answers on Retry, so a press of Retry takes its own button
+ *  off the page. */
+function RetryHost() {
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(true);
+  return (
+    <MultiSelect
+      emptyMessage="Nothing here."
+      error={failed ? "Labels could not be read." : null}
+      label="Labels"
+      onChange={() => undefined}
+      onOpenChange={setOpen}
+      onRetry={() => setFailed(false)}
+      open={open}
+      options={["api"]}
+      searchLabel="Search labels"
+      selected={[]}
+    />
+  );
+}
+
+// A key's press of Retry that clears the refusal removes the focused button: the list hands the
+// focus to its search box at the press, so Escape still reaches the list.
+test("a key's press of Retry hands the focus to the search box before the button goes", async () => {
+  const user = userEvent.setup();
+  const view = render(<RetryHost />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Search labels" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the search narrows the rows and arrows, Enter and Escape drive them from the input", async () => {
   const user = userEvent.setup();
   const view = render(<Host options={["api", "docs", "frontend"]} />);

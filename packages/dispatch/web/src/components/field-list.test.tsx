@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import {
   FieldChoice,
   FieldFoot,
@@ -80,6 +81,31 @@ test("a choice draws its mark, its words and its count", () => {
     expect(screen.getByRole("button").textContent).toBe("✓api4");
   } finally {
     view.unmount();
+  }
+});
+
+// The choice the keys mark active is drawn apart from the one under the pointer: hover only fills
+// the row, so an active row carries a look no hovered row has.
+test("the keys' active choice looks unlike a hovered one, with tooltips and inside NoTooltips", () => {
+  const pair = (
+    <>
+      <FieldChoice active mark={null} words="api" />
+      <FieldChoice active={false} mark={null} words="docs" />
+    </>
+  );
+  const own = render(pair);
+  const page = render(<NoTooltips>{pair}</NoTooltips>);
+  try {
+    const classes = (view: typeof own, name: string) =>
+      view.getByRole("button", { name }).className.split(/\s+/u);
+    expect(classes(own, "api")).toContain("bg-callout-info");
+    expect(classes(own, "docs")).not.toContain("bg-callout-info");
+    expect(classes(own, "docs")).toContain("hover:bg-surface-muted");
+    expect(classes(page, "api")).toEqual(expect.arrayContaining(["bg-page-mark", "ring-page-ink"]));
+    expect(classes(page, "docs")).not.toContain("ring-page-ink");
+  } finally {
+    own.unmount();
+    page.unmount();
   }
 });
 

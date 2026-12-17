@@ -22,21 +22,26 @@ import {
  */
 
 /** The statuses of work that moves: started, and not done. Typed by the status names, so a
- *  misspelt one fails the type check rather than leave an issue idle. Dashboard's children's bar
- *  draws a child in one of them in the progress colour (`dashboard/ProgressTiles.tsx`). */
+ *  misspelt one fails the type check rather than leave an issue idle. The issue map draws a card
+ *  in one of them bright (`issue-map/IssueMap.tsx`). */
 export const MOVING_STATUSES: ReadonlySet<string> = new Set<IssueStatus>([
   "in_progress",
   "needs_review",
   "testing",
 ]);
 
-/** The status's colour (the design language's rule 7): the page's yellow while the work moves
- *  and in its retro, the passed green once it is done, and the not-run grey before it starts. */
+/** Whether a status is drawn in the page's yellow (the design language's rule 7): while its work
+ *  moves and in its retro. The status mark (`statusTone`) and Dashboard's children's bar
+ *  (`dashboard/ProgressTiles.tsx`) read this one rule, so a retro child is yellow in both. */
+export function drawnInProgress(status: string): boolean {
+  return MOVING_STATUSES.has(status) || status === "retro";
+}
+
+/** The status's colour: the page's yellow while the work moves and in its retro
+ *  (`drawnInProgress`), the passed green once it is done, and the not-run grey before it starts. */
 export function statusTone(status: string): string {
   if (status === "done") return pageStatusDoneText;
-  return MOVING_STATUSES.has(status) || status === "retro"
-    ? pageStatusProgressText
-    : pageStatusIdleText;
+  return drawnInProgress(status) ? pageStatusProgressText : pageStatusIdleText;
 }
 
 /** One shape of a mark: an svg element's tag and its attributes, by their names in the DOM. */
