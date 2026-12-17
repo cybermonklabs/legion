@@ -2346,8 +2346,12 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// run's context, so the loop's cancel ends that wait too, and the hand-over's detach resumes it
 	// (bus.SessionPull.Detach). The run waits for the loop to cancel it once the term is cleared
 	// (stopAll), so its frames settle, the one whose publish the bound refused among them
-	// (endFrames).
+	// (endFrames). It writes one line as it begins, since the wait itself writes nothing and a
+	// registration's wake does not end it: without the line, a relay that went quiet past its term
+	// reads like one that stalled.
 	pastTerm := func() relayOutcome {
+		m.logger.Info("session relay sends nothing more: its pull or a frame's publish found this pod's receive term over, or another pod may hold the machine's lease; it waits for the term's end or a new term",
+			slog.String("session_id", sessionID))
 		if pull.Connected() {
 			_ = pull.Detach(ctx)
 		}

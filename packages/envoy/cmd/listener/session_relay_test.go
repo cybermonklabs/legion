@@ -1792,8 +1792,9 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // which reads its request lost (bus.ErrSessionPullReconnected) with the connection down. The row
 // lets the connection back once the relay has returned from relayNATS and entered its reconnect
 // wait, holding no restart turn. Nothing awaits an ack when the restart reads the consumer, and the
-// server, which read the old connection's close at the cut, holds no waiting pull request for it
-// once the restart's detach has landed, so the restart after the lost pull keeps the consumer
+// server, whose read of the old connection's close the row waits for before it lets the connection
+// back (testnats.AwaitNoSubscription), holds no waiting pull request for it once the restart's
+// detach has landed, so the restart after the lost pull keeps the consumer
 // (bus.SessionConsumers.RestartAtFloorDroppingRequests); at that read (SetInfoFault) the row
 // freezes the replies of the main connection, which holds the restart in its settle of the
 // filter, a read of the session's interest row, before it starts the next pull. Once that read
@@ -1910,6 +1911,22 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 		<-held
 		onDisconnect(nc, err)
 	})
+	// The pull request the relay sent as it started, which the server holds for the old pull, and
+	// its inbox. The server lists that inbox's one subscription now, on the session-consumer
+	// connection, so the wait below for none reads the subscription it is about.
+	pullSubject := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + fixedConsumerName(t, sessionID)
+	var inbox string
+	for _, request := range link.Traffic().PullRequests {
+		if request.Subject == pullSubject {
+			inbox = request.Inbox
+		}
+	}
+	if inbox == "" {
+		t.Fatalf("the proxy of the session-consumer connection read no pull request on %s", pullSubject)
+	}
+	if listed := testnats.Subscriptions(t, direct, inbox); len(listed) != 1 {
+		t.Fatalf("the server lists %v on the inbox %s of the relay's pull, want its one subscription on the session-consumer connection", listed, inbox)
+	}
 	reconnects := conn.Stats().Reconnects
 	link.Cut()
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
@@ -1933,6 +1950,14 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	if held := len(rig.relays.restarts); held != 0 {
 		t.Fatalf("the relay holds %d restart turn(s) while waiting for the session-consumer connection, want 0", held)
 	}
+	// The restart keeps the consumer only while the server counts no waiting request for it at its
+	// read (bus.SessionConsumers.RestartAtFloorDroppingRequests), and the server drops the old
+	// request there only once no subscription on its inbox is left. So the link comes back only
+	// once the server has read the close of the connection the cut ended and lists no subscription
+	// on the inbox: until then the restart finds the request waiting, reached through that
+	// connection, and creates the consumer again. The wait reads the server's list of
+	// subscriptions and nothing of the consumer's, so the old request stays in its waiting queue.
+	testnats.AwaitNoSubscription(t, direct, inbox)
 	link.Restore()
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("have nats.go reconnect the session-consumer connection: %v", err)
@@ -2150,13 +2175,13 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 // although it gave its frame back.
 //
 // The row forces that order. The term's context stays live, and its bound (untilLoss) stays a
-// minute away until the row runs it out, just before it cuts the session-consumer link: the pull
-// waits with that minute armed, the cut wakes it (nats.go's report of the drop), and each pass of
-// the pull reads its bound before its connection (bus.SessionPull.take), so the bound, not the
-// drop, ends it (bus.ErrSessionPullBound) with its connection down. The link stays cut until the
-// run waits in its term poll, which it reaches only once a detach where the bound ended the pull
-// has returned. Only then does the link come back, and once the connection has reconnected the row
-// ends the term.
+// minute away until the row runs it out, once the run waits in its pull for its next message and
+// just before it cuts the session-consumer link: the pull waits with that minute armed, the cut
+// wakes it (nats.go's report of the drop), and each pass of the pull reads its bound before its
+// connection (bus.SessionPull.take), so the bound, not the drop, ends it (bus.ErrSessionPullBound)
+// with its connection down. The link stays cut until the run waits in its term poll, which it
+// reaches only once a detach where the bound ended the pull has returned. Only then does the link
+// come back, and once the connection has reconnected the row ends the term.
 func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
 	// Not parallel: it reads every goroutine's trace to see the run wait in its term poll
 	// (relayInTermPoll), and the relay of a row beside it could be waiting there too.
@@ -2215,7 +2240,17 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), stored)
 	awaitAckState(t, observer, sessionID, 1, 0)
 
-	// The bound runs out just before the cut, so the drop's wake of the pull finds it past.
+	// The bound runs out only once the run waits in its pull for its next message (relayPullWaits),
+	// and just before the cut, so the drop's wake of the pull finds it past. A run still on its way
+	// back from the frame's publish would read the bound at the top of its next read
+	// (bus.SessionPull.Next) while its connection is still up, detach the pull there, and the cut
+	// would leave that detach unconfirmed until nats.go's flush bound passed (bus.SessionPull.Detach).
+	testwait.Until(t, "the relay of session "+sessionID+" to wait in its pull for its next message", func() (string, bool) {
+		if !relayPullWaits() {
+			return "no relay waits in its pull", false
+		}
+		return "the relay waits in its pull", true
+	})
 	conn := consumersClient.Connection()
 	boundOver.Store(true)
 	link.Cut()
@@ -2455,6 +2490,29 @@ func relayInTermPoll() bool {
 		for i := 0; i+2 < len(lines); i++ {
 			if strings.Contains(lines[i], ".waitUnlessDone(") && strings.Contains(lines[i+2], caller) {
 				return true
+			}
+		}
+		return false
+	})
+}
+
+// relayPullWaits reports whether a goroutine of the process is a relay's run parked in its pull's
+// wait for the next message: a run under relayNATS whose trace is in a select and whose first
+// frame outside the runtime is bus.SessionPull.take. Such a pull reads its bound again only at its
+// next wake, and hands out what the server queued there first, such as the 409 of its consumer's
+// delete (bus.SessionPull.take); a run still on its way back from its last frame's publish reads
+// the bound first, at the top of its next read (bus.SessionPull.Next). A trace names each call on
+// one line and the call's file on the next.
+func relayPullWaits() bool {
+	run := relayMethodFrame("relayNATS")
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		lines := strings.Split(trace, "\n")
+		if !strings.Contains(lines[0], "[select") || !strings.Contains(trace, run) {
+			return false
+		}
+		for i := 1; i < len(lines); i += 2 {
+			if !strings.HasPrefix(lines[i], "runtime.") {
+				return strings.Contains(lines[i], ".(*SessionPull).take(")
 			}
 		}
 		return false
