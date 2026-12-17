@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // connect opens Envoy's JetStream and this project's durable consumers, so a missing
@@ -169,40 +169,40 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 func (w *workflowRuntime) run(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold
-	// mark of its own for the pool (store.ForConcurrentWorker): on one shared mark the first loop
+	// mark of its own for the pool (pg.Worker): on one shared mark the first loop
 	// to open a transaction would have the pool refuse every other loop its first connection,
 	// while on a mark apiece each is refused only the second connection it asks for while holding
-	// one (store.ErrNestedAcquire). The intake marks each message it hands a loop of its own
+	// one (poolguard.ErrNestedAcquire). The intake marks each message it hands a loop of its own
 	// (intake's consumeMessage), and the outbox each of its lanes (outbox.runLane).
 	group.Go(func() error {
-		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
+		if err := w.consumers.Run(pg.Worker(running, pg.ClassSupervise), w.consumerHandlers()...); err != nil {
 			// A terminal close's cause is the connection's alone (natsauth.WithLastError).
 			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
 		}
 		return nil
 	})
 	group.Go(func() error {
-		w.outbox.Run(store.ForConcurrentWorker(running))
+		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.pollHoldRelease(store.ForConcurrentWorker(running))
+		w.pollHoldRelease(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.refreshRepositories(store.ForConcurrentWorker(running))
+		w.refreshRepositories(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.reconnectWatchdog(store.ForConcurrentWorker(running))
+		w.reconnectWatchdog(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickController(store.ForConcurrentWorker(running))
+		w.tickController(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickEntrySweep(store.ForConcurrentWorker(running))
+		w.tickEntrySweep(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	if w.rates != nil {
@@ -218,41 +218,41 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		})
 	}
 	group.Go(func() error {
-		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
+		w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.wakeForOwedPasses(store.ForConcurrentWorker(running))
+		w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.readDeliveryRank(store.ForConcurrentWorker(running))
+		w.readDeliveryRank(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
 		// The start read is the daemon's one read of every issue in the workflow: it covers the
 		// deliveries GitHub made while the daemon was down, which nothing redelivers.
-		w.readIssuesAtStart(store.ForConcurrentWorker(running))
+		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.readHandedOff(store.ForConcurrentWorker(running))
+		w.readHandedOff(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.readMergeStates(store.ForConcurrentWorker(running))
+		w.readMergeStates(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickIdle(store.ForConcurrentWorker(running))
+		w.tickIdle(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickWakes(store.ForConcurrentWorker(running))
+		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.releaseReadied(store.ForConcurrentWorker(running))
+		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
@@ -260,7 +260,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		// Each re-hold runs on the subscription's own goroutine, beside every lane of the outbox,
 		// so it takes a mark of its own rather than the one this goroutine waits on.
 		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(store.ForConcurrentWorker(running), data); err != nil {
+			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
 				w.log.Error("role-lane exception not re-held", "error", err)
 			}
 		})

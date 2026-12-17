@@ -56,8 +56,8 @@ group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e
 holds the groups' union to the files each lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
 real-stack group starts its own file store, database and servers. The concurrent-edit witness,
-the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target may be
-served from the cache.
+the lane's longest spec, runs in two parts (Playwright's `--shard`). A group target that is not
+`external` may be served from the cache, and the daily run with no cache compares it.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
