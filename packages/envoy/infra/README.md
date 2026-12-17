@@ -5175,9 +5175,9 @@ It serves two gauges, each labelled `stream` and `consumer`:
   failed. A failed read serves no age, so a probe that cannot read never reads as a clean 0.
 
 The token identifies a service listed as `consumer-age/-/*=<account>` in `BROKER_NATS_SERVICES`.
-Its grant, `natsgrant.ConsumerAge()`, holds the stream info and stored-message reads of
-`ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS` and the info of `clickhouse-notifications` and
-`clickhouse-ci`, and nothing else.
+Its grant, `natsgrant.ConsumerAge()`, holds the stored-message reads of `ENVOY_NOTIFICATIONS` and
+`ENVOY_CI_EVENTS` and the info of `clickhouse-notifications` and `clickhouse-ci`, and nothing
+else.
 On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
 seeded user a copy of that grant.
 Exactly one credential flag is required.

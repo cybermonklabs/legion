@@ -37,15 +37,14 @@ var filters = []string{
 // probeInbox is the probe's reply prefix, the one subject its grant subscribes.
 const probeInbox = "_INBOX_consumer_age"
 
-// probeGrant is the consumer-age service's grant: the info and the stored-message read of each
-// stream ClickHouse reads, and the info of ClickHouse's durable on it.
+// probeGrant is the consumer-age service's grant: for each stream ClickHouse reads, the info of
+// ClickHouse's durable on it and the stream's stored-message read.
 func probeGrant() testnats.Grant {
 	var publish []string
 	for _, read := range []struct{ stream, durable string }{{bus.Stream, durable}, {"ENVOY_CI_EVENTS", "clickhouse-ci"}} {
 		publish = append(publish,
-			"$JS.API.STREAM.INFO."+read.stream,
-			"$JS.API.STREAM.MSG.GET."+read.stream,
-			"$JS.API.CONSUMER.INFO."+read.stream+"."+read.durable)
+			"$JS.API.CONSUMER.INFO."+read.stream+"."+read.durable,
+			"$JS.API.STREAM.MSG.GET."+read.stream)
 	}
 	return testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: publish},
