@@ -32,6 +32,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    A `ci_check` remains CI's: read its derived result, and never record it by hand.
    A CI-derived pass counts for both implementer and tester.
    Where the repository's CI tests a head only once an approving review stands, a `ci_check` that names a test job or `ci-ok` has no result before that approval, which starts those tests: it holds no review, and the merge waits for its pass.
+   A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure; the next run after the hold replaces it.
 
 3. **Record what the run observed.**
    Run checks from one fixed-path clone for your role under `$TMPDIR`.
