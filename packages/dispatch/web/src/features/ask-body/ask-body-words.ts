@@ -179,8 +179,32 @@ export const ASK_MENU_WORDS = Object.freeze({
   /** Why Hand this question to… cannot run: a hand-on of the question is out. */
   hand_on_refused: "The question is being handed on",
   rewrite: "Rewrite",
-  /** Why Rewrite cannot run: one is running. */
+  /** Why Rewrite and Rewrite with instructions… cannot run: one is running. */
   rewrite_refused: "A rewrite is running",
+  rewrite_with_instructions: "Rewrite with instructions…",
+} as const);
+
+/** The box a Rewrite's instructions are typed in (`RewriteInstructionsBox`): its label, its
+ *  hint, its ready choices and the instructions each sends, the keys it takes, and why it sends
+ *  nothing. */
+export const REWRITE_INSTRUCTIONS_WORDS = Object.freeze({
+  choices: [
+    { id: "shorter", instructions: "Make it shorter.", label: "Shorter" },
+    { id: "plainer", instructions: "Use plainer words.", label: "Plainer" },
+    {
+      id: "detail",
+      instructions: "Add the detail the reader needs to answer.",
+      label: "More detail",
+    },
+  ],
+  /** A failed run's tooltip ends with this, in place of Try again: a press opens the box again
+   *  with the run's instructions. */
+  change: "Change the instructions (Shift+R)",
+  empty: "Type an instruction or pick a choice",
+  keys: "Enter sends · Esc closes",
+  label: "Rewrite with instructions",
+  placeholder: "Describe the change, for example: shorter, keep the term lease mirror",
+  too_long: "Instructions hold at most 2,000 characters",
 } as const);
 
 /** Decline to answer, and the dialog it opens. */

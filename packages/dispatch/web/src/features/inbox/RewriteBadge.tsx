@@ -62,6 +62,7 @@ const ON_PAGE = {
 export function RewriteBadge({
   onRetry,
   onToggle,
+  retryWords = "Try again (r)",
   rewrite,
   running = false,
   showingOriginal,
@@ -69,6 +70,9 @@ export function RewriteBadge({
 }: {
   onRetry?: () => void;
   onToggle: () => void;
+  /** What a press of Rewrite failed does, which ends its tooltip: tries again, or, for a run
+   *  with the person's instructions, opens them again to change. */
+  retryWords?: string;
   rewrite: Pick<TextRewrite, "reason" | "state"> | undefined;
   /** The reader's own rewrite is out, before the read says so. */
   running?: boolean;
@@ -104,7 +108,7 @@ export function RewriteBadge({
   }
   if (rewrite?.state === "failed") {
     const reason = rewrite.reason ?? "Dispatch did not apply the rewrite.";
-    const tip = told(onRetry === undefined ? reason : `${reason} Try again (r)`);
+    const tip = told(onRetry === undefined ? reason : `${reason} ${retryWords}`);
     return (
       <>
         <button

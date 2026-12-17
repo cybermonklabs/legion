@@ -12,6 +12,8 @@ export interface AskCardActions {
   /** Absent on an approval request, which is not rewritten, and while the reader changes a
    *  recorded answer. */
   rewrite?: () => void;
+  /** Opens the box a Rewrite's instructions are typed in. Absent where `rewrite` is. */
+  rewriteWithInstructions?: () => void;
   /** Sends what the answer box holds as a question back, at once, as the menu's Ask back does.
    *  Absent while the reader changes a recorded answer, where the card offers Save answer alone. */
   askBack?: () => void;
@@ -134,6 +136,15 @@ export function useAskCardKeys(
       label: "Rewrite",
       run: () => actions()?.rewrite?.(),
       when: () => actions()?.rewrite !== undefined,
+    },
+    {
+      // The box takes the focus, which moves the reader into it.
+      effect: "moves the reader",
+      id: "rewrite-with-instructions",
+      keys: "Shift+R",
+      label: "Rewrite with instructions…",
+      run: () => actions()?.rewriteWithInstructions?.(),
+      when: () => actions()?.rewriteWithInstructions !== undefined,
     },
     {
       // A write that sends the box as a question back: it moves neither the focus nor the place.

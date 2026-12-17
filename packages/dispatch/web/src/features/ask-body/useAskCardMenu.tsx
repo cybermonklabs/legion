@@ -239,6 +239,8 @@ export function useAskCardMenu({
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
           rewrite: isApproval || !isOpen ? undefined : rewriting.start,
+          rewriteWithInstructions:
+            isApproval || !isOpen ? undefined : rewriting.startWithInstructions,
           // An answer sent before a pasted picture lands would go without it, so the card's key
           // waits for the upload, as Answer and the answer box's own modified Enter do.
           send: () => {
@@ -263,6 +265,15 @@ export function useAskCardMenu({
                   label: ASK_MENU_WORDS.rewrite,
                   refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
                   run: rewriting.start,
+                },
+                {
+                  hotkey: "R",
+                  id: "rewrite-with-instructions",
+                  keyLabel: "⇧R",
+                  keyShortcut: "Shift+R",
+                  label: ASK_MENU_WORDS.rewrite_with_instructions,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  run: rewriting.startWithInstructions,
                 },
               ]),
           ...(asksBack

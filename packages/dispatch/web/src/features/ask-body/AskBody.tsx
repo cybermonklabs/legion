@@ -72,6 +72,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
+import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
@@ -193,8 +194,9 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
-  /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it, and
+   *  Rewrite with instructions… sends the person's instructions with it. */
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
    *  out: the ask's urgency word ("Blocking", "High"), where an urgency so high carries one, and
    *  an approval request's mark. Dashboard sets it, where no card stands around the body. Off,
@@ -910,6 +912,17 @@ export function AskBody({
         owner={askOwner}
         place="card"
       >
+        {/* The box for a Rewrite's instructions stands above the question, the text it
+            changes. */}
+        {rewriting.instructions === undefined ? null : (
+          <RewriteInstructionsBox
+            onClose={rewriting.instructions.close}
+            onSend={rewriting.instructions.send}
+            onTextChange={rewriting.instructions.setText}
+            selectAll={rewriting.instructions.selectAll}
+            text={rewriting.instructions.text}
+          />
+        )}
         {inBlock ? (
           original === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
@@ -928,11 +941,13 @@ export function AskBody({
             data-ask-question=""
           >
             {renderText({
-              markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
+              markdown: original?.body ?? rewriting.draft ?? blockQuestion ?? displayedAsk.question,
               source,
               surface: "ask-card-question",
               tree:
-                original === undefined && blockQuestion === undefined
+                original === undefined &&
+                rewriting.draft === undefined &&
+                blockQuestion === undefined
                   ? displayedAsk.question_tree
                   : undefined,
             })}

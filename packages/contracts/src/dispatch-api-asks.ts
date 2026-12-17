@@ -68,15 +68,19 @@ export const TEXT_REWRITE_BY = ["person"] as const;
 
 /** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed: its
  *  `state`, whose rewrite it is (`by`), when it started, was written or failed (`at`), the
- *  wording before it (`original`), and why a failed one failed
- *  (`reason`, which the card shows only as the badge's tooltip). Absent where no rewrite touched
- *  the text, and on every event payload. */
+ *  wording before it (`original`), why a failed one failed
+ *  (`reason`, which the card shows only as the badge's tooltip), and the person's own
+ *  `instructions` where the run took some. Absent where no rewrite touched the text, and on every
+ *  event payload. */
 export const textRewriteFields = {
   state: z.enum(TEXT_REWRITE_STATES),
   by: z.enum(TEXT_REWRITE_BY),
   at: z.string(),
   original: TextWordingSchema,
   reason: z.string().optional(),
+  instructions: z.string().optional(),
+  /** The rewrite's words so far while it runs, as INFRA-3231's stream route carries them. */
+  draft: z.string().optional(),
 };
 
 export const TextRewriteSchema = z.strictObject(textRewriteFields).readonly();

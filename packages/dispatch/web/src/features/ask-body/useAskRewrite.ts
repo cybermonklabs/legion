@@ -8,17 +8,34 @@ import type { AskPress } from "../inbox/ask-writes";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
-/** One press of Rewrite: the ask it rewrites (`AskPress`), and its question as the write's label
- *  names it (`AskAnswerForm.questionLabel`). */
+/** One press of Rewrite: the ask it rewrites (`AskPress`), its question as the write's label
+ *  names it (`AskAnswerForm.questionLabel`), and the person's instructions, where they gave
+ *  some. */
 interface RewritePress extends AskPress {
   readonly questionWords: string;
+  readonly instructions?: string;
+}
+
+/** The box a Rewrite's instructions are typed in (`RewriteInstructionsBox`), while it is open:
+ *  what its field holds, whether that text opens selected, and its acts. */
+export interface RewriteInstructions {
+  readonly close: () => void;
+  readonly selectAll: boolean;
+  readonly send: (instructions: string) => void;
+  readonly setText: (text: string) => void;
+  readonly text: string;
 }
 
 /** The ask body's Rewrite, as `useAskRewrite` answers it. */
 export interface AskRewrite {
   /** What the rewrite's badge draws (`RewriteBadge`), and what a press of it does. */
   readonly badge: ComponentProps<typeof RewriteBadge>;
+  /** The instructions box while it is open, else undefined. */
+  readonly instructions: RewriteInstructions | undefined;
+  /** The rewrite's words so far, while it runs, which the card shows in place of the question. */
+  readonly draft: string | undefined;
   /** The wording the agent wrote, while the reader shows it in place of the rewrite
    *  (`originalWording`). */
   readonly original: TextWording | undefined;
@@ -27,6 +44,10 @@ export interface AskRewrite {
   /** The reader's Rewrite, which the card's menu and its `r` press. It sends nothing for an ask
    *  that is not open, for an approval request, and while a rewrite runs. */
   readonly start: () => void;
+  /** Opens the instructions box (the card's menu and its `Shift+R`), holding what it held when it
+   *  last closed, or the failed run's instructions. It opens nothing where `start` sends
+   *  nothing. */
+  readonly startWithInstructions: () => void;
   /** Shows the wording the agent wrote in place of the rewrite, or hides it (the card's `w`):
    *  present while the card shows a rewrite in place. */
   readonly toggleOriginal: (() => void) | undefined;
@@ -34,13 +55,17 @@ export interface AskRewrite {
 
 /**
  * The ask body's Rewrite of the ask it draws (`ask`, the form's `displayedAsk`): the write, the
- * rewrite the body shows, which wording it shows, and the badge that says how the rewrite stands.
+ * rewrite the body shows, which wording it shows, the badge that says how the rewrite stands, and
+ * the box a person's instructions are typed in.
  *
  * The route answers at once with the rewrite running, and the body then follows the ask's own
  * read, which the rewrite's quiet events (`ask.rewriting`, `ask.edited`, `ask.rewrite_failed`)
  * refresh on the live socket. The badge says how a refused press went, so the write is inline.
  * Each press carries the ask it rewrites (`AskPress`), as an answer's does (`useAskAnswerForm`):
  * what its landing reads again is that ask's, whichever ask a host draws the body for by then.
+ *
+ * A run with instructions that fails offers them back: its badge, and `Shift+R`, open the box
+ * with them selected, and its tooltip ends with the words that say so in place of Try again.
  */
 export function useAskRewrite({
   ask,
@@ -56,18 +81,23 @@ export function useAskRewrite({
   isApproval: boolean;
   questionLabel: () => string;
   /** Rewrite's write (`AskBodyProps.rewrite`). */
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   /** The body's root, whose decision block's frame is marked while the agent's wording stands in
    *  place of the block's text. */
   root: Element | null;
 }): AskRewrite {
   const queryClient = useQueryClient();
   const [showingOriginal, setShowingOriginal] = useState(false);
+  const [box, setBox] = useState<{ open: boolean; selectAll: boolean; text: string }>({
+    open: false,
+    selectAll: false,
+    text: "",
+  });
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
-    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
+    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSettled: (_answer, _error, press) => {
       invalidateOwnerReads(queryClient, press.ask);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
@@ -80,12 +110,14 @@ export function useAskRewrite({
   // The rewrite the body shows: the newer of what the press landed with - Dispatch's answer, or a
   // failed press at the instant it was sent - and what the ask's read carries, since the read is
   // refreshed behind the answer or by a live event.
+  const pressInstructions = rewriteOfShown ? rewriting.variables?.instructions : undefined;
   const pressRewrite: TextRewrite | undefined = !rewriteOfShown
     ? undefined
     : rewriting.isError
       ? {
           at: new Date(rewriting.submittedAt).toISOString(),
           by: "person",
+          ...(pressInstructions === undefined ? {} : { instructions: pressInstructions }),
           original: { body: ask.question },
           reason: rewriting.error.message,
           state: "failed",
@@ -105,24 +137,57 @@ export function useAskRewrite({
     return () => frameElement.removeAttribute("data-ask-original");
   }, [root, showsOriginalInBlock]);
   const isOpen = ask.state === "open";
-  const startRewrite = () => {
-    if (!isOpen || isApproval || rewriteRunning) return;
+  const runs = isOpen && !isApproval && !rewriteRunning;
+  const send = (instructions?: string) => {
+    if (!runs) return;
     setShowingOriginal(false);
-    rewriting.mutate({ ask, questionWords: questionLabel() });
+    setBox((held) => ({
+      open: false,
+      selectAll: false,
+      text: instructions === undefined ? held.text : "",
+    }));
+    rewriting.mutate({
+      ask,
+      questionWords: questionLabel(),
+      ...(instructions === undefined ? {} : { instructions }),
+    });
+  };
+  const failedInstructions =
+    shownRewrite?.state === "failed" ? shownRewrite.instructions : undefined;
+  const openBox = () => {
+    if (!runs) return;
+    setBox((held) =>
+      failedInstructions === undefined
+        ? { ...held, open: true, selectAll: false }
+        : { open: true, selectAll: true, text: failedInstructions }
+    );
   };
   const toggleOriginal = () => setShowingOriginal((shown) => !shown);
   return {
     badge: {
-      onRetry: isOpen ? startRewrite : undefined,
+      onRetry: isOpen ? (failedInstructions === undefined ? () => send() : openBox) : undefined,
       onToggle: toggleOriginal,
+      retryWords: failedInstructions === undefined ? undefined : REWRITE_INSTRUCTIONS_WORDS.change,
       rewrite: shownRewrite,
       running: rewritePending,
       showingOriginal: original !== undefined,
       toggleKey: "w",
     },
+    instructions:
+      box.open && runs
+        ? {
+            close: () => setBox((held) => ({ ...held, open: false })),
+            selectAll: box.selectAll,
+            send,
+            setText: (text) => setBox((held) => ({ ...held, selectAll: false, text })),
+            text: box.text,
+          }
+        : undefined,
+    draft: shownRewrite?.state === "rewriting" ? shownRewrite.draft : undefined,
     original,
     running: rewriteRunning,
-    start: startRewrite,
+    start: () => send(),
+    startWithInstructions: openBox,
     toggleOriginal: shownRewrite?.state === "rewritten" ? toggleOriginal : undefined,
   };
 }

@@ -2075,10 +2075,13 @@ export class DispatchApiClient {
    *  press while one runs starts none (`started: false`) and is answered with that one. Needs the
    *  `person` scope; an approval request is refused `409 ASK_KIND_FIXED`, a closed question
    *  `409 ASK_NOT_OPEN`. The route's one success is its `202`, which `Answer` (a `200` or a
-   *  `201`) does not name, so this write names what it is answered with. */
-  rewriteAsk(id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> {
+   *  `201`) does not name, so this write names what it is answered with. `instructions` are the
+   *  person's own, which the rewrite follows within the rules of what a rewrite keeps; without
+   *  them the request has no body. */
+  rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
     const { method, path } = writeRequest("post", "/api/v1/asks/{id}/rewrites", { id });
-    return this.send<AskRewriteAnswer>({ method, path }, bounds);
+    const body = instructions === undefined ? undefined : { instructions };
+    return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
   /** `POST /api/v1/definitions`: what the words a person selected mean where they stand - in an

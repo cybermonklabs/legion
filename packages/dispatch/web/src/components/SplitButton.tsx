@@ -60,7 +60,12 @@ const ON_PAGE = {
 export interface SplitButtonItem {
   id: string;
   label: string;
+  /** The key's `KeyboardEvent.key`, which runs the item while its menu is open. */
   hotkey: string;
+  /** How the item draws its key, where `hotkey` alone does not say it ("⇧R" for "R"). */
+  keyLabel?: string;
+  /** The key as `aria-keyshortcuts` names it, where it is not `hotkey` ("Shift+R"). */
+  keyShortcut?: string;
   /** Why the item cannot run now; set, the item is refused and says this as its tooltip, or
    *  inside `NoTooltips` as its accessible description. */
   refused?: string;
@@ -250,7 +255,7 @@ export function SplitButton({
       {menuOpen ? (
         <AnchoredPanel
           anchorRef={groupRef}
-          className={`z-50 w-60 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
+          className={`z-50 w-68 max-w-[calc(100vw-1rem)] rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
           label="More actions"
           onDismiss={close}
           returnFocusRef={chevronRef}
@@ -305,7 +310,7 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       // The key is drawn beside the label and told to a screen reader as the
                       // item's shortcut, so the item's name is its label alone.
-                      aria-keyshortcuts={item.hotkey}
+                      aria-keyshortcuts={item.keyShortcut ?? item.hotkey}
                       aria-label={item.label}
                       className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
@@ -319,7 +324,7 @@ export function SplitButton({
                       <kbd
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >
-                        {item.hotkey}
+                        {item.keyLabel ?? item.hotkey}
                       </kbd>
                       {described ? (
                         <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>
