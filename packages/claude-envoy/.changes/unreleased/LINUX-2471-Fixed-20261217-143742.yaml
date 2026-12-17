@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  In a Legion pane, the plugin hands each queued message to the Legion bridge as soon as the line
+  before it is written, without waiting for that line's answer. Before, a Send queued behind a
+  message the session had not taken waited inside the plugin, so the bridge never saw it and the
+  person saw no held line: 30 s per message ahead, with no word. The bridge now holds such a Send
+  in its own queue and reports it held. A message whose line the bridge had not answered when the
+  connection to the bridge ended is offered again, and that counts toward no give-up, since the
+  bridge may still hold the line and run it. Each line now gives the time the person's wait for
+  the message began (`wait_start`), so a message that waited in the plugin first, as behind a
+  message whose whole text the plugin reads from Dispatch, is still reported held within 30 s of
+  being sent. A slash command, a BTW, or an effort or model pick still waits in the plugin for each
+  earlier message's first answer. While it waits, the plugin announces it, and each message queued
+  behind it, to a bridge that reads such announcements (`LEGION_CLAUDE_INBOX_WAITING`), so the
+  person sees the held line for those too.
+time: 2026-12-17T14:37:42Z
+custom:
+  Issue: LINUX-2471

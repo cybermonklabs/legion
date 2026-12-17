@@ -106,9 +106,11 @@ export const COMMAND_WAITING_MS = 10_000
  *  notice it sends. */
 export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
 
-/** The most messages whose row of the conversation has not arrived yet. A person's messages are
- *  delivered one at a time and the row follows within a moment; this is the bound that keeps a
- *  message whose row never came from being matched against a much later one. */
+/** The most messages whose row of the conversation has not arrived yet. In a terminal session a
+ *  person's messages are delivered one at a time and the row follows within a moment; in a Legion
+ *  pane the queue hands the bridge each line without waiting for the one before it, and a row is
+ *  matched by its line's id alone. This is the bound that keeps a message whose row never came from
+ *  being matched against a much later one. */
 const AWAITED_ROWS_MAX = 16
 
 /** The most user rows this session remembers that matched no message, and for how long. The
@@ -123,9 +125,8 @@ const UNMATCHED_ROWS_MAX = 64
 const UNMATCHED_ROW_MS = 60 * 60_000
 
 /** The most answered deliveries this session remembers, so a second answer to one asks Dispatch
- *  to post it. A delivery is answered twice at most, within one command's run, and messages are
- *  delivered one at a time; this is the bound that keeps the record from growing for the
- *  session's life. */
+ *  to post it. A delivery is answered twice at most, within one command's run; this is the bound
+ *  that keeps the record from growing for the session's life. */
 const ANSWERED_DELIVERIES_MAX = 64
 
 /** How many recovery passes of one process ask Dispatch to recover a Send whose native write this
@@ -634,6 +635,9 @@ interface PrepareOptions {
   readonly frame?: UserTurnAcceptFrame | undefined
   /** Waits for a Stop after picture reads and before the host write. */
   readonly guardWrite?: GuardPersonWrite
+  /** When the person's wait for the frame began, as the channel took it into its queue: the line
+   *  of a pane's Send carries it (`ChannelNotification.waitStart`). */
+  readonly waitStart?: string
   /** Settles once the channel is done with the frame: the frame's claim on the attempt's
    *  handoff ends then (`UserTurnAcceptOptions.handoffEnds`). */
   readonly handoffEnds: Promise<unknown>
@@ -1478,6 +1482,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     startHandoff: () => void,
     acceptingSessionId: string,
     guardWrite: GuardPersonWrite | undefined,
+    waitStart: string | undefined,
     confirm?: () => Promise<void>,
   ): Promise<PersonWriteOutcome> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
@@ -1619,6 +1624,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               ? {}
               : { publishedAt: inboundTimestamp(envelope.issued_at) }),
             ...(blocks.length > 1 ? { blocks } : {}),
+            ...(waitStart === undefined ? {} : { waitStart }),
           }),
         )
         if (typeof started !== "object" || !("writing" in started)) return started
@@ -2521,6 +2527,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     startHandoff: () => void,
     guardWrite: GuardPersonWrite | undefined,
     acceptingSessionId: string,
+    waitStart: string | undefined,
   ): Promise<PreparedUserTurn> => {
     const { delivery, turn } = accept
     const key = handledAttemptKey(delivery.id, delivery.attempt)
@@ -2567,6 +2574,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           startHandoff,
           acceptingSessionId,
           guardWrite,
+          waitStart,
           confirmWrite,
         )
       } catch (error) {
@@ -2793,6 +2801,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           startHandoff,
           frameOptions?.guardWrite,
           acceptingSessionId,
+          frameOptions?.waitStart,
         )
       })
     },

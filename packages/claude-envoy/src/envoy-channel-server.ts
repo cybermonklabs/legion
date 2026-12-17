@@ -189,9 +189,11 @@ import {
   INBOX_RECEIPTS_VARIABLE,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  INBOX_WAITING_VARIABLE,
   InboxDropError,
   InboxGiveUpError,
   InboxLegacyConflictError,
+  InboxUnansweredError,
   InboxUnrecordedSendError,
   trackPaneCards,
 } from "./legion-inbox"
@@ -362,6 +364,11 @@ export interface ChannelNotification {
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
+  /** When the person's wait for this frame began, as the channel took the frame into its queue,
+   *  in RFC 3339: the Legion bridge counts the frame's wait from it (`wait_start`), since the frame
+   *  can wait in this queue before its line is written, as behind a card whose cut body is read
+   *  whole first. */
+  readonly waitStart?: string
 }
 
 /**
@@ -422,6 +429,29 @@ export interface ChannelNotifier {
   /** Write a rendered Envoy card or Envoy's own notice into a pane. Resolves with the inbox's
    *  outcome, or with nothing from a notifier that cannot withdraw a delivery. */
   card?(notification: ChannelNotification): Promise<ChannelNotificationOutcome | undefined>
+  /** The receiver keeps the lines in the order they were written, answers each by its own id, and
+   *  holds a line behind one it has not decided itself: the Legion bridge's inbox. The delivery
+   *  queue then writes each line once the line before it is written, not once it is answered
+   *  (`createChannelDelivery`). */
+  readonly queuesLines?: boolean
+  /** Announces a frame while it waits in this queue, so the Legion bridge reports it held as it
+   *  reports a queued line: one this session hands Claude Code by another way than a line (a
+   *  person's slash command, a BTW, a pick), and each frame queued behind such a frame, whose line
+   *  waits here until that frame starts. The announcement ends with the function this answers,
+   *  which the queue calls as the frame starts or leaves it, or, for a frame of a line, as its run
+   *  ends, once the bridge has answered that line. It is display state alone: the queue still
+   *  delivers the frame. */
+  announce?(frame: ChannelAnnouncement): () => void
+}
+
+/** A frame announced to the Legion bridge while it waits in the queue (`ChannelNotifier.announce`):
+ *  the id the bridge answers its line by (a person's Send's message, a card's Envoy event), or, for
+ *  a frame that writes no line, its Envoy event; its Dispatch attempt; and the start of its person's
+ *  wait. */
+export interface ChannelAnnouncement {
+  readonly id?: string
+  readonly nativeAttempt: { readonly messageId: string; readonly attempt: number }
+  readonly waitStart: string
 }
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
@@ -443,7 +473,7 @@ type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
   | { readonly settlement: Promise<RelaySettlement | true> }
 type PreparedChannelHandoff =
-  | { readonly handoff: PreparedUserTurn["handoff"] }
+  | { readonly handoff: PreparedUserTurn["handoff"]; readonly modRun?: true }
   | { readonly settle: ReplyOnClose }
 
 interface UserTurnRouting {
@@ -925,8 +955,11 @@ function deliveredDispatchMessage(rendered: RenderInboundResult): string | undef
 }
 
 /**
- * Render inbound Envoy envelopes through the shared renderer and hand each one to the session,
- * one at a time, in the order they were queued.
+ * Render inbound Envoy envelopes through the shared renderer and hand each one to the session in
+ * the order they were queued: one at a time, or, before a notifier that queues lines itself (the
+ * Legion bridge's inbox, `ChannelNotifier.queuesLines`), each once the line before it is written,
+ * so a line behind one Claude Code has not decided reaches the bridge, which holds it and reports
+ * it held.
  *
  * A frame a person's own message, command, pick or BTW (`router`, `./user-turn-router`) is taken
  * by the router and nothing is written as a card; everything else is written to the notifier as
@@ -936,7 +969,9 @@ function deliveredDispatchMessage(rendered: RenderInboundResult): string | undef
  *
  * Dispatch accepts one frame at a time in arrival order, without waiting for earlier host writes.
  * A separate queue keeps the writes in arrival order. A frame whose write the session never
- * confirmed is left unanswered, so Envoy sends it again and the mod writes it once.
+ * confirmed is left unanswered, so Envoy sends it again and the mod writes it once. A frame whose
+ * line the bridge never answered before the inbox's connection ended is offered again with no
+ * failure counted (`InboxUnansweredError`, `deliverRelayed`): the bridge may hold that line still.
  */
 export function createChannelDelivery(input: {
   readonly identity: SessionIdentity
@@ -1017,11 +1052,40 @@ export function createChannelDelivery(input: {
     return entry.withdrawn ? "withdrawn" : work()
   }
 
-  const queued = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work)
-    tail = run.then(
-      () => undefined,
+  /** What settles once each run queued so far has ended: a held line's run ends at the bridge's
+   *  answer that holds it, so this is each earlier frame's first answer. */
+  let ended: Promise<void> = Promise.resolve()
+  /** Each frame handed over by another way than a line that waits, announced, for the runs queued
+   *  before it (`queued`'s `earlier`). Every frame queued behind one waits in this queue, its line
+   *  unwritten, until that frame starts. */
+  const waitingModRuns = new Set<object>()
+  /** For each queued frame of a Dispatch delivery whose run has not started, what announces it to
+   *  the bridge (`ChannelNotifier.announce`) once a frame ahead of it waits in `waitingModRuns`. */
+  const notStarted = new Set<() => void>()
+
+  /** Runs `work` once each run queued before it has ended, or, before a notifier that queues lines
+   *  itself (`ChannelNotifier.queuesLines`), once each has called the release it was given, which
+   *  a run calls as it writes its line. `work` is also given what settles once each run queued
+   *  before it has ended (`ended`), which a frame handed over by another way than a line waits for. */
+  const queued = <T>(
+    work: (release: () => void, earlier: Promise<void>) => Promise<T>,
+  ): Promise<T> => {
+    const slot = Promise.withResolvers<void>()
+    const release = input.notifier.queuesLines === true ? slot.resolve : () => undefined
+    const earlier = ended
+    const run = tail.then(() => work(release, earlier))
+    tail = slot.promise
+    ended = Promise.all([
+      earlier,
+      run.then(
+        () => undefined,
+        () => undefined,
+      ),
+    ]).then(() => undefined)
+    void run.then(
+      () => slot.resolve(),
       (error: unknown) => {
+        slot.resolve()
         if (error instanceof ClosedRelayError) return
         input.stderr(`${DELIVERY_FAILED_LINE}${messageFor(error)}\n`)
       },
@@ -1395,6 +1459,7 @@ export function createChannelDelivery(input: {
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
+      const waitStart = new Date().toISOString()
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
       if (rendered.rejectedDelivery !== undefined) {
@@ -1515,10 +1580,28 @@ export function createChannelDelivery(input: {
           },
         )
       }
+      /** Lets the next frame's run start, from this frame's run on (`queued`). */
+      let releaseQueue: (() => void) | undefined
+      /** Ends this frame's announcement to the bridge, where it made one (`announce`). */
+      let endAnnouncement: (() => void) | undefined
+      /** That announcement is of a frame handed over by another way than a line: it ends as the
+       *  frame starts. */
+      let endsAtStart = false
+      /** Takes this frame out of `waitingModRuns`, where it waits there. */
+      let stopWaiting: (() => void) | undefined
+      /** This frame's line is written, or it has started or its run has ended: it waits in this
+       *  queue no more. */
+      let gone = false
       const startHandoff = (): void => {
         checkRecipient()
         if (entry !== undefined) waiting.delete(entry)
         lifetime.started()
+        gone = true
+        // A path that writes a line writes it in the same synchronous step as this start, and the
+        // next run starts on a later microtask, so the lines reach the notifier in the queue's order.
+        releaseQueue?.()
+        stopWaiting?.()
+        if (endsAtStart) endAnnouncement?.()
       }
       const guardWrite = <T>(write: () => Promise<T>): Promise<T | "withdrawn"> =>
         entry === undefined ? write() : whileQueued(entry, write)
@@ -1543,10 +1626,11 @@ export function createChannelDelivery(input: {
               }
               if (entry?.withdrawn) return undefined
               if (!isUserTurnCandidate(rendered)) {
-                return routing.router.prepare(rendered, checkRecipient, startHandoff, {
+                const btw = await routing.router.prepare(rendered, checkRecipient, startHandoff, {
                   frame,
                   handoffEnds: frameDone.promise,
                 })
+                return btw === undefined ? undefined : { ...btw, modRun: true as const }
               }
               const target = rendered.delivery
               const { state } = routing
@@ -1589,6 +1673,7 @@ export function createChannelDelivery(input: {
                 frame,
                 guardWrite,
                 handoffEnds: frameDone.promise,
+                waitStart,
               })
               const recorded = turn.then(async (write) => {
                 if (write === undefined && entry !== undefined) {
@@ -1598,6 +1683,7 @@ export function createChannelDelivery(input: {
                 if (write?.acceptedKind !== "command") return write
                 await state.queueCommand(key)
                 return {
+                  modRun: true as const,
                   handoff: async () => {
                     // Take the owner before joining the file-write chain: a Stop can persist its
                     // withdrawal while an earlier action holds the attempt. The owned start reads
@@ -1657,10 +1743,51 @@ export function createChannelDelivery(input: {
           () => undefined,
         )
       }
+      /** Announces this frame to the bridge while it waits in this queue (`ChannelNotifier.announce`),
+       *  once, under the id the bridge answers its line by: a person's Send's message (the router's
+       *  `inject`), a card's Envoy event (`notification`). A frame handed over by another way than a
+       *  line goes under its event and ends its announcement as it starts. A frame of a line ends its
+       *  announcement only as its run ends, at the bridge's first answer to that line: the bridge then
+       *  holds the line, which decides the frame's hold from then on, before the announcement ends,
+       *  where a close that came first could clear the hold until the line came. A card that is no
+       *  person's attempt, or names no event, is written under another row or id, so it is not
+       *  announced. */
+      const announce = (write: PreparedChannelHandoff | undefined): void => {
+        const delivery = rendered.delivery
+        if (gone || endAnnouncement !== undefined || entry?.withdrawn === true) return
+        if (input.notifier.announce === undefined || delivery === undefined) return
+        if (write !== undefined && "settle" in write) return
+        const eventId = rendered.envelope?.event_id
+        let id: string | undefined
+        if (write === undefined) {
+          if (!isUserTurnCandidate(rendered) || eventId === undefined) return
+          id = eventId
+        } else id = write.modRun === true ? eventId : delivery.id
+        endsAtStart = write?.modRun === true
+        endAnnouncement = input.notifier.announce({
+          ...(id === undefined ? {} : { id }),
+          nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt },
+          waitStart,
+        })
+      }
+      /** Announces this frame once its preparation says what it hands over, as a frame ahead of it
+       *  begins to wait (`waitingModRuns`). */
+      let blocked = false
+      const announceBlocked = (): void => {
+        if (blocked) return
+        blocked = true
+        void (prepared ?? Promise.resolve(undefined)).then(announce, () => undefined)
+      }
+      if (input.notifier.announce !== undefined && rendered.delivery !== undefined) {
+        notStarted.add(announceBlocked)
+        if (waitingModRuns.size > 0) announceBlocked()
+      }
       /** A held line's settlement (`ChannelHold`): the frame keeps its claim on the attempt's
        *  handoff until it settles, since the delivery stays owned and not yet known until then. */
       let holding: Promise<unknown> | undefined
-      const run = queued<ChannelDeliveryResult>(async () => {
+      const run = queued<ChannelDeliveryResult>(async (release, earlier) => {
+        releaseQueue = release
+        notStarted.delete(announceBlocked)
         const write = prepared === undefined ? undefined : await prepared
         if (entry?.admission !== undefined) {
           const outcome = await entry.admission
@@ -1669,6 +1796,18 @@ export function createChannelDelivery(input: {
         // The Stop withdrew this Send before its handoff, and settles its frame (`finish`).
         if (entry?.withdrawn) return "withdrawn"
         if (write !== undefined && "settle" in write) return { settlement: write.settle() }
+        // A frame handed over by another way than a line keeps no order the bridge keeps, so it
+        // waits, announced, for each earlier frame's first answer, as it did before the queue
+        // wrote lines ahead of their answers. Each frame queued behind it waits here meanwhile, its
+        // line unwritten, so it is announced too.
+        if (write !== undefined && write.modRun === true) {
+          announce(write)
+          const waits = {}
+          waitingModRuns.add(waits)
+          stopWaiting = () => waitingModRuns.delete(waits)
+          for (const queuedBehind of notStarted) queuedBehind()
+          await earlier
+        }
         checkRecipient()
         const shown =
           write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
@@ -1679,7 +1818,7 @@ export function createChannelDelivery(input: {
             ? await guardWrite(async () => {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
-                const card = notification(shown, shown.content)
+                const card = { ...notification(shown, shown.content), waitStart }
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
                   : input.notifier.notification(card)
@@ -1731,6 +1870,13 @@ export function createChannelDelivery(input: {
         list(rendered)
         return true
       })
+      const leaveQueue = (): void => {
+        gone = true
+        notStarted.delete(announceBlocked)
+        stopWaiting?.()
+        endAnnouncement?.()
+      }
+      void run.then(leaveQueue, leaveQueue)
       // Resolved in the run's own settlement where nothing is held, before the caller's await on
       // the run resumes: a recovery the caller starts then finds the frame ended.
       void run.then(
@@ -2225,13 +2371,14 @@ export function createChannelDelivery(input: {
       }
     },
     notice(content, addressed) {
-      const written = queued(async () => {
+      const written = queued(async (release) => {
         if (input.stopping?.() === true) return undefined
         if (addressed !== undefined && addressed !== input.identity.id) {
           throw new Error(
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
+        release()
         return (
           (input.notifier.card !== undefined
             ? await input.notifier.card({ content })
@@ -2837,7 +2984,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
    * listener sends the frame again (from its third delivery on, `done` with a failure notice). A
    * person's Send the bridge could not record (`InboxUnrecordedSendError`) is answered `nak` here
-   * instead, with no throw, so its refusals count toward no give-up and no notice ever names it.
+   * instead, with no throw, so its refusals count toward no give-up and no notice ever names it. So
+   * is a frame whose line the bridge never answered before the inbox's connection ended
+   * (`InboxUnansweredError`): the bridge may hold that line still and hand it to Claude Code, so a
+   * give-up would tell the person of a message that may yet run.
    * Releasing a frame lets the next one prepare without settling this one. Both channel queues
    * stay within the relay's existing window of unacknowledged frames.
    */
@@ -2896,7 +3046,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         await settleGivenUp(owner, frame, error)
         return
       }
-      if (error instanceof InboxUnrecordedSendError) {
+      if (error instanceof InboxUnrecordedSendError || error instanceof InboxUnansweredError) {
         frame.nak()
         return
       }
@@ -4679,6 +4829,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           process.env[INBOX_RECEIPTS_VARIABLE],
           {
             signal: booting.signal,
+            waiting: process.env[INBOX_WAITING_VARIABLE],
             log: (text) => serverStderr(`envoy-channel: ${text}\n`),
           },
         )

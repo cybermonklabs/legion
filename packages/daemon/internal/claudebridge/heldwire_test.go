@@ -1426,3 +1426,434 @@ func TestASupersededUnmarkedLineEndsItsHoldAndTheSendsNextLineKeepsItsOwn(t *tes
 		t.Fatalf("the superseded older line reached Claude Code %d times", n)
 	}
 }
+
+// attemptReasons is the reasons of the Attempt reports calls holds of a, in their order.
+func attemptReasons(calls []heldCall, a HeldAttempt) []HeldReason {
+	var reasons []HeldReason
+	for _, c := range calls {
+		if c.method == "Attempt" && c.attempt == a {
+			reasons = append(reasons, c.reason)
+		}
+	}
+	return reasons
+}
+
+// handedOver is whether the bridge has handed the frame of uuid to Claude Code: its handover record
+// is in the journal, and the bridge writes Claude Code the frame right after. A fake Claude Code
+// held by a frozen frame reads one line past it (readAhead) and no more until it thaws, so a later
+// frame's write shows only in this record until then.
+func handedOver(r *rig, uuid string) bool {
+	return r.journalHolds(JournalHandover, uuid) != nil
+}
+
+// A frame F Claude Code reports nothing of after its hand-over, as a Claude Code stopped right then
+// does, gets no take answer, and the current claude-envoy writes each later line on its connection
+// once the one before it is written, not answered: G, sent a second after F's hand-over, and H, four
+// seconds after it, reach the bridge at once. Each is reported held behind_undecided 20 s after its
+// own wait starts, G at 21 s and H at 24 s, well before F's 30 s bound, and the session's count reads
+// each. G keeps that hold until it goes to Claude Code past F at F's bound, and H, behind G, which
+// Claude Code reports nothing of either, keeps its own until it goes past G at G's: each is then
+// re-reported awaiting_take, and its own evidence governs it. F, then G, then H are written once each.
+func TestSendsBehindAFrozenFrameAreHeldTwentySecondsIntoTheirWaitUntilEachGoes(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	r.waitFor("Claude Code to read F", func() bool { return r.writes(dispatchUUID) == 1 })
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	hLine, hAttempt := guardedSend(t, "h", "dispatch-h", 3, sendScript)
+	gUUID, hUUID := gLine["uuid"].(string), hLine["uuid"].(string)
+	clock.advance(time.Second)
+	chain.writeLine(gLine)
+	r.logged("Envoy delivery g waits")
+	clock.advance(3 * time.Second)
+	chain.writeLine(hLine)
+	r.logged("Envoy delivery h waits")
+	clock.advance(untakenReportAfter - 3*time.Second - time.Millisecond)
+	if reasons := attemptReasons(held.taken(), gAttempt); len(reasons) != 0 {
+		t.Fatalf("G was reported %v before it had waited %v", reasons, untakenReportAfter)
+	}
+	clock.advance(time.Millisecond)
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+	clock.advance(3 * time.Second)
+	r.reported(held, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+	chain.noAnswer()
+	clock.advance(unreadBound - clock.time())
+	chain.undecidedAnswer("frozen")
+	r.waitFor("G to go past F at F's bound", func() bool { return r.writes(gUUID) == 1 })
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldAwaitingTake})
+	clock.advance(2*unreadBound - clock.time() - time.Millisecond)
+	if reasons := attemptReasons(held.taken(), hAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided}) || handedOver(r, hUUID) {
+		t.Fatalf("H, still queued behind G, was reported %v and handed over %v, want its hold kept and nothing handed over", reasons, handedOver(r, hUUID))
+	}
+	clock.advance(time.Millisecond)
+	r.waitFor("H to go past G at G's bound", func() bool { return handedOver(r, hUUID) })
+	calls := r.reported(held, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldAwaitingTake})
+	if reasons := attemptReasons(calls, hAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided, HeldAwaitingTake}) {
+		t.Fatalf("H was reported %v, want behind_undecided until it went, then awaiting_take:\n%s", reasons, heldCallsString(calls))
+	}
+	r.release("thaw")
+	r.waitFor("Claude Code, thawed, to read H", func() bool { return r.writes(hUUID) == 1 })
+	writtenInOrder(t, r, dispatchUUID, gUUID, hUUID)
+}
+
+// Behind three frames Claude Code reports nothing of, each handed over in turn as the one before it
+// goes past at its 30 s bound, the fourth Send S is reported held behind_undecided 20 s after its own
+// wait starts, within 30 s of it, and keeps that hold, never re-reported, until it goes to Claude
+// Code past the third frame at that frame's bound, 90 s after the first's hand-over: it is then
+// re-reported awaiting_take.
+func TestTheFourthSendBehindThreeFrozenFramesKeepsItsHeldLineUntilItGoes(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	r.waitFor("Claude Code to read the first frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	ahead := []string{dispatchUUID}
+	for i, id := range []string{"f2", "f3"} {
+		line, _ := guardedSend(t, id, "dispatch-"+id, uint32(i+2), sendScript)
+		clock.advance(time.Second)
+		chain.writeLine(line)
+		r.logged("Envoy delivery " + id + " waits")
+		ahead = append(ahead, line["uuid"].(string))
+	}
+	sLine, sAttempt := guardedSend(t, "s", "dispatch-s", 4, sendScript)
+	sUUID := sLine["uuid"].(string)
+	clock.advance(time.Second)
+	chain.writeLine(sLine)
+	r.logged("Envoy delivery s waits")
+	waits := clock.time()
+	clock.advance(untakenReportAfter)
+	r.reported(held, heldCall{method: "Attempt", attempt: sAttempt, reason: HeldBehindUndecided})
+	if waited := clock.time() - waits; waited > unreadBound {
+		t.Fatalf("S was reported held %v after its wait began, past %v", waited, unreadBound)
+	}
+	for i, uuid := range ahead[1:] {
+		clock.advance(time.Duration(i+1)*unreadBound - clock.time())
+		r.waitFor("the next frame ahead of S to go at the bound of the one before it", func() bool { return handedOver(r, uuid) })
+		if reasons := attemptReasons(held.taken(), sAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided}) || handedOver(r, sUUID) {
+			t.Fatalf("S, still queued, was reported %v and handed over %v, want its hold kept and nothing handed over", reasons, handedOver(r, sUUID))
+		}
+	}
+	clock.advance(3*unreadBound - clock.time())
+	r.waitFor("S to go past the third frame at its bound", func() bool { return handedOver(r, sUUID) })
+	calls := r.reported(held, heldCall{method: "Attempt", attempt: sAttempt, reason: HeldAwaitingTake})
+	if reasons := attemptReasons(calls, sAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided, HeldAwaitingTake}) {
+		t.Fatalf("S was reported %v, want behind_undecided until it went, then awaiting_take:\n%s", reasons, heldCallsString(calls))
+	}
+	r.release("thaw")
+	r.waitFor("Claude Code, thawed, to read S", func() bool { return r.writes(sUUID) == 1 })
+	writtenInOrder(t, r, append(ahead, sUUID)...)
+}
+
+// A Send queued behind a frame Claude Code takes within 20 s, by its echo after its started state,
+// waits behind that frame's running turn, however long the turn runs, and is never reported held
+// behind_undecided, nor counted in the session's holds: the frame had its take before the Send's
+// 20 s. Once the turn ends, the Send goes to Claude Code and is taken, after the frame.
+func TestASendBehindAFrameTakenWithinTwentySecondsShowsNoHeldLine(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("running", dispatchUUID, "script gate:go,queued,started,init,echo,gate:run,assistant,result:self:1,completed"))
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	clock.advance(time.Second)
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	chain.writeLine(gLine)
+	r.logged("Envoy delivery g waits for the next step")
+	clock.advance(untakenReportAfter / 2)
+	r.release("go")
+	r.logged("Envoy delivery running is taken: its echo")
+	clock.advance(10 * unreadBound)
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool {
+		calls := held.taken()
+		return slices.Contains(attemptReasons(calls, gAttempt), HeldBehindUndecided) || counted(calls)
+	}) {
+		t.Fatalf("a Send behind a running turn was reported held, or counted:\n%s", heldCallsString(held.taken()))
+	}
+	r.release("run")
+	r.takenOnceSynced(chain, "running")
+	r.takenOnceSynced(chain, "g")
+	r.stepEnds()
+	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string))
+}
+
+// A Send whose client held it in its own queue before writing its line, as behind a card whose
+// cut body the client reads whole for 10 s first, gives the start of its person's wait on the line
+// (wait_start). Behind a frame Claude Code reports nothing of, the bridge counts its 20 s from that
+// start, not from the line's arrival, so the Send is reported held behind_undecided within 30 s
+// of being sent, though it reached the bridge 10 s late.
+func TestASendWhoseLineCameLateIsHeldTwentySecondsFromItsWaitStart(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	r.waitFor("Claude Code to read F", func() bool { return r.writes(dispatchUUID) == 1 })
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	sent := clock.time() + time.Second
+	gLine["wait_start"] = time.Unix(0, 0).Add(sent).UTC().Format(time.RFC3339Nano)
+	clock.advance(sent + 10*time.Second - clock.time())
+	chain.writeLine(gLine)
+	r.logged("Envoy delivery g waits")
+	clock.advance(sent + untakenReportAfter - clock.time())
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	if waited := clock.time() - sent; waited > unreadBound {
+		t.Fatalf("G was reported held %v after it was sent, past %v", waited, unreadBound)
+	}
+	r.release("thaw")
+}
+
+// A person's slash command that its client runs by another way than an inbox line waits in the
+// client's own queue behind three lines Claude Code reports nothing of, and the client announces it
+// on a connection of its own (a waiting line). The bridge reports it held behind_undecided 20 s
+// after its wait starts, within 30 s, and counts it in the session's holds beside the two Sends
+// queued behind the first line. Once its client starts it, or withdraws it, the client closes that
+// connection, and the hold ends at once, while the Sends keep theirs.
+func TestAnAnnouncedCommandBehindFrozenLinesIsHeldUntilItsAnnouncementEnds(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	r.waitFor("Claude Code to read the first line", func() bool { return r.writes(dispatchUUID) == 1 })
+	var sendAttempts []HeldAttempt
+	for i, id := range []string{"f2", "f3"} {
+		line, attempt := guardedSend(t, id, "dispatch-"+id, uint32(i+2), sendScript)
+		clock.advance(time.Second)
+		chain.writeLine(line)
+		r.logged("Envoy delivery " + id + " waits")
+		sendAttempts = append(sendAttempts, attempt)
+	}
+	kLine, kAttempt := guardedSend(t, "k", "dispatch-k", 5, "/compact")
+	clock.advance(time.Second)
+	sent := clock.time()
+	announced := r.dialInbox()
+	announced.writeLine(waitingLine(kLine, sent))
+	r.logged("Envoy delivery k is announced waiting in its client's queue")
+	clock.advance(untakenReportAfter)
+	r.reported(held, heldCall{method: "Attempt", attempt: kAttempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
+	if waited := clock.time() - sent; waited > unreadBound {
+		t.Fatalf("the command was reported held %v after its wait began, past %v", waited, unreadBound)
+	}
+	if err := announced.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	calls := r.reported(held, heldCall{method: "Attempt", attempt: kAttempt, reason: HeldNone})
+	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+	for _, a := range sendAttempts {
+		if reasons := attemptReasons(calls, a); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided}) {
+			t.Fatalf("Send %+v was reported %v, want its hold kept:\n%s", a, reasons, heldCallsString(calls))
+		}
+	}
+	if n := r.writes(kLine["uuid"].(string)); n != 0 {
+		t.Fatalf("the bridge wrote the announced command to Claude Code %d times", n)
+	}
+	r.release("thaw")
+}
+
+// waitingLine is the waiting line that announces the frame of line, which its client keeps in its
+// own queue, under the id and row ids that line carries, its person's wait having begun at
+// waitStart on the test's clock.
+func waitingLine(line map[string]any, waitStart time.Duration) map[string]any {
+	return map[string]any{
+		"kind": "waiting", "id": line["id"], "uuid": line["uuid"], "legacy_uuid": line["legacy_uuid"],
+		"message": line["message"], "wait_start": time.Unix(0, 0).Add(waitStart).UTC().Format(time.RFC3339Nano),
+	}
+}
+
+// A person's Send its client keeps in its own queue behind a slash command, which waits there behind
+// a line Claude Code reports nothing of, is announced on a connection of its own as the command is,
+// under the id and row ids its line will carry. The bridge reports both held behind_undecided 20 s
+// after their wait starts, and counts both. Once the command starts, its client ends the command's
+// announcement and writes the Send's line, and ends the Send's announcement only after that: the
+// command's hold ends, and the Send keeps the hold its announcement made, counted once, while its
+// line waits queued behind the frozen line. It then goes as a queued line goes: it is re-reported
+// awaiting_take as it goes to Claude Code past that line at its bound.
+func TestASendAnnouncedBehindAWaitingCommandKeepsItsHoldOnceItsLineComes(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	r.waitFor("Claude Code to read the frozen line", func() bool { return r.writes(dispatchUUID) == 1 })
+	kLine, kAttempt := guardedSend(t, "k", "dispatch-k", 2, "/compact")
+	lLine, lAttempt := guardedSend(t, "l", "dispatch-l", 3, sendScript)
+	lUUID := lLine["uuid"].(string)
+	clock.advance(time.Second)
+	sent := clock.time()
+	command := r.dialInbox()
+	command.writeLine(waitingLine(kLine, sent))
+	r.logged("Envoy delivery k is announced waiting in its client's queue")
+	send := r.dialInbox()
+	send.writeLine(waitingLine(lLine, sent))
+	r.logged("Envoy delivery l is announced waiting in its client's queue")
+	clock.advance(untakenReportAfter)
+	r.reported(held, heldCall{method: "Attempt", attempt: kAttempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Attempt", attempt: lAttempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+	if err := command.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.reported(held, heldCall{method: "Attempt", attempt: kAttempt, reason: HeldNone})
+	r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+	lLine["wait_start"] = waitingLine(lLine, sent)["wait_start"]
+	chain.writeLine(lLine)
+	r.logged("Envoy delivery l waits")
+	if err := send.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.logged("Envoy delivery l is announced no more")
+	calls := held.taken()
+	if reasons := attemptReasons(calls, lAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided}) {
+		t.Fatalf("the Send, its line queued, was reported %v once its announcement ended, want its hold kept:\n%s", reasons, heldCallsString(calls))
+	}
+	var session heldCall
+	for _, c := range calls {
+		if c.method == "Session" {
+			session = c
+		}
+	}
+	if session != (heldCall{method: "Session", count: 1, reason: HeldBehindUndecided}) {
+		t.Fatalf("the session's held line reads %+v, want the Send counted once:\n%s", session, heldCallsString(calls))
+	}
+	clock.advance(unreadBound - clock.time())
+	chain.undecidedAnswer("frozen")
+	r.waitFor("the Send to go past the frozen line at its bound", func() bool { return handedOver(r, lUUID) })
+	calls = r.reported(held, heldCall{method: "Attempt", attempt: lAttempt, reason: HeldAwaitingTake})
+	if reasons := attemptReasons(calls, lAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided, HeldAwaitingTake}) {
+		t.Fatalf("the Send was reported %v, want behind_undecided until it went, then awaiting_take:\n%s", reasons, heldCallsString(calls))
+	}
+	if n := r.writes(kLine["uuid"].(string)); n != 0 {
+		t.Fatalf("the bridge wrote the announced command to Claude Code %d times", n)
+	}
+	r.release("thaw")
+}
+
+// syncGate holds each fsync of Claude Code's transcript while it is held, as a disk that has not
+// caught up does, so a take can come before its row's sync.
+type syncGate struct {
+	mu   sync.Mutex
+	held chan struct{}
+}
+
+func (g *syncGate) sync(file *os.File) error {
+	g.mu.Lock()
+	held := g.held
+	g.mu.Unlock()
+	if held != nil {
+		<-held
+	}
+	return file.Sync()
+}
+
+// hold holds each later fsync until release.
+func (g *syncGate) hold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held = make(chan struct{})
+}
+
+// release lets each held fsync and each later one go on.
+func (g *syncGate) release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held != nil {
+		close(g.held)
+		g.held = nil
+	}
+}
+
+// A person's marked Send queued, or announced while its client keeps it in its own queue and then
+// queued once its line comes, behind a frame Claude Code reports nothing of, is held
+// behind_undecided at 20 s and counted. An announced Send's line comes while its announcement is
+// still open, since its client ends a line's announcement only at the bridge's first answer to
+// that line, and the bridge keeps one hold of the attempt: the session's count reads the Send
+// once, never twice. Once the frame ahead is taken the Send is re-reported awaiting_take, which
+// leaves the count. Claude Code then takes the Send before any sync covers its row, so its take is
+// answered take_unrecorded: its hold stays awaiting_take, with no none written between its take
+// and that hold, until its settled line clears it once a sync covers the row. Nothing holds it
+// again while an announcement is still open, nor once that ends.
+func TestASendHeldThenTakenBeforeItsRowsSyncGoesStraightToAwaitingTake(t *testing.T) {
+	for _, announced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "queued", true: "announced"}[announced], func(t *testing.T) {
+			held, clock, gate := &fakeHeld{}, &advanceClock{}, &syncGate{}
+			r := lifecycleShownWith(t, clock, func(cfg *Config) { cfg.Held, cfg.syncTranscript = held, gate.sync })
+			// Registered after the rig's cleanup, so it runs first: the bridge's end waits on no held fsync.
+			t.Cleanup(gate.release)
+			chain := r.dialInbox()
+			chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+			r.waitFor("Claude Code to read the frozen line", func() bool { return r.writes(dispatchUUID) == 1 })
+			lLine, lAttempt := guardedSend(t, "l", "dispatch-l", 2, sendScript)
+			clock.advance(time.Second)
+			sent := clock.time()
+			var announcement *inboxClient
+			if announced {
+				announcement = r.dialInbox()
+				announcement.writeLine(waitingLine(lLine, sent))
+				r.logged("Envoy delivery l is announced waiting in its client's queue")
+			} else {
+				chain.writeLine(lLine)
+				r.logged("Envoy delivery l waits")
+			}
+			clock.advance(untakenReportAfter)
+			r.reported(held, heldCall{method: "Attempt", attempt: lAttempt, reason: HeldBehindUndecided})
+			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+			if announced {
+				clock.advance(4 * time.Second)
+				lLine["wait_start"] = waitingLine(lLine, sent)["wait_start"]
+				chain.writeLine(lLine)
+				r.logged("Envoy delivery l waits")
+				if reasons := attemptReasons(held.taken(), lAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided}) {
+					t.Fatalf("the Send, announced and queued, was reported %v, want its one hold kept:\n%s", reasons, heldCallsString(held.taken()))
+				}
+			}
+			gate.hold()
+			r.release("thaw")
+			if got := chain.answer(); got.ID != "frozen" || got.OK || got.Code != codeTakeUnrecorded {
+				t.Fatalf("the frame ahead got %+v before its row's sync, want %s; the bridge logged:\n%s", got, codeTakeUnrecorded, r.log)
+			}
+			if reasons := attemptReasons(held.taken(), lAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided, HeldAwaitingTake}) {
+				t.Fatalf("once the frame ahead was taken the Send was reported %v, want behind_undecided and then awaiting_take:\n%s", reasons, heldCallsString(held.taken()))
+			}
+			if got := chain.answer(); got.ID != "l" || got.OK || got.Code != codeTakeUnrecorded {
+				t.Fatalf("the Send got %+v before its row's sync, want %s; the bridge logged:\n%s", got, codeTakeUnrecorded, r.log)
+			}
+			calls := held.taken()
+			if reasons := attemptReasons(calls, lAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided, HeldAwaitingTake}) {
+				t.Fatalf("by its take answer, its row unsynced, the Send was reported %v, want its awaiting_take kept with no none between its take and its settled line:\n%s", reasons, heldCallsString(calls))
+			}
+			var last heldCall
+			for _, c := range calls {
+				if c.method != "Session" {
+					continue
+				}
+				if c.count > 1 {
+					t.Fatalf("the session's held line read %d, want the Send counted once:\n%s", c.count, heldCallsString(calls))
+				}
+				last = c
+			}
+			if last != (heldCall{method: "Session", count: 0, reason: HeldNone}) {
+				t.Fatalf("the session's held line read %+v by the Send's take answer, want none counted:\n%s", last, heldCallsString(calls))
+			}
+			gate.release()
+			r.acknowledgedOnce(JournalAckSettled, "frozen")
+			r.acknowledgedOnce(JournalAckSettled, "l")
+			r.waitFor("the Send's hold cleared once its settled line went out", func() bool {
+				return slices.Equal(attemptReasons(held.taken(), lAttempt), []HeldReason{HeldBehindUndecided, HeldAwaitingTake, HeldNone})
+			})
+			if announced {
+				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return len(attemptReasons(held.taken(), lAttempt)) > 3 }) {
+					t.Fatalf("the Send was held again after its settled line while its announcement was open:\n%s", heldCallsString(held.taken()))
+				}
+				if err := announcement.conn.Close(); err != nil {
+					t.Fatal(err)
+				}
+				r.logged("Envoy delivery l is announced no more")
+			}
+			if reasons := attemptReasons(held.taken(), lAttempt); len(reasons) != 3 {
+				t.Fatalf("the Send was reported %v, want nothing after its settled line's none:\n%s", reasons, heldCallsString(held.taken()))
+			}
+			r.stepEnds()
+			writtenInOrder(t, r, dispatchUUID, lLine["uuid"].(string))
+		})
+	}
+}

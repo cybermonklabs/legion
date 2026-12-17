@@ -6,6 +6,7 @@ import { z } from "zod"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
 import type {
+  ChannelAnnouncement,
   ChannelHold,
   ChannelNotification,
   ChannelNotificationOutcome,
@@ -33,6 +34,13 @@ export const INBOX_ATTEMPT_ROWS_VARIABLE = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
  *  later `settled` and `refused` lines on a receipts connection, only when this variable names its
  *  own inbox socket: one inherited from an older bridge's parent advertises nothing. */
 export const INBOX_RECEIPTS_VARIABLE = "LEGION_CLAUDE_INBOX_RECEIPTS"
+
+/** A bridge reads a waiting line, the announcement of a frame that waits in the session's own queue
+ *  (`ChannelNotifier.announce`): one this session hands Claude Code by another way than an inbox
+ *  line, or one queued behind such a frame whose line is not written yet. It reads one only when
+ *  this variable names its own inbox socket; one inherited from an older bridge's parent advertises
+ *  nothing. */
+export const INBOX_WAITING_VARIABLE = "LEGION_CLAUDE_INBOX_WAITING"
 
 /**
  * The row ids the bridge's line of a person's Send, and of a card of that Send's attempt, carry.
@@ -114,12 +122,24 @@ function isId(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== ""
 }
 
-function answerFor(line: string, id: string): Record<string, unknown> {
+/** The bridge's answer `line`, which names the line it answers by that line's own id. */
+function answerOf(line: string): Record<string, unknown> & { readonly id: string } {
   const parsed: unknown = JSON.parse(line)
-  if (parsed === null || typeof parsed !== "object" || !("id" in parsed) || parsed.id !== id) {
-    throw new Error(`the Legion inbox did not answer with id ${id}`)
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    !("id" in parsed) ||
+    typeof parsed.id !== "string"
+  ) {
+    throw new Error("the Legion inbox answered with no id")
   }
-  return parsed as Record<string, unknown>
+  return parsed as Record<string, unknown> & { readonly id: string }
+}
+
+function answerFor(line: string, id: string): Record<string, unknown> {
+  const answer = answerOf(line)
+  if (answer.id !== id) throw new Error(`the Legion inbox did not answer with id ${id}`)
+  return answer
 }
 
 /** Each socket owns its line buffer. Closing it ends those reads before a reconnect starts. */
@@ -268,6 +288,21 @@ export class InboxUnrecordedSendError extends Error {
   }
 }
 
+/** A line written on a connection to the bridge that ended before the bridge answered it. The
+ *  bridge reads each line as it comes and keeps it queued whatever becomes of the connection, so
+ *  it may still hand the line to Claude Code: the relay offers the frame again, and the failure
+ *  counts toward no give-up. A connection that never opened carried no line to the bridge, and its
+ *  failure rejects as itself. */
+export class InboxUnansweredError extends Error {
+  override readonly name = "InboxUnansweredError"
+
+  constructor(id: string, cause: Error) {
+    super(`the connection ended before the bridge answered delivery ${id}: ${cause.message}`, {
+      cause,
+    })
+  }
+}
+
 /** The lasting drop a bridge names on its answer that Claude Code did not take a line, or on the
  *  `refused` line of a held one (`drop`): `hook`, where a `UserPromptSubmit` hook dropped the line
  *  from Claude Code's queue or blocked it at its turn's start, and `prompt_check`, where Claude Code
@@ -391,6 +426,11 @@ export interface InboxNotifier {
   readonly rows: InboxRows
   /** Present only where the bridge takes receipts (`INBOX_RECEIPTS_VARIABLE`). */
   readonly receipts?: InboxReceipts | undefined
+  /** The bridge keeps the lines in its own queue, in the order they are written, and holds and
+   *  reports a line behind one Claude Code has not decided (`ChannelNotifier.queuesLines`). */
+  readonly queuesLines?: true
+  /** Present only where the bridge reads waiting lines (`INBOX_WAITING_VARIABLE`). */
+  readonly announce?: (frame: ChannelAnnouncement) => () => void
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
 }
 
@@ -401,6 +441,9 @@ export interface InboxNotifierOptions {
   /** Reopens the receipts connection after `ms`, and answers how to cancel that: `setTimeout`
    *  unless a test names another. */
   readonly reopenAfter?: (reopen: () => void, ms: number) => () => void
+  /** The value of `INBOX_WAITING_VARIABLE`: the notifier announces waiting frames only where it
+   *  names the inbox socket itself. */
+  readonly waiting?: string | undefined
 }
 
 function reopenWithTimer(reopen: () => void, ms: number): () => void {
@@ -461,11 +504,14 @@ export function createInboxNotifier(
   const { signal, log, reopenAfter = reopenWithTimer } = options
   const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
   const takesReceipts = receiptsVariable === socketPath
+  const announces = options.waiting === socketPath
   interface Waiting {
     readonly id: string
     answered(answer: Record<string, unknown>, line: string): void
     failed(error: Error): void
   }
+  /** A connection that carries delivery lines, and the lines on it that wait for their answers,
+   *  oldest first. */
   interface Connection {
     readonly socket: Socket
     readonly waiting: Waiting[]
@@ -547,20 +593,31 @@ export function createInboxNotifier(
   const connected = (): Connection => {
     if (current !== undefined && !current.socket.destroyed) return current
     const waiting: Waiting[] = []
+    let opened = false
     const socket = connectInbox(
       socketPath,
       (line) => {
-        const pending = waiting[0]
-        if (pending === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
-        const answer = answerFor(line, pending.id)
-        waiting.shift()
-        pending.answered(answer, line)
+        // The bridge answers each line by its own id (`InboxAnswer`), so an answer is paired with
+        // the oldest line of that id still waiting here, whatever was written after that line:
+        // the queue writes each line before the one ahead of it is answered.
+        const answer = answerOf(line)
+        const at = waiting.findIndex((pending) => pending.id === answer.id)
+        if (at < 0) {
+          throw new Error(`the Legion inbox answered ${answer.id}, which no line here waits on`)
+        }
+        const [pending] = waiting.splice(at, 1)
+        pending?.answered(answer, line)
       },
       (error) => {
         if (current?.socket === socket) current = undefined
-        for (const pending of waiting.splice(0)) pending.failed(error)
+        for (const pending of waiting.splice(0)) {
+          pending.failed(opened ? new InboxUnansweredError(pending.id, error) : error)
+        }
       },
     )
+    socket.once("connect", () => {
+      opened = true
+    })
     current = { socket, waiting }
     return current
   }
@@ -922,6 +979,36 @@ export function createInboxNotifier(
 
   return {
     rows,
+    queuesLines: true,
+    // A waiting line owes no answer, and its own connection carries nothing else: closing that
+    // connection, as the frame starts or leaves the queue, ends the announcement. An older bridge's
+    // refusal of the line is read and dropped.
+    ...(announces
+      ? {
+          announce: (frame: ChannelAnnouncement) => {
+            const id = frame.id ?? randomUUID()
+            const { uuid, legacy } = inboxLineRows({ nativeAttempt: frame.nativeAttempt }, id, rows)
+            const socket = connectInbox(
+              socketPath,
+              () => undefined,
+              () => undefined,
+            )
+            socket.write(
+              `${JSON.stringify({
+                kind: "waiting",
+                id,
+                uuid,
+                ...(legacy === undefined ? {} : { legacy_uuid: legacy }),
+                message: frame.nativeAttempt.messageId,
+                wait_start: frame.waitStart,
+              })}\n`,
+            )
+            return () => {
+              socket.end()
+            }
+          },
+        }
+      : {}),
     receipts: takesReceipts
       ? {
           bind(next) {
@@ -977,6 +1064,7 @@ export function createInboxNotifier(
         blocks: notification.blocks,
         message: notification.messageId,
         published_at: notification.publishedAt,
+        wait_start: notification.waitStart,
         ...(takesReceipts ? { take_receipts: true } : {}),
         ...(marked ? { rehand_uuid: true } : {}),
         // A Send this session accepted as its user's turn is handed to Claude Code only once its
@@ -1140,8 +1228,10 @@ export interface PaneCardInbox extends ChannelNotifier {
 }
 
 const PANE_CARD_PREFIX = "envoy:\n"
-// The delivery queue sends one card at a time. Only acknowledged cards whose mod event has
-// not arrived can accumulate here. Never keep their text, or keep waiting after a handover.
+// The delivery queue writes each card once the line before it is written, so the cards the bridge
+// has not answered yet accumulate here beside the acknowledged ones whose mod event has not
+// arrived. The bridge reads 64 lines of a connection ahead of its answers (`inboxPending`). Never
+// keep their text, or keep waiting after a handover.
 const PANE_CARD_LIMIT = 64
 const PANE_CARD_ECHO_MS = 30_000
 
@@ -1191,6 +1281,8 @@ export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneC
 
   return {
     notification: (input) => inbox.notification(input),
+    ...(inbox.queuesLines === true ? { queuesLines: true } : {}),
+    ...(inbox.announce === undefined ? {} : { announce: inbox.announce }),
     async card(input) {
       const { content } = input
       const split = content.lastIndexOf("\n")

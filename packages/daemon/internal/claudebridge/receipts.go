@@ -260,9 +260,14 @@ func (b *bridge) sendReceipt(w *receiptsWatch, line receiptLine) bool {
 
 // awaitTake reports the attempt of d, a person's Send held for its row's sync (holdUnsynced), held
 // awaiting_take: its take is durable and only its row's sync decides what its client is told. No
-// session's count counts such a hold, so the session's report stays as it is.
+// session's count counts such a hold, so the session's report stays as it is. A hold of d already
+// awaiting_take, as unhold leaves it at such a take, stands as it is.
 func (b *bridge) awaitTake(d delivery) {
 	if b.cfg.Held == nil {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if held, ok := b.heldSends[key]; ok && held.reason == HeldAwaitingTake {
 		return
 	}
 	s, ok := heldTarget(d)
@@ -273,7 +278,7 @@ func (b *bridge) awaitTake(d delivery) {
 	if b.heldSends == nil {
 		b.heldSends = make(map[JournalAttempt]heldLine)
 	}
-	b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}] = s
+	b.heldSends[key] = s
 	b.reportHeld(s, HeldAwaitingTake)
 }
 
@@ -404,7 +409,6 @@ func (b *bridge) answerSynced(d delivery) {
 		return
 	}
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
-	s := b.attempts[a]
 	switch synced, found, lost := b.rows.rowSync(b.rowOf(a)); {
 	case b.journal.settledAcked(a):
 		b.log.Printf("Envoy delivery %s is taken: the journal holds its client's durable ack of its settled line, so it is answered taken from that record and owes no second one", d.id)
@@ -413,11 +417,29 @@ func (b *bridge) answerSynced(d delivery) {
 		b.settleSynced(d)
 	case lost:
 		b.refuseUnsynced(d, unsyncedLost, false)
-	case !found && s != nil && s.earlier && s.outcome == recoveredTaken:
+	case b.restartFoundNoRow(a, found):
 		b.refuseUnsynced(d, "the restart's read of the transcript found no row of it", false)
 	default:
 		b.holdUnsynced(d, found)
 	}
+}
+
+// takeAwaitsSync is whether answerSynced answers the durable take of d codeTakeUnrecorded and holds
+// its attempt awaiting_take for its row's sync (holdUnsynced), its last branch.
+func (b *bridge) takeAwaitsSync(d delivery) bool {
+	if !syncAnswered(d) {
+		return false
+	}
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	synced, found, lost := b.rows.rowSync(b.rowOf(a))
+	return !b.journal.settledAcked(a) && !synced && !lost && !b.restartFoundNoRow(a, found)
+}
+
+// restartFoundNoRow is whether a, a take an earlier bridge recorded, has no row the restart's read
+// of the transcript found (found), so its row will never be synced (answerSynced).
+func (b *bridge) restartFoundNoRow(a JournalAttempt, found bool) bool {
+	s := b.attempts[a]
+	return !found && s != nil && s.earlier && s.outcome == recoveredTaken
 }
 
 // settledAcked is whether the journal holds a durable ack of a's settled line after a's newest

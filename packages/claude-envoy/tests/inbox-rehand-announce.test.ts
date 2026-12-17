@@ -217,6 +217,63 @@ test("a rehand line of a person's Send whose line waits for its answer is acknow
   expect(await settled("the Send's take", sending)).toBe("taken")
 })
 
+// The plugin writes each line once the one before it is written, so the lines of several person's
+// Sends wait for their answers at the bridge at once. The bridge announces that it hands the middle
+// one over again under a row id of its own: the plugin saves that row id for that line alone, before
+// it acknowledges the announcement, and each line is then taken.
+test("a rehand line of one of several person's Sends whose lines wait at the bridge is acknowledged once the host saved its row id for that line alone, and each line is taken", async () => {
+  const path = join(scratch(), "inbox.sock")
+  const answer = Promise.withResolvers<void>()
+  const inbox = await bridge(path, "ok", { answered: answer.promise })
+  const lifetime = new AbortController()
+  lifetimes.push(lifetime)
+  const notifier = createInboxNotifier(path, path, path, { signal: lifetime.signal })
+  const rows: (readonly [readonly [string, string], string])[] = []
+  const host: InboxReceiptsHost = {
+    saved: [],
+    save: async () => undefined,
+    saveTake: async () => undefined,
+    saveRow: async (hold, row) => {
+      rows.push([hold, row])
+    },
+    settled: async () => undefined,
+    refused: async () => undefined,
+    unread: async () => undefined,
+    handedOver: async () => undefined,
+  }
+  notifier.receipts?.bind(host)
+  const sendOf = (message: string) => ({
+    content: "stored words",
+    eventId: message,
+    messageId: message,
+    nativeAttempt: { messageId: message, attempt: 1 },
+  })
+  const sending = [
+    sendOf("33333333-3333-4333-8333-333333333331"),
+    SEND,
+    sendOf("33333333-3333-4333-8333-333333333335"),
+  ].map((send) => notifier.notification(send))
+  for (const each of sending) void each.catch(() => undefined)
+  await until("the three lines at the bridge, none answered", () =>
+    inbox.lines.filter((line) => line.kind === undefined).length === 3 ? true : undefined,
+  )
+  await until("the receipts connection of the waiting lines", () => inbox.receipts[0])
+  await inbox.announce(ROW)
+  await until("the acknowledgement", () => inbox.acks("rehand")[0])
+  const sent = inbox.send()
+  if (sent === undefined) throw new Error("the bridge has no line of the Send")
+  expect(rows).toEqual([[[MESSAGE, sent.uuid], ROW]])
+  expect(inbox.acks("rehand")).toEqual([
+    { kind: "ack", id: MESSAGE, uuid: sent.uuid, of: "rehand" },
+  ])
+  answer.resolve()
+  expect(await settled("the three takes", Promise.all(sending))).toEqual([
+    "taken",
+    "taken",
+    "taken",
+  ])
+})
+
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
  *  Code's transcript finds. */

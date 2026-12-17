@@ -82,6 +82,9 @@ type event struct {
 	// acknowledgements (receipts.go).
 	receipts, unreceipts *receiptsWatch
 	ack                  *receiptAck
+	// announce and unannounce begin and end a client's announcement of a frame that waits in its
+	// own queue (InboxWaitingVariable).
+	announce, unannounce *announcedFrame
 }
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
@@ -117,6 +120,10 @@ type delivery struct {
 	seq       uint64
 	readBound <-chan time.Time
 	rewrite   bool
+	// queuedAt is when it began to wait in this bridge's queue: its arrival, or, for a frame
+	// queued otherwise, as a restart restores it, when the bridge first weighed its wait
+	// (untakenDue).
+	queuedAt time.Time
 	// receipts is the line's take_receipts mark: its client reads the answers and receipt lines
 	// of InboxReceiptsVariable. rowSeen is its row_seen mark (InboxDelivery.RowSeen): the bridge
 	// never hands it to Claude Code (answerSeen).
@@ -570,6 +577,15 @@ type bridge struct {
 	heldCount    int
 	heldReason   HeldReason
 	heldEnded    bool
+	// untakenSince is when the queue last began to wait on a frame Claude Code may never take
+	// (untakenAhead), zero while it waits on none; untakenBound is the wait for the next queued
+	// frame due its report behind such a frame, which ends at untakenAt (untakenWait).
+	untakenSince time.Time
+	untakenBound <-chan time.Time
+	untakenAt    time.Time
+	// announced is each frame a client announces while it waits in that client's own queue
+	// (InboxWaitingVariable), which holdBehindUntaken weighs beside the queue's.
+	announced []*announcedFrame
 	// exitBound receives once exitTimeout has passed since the bridge was told to stop; nil until
 	// it is.
 	exitBound <-chan time.Time
@@ -665,7 +681,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	cmd := exec.Command(claudeArgv[0], claudeArgv[1:]...)
 	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path,
-		InboxAttemptRowsVariable+"="+inbox.path, InboxReceiptsVariable+"="+inbox.path)
+		InboxAttemptRowsVariable+"="+inbox.path, InboxReceiptsVariable+"="+inbox.path, InboxWaitingVariable+"="+inbox.path)
 	cmd.Env = append(cmd.Env, captureEnv...)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
@@ -845,6 +861,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 		}
 		b.expireStopIfReady()
+		b.trackUntaken()
 		var claudeSettled <-chan struct{}
 		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited && !b.recording {
 			// A ready line takes precedence. Otherwise the reader and the pipe must both be
@@ -875,6 +892,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.readClaude(line)
 		case e := <-b.expiries:
 			b.expireFrame(e)
+		case <-b.untakenWait():
+			b.holdBehindUntaken()
 		case o := <-b.journalOpening:
 			b.journalOpenEnded(o)
 		case <-b.rows.changed:
@@ -963,6 +982,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				b.addReceipts(ev.receipts)
 			case ev.unreceipts != nil:
 				b.removeReceipts(ev.unreceipts)
+			case ev.announce != nil:
+				b.announce(ev.announce)
+			case ev.unannounce != nil:
+				b.unannounce(ev.unannounce)
 			case ev.ack != nil:
 				b.acknowledged(*ev.ack)
 			}
@@ -1137,6 +1160,8 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // answerSeen answers it. Nor is a line of a person's Send told that whether it arrived cannot be
 // told, once evidence decided Claude Code did not take it (answeredUntold). A queued line of a
 // person's Send whose client takes no receipts is reported held from then on (holdUnmarkedQueue).
+// A line of a frame its client announced governs that frame's hold from its arrival on, whatever
+// becomes of the announcement (lineCame).
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -1168,6 +1193,7 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
 // refused as that Send was, never written (expireQueue).
 func (b *bridge) deliver(d delivery) {
+	b.lineCame(d)
 	if b.answeredWithdrawn(d) || b.answeredNotice(d) {
 		return
 	}
@@ -1206,6 +1232,9 @@ func (b *bridge) deliver(d delivery) {
 	}
 	d.seq = b.arrivals
 	b.arrivals++
+	if now := b.cfg.clock().Now(); d.queuedAt.IsZero() || d.queuedAt.After(now) {
+		d.queuedAt = now
+	}
 	if d.uuid != "" && b.journalDown && !b.holdUnrecorded(&d, b.journalErr) {
 		return
 	}

@@ -36,6 +36,27 @@ const InboxAttemptRowsVariable = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
 // advertises nothing.
 const InboxReceiptsVariable = "LEGION_CLAUDE_INBOX_RECEIPTS"
 
+// InboxWaitingVariable equals InboxVariable's value only when this bridge reads a waiting line: a
+// client announces on a connection of its own a frame that waits in the client's own queue, one it
+// hands Claude Code by another way than an inbox line (a person's slash command, a BTW, a pick) or
+// one queued behind such a frame whose line it has not written yet, under the id and row ids that
+// line carries. It ends the announcement by closing that connection: once the frame starts or is
+// withdrawn, or, for a frame of a line, once the bridge has answered that line. The bridge reports
+// such a frame held as it does a queued line (holdBehindUntaken), decides nothing of it, and leaves
+// the frame's hold to its line once that comes (lineCame). An inherited value naming another socket
+// advertises nothing.
+const InboxWaitingVariable = "LEGION_CLAUDE_INBOX_WAITING"
+
+// waitStartOf is the time a line's wait_start names (InboxDelivery.WaitStart), zero where it names
+// none or cannot be read.
+func waitStartOf(value string) time.Time {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
 // InboxDelivery is one rendered Envoy delivery written to the inbox, which becomes a user turn.
 // InboxAnswer is ok once Claude Code has taken the delivery (the bridge's echoed, or the evidence
 // that decides it taken); otherwise it carries the error of the step's end, the process's exit or a
@@ -57,6 +78,12 @@ type InboxDelivery struct {
 	// restored row of its words by it, as it matches a card by its envelope's time
 	// (restoredWords).
 	PublishedAt string `json:"published_at,omitempty"`
+	// WaitStart is when the person's wait for this frame began, as its client took the frame into
+	// its own queue, in RFC 3339: the bridge counts the frame's wait from it (untakenDue), since a
+	// frame can wait in its client's queue before its line comes, as behind a card whose cut body
+	// the client reads whole first. A line without it, or with one later than its arrival, waits
+	// from its arrival.
+	WaitStart string `json:"wait_start,omitempty"`
 	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
 	// delivery is more than its text: a person's own message and the pictures it embeds
 	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
@@ -324,6 +351,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			var request event
 			var watch *turnWatch
 			var receipts *receiptsWatch
+			var waiting *announcedFrame
 			var refusal string
 			// The kind decides what the line is, and so what it must name and how it is refused.
 			switch err := json.Unmarshal(line, &d); {
@@ -343,7 +371,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				}
 				// A row id of the bridge's own is announced, and its take named, only on the receipts
 				// wire, which a line marked take_receipts alone reads.
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, handoffRecord: d.HandoffRecord && d.TakeReceipts && d.Message != "", answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, handoffRecord: d.HandoffRecord && d.TakeReceipts && d.Message != "", queuedAt: waitStartOf(d.WaitStart), answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":
@@ -369,8 +397,21 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				receipts.unsynced = slices.Contains(d.Reads, JournalAckUnsynced)
 				receipts.rehand = slices.Contains(d.Reads, receiptRehand)
 				receipts.handoff = slices.Contains(d.Reads, receiptHandoff)
+			case d.Kind == "waiting" && (d.ID == "" || d.UUID == ""):
+				refusal = "an inbox waiting line needs an id and a uuid"
+			case d.Kind == "waiting":
+				waiting = &announcedFrame{d: delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, queuedAt: waitStartOf(d.WaitStart)}}
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
+			}
+			if waiting != nil {
+				// A waiting line owes no answer, and its connection carries nothing after it: the
+				// announcement lasts until the client closes it.
+				if hand(event{announce: waiting}) {
+					_, _ = reader.ReadByte()
+					hand(event{unannounce: waiting})
+				}
+				return
 			}
 			next := owed{id: d.ID, answer: answer}
 			if watch != nil {
