@@ -29,10 +29,10 @@ import (
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 type options struct {
-	repo, fromFile, record, githubAPI, day, from, sha string
-	run                                               int64
-	entries, days                                     int
-	lastGroupDiffers                                  bool
+	repo, fromFile, record, githubAPI, day, from, sha, base, head string
+	run, self                                                     int64
+	entries, days                                                 int
+	lastGroupDiffers, staging                                     bool
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -66,7 +66,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names> [flags]"
+const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
@@ -82,6 +82,8 @@ var subcommands = []subcommand{
 		collectGoal, checkGoal),
 	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
 		collectPrivateNames, checkPrivateNames),
+	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
+		collectUntouched, checkUntouched),
 }
 
 func main() {
@@ -101,8 +103,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			description, _, _ := strings.Cut(command.description, "\n")
 			_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", command.name, description)
 		}
+		_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", "failed-targets", failedTargetsSummary)
 		_, _ = fmt.Fprintln(stderr, "\n"+exitHelp)
 		return 0
+	}
+	if args[0] == "failed-targets" {
+		return runFailedTargets(args[1:], stdout, stderr)
 	}
 	i := slices.IndexFunc(subcommands, func(command subcommand) bool { return command.name == args[0] })
 	if i < 0 {
@@ -133,6 +139,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
 		fs.IntVar(&o.days, "days", 7, "number of days")
+	case "untouched":
+		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
+		fs.Int64Var(&o.self, "self", 0, "ci-ok's own check run id (job.check_run_id), left out of the run's jobs")
+		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
+		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
+		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging dispatch, whose verdict is ci-ok (dispatch)")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -157,8 +169,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if o.fromFile == "" {
-		if command.name == "staging" && o.run <= 0 {
+		if (command.name == "staging" || command.name == "untouched") && o.run <= 0 {
 			_, _ = fmt.Fprintln(stderr, "--run is required")
+			return 2
+		}
+		if command.name == "untouched" && (o.self <= 0 || o.base == "") {
+			_, _ = fmt.Fprintln(stderr, "untouched requires --self and --base")
 			return 2
 		}
 		dateFlag, date := "", ""

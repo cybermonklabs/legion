@@ -28,7 +28,6 @@ go_test(
         "worker_test.go",
     ],
     embed = [":conflicts"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

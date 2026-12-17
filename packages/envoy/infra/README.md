@@ -319,7 +319,7 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `namespace` | required | The existing namespace every child is created in, a DNS label. The component never creates it. |
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
-| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
+| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
@@ -1021,7 +1021,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
 | Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. The instance carries the database flag `cloudsql.enable_pg_textsearch` set to `on`, which preloads the `pg_textsearch` extension Dispatch's migrations create ([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). | Not built |
-| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
+| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token, and with `legionStateTokens` a fourth, `<hostname>-legion-state-tokens`, for the Legion state intake's read-only bearers). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component, `transforms` or `register_resource_transform` in Python, or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
@@ -1146,11 +1146,11 @@ refusal is a `core.InputError` naming `existingCluster`, after the prefix
 - The Secret Manager add-on off, while a pod mounts a Secret Manager secret through the add-on's
   CSI driver: `existingCluster: cluster <name> in <location> has the Secret Manager add-on off:
   every pod mounts the NATS seed through it`. With `natsAudience` no pod mounts the seed, and only
-  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set, and
-  `chatTokenSecret` when it is set. The message then ends `has the Secret Manager add-on off: the
-  app's pod mounts <inputs> through it`, where `<inputs>` is each of the two that is set, joined
-  by `and`. With `natsAudience` and neither of the two, the lookup takes a cluster with the add-on
-  off.
+  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set,
+  `chatTokenSecret` when it is set, and `legionStateTokens` when it names any. The message then ends
+  `has the Secret Manager add-on off: the app's pod mounts <inputs> through it`, where `<inputs>` is
+  each of the three that is set, joined by `and`. With `natsAudience` and none of the three, the
+  lookup takes a cluster with the add-on off.
 - No NetworkPolicy enforcement, which is neither Dataplane V2 (`datapathProvider`
   `ADVANCED_DATAPATH`) nor network policy on: `existingCluster: cluster <name> in <location>
   enforces no NetworkPolicy: its datapathProvider is "<provider>", not ADVANCED_DATAPATH, and its
@@ -2264,10 +2264,35 @@ value is the bearer token every call presents, read at run time as the Azure key
 SecretProviderClass `<hostname>-chat-token` and its own CSI volume, mounted read-only at
 `/var/run/secrets/chat-token`, whose file `token` `DISPATCH_CHAT_TOKEN_FILE` names, under a grant
 of its own (`<hostname>-chat-token-accessor`) the app Deployment waits for. Dispatch re-reads that
-file on every call, so a new token version needs no restart. The two endpoints, the Azure chat
+file on every call, but the CSI driver writes it when a pod starts and the component's cluster
+turns on no Secret Manager rotation, so a new token version reaches Dispatch only when its pods
+restart: after a rotation, roll the Dispatch app Deployment. The two endpoints, the Azure chat
 deployment and the token's secret path are Pulumi inputs and may be another resource's outputs.
 With neither endpoint nothing of this group renders: Dispatch then configures no model, and its
 server starts and says so.
+
+`legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
+reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
+answers only for a credential of its own: one entry per project whose daemon Dispatch reads, the
+project's key (`project`, a Dispatch project key named once), the daemon's URL as that project's
+Legion daemon setting names it (`stateUrl`), and the Secret Manager secret's resource path
+(`secret`) whose value is the bearer that daemon's `state_token_file` holds. Every entry is
+mounted through the one SecretProviderClass `<hostname>-legion-state-tokens` and its CSI volume,
+read-only at `/var/run/secrets/legion-state-tokens`, as the file named by its project key, the
+directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, each under a grant of its own
+(`<hostname>-legion-state-token-<key>-accessor`, the key in lower case) the app Deployment waits
+for. Each `stateUrl` is bound to its project's bearer in `DISPATCH_LEGION_STATE_TOKEN_URLS`, and
+Dispatch presents the bearer to that URL alone: a caller who may write a project's Legion daemon
+setting need not be one who may hold its bearer, so a read of a setting that names another URL
+fails before any request, and its log line names the project and both URLs. After a project's
+daemon moves, change its entry's `stateUrl` with its setting. The CSI driver writes the files when
+a pod starts, and the component's cluster turns on no Secret Manager rotation, so a new token
+version reaches Dispatch only when its pods restart: after a rotation, restart the project's
+daemon, which reads `state_token_file` at boot, and then roll the Dispatch app Deployment. Between
+the two restarts, Dispatch's whole reads of that daemon answer 403. The component refuses a key
+that is no Dispatch project key, a key named twice, a `stateUrl` that a Legion daemon setting
+cannot hold (an absolute http(s) URL with a host and no path, user, query or fragment), and an
+entry with no secret. Unset, nothing of it renders, and the intake's reads present no credential.
 
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from
 `ghcr.io/cybermonklabs/legion/envoy` before pinning it, with the `gh attestation verify` command
@@ -5806,7 +5831,7 @@ closes the connection as "Stale Connection" when one more PING would exceed `pin
 queue group 40 to 80 s after it hangs: after 2 to 3 intervals if it sent nothing in the interval
 before, after 3 to 4 if it sent data up to the hang. Under nats-server's defaults (`ping_interval`
 2 minutes, `ping_max` 2: `const.go:120-123`) it is 4 to 8 minutes. `core/nats_ping_live_test.go`
-measures it on `testnats.HubImage` (nats-server 2.15.3), with the control that under the
+measures it on `testnats.HubImage` (nats-server 2.15.4), with the control that under the
 defaults the hung replica keeps its place and clients are refused. The ping is the hub's
 backstop for a replica that stops reading its connection, because its process froze or
 its node lost its network. The auth service must give the auth service a liveness probe
@@ -6217,7 +6242,7 @@ the host, holds the whole grant above, host sessions included, since sessions ru
 that already reads the host's seed. This repository's listener and a session, connected as one
 user holding `HostPermissions`, and connected as a user holding `ListenerPermissions` beside a
 credential-free session user holding `SessionPermissions`, are checked against real nats-server
-servers, the plain 2.15.1 image and the hub's 2.15.3 one (`internal/testnats.Images`), the
+servers, 2.15.4 as the scratch image and the clustered hub's Alpine image (`internal/testnats.Images`), the
 session user's refusal of the stream's stored-message get included, as are a session consumer the
 listener's user creates, pulls, acks, restarts and deletes, both of its role lane queue groups,
 and the session user's refusal of a consumer create, in `core/permissions_live_test.go` under the
@@ -6279,25 +6304,25 @@ is the shared listeners' role lane to refuse, which it does with the edge mode o
 `ENVOY_NOTIFICATIONS` or of any bucket's stream (`KV_<bucket>`), and no `$JS.API.DIRECT.GET` of any
 bucket, so it can change no stream's subjects, limits or republish:
 
-- A republish to a `$JS.API.…` subject is a JetStream API request in the stream's account, with
-  the stored value as its body. On nats-server 2.15.1 an empty value republished to a stream delete
-  deletes the stream, and a non-empty one is refused as that request's body; nats-server 2.15.3
-  suppresses a republish there. That is why the edge holds no stream update.
+- A republish to a `$JS.API.…` subject would be a JetStream API request in the stream's account,
+  with the stored value as its body. nats-server 2.15.4, which the clustered hub runs, suppresses
+  a republish there. That route is why the edge holds no stream update.
 - The stream itself answers a direct get, on whatever reply subject the request names and with the
-  stored value as its body, so a direct get aimed at `$JS.API.…` is such a request too: on
-  nats-server 2.15.1 a value written as a stream update changes that stream, and an empty one aimed
-  at a stream delete deletes it; nats-server 2.15.3 refuses the request at its publish. So an edge
-  listener reads its buckets with stream message gets (`$JS.API.STREAM.MSG.GET.KV_<bucket>`).
-  Their answer is the API's own, and aimed at the API it takes no action there, nor does a stream
-  info answer or a stored publish's acknowledgement.
-- On nats-server 2.15.1 a holder of this set could, though, delete any stream of its account
-  without changing it: a `no_wait` pull on a consumer with nothing to deliver is answered a
-  `404 No Messages` status, and a synchronous ack an empty reply, each with no body on whatever
-  reply subject it names and needing no other client, so one aimed at `$JS.API.STREAM.DELETE.<s>`
-  deletes stream `<s>`. That reach is availability only - no message of any project crosses it -
-  and was accepted for day one until the hub that renders this set ran nats-server 2.15.3, which
-  refuses every publish whose reply is under `$JS.`. That is met: the deployment renders this set
-  on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
+  stored value as its body, so a direct get aimed at `$JS.API.…` would be such a request too: a
+  value written as a stream update would change that stream, and an empty one aimed at a stream
+  delete would delete it. nats-server 2.15.4 refuses the request at its publish. So an edge
+  listener reads its buckets with stream message gets (`$JS.API.STREAM.MSG.GET.KV_<bucket>`),
+  whose answer is the JetStream API's own and not a stored value. Aimed at the API, 2.15.4 refuses
+  them at their publish, as it does a stream info and a stored publish aimed there.
+- A holder of this set can still have the server answer with no body on whatever reply subject it
+  names, needing no other client: a `no_wait` pull on a consumer with nothing to deliver is
+  answered a `404 No Messages` status, and a synchronous ack an empty reply. On a server that takes
+  such a publish, one aimed at `$JS.API.STREAM.DELETE.<s>` deletes stream `<s>`, so a holder could
+  delete any stream of its account without changing it. That reach is availability only - no
+  message of any project crosses it - and was accepted for day one until the hub that renders this
+  set ran nats-server 2.15.3, which refuses every publish whose reply is under `$JS.`. That is met:
+  the deployment renders this set on the clustered hub alone, which runs 2.15.4 and refuses it
+  too, so no deployed edge has the reach.
 
 It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
@@ -6362,8 +6387,9 @@ What the lists do not hold back:
   and every session's consumer among them. By updating another listener's durable it can take
   that listener's push deliveries, and a consumer it creates on any filter reads any stored
   message, another project's Dispatch event among them.
-- nats-server checks a push consumer's deliver subject against no permission, only that the
-  stream does not carry it, and delivers only where a client subscribes. A delivery is sent under
+- nats-server checks a push consumer's deliver subject against no permission, only that it is not
+  reserved, a `$JS.API.` subject among them, and that the stream does not carry it, and delivers
+  only where a client subscribes. A delivery is sent under
   the message's own stream subject, not the deliver subject: each subscription matching the
   deliver subject receives it as a message of the stream's subject. So through a consumer it
   creates, the edge can hand any message it stored, or any message of the stream, to any
@@ -6372,21 +6398,20 @@ What the lists do not hold back:
   carries is refused as a cycle: the agent subjects, Dispatch, GitHub, Slack, Legion, Ghostwispr,
   WhatsApp and team topics, the exception lanes of the agent subjects and of team topics, the
   kept lane, the resume lane and the takeover lane.
-- A push consumer's delivery takes no JetStream API action: the API's import sees the stream
-  subject, not `$JS.API.`, so a delivery to `$JS.API.STREAM.DELETE`, `PURGE` or `UPDATE` of a
-  stream, or to the delete of a bucket's stream, leaves the stream as it was. A stream whose
+- A push consumer delivering under `$JS.API.` is refused at its create by nats-server 2.15.4, which
+  the clustered hub runs, so neither a delivery nor a heartbeat reaches the JetStream API
+  (`TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI`,
+  `TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt`). A stream whose
   subjects take the deliver subject - another stream of the account, a key-value bucket's stream
-  among them - stores the delivery under its stream subject, as a message of that stream and
-  never as a key, and counts it toward that stream's limits. Both need some other client to
-  subscribe the deliver subject. A consumer created with an idle heartbeat also sends heartbeats,
-  empty status messages that carry no stored subject, to its deliver subject while a client
-  subscribes it; on nats-server 2.15.1 such a heartbeat aimed at a stream delete deletes the stream,
-  and nats-server 2.15.3 refuses the create of a push consumer delivering under `$JS.API.`
-  (`TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt`). No Envoy client
+  among them - stores the delivery under its stream subject, as a message of that stream and never
+  as a key, and counts it toward that stream's limits; that needs some other client to subscribe
+  the deliver subject. A consumer created with an idle heartbeat also sends heartbeats, empty
+  status messages that carry no stored subject, to its deliver subject while a client subscribes
+  it, so one aimed at a stream delete would be a request of the account's. No Envoy client
   subscribes a `$JS.API.` subject, and the edge's own grant subscribes none.
-- nats-server (2.15.1 and 2.15.3) admits a subscription to `notifications.envoy.deliver.>` under the
-  allow entry `notifications.envoy.deliver.*`, and delivers it a subject two tokens past the prefix.
-  No Envoy program publishes such a subject: a relay subject names its session by one token.
+- nats-server 2.15.4 refuses a subscription to `notifications.envoy.deliver.>` under the allow
+  entry `notifications.envoy.deliver.*`: it checks a subscription against the allow list as a
+  filter, and that entry covers one token past the prefix, not `>`.
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
 - Its key-value calls write every record of the seven listener buckets: interests, roles,
@@ -6415,7 +6440,7 @@ entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rende
 and project `PRIV`.
 
 Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
-2.15.3), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
+2.15.4), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
 lane, another project's role, a role that names no project, the Legion wake topic, a Slack topic
 and a GitHub exception lane, and the server refuses exactly the second group.
 `TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts` there has one edge
@@ -6424,31 +6449,29 @@ subscription to that machine's receipts. `TestTheEdgeGrantsConsumerCallsReachPas
 pins the notification stream's consumer reach above: a push consumer of the edge's delivers on
 another project's role subject, a consumer of the edge's reads another project's stored Dispatch
 event, a deliver subject the stream carries is refused as a cycle, the edge updates and deletes
-another listener's durable, and a subscription under `deliver.>` is delivered a two-token subject.
+another listener's durable, and a subscription under `deliver.>` is refused while one to a single
+session's relay subject is admitted.
 
 `natsgrant/natsgrant_jsapi_live_test.go` holds five rows that aim a server's own answer at the
-JetStream API, each run on nats-server 2.15.1 (`testnats.VMHubImage`) and on 2.15.3
-(`testnats.HubImage`). `TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI` pins the
-JetStream API and capture outcomes on scratch streams and buckets of the edge's account, and the
-stream subject a delivery is received under, and
-`TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt` the heartbeat's.
-`TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI` has the server refuse the edge's update
-of a bucket's stream, and its control an administrator's republish of an empty value to a stream
-delete. `TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI` has the edge's direct gets
-refused, a listener's direct gets aimed at the API as its control, and the edge's stream message
-get, stream info and key write aimed the same way. `TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete`
-has a `no_wait` pull's `404 No Messages` status and a synchronous ack's empty reply aimed at the
-stream-delete API, the edge's own direct delete refused and the same pull and ack answered on its
-inbox as controls. On 2.15.1 each answer aimed at the API reaches it: the republish, the
-listener's direct gets, the heartbeat, the pull status and the ack reply each delete or change a
-scratch stream. On 2.15.3 each is refused: a publish whose reply is under `$JS.` at the publish, a
-push consumer delivering under `$JS.API.` at its create, and a republish there by suppressing it,
-each row with a control that the same route works to a plain subject. The deployment renders the
-edge set on the clustered hub alone, which runs 2.15.3, so no deployed edge has these reaches, and
-day one's acceptance of the edge's stream delete, until the hub that renders the set ran 2.15.3,
-is met. Of the users these rows run, only the listener's is one the VM hub renders, on 2.15.1: its
-direct get still reaches the API there. The rows keep their 2.15.1 half, and
-`testnats.VMHubImage`, until the VM hub is removed.
+JetStream API, each run on the clustered hub's nats-server 2.15.4 (`testnats.HubImage`).
+`TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI` pins the refused creates of push
+consumers delivering under `$JS.API.`, the capture outcomes on scratch streams and buckets of the
+edge's account, and the stream subject a delivery is received under, and
+`TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt` the refused create of
+one with a heartbeat. `TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI` has the server
+refuse the edge's update of a bucket's stream, and suppress an administrator's republish of an
+empty value to a stream delete. `TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI`
+has the edge's direct gets refused, and a listener's direct gets aimed at the API and the edge's
+stream message get, stream info and key write aimed the same way refused at their publish.
+`TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete` has a `no_wait` pull's `404 No Messages`
+status and a synchronous ack's empty reply aimed at the stream-delete API refused at their
+publish, with the edge's own direct delete refused and the same pull and ack answered on its inbox
+as controls. 2.15.4 refuses each answer aimed at the API: a publish whose reply is under `$JS.` at
+the publish, a push consumer delivering under `$JS.API.` at its create, and a republish there by
+suppressing it, each row with a control that the same route works to a plain subject. The
+deployment renders the edge set on the clustered hub alone, so no deployed edge has these
+reaches, and day one's acceptance of the edge's stream delete, until the hub that renders the set
+ran 2.15.3, is met.
 `cmd/listener/edge_live_test.go` runs the listener under the set: it starts, relays a send, is
 reached by a role message through a shared listener, takes a role another session holds and is
 relayed a role message of a role another session holds, with no refusal, and its start ends,
@@ -6519,7 +6542,7 @@ that durable on any filter, so it can read any retained notification; and, since
 push consumer's deliver subject against a grant, a consumer it creates can deliver any payload onto
 a session's frames. Its `_INBOX.>` subscription, the base grant's, receives every reply any
 client on the server gets, other listeners' durable push deliveries included. The real
-`envoy-dispatch` runs under that grant against those same nats-server 2.15.1 servers in
+`envoy-dispatch` runs under that grant against those same nats-server 2.15.4 servers in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
@@ -6674,7 +6697,7 @@ events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS
 other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
 kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
 filters it reads through, and no stored-message get and no direct get. nats-server checks the
-reply subject of a pull against no permission, and 2.15.3, which the clustered hub runs, refuses
+reply subject of a pull against no permission, and 2.15.4, which the clustered hub runs, refuses
 only one under `$JS.` (`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
 notification its durable admits delivered to a subject of its choosing and stored by any stream
 that captures that subject (`released`, above). So only the runner, which runs reviewed code,
@@ -7127,9 +7150,10 @@ value of the flag's form that is not so shaped is used, and may be printed, as g
 its path.
 `scripts/operator-token-minters.test.sh` runs every plant and control against a fake `kubectl`,
 `gcloud`, `curl` and `agent-secrets`. It runs whole, or one part (one of its row files) given the
-part's name, and `--parts` lists the parts; CI runs each part as a pool entry of its own. It needs
-bash 5.1 or later (it waits with `wait -n -p`), and its rows (cy) and (cz) pin review's calls to
-one CPU with `taskset` and Linux's `/proc/self/status`, so without either those two rows fail.
+part's name, and `--parts` lists the parts; CI runs each part in a process of its own, in the Bazel
+target `//packages/envoy/infra/scripts:operator_token_minters_test`. It needs bash 5.1 or later
+(it waits with `wait -n -p`), and its rows (cy) and (cz) pin review's calls to one CPU with
+`taskset` and Linux's `/proc/self/status`, so without either those two rows fail.
 
 A plugin release builds the sets from Envoy's names at its own commit, so a listener built from a
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by
@@ -7179,9 +7203,10 @@ The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
-CI runs the unit and `natslive` tests in
-`.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests
-in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
+CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
+`core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of
+`.github/workflows/ci.yaml` at the repository root, and the `pulumilive` tests as
+`//packages/envoy/infra/host:host_pulumilive_test`, in its `test-x86_64` legs.
 
 A plugin release is cut by a commit that changes a file in a package directory that
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build

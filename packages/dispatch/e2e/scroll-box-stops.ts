@@ -24,12 +24,14 @@
  *
  *  Everything the page answers is read by one function, `askIn`, which passes a function literal
  *  to `evaluate`: Playwright sends that function to the page as its source, so the helpers it
- *  calls are declared inside it. */
+ *  calls are declared inside it. The two readings a page can still be changing under, the focus
+ *  after a press and the sweep, settle inside that one call: read until two reads two frames apart
+ *  agree, so a press of a walk costs the press and one call to the page. */
 
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { PARKED_SCROLLER } from "../web/src/components/scroll-box-names";
-import { settledValue } from "./settled";
+import { expectTimeout } from "./expect-timeout";
 
 /** One stop of a Tab walk: an element the focus rested on after a press of Tab. */
 export interface TabStop {
@@ -109,12 +111,16 @@ interface PageAnswers {
  *  or the sweep. */
 type PageRequest = keyof PageAnswers;
 
-/** What `askIn` sends the page with its request: the request, and the name of the mark the
- *  page puts on a scroller held out of the tab order for a row whose keys bring it back
- *  (`PARKED_SCROLLER`), which the page's function cannot import. */
+/** What `askIn` sends the page with its request: the request; the name of the mark the page puts
+ *  on a scroller held out of the tab order for a row whose keys bring it back
+ *  (`PARKED_SCROLLER`), which the page's function cannot import; what is read, which names a
+ *  `focus` or `sweep` reading that never settles in its failure; and how long such a reading may
+ *  take to settle, in milliseconds. */
 interface AskedOfPage {
   readonly asked: PageRequest;
   readonly parked: string;
+  readonly settleMs: number;
+  readonly what: string;
 }
 
 /** The roles that say nothing of what a box is, so a box with one of them has no fitting role. */
@@ -142,15 +148,26 @@ function shownStop(stop: TabStop): string {
 /**
  * Answers `request` in the page, on `target`: the element a locator resolves, which only the
  * `box` and `overflow` requests read. Runs the function literal in the page, so everything it
- * calls is declared inside it.
+ * calls is declared inside it. `what` names a `focus` or `sweep` reading in the failure of one
+ * that never settles.
  *
  * A Tab walk numbers each element the focus rests on in a `WeakMap` it keeps on `window`, which
  * a new document drops. It writes nothing into the page's DOM: the editor reads a change to its
  * DOM as an edit (packages/dispatch/AGENTS.md).
  */
-function askIn<K extends PageRequest>(target: Locator, request: K): Promise<PageAnswers[K]> {
-  const sent: AskedOfPage = { asked: request, parked: PARKED_SCROLLER };
-  return target.evaluate((element: Element, { asked, parked }: AskedOfPage): PageAnswers[K] => {
+function askIn<K extends PageRequest>(
+  target: Locator,
+  request: K,
+  what: string = request
+): Promise<PageAnswers[K]> {
+  const sent: AskedOfPage = {
+    asked: request,
+    parked: PARKED_SCROLLER,
+    settleMs: expectTimeout,
+    what,
+  };
+  return target.evaluate(async (element: Element, asking: AskedOfPage) => {
+    const { asked, parked, settleMs, what } = asking;
     type Walk = { readonly ids: WeakMap<Element, number>; next: number };
     const walks = window as unknown as Record<string, Walk | undefined>;
     const WALK = "__dispatchE2eTabWalk";
@@ -315,8 +332,116 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
       const row = node.closest("[data-node-row], [data-spec-cell]");
       return row !== null && !row.contains(focused());
     };
+    // The browser's own frames, timeouts and clock. A page clock (`page.clock`) puts its own
+    // `requestAnimationFrame`, `setTimeout` and `performance` in the page's, and none of them runs
+    // while it is paused, so a wait on them would never end. Playwright 1.64.1 keeps the browser's,
+    // bound, in `__pwClock.builtins`, where `readHeader` (`e2e/ask-header-geometry.ts`) reads its
+    // frames. Read only by a reading that settles, so a request that waits on nothing never
+    // refuses a clock.
+    const browserTimers = () => {
+      const clock = Reflect.get(window, "__pwClock") as
+        | {
+            builtins?: {
+              performance?: Performance;
+              requestAnimationFrame?: typeof requestAnimationFrame;
+              setTimeout?: typeof setTimeout;
+            };
+          }
+        | undefined;
+      const builtins = clock?.builtins;
+      if (
+        (clock !== undefined || Reflect.get(Date, "isFake") === true) &&
+        (typeof builtins?.requestAnimationFrame !== "function" ||
+          typeof builtins.setTimeout !== "function" ||
+          builtins.performance === undefined)
+      ) {
+        throw new Error(
+          `${what}: an installed page clock keeps no bound browser requestAnimationFrame, setTimeout or performance`
+        );
+      }
+      return {
+        clock: builtins?.performance ?? performance,
+        frame: builtins?.requestAnimationFrame ?? requestAnimationFrame.bind(window),
+        timeout: builtins?.setTimeout ?? setTimeout.bind(window),
+      };
+    };
+    // What `read` answers once two reads two frames apart agree (`same`), read until `settleMs`
+    // has passed and then failed with `what`. The page places a focus of its own, and lays out
+    // what it draws, a frame after it decides to, and a focus asked of the frame after that lands
+    // in the second (`focusThePage`, `e2e/issue-page-g.ts`): two frames are the page's own
+    // measure of having come to rest, where a poll from outside waits a fixed 100 ms or more. A
+    // frame is the browser's frame callbacks, or 100 ms where it draws none, as a frame WebKit
+    // holds back is given up on (`settledScrollTop`, `e2e/frames.ts`).
+    const settled = async <Reading>(
+      read: () => Reading,
+      same: (before: Reading, after: Reading) => boolean
+    ): Promise<Reading> => {
+      const timers = browserTimers();
+      const frame = (): Promise<void> => {
+        const drawn = Promise.withResolvers<void>();
+        timers.frame(() => drawn.resolve());
+        timers.timeout(drawn.resolve, 100);
+        return drawn.promise;
+      };
+      const deadline = timers.clock.now() + settleMs;
+      let last = read();
+      for (;;) {
+        await frame();
+        await frame();
+        const next = read();
+        if (same(last, next)) return next;
+        if (timers.clock.now() > deadline) {
+          throw new Error(`${what}: two reads two frames apart never agreed`);
+        }
+        last = next;
+      }
+    };
+    // The element the focus rests on and how it reads, with no number: the walk numbers only the
+    // element a reading settles on.
+    const focusReading = () => {
+      const active = focused();
+      if (active === null || active === document.body || active === document.documentElement) {
+        return null;
+      }
+      const name = nameOf(active);
+      return {
+        active,
+        shown: {
+          description: describe(active),
+          name,
+          role: roleOf(active, name),
+          scrollBox: scrollBox(active),
+        },
+      };
+    };
+    const sweep = (): PageAnswers["sweep"] => {
+      let found = 0;
+      const judged: SweptBox[] = [];
+      for (const box of everyElement()) {
+        if (!scrollBox(box) || !drawn(box)) continue;
+        found += 1;
+        const control = firstControl(box);
+        // A box that holds no control takes the focus only while its content runs past it; one
+        // that holds a control takes it as soon as its content does, so it is judged now.
+        const overflows = box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight;
+        if (control === null && !overflows) continue;
+        const name = nameOf(box);
+        const around = box.parentElement?.closest("[id], [data-testid]") ?? null;
+        judged.push({
+          around: around === null ? null : describe(around),
+          description: describe(box),
+          holds: control === null ? null : `${describe(control)} "${textOf(control).slice(0, 40)}"`,
+          inWords: box.closest("[data-node-words]") !== null,
+          keptOut: box.getAttribute("tabindex") === "-1",
+          name,
+          role: roleOf(box, name),
+          rowKeysReach: reachedByRowKeys(box),
+        });
+      }
+      return { found, judged };
+    };
 
-    const run = (): PageAnswers[PageRequest] => {
+    const run = async (): Promise<PageAnswers[PageRequest]> => {
       switch (asked) {
         case "start": {
           walks[WALK] = { ids: new WeakMap(), next: 0 };
@@ -331,26 +456,22 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
           return undefined;
         }
         case "focus": {
-          const active = focused();
-          if (active === null || active === document.body || active === document.documentElement) {
-            return null;
-          }
+          const reading = await settled(
+            focusReading,
+            (before, after) =>
+              before?.active === after?.active &&
+              JSON.stringify(before?.shown) === JSON.stringify(after?.shown)
+          );
+          if (reading === null) return null;
           const walk = walks[WALK];
           if (walk === undefined) throw new Error("no Tab walk was started in this document");
-          let id = walk.ids.get(active);
+          let id = walk.ids.get(reading.active);
           if (id === undefined) {
             id = walk.next;
             walk.next += 1;
-            walk.ids.set(active, id);
+            walk.ids.set(reading.active, id);
           }
-          const name = nameOf(active);
-          return {
-            description: describe(active),
-            id,
-            name,
-            role: roleOf(active, name),
-            scrollBox: scrollBox(active),
-          };
+          return { ...reading.shown, id };
         }
         case "box":
           return {
@@ -362,43 +483,24 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
             tall: element.scrollHeight > element.clientHeight,
             wide: element.scrollWidth > element.clientWidth,
           };
-        case "sweep": {
-          let found = 0;
-          const judged: SweptBox[] = [];
-          for (const box of everyElement()) {
-            if (!scrollBox(box) || !drawn(box)) continue;
-            found += 1;
-            const control = firstControl(box);
-            // A box that holds no control takes the focus only while its content runs past it; one
-            // that holds a control takes it as soon as its content does, so it is judged now.
-            const overflows =
-              box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight;
-            if (control === null && !overflows) continue;
-            const name = nameOf(box);
-            const around = box.parentElement?.closest("[id], [data-testid]") ?? null;
-            judged.push({
-              around: around === null ? null : describe(around),
-              description: describe(box),
-              holds:
-                control === null ? null : `${describe(control)} "${textOf(control).slice(0, 40)}"`,
-              inWords: box.closest("[data-node-words]") !== null,
-              keptOut: box.getAttribute("tabindex") === "-1",
-              name,
-              role: roleOf(box, name),
-              rowKeysReach: reachedByRowKeys(box),
-            });
-          }
-          return { found, judged };
-        }
+        case "sweep":
+          return settled(
+            sweep,
+            (before, after) => JSON.stringify(before) === JSON.stringify(after)
+          );
       }
     };
-    return run() as PageAnswers[K];
+    return (await run()) as PageAnswers[K];
   }, sent);
 }
 
-/** Asks `askIn` for `request` on `page`'s document. */
-function askPage<K extends PageRequest>(page: Page, request: K): Promise<PageAnswers[K]> {
-  return askIn(page.locator(":root"), request);
+/** Asks `askIn` for `request` on `page`'s document; `what` names a reading that never settles. */
+function askPage<K extends PageRequest>(
+  page: Page,
+  request: K,
+  what?: string
+): Promise<PageAnswers[K]> {
+  return askIn(page.locator(":root"), request, what);
 }
 
 /** How many presses in a row a Tab walk lets the focus rest on one element before it ends there.
@@ -421,8 +523,9 @@ const BODY_PRESSES = 2;
  *
  * It blurs the focused element and collapses the selection at the start of the body first
  * (`askIn`'s `start`), so the walk starts where a reader who has focused nothing on a page
- * just loaded starts. After each press the focus is read until two reads a poll apart agree
- * (`settledValue`), since a page can move the focus on from where the key put it. Then:
+ * just loaded starts. After each press the focus is read in the page until two reads two frames
+ * apart agree (`askIn`'s `focus`), since a page can move the focus on from where the key put it,
+ * a frame after the key. Then:
  *
  * - a press that leaves the focus on the element the press before left it on is the same stop,
  *   and records nothing: a date input holds the focus for four presses, its month, day and year
@@ -455,7 +558,7 @@ export async function walkTabStops(
   let presses = 0;
   for (let pressed = 1; pressed <= bound; pressed += 1) {
     await page.keyboard.press("Tab");
-    const stop = await settledValue(`the focus after Tab ${pressed}`, () => askPage(page, "focus"));
+    const stop = await askPage(page, "focus", `the focus after Tab ${pressed}`);
     const id = stop === null ? null : stop.id;
     presses = id === held ? presses + 1 : 1;
     held = id;
@@ -589,13 +692,11 @@ function refusal(box: SweptBox): string | null {
  * and sit inside a node's words (`stopsInWords`), so a row that visits a page for such a box can
  * assert the page drew one.
  *
- * The page is read until two reads a poll apart agree (`settledValue`); `what` names the page for
- * that wait's failure.
+ * It reads the page, in one call to it, until two reads two frames apart agree (`askIn`'s
+ * `sweep`); `what` names the page for that wait's failure.
  */
 export async function sweepScrollBoxes(page: Page, what: string): Promise<ScrollBoxSweep> {
-  const { found, judged } = await settledValue(`the boxes that scroll on ${what}`, () =>
-    askPage(page, "sweep")
-  );
+  const { found, judged } = await askPage(page, "sweep", `the boxes that scroll on ${what}`);
   return {
     found,
     holdingControl: judged.filter((box) => box.holds !== null).length,

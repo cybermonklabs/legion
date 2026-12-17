@@ -231,11 +231,12 @@ in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 runs; the order changes how long the step takes, never what runs. Refresh the file when a file's
 duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<copy> --update-timings`
 writes each file's duration into the copy.
-The `//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
-it still uses four workers and the committed map as input, with no second suite invocation.
-Find that label in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
-The matching artifact retains the generated map under `ordinary/testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
-Use the test result's `test.log` URI to locate its testlogs directory if the configuration changes its path; packing can move the label between legs.
+The `//packages/pi-legion:bun_test_plugin` and `//packages/pi-legion:bun_test` targets each add
+`--update-timings` to their `test:main` run over their own test files; each still uses four
+workers and the committed map as input, with no second suite invocation.
+Find those labels in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
+Each matching artifact retains its target's map under `ordinary/testlogs/packages/pi-legion/<target>/test.outputs/test-timings.json`, which names that target's files.
+Use the test result's `test.log` URI to locate its testlogs directory if the configuration changes its path; packing can move the labels between legs.
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
@@ -254,7 +255,7 @@ that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise as
-`go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+`go run github.com/nats-io/nats-server/v2@v2.15.4 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,
@@ -267,8 +268,9 @@ publish its full stream refused as a duplicate it does not hold. The suites that
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and
 `packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL` too. On GitHub Actions they fail
-instead, and `.github/actions/install-omp` and `.github/actions/install-claude-code` install the
-pins there.
+instead; a CI test leg whose tests read Oh My Pi gets the pin there from Bazel's declared
+repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or Codex declare them as
+tools (`bazel/tools/defs.bzl`).
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its
