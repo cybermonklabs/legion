@@ -36,6 +36,7 @@ go_test(
         "spec_test.go",
         "standin_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":judge"],
     # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.

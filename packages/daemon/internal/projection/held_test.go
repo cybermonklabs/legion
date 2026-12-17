@@ -144,6 +144,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	// child, LEGION-187, which Dispatch shows at todo under it (record.LineFacts.StartedParentWaits).
 	waitingRoot := treeRoot("LEGION-185", "todo", phase.Admitted)
 	waitingParent := treeMember("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
+	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: releasedAt}
 
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,

@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -816,6 +818,25 @@ func TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound(t *testing.T) {
 // for a later one that never comes.
 func TestAShortLivedCredentialIsRefreshedBeforeItLapses(t *testing.T) {
 	t.Parallel()
+	refreshShortLivedLogin(t, false)
+}
+
+// TestALoginInstalledBeforeTheRefreshLoopRunsIsRescheduled: Start hands the refresh loop to a
+// goroutine of its own and returns, so a login can install its credential before that goroutine
+// has run at all. The loop still refreshes at half that credential's time left, not a day after
+// Start: the row holds the loop's goroutine where it starts, before it reads its signals or arms
+// its first wait, until the login's install has asked it to reschedule, and only then lets it run.
+func TestALoginInstalledBeforeTheRefreshLoopRunsIsRescheduled(t *testing.T) {
+	t.Parallel()
+	refreshShortLivedLogin(t, true)
+}
+
+// refreshShortLivedLogin logs a Started broker with no machine file in to a credential of 2 s,
+// fires the refresh the loop arms at half its time left, and waits for the refreshed credential.
+// With holdLoop the loop's goroutine starts only once the login's install has asked it to
+// reschedule.
+func refreshShortLivedLogin(t *testing.T, holdLoop bool) {
+	t.Helper()
 	fake := clocktest.New(time.Now())
 	f := newFakeBroker(t)
 	f.mu.Lock()
@@ -825,11 +846,27 @@ func TestAShortLivedCredentialIsRefreshedBeforeItLapses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: fake}
+	release := make(chan struct{})
+	if holdLoop {
+		b.testRefreshLoopStarts = func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	first := expiryLogin(t, b)
+	if holdLoop {
+		testwait.Until(t, "the login's install to ask the held refresh loop to reschedule", func() (int, bool) {
+			pending := len(b.refreshSignals().reschedule)
+			return pending, pending == 1
+		})
+		close(release)
+	}
 	refreshAt := fake.Now().Add(first.expiresAt.Sub(fake.Now()) / 2)
 	if !refreshAt.Before(first.expiresAt) {
 		t.Fatalf("half the time left is %s, not before the credential's expiry %s", refreshAt, first.expiresAt)
@@ -838,6 +875,168 @@ func TestAShortLivedCredentialIsRefreshedBeforeItLapses(t *testing.T) {
 	waitFor(t, func() bool {
 		cred := b.cred.Load()
 		return cred != nil && cred != first && cred.id == first.id && cred.expiresAt.After(first.expiresAt)
+	})
+}
+
+// heldRefreshLoop holds a refresh loop's goroutine for a row, through the loop's test hooks: at
+// the due of its nth refresh (testRefreshDue), and where it next waits once the row asks for that
+// (releaseToNextWait, testRefreshLoopWaits). Each hold announces itself on due or waiting and
+// lasts until the row sends on resume, or ctx ends.
+type heldRefreshLoop struct {
+	due, waiting, resume chan struct{}
+	dues                 atomic.Int32
+	holdWait             atomic.Bool
+}
+
+func holdRefreshLoop(ctx context.Context, b *Broker, nth int32) *heldRefreshLoop {
+	h := &heldRefreshLoop{due: make(chan struct{}), waiting: make(chan struct{}), resume: make(chan struct{})}
+	hold := func(at chan struct{}) {
+		select {
+		case at <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-h.resume:
+		case <-ctx.Done():
+		}
+	}
+	b.testRefreshDue = func() {
+		if h.dues.Add(1) == nth {
+			hold(h.due)
+		}
+	}
+	b.testRefreshLoopWaits = func() {
+		if h.holdWait.CompareAndSwap(true, false) {
+			hold(h.waiting)
+		}
+	}
+	return h
+}
+
+// releaseToNextWait lets the loop held at a due run its refresh, and holds it where it next waits.
+func (h *heldRefreshLoop) releaseToNextWait(t *testing.T, what string) {
+	t.Helper()
+	h.holdWait.Store(true)
+	h.resume <- struct{}{}
+	testwait.Receive(t, what, h.waiting)
+}
+
+// reloginWhileHeld logs b in again while its refresh loop is held at a due, and waits for the
+// login's install to ask the loop to reschedule. It returns the login's credential.
+func reloginWhileHeld(t *testing.T, b *Broker) *machineCredential {
+	t.Helper()
+	relogged := expiryLogin(t, b)
+	testwait.Until(t, "the login's install to ask the held refresh loop to reschedule", func() (int, bool) {
+		pending := len(b.refreshSignals().reschedule)
+		return pending, pending == 1
+	})
+	return relogged
+}
+
+// TestARefreshThatRacesALoginKeepsItsRetryAfterALostAnswer: a login can install its credential
+// after the refresh loop's timer fired and before the refresh that timer fires takes credMu, so
+// that refresh renews the login's credential. When the broker's answer to it is lost, the loop
+// retries at the 15 s retry, inside the broker's rotation grace, with the outcome unknown. The
+// login's reschedule, which that refresh already covered, must not reset the schedule once that
+// outcome is read: that would clear the unknown outcome and wait for the next refresh of the
+// day, past the grace, and a refresh after the grace presents a token the broker may have rotated
+// away, which it revokes the machine for. The row holds the loop between its timer and its
+// refresh for the login, then where it next waits, and reads its wait and its pending wake-ups
+// there.
+func TestARefreshThatRacesALoginKeepsItsRetryAfterALostAnswer(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	fake := clocktest.New(time.Now())
+	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
+	b.refreshEvery = time.Hour
+	// A refresh before the loop takes the first login's reschedule, as Start takes its own
+	// install's, so the loop starts with no reschedule pending.
+	if err := b.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := holdRefreshLoop(ctx, b, 1)
+	go b.refreshLoop(ctx, 0, b.newRetrySchedule())
+	testwait.Receive(t, "the refresh loop's first refresh to come due", h.due)
+	relogged := reloginWhileHeld(t, b)
+	f.mu.Lock()
+	f.refreshOutcome = "unavailable"
+	f.mu.Unlock()
+	h.releaseToNextWait(t, "the refresh loop to wait after the refresh the broker did not answer")
+	if held := b.cred.Load(); held != relogged {
+		t.Fatalf("after the refresh the broker did not answer the helper holds %+v; want the login's credential, kept", held)
+	}
+	retryAt := fake.Now().Add(b.refreshRetryOrDefault())
+	if armed := fake.Armed(); !slices.ContainsFunc(armed, retryAt.Equal) {
+		t.Fatalf("after the refresh the broker did not answer the fake holds %v; want the loop's retry at %s", armed, retryAt)
+	}
+	if pending := len(b.refreshSignals().reschedule); pending != 0 {
+		t.Fatalf("as the loop waits for its retry, %d reschedule is pending for the login the refresh already renewed: the loop would read it, clear the unknown outcome and wait %s instead of its retry of %s",
+			pending, b.nextRefresh(b.refreshEvery), b.refreshRetryOrDefault())
+	}
+	h.resume <- struct{}{}
+	f.mu.Lock()
+	f.refreshOutcome = ""
+	f.mu.Unlock()
+	fireArmedAt(t, fake, retryAt, "the refresh loop's retry after the refresh the broker did not answer")
+	waitFor(t, func() bool {
+		cred := b.cred.Load()
+		return cred != nil && cred != relogged && cred.id == relogged.id
+	})
+}
+
+// TestARefreshThatRacesALoginStartsTheLoginsBackoff: a login that installs after the refresh
+// loop's timer fired and before the refresh that timer fires takes credMu resets the loop's
+// schedule as every install does, though that refresh takes the login's reschedule. When the
+// broker refuses the login's refresh without ending its grant, the loop waits the backoff's start
+// (a minute), not the backoff the previous credential's refusals grew, which goes up to an hour
+// and can outlast a credential that lives an hour or less. The row grows the backoff with three
+// refusals, holds the loop at its fourth refresh's due for the login, then where it next waits,
+// and reads its wait there.
+func TestARefreshThatRacesALoginStartsTheLoginsBackoff(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	fake := clocktest.New(time.Now())
+	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
+	b.refreshEvery = time.Hour
+	// The broker refuses each refresh with an answer that ends no grant (invalid_grant at 403,
+	// oauthrefusal.EndsGrant), so the loop backs off.
+	f.mu.Lock()
+	f.refreshOutcome, f.oauthErrorStatus = "invalid_grant", http.StatusForbidden
+	f.mu.Unlock()
+	// A refresh before the loop takes the first login's reschedule, as Start takes its own
+	// install's, so the loop starts with no reschedule pending.
+	if err := b.refresh(context.Background()); err == nil {
+		t.Fatal("a refresh the broker answered 403 invalid_grant settled; want it refused")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := holdRefreshLoop(ctx, b, 4)
+	go b.refreshLoop(ctx, 0, b.newRetrySchedule())
+	for _, wait := range []time.Duration{defaultRefreshBackoff, 2 * defaultRefreshBackoff, 4 * defaultRefreshBackoff} {
+		fireArmedAt(t, fake, fake.Now().Add(wait), "the refresh loop's backoff of "+wait.String()+" after a refused refresh")
+	}
+	testwait.Receive(t, "the refresh loop's fourth refresh to come due", h.due)
+	relogged := reloginWhileHeld(t, b)
+	h.releaseToNextWait(t, "the refresh loop to wait after the broker refused the login's refresh")
+	if held := b.cred.Load(); held != relogged {
+		t.Fatalf("after the broker refused the login's refresh the helper holds %+v; want the login's credential, kept", held)
+	}
+	backoffAt := fake.Now().Add(defaultRefreshBackoff)
+	if armed := fake.Armed(); !slices.ContainsFunc(armed, backoffAt.Equal) {
+		t.Fatalf("after the broker refused the login's refresh the fake holds %v, the fake at %s; want the loop's backoff restarted at %s, %s from now",
+			armed, fake.Now(), backoffAt, defaultRefreshBackoff)
+	}
+	h.resume <- struct{}{}
+	f.mu.Lock()
+	f.refreshOutcome, f.oauthErrorStatus = "", 0
+	f.mu.Unlock()
+	fireArmedAt(t, fake, backoffAt, "the refresh loop's restarted backoff")
+	waitFor(t, func() bool {
+		cred := b.cred.Load()
+		return cred != nil && cred != relogged && cred.id == relogged.id
 	})
 }
 
