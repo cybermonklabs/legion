@@ -23,7 +23,7 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
-// the commit hook that write registers (projectRecords, store.OnCommit) so each row's lane is
+// the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
 // woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
 // supervision's update-round sweep and its stall backstop write their notices, their asks and
 // their issue message through (plan.enqueue), and the narrowest thing that gives

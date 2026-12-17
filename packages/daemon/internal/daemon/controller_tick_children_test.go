@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -166,7 +167,7 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if err := store.Transact(ctx, pool, func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(_ context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		version := record.PlanVersion{Issue: startedParent, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, startedParent, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
@@ -262,7 +263,7 @@ func seedTickRoot(t *testing.T, pool *store.Pool, issue record.Issue, slotted bo
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if err := store.Transact(ctx, pool, func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(_ context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err

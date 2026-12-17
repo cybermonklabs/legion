@@ -52,7 +52,7 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), pool, "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: result %+v, error %v", id, result, err)
 	}

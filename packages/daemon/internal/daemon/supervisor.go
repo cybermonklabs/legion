@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -411,10 +412,10 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	s.feeding.Add(1)
 	// One claim's events are handled one at a time on this goroutine, beside every other
 	// machine's, and each decision writes the claim through the store, so the machine works under
-	// a hold mark of its own (store.ForConcurrentWorker): on the supervisor's one context the
+	// a hold mark of its own (pg.Worker): on the supervisor's one context the
 	// first machine inside a transaction would have the pool refuse every other machine its first
 	// connection.
-	working := store.ForConcurrentWorker(s.ctx)
+	working := pg.Worker(s.ctx, pg.ClassSupervise)
 	go func() {
 		defer s.feeding.Done()
 		for {
@@ -598,7 +599,7 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 	if s.plan.beforeKeepFinal != nil {
 		s.plan.beforeKeepFinal(final)
 	}
-	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassSupervise), keepFinalBound)
 	defer cancel()
 	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
@@ -618,7 +619,7 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 // (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
 // so a connection taken before the turn would be held for the whole wait on the lock, and a burst
 // of ended launches — a pod's roles released, a pause — would hold every connection of the pool
-// behind one long fact, the cycle store.ErrNestedAcquire and FactTurn describe, and each count
+// behind one long fact, the cycle poolguard.ErrNestedAcquire and FactTurn describe, and each count
 // would wait its bound (which feeds the end's own bound). The turn moves that wait out of the
 // pool: at most one count waits on the lock holding a connection. The launch's final write is
 // already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
@@ -628,7 +629,7 @@ func (s *supervision) countLateFinal(key record.LaunchKey) {
 	if s.finalKept == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassFacts), keepFinalBound)
 	defer cancel()
 	notCounted := func(err error) {
 		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
@@ -851,8 +852,8 @@ func (s *supervisor) wait() {
 func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration) stream.HelloResolver {
 	resolve := func(bootToken string) (api.BootToken, bool, error) {
 		// Every hello is resolved on its own connection's goroutine, beside every other, so each
-		// read takes a hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.ctx), timeout)
+		// read takes a hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(s.ctx, pg.ClassSupervise), timeout)
 		defer cancel()
 		return tokens.Resolve(ctx, bootToken)
 	}

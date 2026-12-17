@@ -732,7 +732,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
 	closeTree := intake.CloseTree{Issue: "LEGION-208", Generation: 7}
-	_, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", CloseTreeEventID("LEGION-208", 7), closeTree, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", CloseTreeEventID("LEGION-208", 7), closeTree, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the tree's close with an open check = %v, want a wait", err)
 	}
@@ -752,7 +752,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if len(closes) != 2 || !closes[1].nextAt.Equal(rig.clock.now) {
 		t.Fatalf("close_tree rows after the check's close = %+v, want a second due now", closes)
 	}
-	if _, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", CloseTreeEventID("LEGION-208", 7), closeTree, rig.engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", CloseTreeEventID("LEGION-208", 7), closeTree, rig.engine, admissionStub{}); err != nil {
 		t.Fatalf("the tree's close once the check closed: %v", err)
 	}
 	everyClaim := map[string]int{}
@@ -1222,7 +1222,7 @@ func TestATreesCloseWaitsOnNoCheckThatARunClosed(t *testing.T) {
 			if len(closes) != 1 || !closes[0].nextAt.Equal(rig.clock.now) {
 				t.Fatalf("close_tree rows of the closed root = %+v, want one due at the done", closes)
 			}
-			_, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", CloseTreeEventID("LEGION-208", 7), intake.CloseTree{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
+			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", CloseTreeEventID("LEGION-208", 7), intake.CloseTree{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
 				t.Fatalf("the child's check after the tree's close = %+v, want open %t", check, tc.open)

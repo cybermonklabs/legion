@@ -33,7 +33,7 @@ func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...s
 func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID string, fact intake.Fact) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), "LEGION")
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, mirror, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", eventID, fact, mirror, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
