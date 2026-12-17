@@ -76,20 +76,15 @@ func TestASendMarkedHandoffRecordGoesToClaudeCodeOnlyOnceItsHandoffIsRecorded(t 
 
 // A Send marked handoff_record that its client wrote behind a frame Claude Code reports nothing of
 // is saved behind that undecided input with its mark: the held record the next bridge hands the
-// frame over from (restoreHeld) carries handoff_record beside take_receipts. A record without the
-// mark would let that bridge write the Send without asking for its handoff record.
+// frame over from (restoreHeld) carries handoff_record beside take_receipts. The frame is one a
+// Claude Code of unknown version ended its step on without echoing or writing it, which the read
+// after that step left undecided before its bound (quietScript). A record without the mark would
+// let that bridge write the Send without asking for its handoff record.
 func TestASendMarkedHandoffRecordSavedBehindUndecidedInputKeepsItsMark(t *testing.T) {
-	clock := &advanceClock{}
-	r := lifecycleShownWith(t, clock, func(cfg *Config) { cfg.Held = &fakeHeld{} })
+	r := quietRig(t, &advanceClock{}, func(cfg *Config) { cfg.Held = &fakeHeld{} })
 	w := r.idleWatch()
 	chain := r.dialInbox()
-	chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
-	w.turnState("watch", true)
-	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
-	clock.advance(unreadBound - time.Second)
-	chain.noAnswer()
-	clock.advance(time.Second)
-	chain.undecidedAnswer("frozen")
+	quietFrame(t, r, w, chain, "frozen", dispatchUUID, quietScript)
 	chain.writeLine(handoffRecorded("send", otherUUID, sendScript))
 	r.logged("Envoy delivery send waits behind an input Claude Code has not decided")
 	chain.answeredUndecidedWithin("send")

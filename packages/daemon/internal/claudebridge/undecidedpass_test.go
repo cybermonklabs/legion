@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,48 @@ func fNeverWrittenAgain(t *testing.T, r *rig, f *inboxClient, line any, id, fUUI
 // whose step a frame's evidence bound ends (endUndecidedStep).
 func unknownVersion(t *testing.T) func(*Config) {
 	return func(cfg *Config) { answerVersion(t, cfg, "garbage") }
+}
+
+// quietScript is a frame that a Claude Code of unknown version reporting no lifecycle state ends
+// its step on, once the test releases "ends", without echoing or writing it: a result names it
+// alone with no turn, which decides nothing, so the read of the transcript after that step finds no
+// row of it and leaves it undecided, before its evidence bound. Claude Code then runs a turn of its
+// own and goes quiet until the test releases "thaw": it then echoes the frame, which takes it, and
+// ends that turn.
+const quietScript = "script init:self,gate:ends,result:self:0,init,gate:thaw,echo,assistant,result:none:1"
+
+// quietRig starts a fresh session on clock whose Claude Code is of unknown version and reports no
+// lifecycle state (unknownVersion), recording each line the bridge writes as it is written, with
+// configure, where set, changing the bridge's Config. Its frames are the ones a read can leave
+// undecided before their evidence bound (quietScript), so later frames wait behind them until that
+// bound.
+func quietRig(t *testing.T, clock Clock, configure func(*Config)) *rig {
+	t.Helper()
+	return startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) {
+		answerVersion(t, cfg, "garbage")
+		if configure != nil {
+			configure(cfg)
+		}
+	}, "-p", "--session-id", sessionID)
+}
+
+// quietLostScript is quietScript but for the echo: at "thaw" Claude Code ends its own turn and
+// never names the frame, which stays undecided.
+const quietLostScript = "script init:self,gate:ends,result:self:0,init,gate:thaw,assistant,result:none:1"
+
+// quietFrame writes on c the marked line id of the frame uuid, which plays script (quietScript or
+// quietLostScript) on r, releases the frame's step end, and waits for the read after that step to
+// leave it undecided, its line answered undecided. It answers the turn Claude Code then runs of
+// its own, which w, a watch that has reported the session idle, reports.
+func quietFrame(t *testing.T, r *rig, w, c *inboxClient, id, uuid, script string) string {
+	t.Helper()
+	c.writeLine(marked(id, uuid, script))
+	w.turnState("watch", true)
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(uuid) == 1 })
+	r.release("ends")
+	c.undecidedAnswer(id)
+	w.turnState("watch", false)
+	return w.turnState("watch", true)
 }
 
 // F, a person's Send Claude Code reports nothing of, is undecided at its evidence bound from its
