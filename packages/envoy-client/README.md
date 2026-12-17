@@ -422,13 +422,15 @@ go build -o <dir>/agent-secrets ./cmd/cipher
 A CI leg whose part holds a test that inherits the variable builds
 `//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
 the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
-declares that bundle as data. The commands the TypeScript stack helpers start are `STACK_COMMANDS`
-in `test/envoy-stack.ts`: a helper asked for a command the list does not name fails at once, set
-or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory itself, for `natsd`,
-`fixturebuckets` and `listener`), and `//packages/envoy-client:stack_commands_bundle` fails when
-the bundle lacks a command the list names or holds one it does not. Without the variable, each
-stack builds its own binaries in its scratch directory, which can take longer under load than the
-guard allows.
+declares that bundle as data, for its test's key, and keeps it out of its own copy of the tree
+with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries in
+`LEGION_ENVOY_STACK_BIN` and never in that copy. The commands the TypeScript stack helpers start
+are `STACK_COMMANDS` in `test/envoy-stack.ts`: a helper asked for a command the list does not name
+fails at once, set or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory
+itself, for `natsd`, `fixturebuckets` and `listener`), and
+`//packages/envoy-client:stack_commands_bundle` fails when the bundle lacks a command the list
+names or holds one it does not. Without the variable, each stack builds its own binaries in its
+scratch directory, which can take longer under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
@@ -1097,7 +1099,8 @@ A final refusal is one of these:
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
   that answer for the key;
 - a fresh `503 CHECK_STATES_UNSETTLED` (`isStoredKeyAnswer`): a test handoff whose wait for the
-  check states its issue's results changed ran out, which records nothing. Dispatch keeps it for
+  check states its issue's results changed ran out, which records nothing, from a release whose
+  test handoff waits for its check states. Dispatch keeps it for
   the key on every route, as it keeps another 5xx only of a run that keeps its failure
   (`storedAnswer` in `request_keys.go`), so it is not asked again, and a repeat under the key,
   such as the poll after an attempt cut off for silence, is answered it again, replayed, rather

@@ -27,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -910,7 +909,7 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
 //
 // An `edited` envelope of a merged pull request first marks the attribution inputs of its
-// delivery row stale (ForgetAttributionInputs), so the backfill reads the edited text from
+// delivery rows stale, every spelling of its repository (ForgetAttributionInputs), so the backfill reads the edited text from
 // GitHub, as the head write reads it from the envelope; a failure of that write returns before
 // the head write and is handed back with it. Only a merge (action "closed", merged "true") does
 // anything else for the delivery timeline, and only by the settings; its author and
@@ -1011,8 +1010,9 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session
-// trailers, attribution inputs, issue resolution, and the upsert -- once its GitHub facts
-// (FetchPullRequest's answer) are in hand. The shared tail both intake's live
+// trailers, attribution inputs with the head repository, its issue (storeCompletedPullRequest:
+// the head row's whatever write left it, else its owner row's), and the upsert -- once its GitHub
+// facts (FetchPullRequest's answer) are in hand. The shared tail both intake's live
 // handlePullRequestEnvelope and reconcile's completePartialPullRequest call, so "a live webhook
 // completes a PR" and "reconcile completes a partial row" write through the exact same last
 // steps, never two copies that can drift from each other. A commit fetch that fails, for any
@@ -1042,15 +1042,12 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
 	})
-	issueKey, _, err := a.resolveStoredIssueKey(ctx, pool, repoFull, fetched.URL, inputs)
-	if err != nil {
-		return err
-	}
-	return UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	inputs.HeadRepo = &fetched.HeadRepo
+	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
-		Rework: IsRework(fetched.Title), IssueKey: issueKey, Sessions: sessionTrailers(messages),
+		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
 	})
 }
@@ -1109,12 +1106,6 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs))
 }
 
-type commitMessagePayload struct {
-	Commit struct {
-		Message string `json:"message"`
-	} `json:"commit"`
-}
-
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull
 // request, and a PR beyond that is not worth the API cost of chasing its full history.
 const maxCommitPages = 5
@@ -1125,15 +1116,8 @@ const maxCommitPages = 5
 // whose message GitHub does not cut. A page of 97 signed commits has measured 1,694,058 bytes, its
 // largest commit 202,339 bytes (a message cut to 65,536 characters and a payload of 127,720).
 // Sixteen MiB holds 100 commits of 167,772 bytes each, about ten times that page's mean commit.
-// A page is read whole and only its messages are decoded (commitMessagePayload).
+// A page is read whole and only its messages are decoded.
 const commitPageLimit = 16 << 20
-
-// errCommitPageUndecodable marks a page of a pull request's commits whose body does not decode as
-// GitHub's commit list: fetchCommitMessagesWithToken wraps it beside the decoder's error, and its
-// words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's error>"). The
-// same read meets the same body again, so attributeHead counts it among the commit reads GitHub
-// refuses for good (commitReadRefusedForGood).
-var errCommitPageUndecodable = errors.New("decode commits")
 
 // fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
 // trailers (sessionTrailers) and its commit-message issue keys (AttributionInputs.CommitKeys) are
@@ -1153,32 +1137,7 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 // failed one included, so a caller can count what a read cost (reconcileAttributionInputs' call
 // budget).
 func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
-	var messages []string
-	for page := 1; page <= maxCommitPages; page++ {
-		current, err := token()
-		if err != nil {
-			return messages, page - 1, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
-		}
-		commitsPath := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=100&page=%d", url.PathEscape(owner), url.PathEscape(repo), number, page)
-		body, status, header, err := readGitHubPageWithin(ctx, waits, client, current, commitsPath, commitPageLimit)
-		if err != nil {
-			return messages, page, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
-		}
-		if err := githubapp.CheckResponse(status, header, body); err != nil {
-			return messages, page, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
-		}
-		var commits []commitMessagePayload
-		if err := json.Unmarshal(body, &commits); err != nil {
-			return messages, page, fmt.Errorf("%w of PR #%d page %d: %w", errCommitPageUndecodable, number, page, err)
-		}
-		for _, c := range commits {
-			messages = append(messages, c.Commit.Message)
-		}
-		if len(commits) < 100 {
-			return messages, page, nil
-		}
-	}
-	return messages, maxCommitPages, nil
+	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 }
 
 // CommitMessageReads is one results read's memo of the commit-message reads its attributions make

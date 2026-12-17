@@ -15,7 +15,9 @@ description: >-
   whose integrity is not sha512-<base64>, a download that fails, a tarball whose
   integrity is not the pinned one (naming .codex-pin, the expected value and the value it got), a
   package with no executable native Codex at vendor/*/bin/codex, or a binary that prints another
-  version. Needs the repository checked out, curl, OpenSSL and tar on PATH.
+  version. Needs the repository checked out, curl, OpenSSL and tar on PATH. The path names the
+  pinned release ($RUNNER_TEMP/codex-<version>/...), whose bytes the integrity check holds, so it is
+  the key of those bytes in each test that inherits LEGION_TEST_CODEX.
 runs:
   using: composite
   steps:

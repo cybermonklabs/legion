@@ -103,8 +103,8 @@ def images_targets():
     # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow.
+    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow.
     harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -117,11 +117,12 @@ def images_targets():
             "//:.github/workflows/ci-image-build.yaml",
             "//:github_docker",
             "//:github_pgvector_textsearch",
+            "//:github_tar_build",
         ],
     )
 
     # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: both Dockerfile directories and the build workflow.
+    # above does: every Dockerfile directory and the build workflow.
     harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
@@ -135,6 +136,7 @@ def images_targets():
             "//:.github/workflows/ci-image-build.yaml",
             "//:github_docker",
             "//:github_pgvector_textsearch",
+            "//:github_tar_build",
         ],
     )
 
@@ -308,9 +310,10 @@ def images_targets():
     # (`.github/scripts/check-ci-images.sh package`). It asks the package (ghcr.io) for each row
     # with the crane on PATH (.github/actions/install-crane), and holds each built row to the recipe
     # ci_images.recipe_sha256 hashes: every file of that row's Dockerfile directory (.github/docker
-    # for the browser image, .github/pgvector-textsearch for the pgvector-textsearch image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow. The copies into the package run
-    # outside Bazel, in .github/workflows/image-publish.yaml.
+    # for the browser image, .github/pgvector-textsearch for the pgvector-textsearch image,
+    # .github/tar-build for the tar-build image) and .github/workflows/ci-image-build.yaml, the
+    # build workflow. The copies into the package run outside Bazel, in
+    # .github/workflows/image-publish.yaml.
     harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
@@ -322,6 +325,7 @@ def images_targets():
             "//:.github/workflows/ci-image-build.yaml",
             "//:github_docker",
             "//:github_pgvector_textsearch",
+            "//:github_tar_build",
         ],
         tags = ["requires-network"],
     )
