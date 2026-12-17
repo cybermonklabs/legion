@@ -821,6 +821,19 @@ theorem KeepsStarts.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} 
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' keeps_step
 
+theorem KeepsStarts.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : KeepsStarts a x) :
+    KeepsStarts a (tellReviewerOnce x t row other kind words) := by
+  ok_unfold [Workflow.tellReviewerOnce]
+  repeat' keeps_step
+
+theorem KeepsStarts.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (tellRejection x t row other) := by
+  unfold Workflow.tellRejection
+  split
+  · exact KeepsStarts.tellReviewerOnce h
+  · exact h
+
 theorem KeepsStarts.approveAttestation {a x : Stepping} {t : Task} {row : Row} (h : KeepsStarts a x) :
     KeepsP a (approveAttestation x t row) := by
   show KeepsP a _

@@ -724,6 +724,12 @@ theorem fixed_tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (rd : R
   repeat' split
   all_goals exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+theorem fixed_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    Fixed st.s (tellRejection st t row other).s := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape st t row other
+  rw [hs]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 set_option backward.split false in
 /-- The review round keeps the invariant: a rejection returns the work, an approval moves on, and the rest writes
 only rows, decisions of linked pull requests and effects. -/
@@ -748,6 +754,7 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
     | exact returnWork_keeps _ _ _ _ _ _ _ hrejL hrejK
     | exact moveOn_keeps _ _ _ _ _ happL happK
     | exact (fixed_tellStuckMergeState _ _ _ _).keeps h
+    | exact (fixed_tellRejection _ _ _ _).keeps hrejK
     | exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
 
 /-! ## The axioms check -/

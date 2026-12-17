@@ -414,6 +414,18 @@ theorem Rf.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' rf_step
 
+theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : Rf X G st) : Rf X G (tellReviewerOnce st t row other kind words) := by
+  ok_unfold [Workflow.tellReviewerOnce]
+  repeat' rf_step
+
+theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Rf X G st) :
+    Rf X G (tellRejection st t row other) := by
+  unfold Workflow.tellRejection
+  split
+  · exact Rf.tellReviewerOnce h
+  · exact h
+
 theorem Rf.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Rf X G st) :
     Rf X G (approveAttestation st t row).2 := by
   show RfP X G _

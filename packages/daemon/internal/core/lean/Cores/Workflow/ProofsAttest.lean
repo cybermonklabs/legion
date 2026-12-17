@@ -55,13 +55,19 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     | exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
     | exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ h => absurd h hcontra⟩
 
-/-- A step that writes only the state's told records and its effect allocator, and appends only role messages. -/
+/-- What LEGION's rejection that returns nothing tells (2026-12-17 22:48Z (i)(b), (iii), (iv)): at most one role
+message, to the reviewer's role. -/
+def ReviewerTells (l : List Effect) : Prop :=
+  l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer
+
+/-- A step that writes only the state's told records and its effect allocator, and appends only the reviewer's tell
+(`ReviewerTells`). -/
 def TellsOnly (st p : Stepping) : Prop :=
   (∃ told last, p.s = { st.s with told, lastEffect := last }) ∧
-  (∃ msgs, p.effects = st.effects ++ msgs ∧ ∀ f ∈ msgs, f.kind = EffectRoleMessage) ∧ p.«at» = st.«at»
+  (∃ msgs, p.effects = st.effects ++ msgs ∧ ReviewerTells msgs) ∧ p.«at» = st.«at»
 
 theorem TellsOnly.refl (st : Stepping) : TellsOnly st st :=
-  ⟨⟨st.s.told, st.s.lastEffect, rfl⟩, ⟨[], by simp, by simp⟩, rfl⟩
+  ⟨⟨st.s.told, st.s.lastEffect, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
 theorem TellsOnly.tasks {st p : Stepping} (h : TellsOnly st p) : p.s.tasks = st.s.tasks := by
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
@@ -75,8 +81,8 @@ theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : N
   split
   · exact TellsOnly.refl st
   · split
-    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp⟩, rfl⟩
-    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
 /-- `tellRejection` tells only (`TellsOnly`). -/
 theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
