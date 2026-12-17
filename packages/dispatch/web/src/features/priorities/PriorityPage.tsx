@@ -14,6 +14,7 @@ import { IssuesTable } from "../project/IssuesTable";
 import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
+import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
@@ -136,8 +137,16 @@ function PriorityView({ id }: { id: string }): ReactNode {
       owners: [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b)),
     };
   }, [priorities.data, id]);
+  // The description draws its saved text through the renderer's engine in the commit that first
+  // draws it (`PriorityDescription`), at the height its editor will have, so the page waits for
+  // the engine as it waits for its read: a text drawn later would move the work table under it. A
+  // page whose engine failed to load draws without it, and the description draws its text as the
+  // characters it is.
+  const { engine, failed } = useLoadedEngine();
 
-  if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
+  if (priorities.isPending || (engine === undefined && !failed)) {
+    return <LoadingSkeleton label="Loading the priority" />;
+  }
   if (priorities.isError)
     return (
       <QueryError

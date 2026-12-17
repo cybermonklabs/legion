@@ -3157,6 +3157,9 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       [held, withHtml, "first host", "a description holding a block of HTML"],
     ] as const) {
       await page.goto(`/priorities/${priority.id}`);
+      // The page draws the description's words before its editor is built, in the editor's
+      // place; the checks below are of the editor, so they wait for it.
+      await expect(editor).toBeVisible({ timeout: 30_000 });
       await readOnly(words, where);
       await typeInto(words);
       // A save starts on the blur at once, and the editor's timed write leaves half a second

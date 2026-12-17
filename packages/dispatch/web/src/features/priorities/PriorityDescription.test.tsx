@@ -10,6 +10,7 @@ import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import type { DisplayTree } from "../../api/types";
 import type { CreateEditor } from "../doc/editor";
+import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -52,15 +53,22 @@ afterEach(() => {
  * (`e2e/parse-counting.ts`). A text a test puts in `undrawable` is one the editor cannot take in:
  * `setMarkdown` throws for it, as for a text holding what it may not create yet. `beforeEffects`
  * runs a step in the next commit `rerender` makes, before the editor's effects take in what it
- * drew. Queries are scoped to this render's container, since bun runs every test file in one
- * document.
+ * drew. A test that gives `built` holds every editor's build until it settles. Queries are scoped
+ * to this render's container, since bun runs every test file in one document.
  */
-function described(description: string, canWrite = true, tree?: DisplayTree, exact?: boolean) {
+function described(
+  description: string,
+  canWrite = true,
+  tree?: DisplayTree,
+  exact?: boolean,
+  built?: Promise<void>
+) {
   const editors = recordedEditors();
   const imports: number[] = [];
   const pickers: boolean[] = [];
   const undrawable = new Set<string>();
   const createEditor: CreateEditor = async (root, options) => {
+    await built;
     const handle = await editors.runtime.createEditor(root, options);
     const setMarkdown = handle.setMarkdown;
     handle.setMarkdown = (markdown, load) => {
@@ -545,6 +553,69 @@ test("an empty description reveals the editor's root once the editor is built", 
   const root = box.closest<HTMLElement>(".proof-editor");
   expect(root).not.toBeNull();
   expect(root?.style.display).not.toBe("none");
+});
+
+// Until its editor is built - the editor's library loads with the first editor a tab draws - the
+// description is drawn in the editor's own three boxes, node for node as the editor draws it, so
+// the box stands at the editor's height from its first frame. The editor is shown in the commit
+// that takes that text away: no moment holds both, which on a page would be a box twice as tall,
+// nor neither, an empty box, and the editor's boxes carry every class the drawn text stood in.
+test("until its editor is built the description is drawn in the editor's boxes, and the editor takes its place in one commit", async () => {
+  const build = Promise.withResolvers<void>();
+  const { editor, scope, view } = described(OUTLINE, true, undefined, undefined, build.promise);
+  const box = view.container.querySelector<HTMLElement>(".dispatch-description");
+  if (box === null) throw new Error("the description drew no box");
+  // The editor's root is the box's first element; the text drawn in its place holds no editable.
+  const root = box.firstElementChild;
+  if (!(root instanceof HTMLElement)) throw new Error("the description's box holds no root");
+  const drawnText = () =>
+    [...box.querySelectorAll<HTMLElement>(`.${EDITOR_BOXES.root}`)].find(
+      (candidate) => candidate !== root && candidate.querySelector("[contenteditable]") === null
+    );
+
+  const drawn = await waitFor(() => {
+    const found = drawnText();
+    if (found === undefined) throw new Error("no text is drawn in the editor's boxes");
+    return found;
+  });
+  const container = drawn.firstElementChild;
+  const content = container?.firstElementChild;
+  expect(container?.className).toBe(EDITOR_BOXES.container);
+  expect(content?.className).toBe(EDITOR_BOXES.view);
+  expect(within(drawn).getByRole("heading", { name: "Why" })).toBeDefined();
+  expect(
+    within(drawn)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+  ).toEqual(["Every machine runs the daemon", "Nothing waits on the old build"]);
+  expect(scope.queryByRole("textbox", { hidden: true, name: "Description of P1" })).toBeNull();
+  const drawnTags = [...(content?.querySelectorAll("*") ?? [])].map((element) => element.tagName);
+
+  // Each change of the box, as it lands: the shown editor beside the drawn text is a fault, and
+  // so is a box holding neither.
+  const faults: string[] = [];
+  const watch = new MutationObserver(() => {
+    const shown = root.querySelector("[contenteditable]") !== null && root.style.display !== "none";
+    const standing = drawnText() !== undefined;
+    if (shown === standing) faults.push(shown ? "both" : "neither");
+  });
+  watch.observe(box, { attributes: true, childList: true, subtree: true });
+  build.resolve();
+  const { handle } = await editor();
+  watch.disconnect();
+  expect(faults, "a moment held both the editor and the drawn text, or neither").toEqual([]);
+  expect(drawnText()).toBeUndefined();
+
+  expect(root.classList.contains(EDITOR_BOXES.root)).toBe(true);
+  expect(handle.view.dom.parentElement?.classList.contains(EDITOR_BOXES.container)).toBe(true);
+  for (const name of EDITOR_BOXES.view.split(" ")) {
+    expect(handle.view.dom.classList.contains(name), `the editor's view is classed ${name}`).toBe(
+      true
+    );
+  }
+  expect([...handle.view.dom.querySelectorAll("*")].map((element) => element.tagName)).toEqual(
+    drawnTags
+  );
 });
 
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {

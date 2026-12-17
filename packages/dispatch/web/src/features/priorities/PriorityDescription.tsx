@@ -1,7 +1,19 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
+// The editor's stylesheet comes with the description, not with its editor: the text drawn until
+// the editor is built stands in the editor's own boxes, which only this stylesheet lays out as the
+// editor does (`MarkdownBody`'s `editor` variant).
+import "@legion/proof-editor/style.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { whoAmIQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
@@ -12,8 +24,10 @@ import { DocumentReferences, useReferenceClick } from "../doc/document-reference
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   answered,
   arrival,
@@ -250,6 +264,13 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
  * (`DISPATCH_WRITING_BOXES`, `priority-description`); the references the text holds are drawn
  * over it as a document's are (`DocumentReferences`).
  *
+ * Until the editor is built - its library loads with the first editor a tab draws - the box
+ * holds the server's text drawn by the renderer as the editor will draw it, in the editor's own
+ * boxes and under its stylesheet (`MarkdownBody`'s `editor` variant), with each reference as its
+ * words, as the editor draws one until its title is read. So the box stands at the editor's height
+ * from its first frame, and nothing under it moves as the editor takes its place: the editor is
+ * shown in the commit that takes the drawn text away.
+ *
  * The stored description a reader who may not write it reads is drawn from the tree the server
  * read it into (`descriptionTree`), as every other stored text is, so no such reader's browser
  * parses it: Go's reading holds marks nested past its bound as text, where the browser's parser
@@ -434,8 +455,9 @@ export function PriorityDescription({
       };
       take(current, latest.current.description, latest.current.reading);
       // A description's text goes in after the build, which had no blocks to show, so the
-      // editor's root is shown here (`@legion/proof-editor`'s `reveal`), with its text in it.
-      created.reveal();
+      // editor's root stays hidden here; it is shown with its text in it (`@legion/proof-editor`'s
+      // `reveal`) in the commit that takes the text drawn in its place away (the layout effect
+      // below).
       seen.current = latest.current.description;
       held.current = current;
       doc.on("update", onUpdate);
@@ -465,6 +487,12 @@ export function PriorityDescription({
       setEditor(undefined);
     };
   }, [createEditor, drawn, login, queryClient]);
+
+  // The editor is shown in the commit that takes away the text drawn in its place, before the
+  // browser paints that commit: no frame shows both, or neither, so the box keeps its height.
+  useLayoutEffect(() => {
+    editor?.reveal();
+  }, [editor]);
 
   // The documents' editor is named "Document editor"; this one is named for the description it
   // holds, says it is read-only where the reader does not write in it, and is described by the
@@ -584,6 +612,19 @@ export function PriorityDescription({
           onClick={followReference}
         >
           <div ref={root} />
+          {editor === undefined ? (
+            // The server's text as the editor will draw it, until the editor is built here
+            // (`priority-description`): a reference is drawn as its words, as the editor draws
+            // one until its title is read, so no reference is read for this.
+            <MarkdownBody
+              markdown={description}
+              resolveReferences={false}
+              surface="priority-description"
+              taskComments={WHOLE_TEXT}
+              tree={descriptionTree}
+              variant="editor"
+            />
+          ) : null}
           <ReadTogether waiting={!unreadable}>
             <DocumentReferences editor={editor} source={undefined} />
           </ReadTogether>

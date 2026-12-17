@@ -1257,7 +1257,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       },
     ],
     reach: "/priorities/<ID>, the Description editor, and /priorities, a closed row's excerpt",
-    reason: `A priority's description is no record of the reference graph: a priority is none of the four kinds a \`TextSource\` names (an artifact, an ask, a comment, a message), and the priority write stores the description as an attribute of the priority and indexes nothing from it - so a \`#id\` in it declares nothing and names nothing. Whole, it is drawn in the documents' editor, as a document's body is: ${EDITOR_REASON} A closed row of the priorities table shows its start: ${PLAIN_WORDS_REASON}`,
+    reason: `A priority's description is no record of the reference graph: a priority is none of the four kinds a \`TextSource\` names (an artifact, an ask, a comment, a message), and the priority write stores the description as an attribute of the priority and indexes nothing from it - so a \`#id\` in it declares nothing and names nothing. Whole, it is drawn in the documents' editor, as a document's body is: ${EDITOR_REASON} Until that editor is built, the renderer draws the text in the editor's own boxes, as the editor will draw it (\`MarkdownBody\`'s \`editor\` variant), and reads no reference, since the editor draws each one as its words until its title is read. A closed row of the priorities table shows its start: ${PLAIN_WORDS_REASON}`,
     record: false,
     rendered: false,
     surface: "priority-description",

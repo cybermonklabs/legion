@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
+import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
@@ -49,6 +50,16 @@ const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, be
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
+  markFirstTextBlock(element, element.getAttribute("elementtiming"));
+};
+
+/** The body as the documents' editor draws it (`variant="editor"`): each node as the schema writes
+ *  it, with no tight list's paragraph unwrapped and no task's box drawn, since the editor's own
+ *  DOM keeps both as the schema writes them. */
+const paintAsEditor: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
+  const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
+  beforeAttach?.(fragment);
+  element.replaceChildren(fragment);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
 
@@ -227,7 +238,13 @@ interface MarkdownBodyProps {
    *  which is why `reference-target.ts` and `markdown-engine.ts` still reach the browser parser
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
-  variant?: "block" | "inline";
+  /** `block` (the default) and `inline` are described on `MarkdownBody`. `editor` draws the block
+   *  body as the documents' editor draws it, for a host that shows the text until its editor is
+   *  built in the same place: in the editor's own three boxes (`EDITOR_BOXES`), each node as the
+   *  schema writes it, a tight list's paragraphs and a task's item kept as the editor keeps them,
+   *  and no card under it. The editor's stylesheet lays those boxes out, so the host loads it
+   *  before it draws the body. */
+  variant?: "block" | "editor" | "inline";
   /** Whether the text this body's references are read from (`referenceText`) is a whole stored
    *  text read from its start (`TextExtent.wholeText`) - a record's own body or field, a draft, a
    *  live turn - read past the one byte order mark it may start with, as the server reads it and
@@ -323,17 +340,20 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  const asEditor = variant === "editor";
   // Preserving paints build off-page, without the live root's timing attribute. Mark the built
   // text block before reconciliation attaches it, on both the small and sliced build paths.
   const markPreservedBlock = useCallback(
     (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
     [elementTiming]
   );
-  const sliceOptions = inline
-    ? {}
-    : preservePaintedNodes
-      ? { buildInSlices: buildBlockInSlices }
-      : { paintInSlices: replaceBlockInSlices };
+  // The editor's own DOM is built in one piece, so its stand-in is too.
+  const sliceOptions =
+    inline || asEditor
+      ? {}
+      : preservePaintedNodes
+        ? { buildInSlices: buildBlockInSlices }
+        : { paintInSlices: replaceBlockInSlices };
   const reading = useTextReferences(
     resolveReferences ? referenceText : "",
     resolveReferences ? source : undefined,
@@ -350,10 +370,10 @@ function PaintedBody({
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : paintBlock,
+    inline ? paintInlineMarkdown : asEditor ? paintAsEditor : paintBlock,
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
-      pictures: variant,
+      pictures: inline ? "inline" : "block",
       onRendered,
       ...sliceOptions,
       rawHtml: "text",
@@ -382,6 +402,24 @@ function PaintedBody({
       >
         {links}
       </span>
+    );
+  }
+  if (asEditor) {
+    // The editor draws no card under its document, so the body that stands in for it draws none.
+    return (
+      <div className={EDITOR_BOXES.root}>
+        <div className={EDITOR_BOXES.container}>
+          <div
+            className={EDITOR_BOXES.view}
+            data-markdown-fallback={isFallback || undefined}
+            data-markdown-pending={isPending || undefined}
+            {...{ elementtiming: elementTiming }}
+            ref={blockRoot}
+          >
+            {links}
+          </div>
+        </div>
+      </div>
     );
   }
   return (
