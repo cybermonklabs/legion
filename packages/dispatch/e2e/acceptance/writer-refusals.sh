@@ -1767,7 +1767,9 @@ kept_unchanged() {
 detach_refused() {
   local row="$1" before="$2"
   shift 2
-  kept_unchanged "$row" DETACH_NOT_PERMITTED person "$before" "$@" && row_pass "$row"
+  if kept_unchanged "$row" DETACH_NOT_PERMITTED person "$before" "$@"; then
+    row_pass "$row"
+  fi
 }
 
 run_tree() {
@@ -1835,7 +1837,9 @@ run_tree() {
   read_issue_states "$tree_root" "$tree_child" "$plain_issue"
   before_move="$issue_states"
   request broker:architect PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --arg parent "$plain_issue" '{parent: $parent}')"
-  kept_unchanged "$row" DETACH_NOT_PERMITTED "" "$before_move" "$tree_root" "$tree_child" "$plain_issue" && row_pass "$row"
+  if kept_unchanged "$row" DETACH_NOT_PERMITTED "" "$before_move" "$tree_root" "$tree_child" "$plain_issue"; then
+    row_pass "$row"
+  fi
 
   # 4. move a child out to no parent: refused, since an agent session detaches no work
   row="move-child-to-root"
