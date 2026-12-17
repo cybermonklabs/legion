@@ -423,8 +423,10 @@ func TestTwoAgentSessionsOfOneGitHubScopeShareOneTokenThroughTheCompiledBroker(t
 	if refused := calls[len(calls)-2]; refused.path != scopeE2ERefusedPath || refused.token != newToken {
 		t.Errorf("the refused read reached GitHub as %v; want %s under the token minted anew", refused, scopeE2ERefusedPath)
 	}
-	if last := calls[len(calls)-1]; last.token != newToken || last.status != http.StatusOK {
-		t.Errorf("the read after the contradicted refusal reached GitHub as %v; want the same token, answered 200", last)
+	// The proxy holds the commits the read after the drop stored under the new token, so this read
+	// goes out with that read's ETag: GitHub honours the token and answers 304.
+	if last := calls[len(calls)-1]; last.token != newToken || (last.status != http.StatusOK && last.status != http.StatusNotModified) {
+		t.Errorf("the read after the contradicted refusal reached GitHub as %v; want the same token, honoured (200, or 304 on the ETag the read after the drop stored)", last)
 	}
 	if got := s.mints(); got != 2 {
 		t.Errorf("%d tokens were minted over the row; want still two", got)
