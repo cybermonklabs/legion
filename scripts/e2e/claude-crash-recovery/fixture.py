@@ -287,6 +287,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         # the turn Claude Code runs for its own finished background task takes longer.
         if main and c.answer_delay:
             time.sleep(c.own_turn_delay if 'task-notification' in last and c.own_turn_delay else c.answer_delay)
+        if main and c.slow and c.slow[0] in last and not tool_result:
+            c.event('provider_slow', number=number, seconds=c.slow[1])
+            time.sleep(c.slow[1])
         blocks = [{'type': 'text', 'text': 'CRASH_FIXTURE_ACK'}]
         reason = 'end_turn'
         kind = 'text' if main else ('title' if b'"output_config"' in raw else 'side')
@@ -414,6 +417,8 @@ class Case:
         self.answer_delay = 0
         self.own_turn_delay = 0
         self.long_tool = None
+        # slow is (words, seconds): the model answer of a turn of those words takes that long.
+        self.slow = None
         # Holds the model request of the turn Claude Code runs for its own finished background task.
         self.own_gate = None
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
@@ -2985,25 +2990,27 @@ def continue_native(c):
 
 
 def behind_own_turn(c):
-    """Hands the target over as the next step of a Send A whose turn runs a 5 s tool while a 3 s
-    background task ends: Claude Code starts the turn of its own for that task as A's turn ends, the
-    bridge hands the target over at A's result, and the target waits in Claude Code's queue behind
-    that turn, whose model request the provider holds until release_provider. A release bridge sees
-    Claude Code's own turn begin and hands nothing over while it runs, so only a step's end reaches
-    that window. Answers the target's open line."""
+    """Hands the target over as the next step of a Send A whose model answer takes 2.5 s while a 3 s
+    background task ends: the task's notice waits for A's turn, which has no tool call to fold it
+    into, so Claude Code starts the turn of its own for it as A's turn ends; the bridge hands the
+    target over at A's result, and the target waits in Claude Code's queue behind that turn, whose
+    model request the provider holds until release_provider. A release bridge sees Claude Code's
+    own turn begin and hands nothing over while it runs, so only a step's end reaches that window.
+    Answers the target's open line."""
     c.background = True
     bg = dict(id='bg-' + uuid.uuid4().hex[:8], uuid=str(uuid.uuid4()), content='CF_START_BG')
     setup(taken(c.answer(c.send(bg))), 'background starter not taken')
     wait_for(c.idle, 'background starter turn end')
     c.background = False
+    time.sleep(1)
     a = later_frame()
-    c.long_tool, c.own_gate = (a['content'], 5), threading.Event()
+    c.slow, c.own_gate = (a['content'], 2.5), threading.Event()
     a_wire = c.send(a)
-    wait_for(lambda: any(r.get('kind') == 'long_tool' for r in c.responses[-3:]), "A's turn runs its tool", 60)
+    wait_for(lambda: any(e.get('event') == 'provider_slow' for e in records(c.d / 'timeline.jsonl')[-50:]), "A's model request", 30)
     wire = c.send()
     setup(taken(c.answer(a_wire, 60)), 'A was not taken')
-    c.long_tool = None
     wait_for(c.appended_handovers, "the target's handover at A's end", 30)
+    c.slow = None
     wait_for(lambda: any(e.get('event') == 'provider_own_turn_waiting' for e in records(c.d / 'timeline.jsonl')[-400:]),
              "Claude Code's own turn for its task asks its model", 30)
     wait_for(lambda: enqueued(c), 'Claude Code queues the target behind its own turn', 30)
@@ -3379,10 +3386,12 @@ def undecided_pass(c):
         time.sleep(3)
         later = later_frame()
         later_wire = c.send(later)
-        later_first = c.answer(later_wire, 20)
-        require(later_first.get('code') == 'undecided', 'the later Send was not answered undecided while it waited: ' + repr(later_first))
         answer = c.answer(wire, 45)
         require(answer.get('code') == 'undecided', 'the earlier Send was not answered undecided at its bound: ' + repr(answer))
+        # The later Send waits for the next step until the earlier one is undecided; it is then saved
+        # behind it and answered undecided.
+        later_first = c.answer(later_wire, 30)
+        require(later_first.get('code') == 'undecided', 'the later Send was not answered undecided while it waited: ' + repr(later_first))
         second = wait_for(lambda: journal_handover(c, later['uuid']), "the later Send's handover", 80)
         gap = instant(second['at']) - instant(first['at'])
         require(gap >= 29, f'the later Send was handed over {gap:.1f} s after the earlier one, before its 30 s bound')
@@ -3450,18 +3459,36 @@ def running_turn(c):
         stopped_at = time.time()
         answer = c.answer(wire, 30)
         require(decision_of(answer) == 'taken', 'the earlier Send, whose turn ran, was not answered taken: ' + repr(answer))
+        # The Stop withdraws a person's Send queued behind the turn it stops; one it did not withdraw
+        # goes once that turn has ended. A Send answered undecided while it waited hears of either on
+        # its receipts line.
+        if early:
+            line = wait_for(lambda: (receipts.of('refused', later['uuid']) + receipts.of('settled', later['uuid']))[:1],
+                            "the later Send's receipt line", 60)[0]
+            later_answer, withdrawn = dict(early=early, receipt=line), line.get('kind') == 'refused' and bool(line.get('withdrawn'))
+        else:
+            later_answer = c.answer(later_wire, 60)
+            withdrawn = decision_of(later_answer) == 'withdrawn'
         before = len(c.requests)
-        second = wait_for(lambda: journal_handover(c, later['uuid']), "the later Send's handover", 30)
-        require(instant(second['at']) >= stopped_at - 1, 'the later Send was handed over before the stopped turn ended')
-        later_answer = early or c.answer(later_wire, 60)
-        request = next_request(c, before, later['content'])
-        wait_for(c.idle, "the later Send's turn ends", 60)
-        texts = user_texts(request['body'])
-        require(texts.count(earlier['content']) == 1 and texts.count(later['content']) == 1,
-                'the request that carries the later Send does not hold each Send once: ' + json.dumps(texts))
+        if withdrawn:
+            require(not journal_handover(c, later['uuid']), 'the Stop withdrew the later Send, which was handed over')
+            request = probe(c, 'the stopped turn')
+            texts = user_texts(request['body'])
+            require(texts.count(earlier['content']) == 1 and texts.count(later['content']) == 0,
+                    'the next request after the stopped turn does not hold the earlier Send once and the withdrawn one not: ' + json.dumps(texts))
+            gap = None
+        else:
+            second = wait_for(lambda: journal_handover(c, later['uuid']), "the later Send's handover", 30)
+            require(instant(second['at']) >= stopped_at - 1, 'the later Send was handed over before the stopped turn ended')
+            request = next_request(c, before, later['content'])
+            wait_for(c.idle, "the later Send's turn ends", 60)
+            texts = user_texts(request['body'])
+            require(texts.count(earlier['content']) == 1 and texts.count(later['content']) == 1,
+                    'the request that carries the later Send does not hold each Send once: ' + json.dumps(texts))
+            gap = round(instant(second['at']) - instant(first['at']), 3)
         c.long_tool = None
         return dict(earlier=earlier['uuid'], later=later['uuid'], stop=stopped, earlier_answer=answer, later_answer=later_answer,
-                    later_gap_s=round(instant(second['at']) - instant(first['at']), 3), request=request['number'])
+                    later_withdrawn=withdrawn, later_gap_s=gap, request=request['number'])
     c.fact(waited=claim())
     c.crash()
     c.start(control='started-bounded')
