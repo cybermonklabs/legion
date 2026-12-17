@@ -1149,7 +1149,9 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     costing after a pooled statement is cached. A generic plan can replace an
 //     ordered HNSW walk with a project scan and sort from its sixth execution.
 //
-// Meaning searches and related-item checks open their transactions through beginMeaningScan.
+// A meaning search of the present adds the bm25 read's plan settings and searchCountWorkMem
+// (beginSearchRead). Meaning searches and related-item checks open their transactions through
+// beginMeaningScan.
 var searchMeaningScan = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
@@ -1160,9 +1162,10 @@ var searchMeaningScan = []string{
 // searchKeywordScan is what the keyword statement's transaction sets before it runs
 // (beginSearchRead), after the same bound: the same connection check as searchMeaningScan, for
 // the same reasons, and neither index setting, since the keyword statement of the present
-// (searchKinds.statements, searchBM25QueryBody) reads no vector. The keyword statement serves the
-// bar's keystroke request (keywords_only) and every search whose query embedding could not be
-// had, so a deployment under load runs it as often as the meaning ones.
+// (searchKinds.statements, searchBM25QueryBody) reads no vector. A keyword search of the present
+// adds the bm25 read's plan settings and searchCountWorkMem (beginSearchRead). The keyword
+// statement serves the bar's keystroke request (keywords_only) and every search whose query
+// embedding could not be had, so a deployment under load runs it as often as the meaning ones.
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
 }
@@ -1318,14 +1321,34 @@ func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, er
 	return s.beginSearchRead(ctx, searchMeaningScan, bound, present)
 }
 
-// beginSearchRead applies BM25's settings only to a search of the present. For an unfiltered,
-// project-scoped meaning search they also cover the fill-progress read before the BM25 read.
+// beginSearchRead applies BM25's settings and searchCountWorkMem only to a search of the present.
+// For an unfiltered, project-scoped meaning search they also cover the fill-progress read before
+// the BM25 read.
 func (s *server) beginSearchRead(ctx context.Context, scan []string, bound time.Duration, present bool) (pgx.Tx, error) {
 	if present {
-		scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
+		scan = append(slices.Clip(scan), searchBM25ReadPlanSettings, searchCountWorkMem)
 	}
 	return s.beginSearchScan(ctx, scan, bound)
 }
+
+// searchCountWorkMem is the work_mem a search of the present sets (beginSearchRead), 16 MB, so
+// the capped count's bitmap of the GIN index (searchBM25Totals) stays exact. At production's
+// default of 4 MB the bitmap of every project's rows that hold a word of the query goes lossy,
+// and the count tests the words again on every row of each lossy block: on production on
+// 2026-12-17, the label-first count of eight searches of two small projects read 59,082 to 80,999
+// lossy heap blocks and took 1.63 to 2.24 s at 4 MB, and read every block exactly and took 0.17
+// to 0.31 s at 16 MB, with the same answers. 32 and 64 MB were no faster; 16 MB is the least
+// value measured that keeps every bitmap exact, and 8 MB was not measured.
+//
+// Only a search of the present sets it, since only its keyword and meaning statements hold the
+// count, and nothing else was measured: a search at a cut counts with a statement of its own and
+// would pay one more round trip for it (beginSearchScan), and a related-item check holds no count.
+// work_mem bounds each sort and bitmap of a statement, and each hash at hash_mem_multiplier times
+// it (2 by default), not the statement: production ran at most 13 meaning searches at once (p99
+// 5) between 2026-12-17 01:29Z and 14:18Z, measured from its search records, which at 16 MB for
+// each of one to four such nodes is about 0.2 to 0.8 GB of its 208 GB, and up to twice that where
+// those nodes are hashes; the keyword searches of the present, not counted there, add to it.
+const searchCountWorkMem = `set local work_mem = '16MB'`
 
 // searchScanSettings puts the timeout before the other transaction settings.
 func searchScanSettings(scan []string, bound time.Duration) []string {
