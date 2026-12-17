@@ -309,10 +309,9 @@ describe("EnvoyClient", () => {
     await register([alerts], []);
     await register([alerts]);
 
-    const bodies = (await Promise.all(recorded.requests.map((request) => request.json()))) as Record<
-      string,
-      unknown
-    >[];
+    const bodies = (await Promise.all(
+      recorded.requests.map((request) => request.json())
+    )) as Record<string, unknown>[];
     expect(bodies.map((body) => body.role_topics)).toEqual([
       [alerts, app, `${app}.>`],
       [alerts, `${app}.>`],

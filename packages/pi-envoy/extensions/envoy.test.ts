@@ -9575,7 +9575,13 @@ describe("envoy OMP extension", () => {
       "completed",
       "schedule"
     );
-    const own = githubDefaultBranchWorkflowSubject("acme", "widgets", "release.yml", "completed", "push");
+    const own = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "release.yml",
+      "completed",
+      "push"
+    );
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const registrations: { topics: string[]; roleTopics: unknown }[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -9615,7 +9621,9 @@ describe("envoy OMP extension", () => {
       await subscribe.execute("", { topics: [own] });
       const named = registrations.at(-1);
       expect(named?.topics).toEqual(expect.arrayContaining([watched, own, alerts]));
-      expect(new Set(named?.roleTopics as string[] | undefined)).toEqual(new Set([alerts, watched]));
+      expect(new Set(named?.roleTopics as string[] | undefined)).toEqual(
+        new Set([alerts, watched])
+      );
 
       // The session subscribes to the role's alert topic itself: it is its own too now.
       await subscribe.execute("", { topics: [alerts] });
