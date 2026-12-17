@@ -1340,11 +1340,12 @@ func TestARateReadingPassWithNoInstallationToReadLogsOneErrorLine(t *testing.T) 
 }
 
 // A refused list writes one error line for each installation the reading holds, with its owner,
-// its id, the permissions and the count the App's last answered list gave, so an owner whose list
-// fails has a line for that hour, and R10 reads it as UNKNOWN rather than finding no line at all.
-// The second pass's list is refused: installation 101, in its core counter's last minute, and 102
-// each get their line, and 101's says before_reset. The daemon's reading does the same
-// (TestRateReadingWritesALineForEachHeldInstallationOfARefusedList).
+// its id, the permissions and the count the App's last answered list gave, suspended installations
+// included as on that list's own lines, so an owner whose list fails has a line for that hour, and
+// R10 reads it as UNKNOWN rather than finding no line at all. The second pass's list is refused:
+// installation 101, in its core counter's last minute, and 102 each get their line, and 101's says
+// before_reset; 103, suspended, gets none, and both lines count it among the 3 the last list held.
+// The daemon's reading does the same (TestRateReadingWritesALineForEachHeldInstallationOfARefusedList).
 func TestARefusedListWritesALineForEachHeldInstallation(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -1353,6 +1354,7 @@ func TestARefusedListWritesALineForEachHeldInstallation(t *testing.T) {
 			permissions: map[string]string{"contents": "read", "metadata": "read"}},
 		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreUsed: 21, coreLimit: 5000, graphQLLimit: 5000,
 			coreReset: start.Add(time.Hour).Unix(), permissions: map[string]string{"metadata": "read"}},
+		rateInstallation{id: 103, owner: "acme", repository: "acme/gizmos", suspended: true, coreLimit: 5000, graphQLLimit: 5000},
 	)
 	clock := &steppedClock{at: start, passes: 2, between: func(int) {
 		github.mu.Lock()
@@ -1379,8 +1381,8 @@ func TestARefusedListWritesALineForEachHeldInstallation(t *testing.T) {
 		if !strings.Contains(cause, "list the App's installations") {
 			t.Errorf("the refused pass's line of %s has error %q, want the refused list", want.owner, cause)
 		}
-		if line["owner"] != want.owner || line["installations"] != float64(2) || line["before_reset"] != want.beforeReset {
-			t.Errorf("the refused pass's line is %v, want owner %s, installations 2 and before_reset %t", line, want.owner, want.beforeReset)
+		if line["owner"] != want.owner || line["installations"] != float64(3) || line["before_reset"] != want.beforeReset {
+			t.Errorf("the refused pass's line is %v, want owner %s, installations 3 and before_reset %t", line, want.owner, want.beforeReset)
 		}
 		if got, _ := line["permissions"].(map[string]any); !maps.Equal(got, want.permissions) {
 			t.Errorf("%s's permissions are %v, want the last list's %v", want.owner, got, want.permissions)

@@ -157,7 +157,10 @@ type rateReading struct {
 	appSlug       string
 	repositories  map[int64]repositoryName
 	installations map[int64]readingHeld
-	suspended     map[int64]struct{}
+	// listed is how many installations the App's last answered list that held a live one named,
+	// suspended ones included, the installations of the lines a refused list writes (refusedList).
+	listed    int
+	suspended map[int64]struct{}
 }
 
 // readingHeld is what the reading holds of one installation the App's last answered list held:
@@ -324,6 +327,7 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 	// Installations no longer live or listed leave the reading and its reset schedule.
 	r.repositories = listed
 	r.installations = known
+	r.listed = line.Installations
 	return r.untriedResets()
 }
 
@@ -343,7 +347,7 @@ func (r *rateReading) refusedList(line githubrate.Reading, refusal string) {
 		return
 	}
 	at := r.clock.Now()
-	line.Installations = len(r.installations)
+	line.Installations = r.listed
 	for _, id := range slices.Sorted(maps.Keys(r.installations)) {
 		held := r.installations[id]
 		reading := line
