@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -756,4 +757,125 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	if after := results(); after != before {
 		t.Fatalf("HIDDEN's issue holds %s results, %s before", after, before)
 	}
+}
+
+// TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads: a named broker token's write,
+// which the sight gate leaves to the project check (holdToSight, R-35), is held to what its person
+// reads as the gate held it. sightRestricted's token naming SEEN, the one project its person is
+// listed on, renames SEEN's issue and is refused OPEN's, a public project it does not list, as one
+// outside its scope (403 PROJECT_SCOPE, heldToItsList), while sightOutsider's token naming SEEN, a
+// full member's, renames OPEN's issue by its list. And sightOutsider's token, whose person does not
+// see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows nobody holds
+// (requestWithViewerOnDemand): a rank neighbour naming HIDDEN's issue answers as a key nobody
+// holds; HIDDEN's check as a pointer's far end answers as an address nobody holds; and the 409 of
+// an approval request for a SEEN spec under HIDDEN's root names neither the root nor HIDDEN.
+// sightControl's token naming SEEN, whose person sees HIDDEN, is told the other project, reaches the
+// store's rule of projects and is named the root, so each answer above could show a leak.
+func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
+	t.Parallel()
+	root := sightHidden + "-1"
+	var open projectFixture
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
+		// Before HIDDEN turns private, while every agent may write it.
+		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+		approveFormDocument(t, f.rig.handler, terms.ID)
+		open = seedProject(t, f.rig, "OPEN", "Open")
+	})
+	if f.hidden.issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
+	}
+	handler := f.rig.handler
+	caller := newBrokerCaller(t)
+	tokenOf := func(person string) string {
+		name := person + "'s token naming " + sightSeen
+		answer := liveNamedToken(caller.jkt)
+		answer.Person, answer.Projects = person, []string{sightSeen}
+		f.rig.broker.Says(name, answer)
+		return name
+	}
+	send := func(token, method, path string, body any) *httptest.ResponseRecorder {
+		request := caller.presenting(t, method, path, token, body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	restricted, outsider, control := tokenOf(sightRestricted), tokenOf(sightOutsider), tokenOf(sightControl)
+
+	t.Run("a restricted member's token writes the projects it lists alone", func(t *testing.T) {
+		rename := func(token, issue string) *httptest.ResponseRecorder {
+			return send(token, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": "Renamed by " + token})
+		}
+		if own := rename(restricted, f.seen.issue); own.Code >= http.StatusMultipleChoices {
+			t.Fatalf("%s renames SEEN's issue: %d %s, want it renamed", restricted, own.Code, own.Body.String())
+		}
+		if refused := rename(restricted, open.issue); refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "PROJECT_SCOPE") {
+			t.Errorf("%s renames OPEN's issue, a public project it does not list: %d %s, want 403 PROJECT_SCOPE", restricted, refused.Code, refused.Body.String())
+		}
+		if full := rename(outsider, open.issue); full.Code >= http.StatusMultipleChoices {
+			t.Errorf("%s renames OPEN's issue by its list (R-35): %d %s, want it renamed", outsider, full.Code, full.Body.String())
+		}
+	})
+
+	t.Run("a rank neighbour", func(t *testing.T) {
+		missingKey := sightHidden + "-1999999999"
+		rank := func(token, neighbour string) *httptest.ResponseRecorder {
+			return send(token, http.MethodPatch, "/api/v1/issues/"+f.seen.issue, map[string]any{"rank": map[string]any{"after": neighbour}})
+		}
+		hidden, missing := rank(outsider, f.hidden.issue), rank(outsider, missingKey)
+		if hidden.Code != http.StatusBadRequest || hidden.Code != missing.Code ||
+			strings.ReplaceAll(hidden.Body.String(), f.hidden.issue, "<key>") != strings.ReplaceAll(missing.Body.String(), missingKey, "<key>") {
+			t.Errorf("a rank neighbour naming HIDDEN's issue by %s: %d %s, and an issue nobody holds %d %s; want one 400",
+				outsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+		if seen := rank(control, f.hidden.issue); !strings.Contains(seen.Body.String(), "same project") {
+			t.Errorf("a rank neighbour naming HIDDEN's issue by %s, whose person sees HIDDEN: %d %s, want the other project's refusal", control, seen.Code, seen.Body.String())
+		}
+	})
+
+	t.Run("a pointer's far end", func(t *testing.T) {
+		issuePath := "/api/v1/issues/" + f.seen.issue
+		premortem := decodeBody[lensInvoked](t, wantStatus(t, "invoke a pre-mortem on SEEN's issue", dispatchRequest(t, handler, http.MethodPost, issuePath+"/lenses",
+			map[string]any{"on": "dispatch://" + f.seen.issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
+		risk := decodeBody[riskWritten](t, wantStatus(t, "write a risk under it", dispatchRequest(t, handler, http.MethodPost, issuePath+"/risks", map[string]any{
+			"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
+		}, "alice"), http.StatusCreated))
+		verification := f.lookup(`select ref_key from artifacts where issue_key = $1 and name = 'verification.md'`, f.hidden.issue)
+		block := f.lookup(`select d.block_id from document_blocks d join artifacts a on a.id = d.artifact_id
+			where a.ref_key = $1 and d.block_id like '%k1' order by d.block_id limit 1`, verification)
+		hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
+		point := func(token, to string) *httptest.ResponseRecorder {
+			return send(token, http.MethodPost, issuePath+nodePath(risk.Address, "pointers"),
+				map[string]any{"kind": graphstore.TuplePreventedBy, "action": pointerAppend, "to": to})
+		}
+		hidden, missing := point(outsider, hiddenCheck), point(outsider, missingCheck)
+		if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code ||
+			strings.ReplaceAll(hidden.Body.String(), hiddenCheck, "<to>") != strings.ReplaceAll(missing.Body.String(), missingCheck, "<to>") {
+			t.Errorf("HIDDEN's check as a far end by %s: %d %s, and an address nobody holds %d %s; want one 404",
+				outsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+		if seen := point(control, hiddenCheck); seen.Code == http.StatusNotFound {
+			t.Errorf("HIDDEN's check as a far end by %s, whose person sees HIDDEN: %d %s, want it read past the 404 of an address nobody holds",
+				control, seen.Code, seen.Body.String())
+		}
+	})
+
+	t.Run("an approval request's 409", func(t *testing.T) {
+		under := createdIssue(t, "file SEEN's issue that defines gale again", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightSeen, "title": "Defines gale again", "parent": root, "force": true,
+				"spec": specWithTerms(termLine("gale", "A light wind."))}, "alice")).Key
+		document := f.lookup(`select id::text from artifacts where issue_key = $1 and is_primary order by created_at limit 1`, under)
+		awaitSettled(t, f.rig.database, document)
+		request := func(token string) *httptest.ResponseRecorder {
+			return send(token, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{})
+		}
+		if refused := request(outsider); refused.Code != http.StatusConflict || strings.Contains(refused.Body.String(), sightHidden) {
+			t.Errorf("the approval request of %s by %s: %d %s, want a 409 that names neither %s nor HIDDEN",
+				document, outsider, refused.Code, refused.Body.String(), root)
+		}
+		if named := request(control); named.Code != http.StatusConflict || !strings.Contains(named.Body.String(), root) {
+			t.Errorf("the approval request of %s by %s, whose person sees HIDDEN: %d %s, want a 409 that names %s",
+				document, control, named.Code, named.Body.String(), root)
+		}
+	})
 }

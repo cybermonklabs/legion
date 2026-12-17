@@ -473,7 +473,9 @@ func unaddressed(err error) bool {
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
 // A write whose path names a document by its id is held to its caller's own projects too, as the
-// file comment says.
+// file comment says. A restricted member's token covers the projects it lists alone, as its person
+// reads those alone (heldToItsList): its write of a public project's row it does not list is
+// refused as one outside its scope.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -520,6 +522,15 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
 			}
+			r, unlisted, err := s.heldToItsList(r, credential, covers, belongsTo)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if unlisted {
+				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				return
+			}
 			if namesDocumentByID && private {
 				// The file comment's one write held to what its caller reads. The document check
 				// behind reads the projects this reads (withRequestViewer).
@@ -545,6 +556,15 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 					return
 				}
+				r, unlisted, err = s.heldToItsList(r, credential, covers, checkProject)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if unlisted {
+					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+					return
+				}
 			}
 			handler(w, r)
 		}
@@ -566,6 +586,28 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		// all (scopeNoWrite).
 		return handler
 	}
+}
+
+// heldToItsList reports whether a project-scoped write of project's row is held to its token's list
+// and project is not on it: a restricted member's token, whose person reads the projects it is
+// listed on alone, writes no public project it does not list. A results token's credential is
+// restricted already, and its list is the token's one project (covers), so for it, and for a row of
+// that project, nothing is read; only a public project's row the token does not list asks whether
+// the person is restricted, which reads the caller's projects once a request (withRequestViewer),
+// the read the handler's holds share. No caller builds a restricted member's credential for
+// access.CredentialCovers until restricted member kinds are turned on for writes (E5), so this holds
+// the token to its person meanwhile.
+func (s *server) heldToItsList(r *http.Request, credential access.Credential, covers, project string) (*http.Request, bool, error) {
+	if credential.Restricted || project == covers {
+		return r, false, nil
+	}
+	caller, _ := s.brokerCredentialActor(r)
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return r, false, err
+	}
+	return r, viewer.Restricted, nil
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to
