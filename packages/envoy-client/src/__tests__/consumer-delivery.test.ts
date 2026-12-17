@@ -8,21 +8,21 @@ import {
   type ConsumerGapNotice,
   createConsumerDelivery,
   DELIVER_SUBJECT_PREFIX,
+  type DeliveryEvent,
   deliverSubject,
   FOLLOW_CLOCK_ALLOWANCE_MS,
+  OWED_ANSWERS_KEPT,
   RELAY_PROGRESS_INTERVAL_MS,
   RELAY_REFUSAL_BOUND_MS,
   type RefusalClass,
+  UNDELIVERABLE_KEYS_KEPT,
   UNDELIVERABLE_STEP_LIMIT_MS,
+  type UndeliverableAnswer,
+  type UndeliverableFrame,
 } from "../consumer-delivery";
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
-import {
-  decodeRelayFrame,
-  type RelayFrame,
-  RelayHeader,
-  type RelayMessage,
-} from "../relay-frame";
+import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
 import { objectChainPastTheEncoder } from "./deep-json";
@@ -159,17 +159,21 @@ function setup(
     hang: false,
   };
   // The frames the host's own undeliverable answer was called for, by sequence, and how it
-  // answers: `hang` never, `rejectWith` with a rejection, `throwWith` with a throw.
+  // answers: `hang` never, `rejectWith` with a rejection, `throwWith` with a throw, and otherwise
+  // the next of `results` (`done` once they run out), `again` saying it did not reach the sender.
   const hostAnswered: number[] = [];
   const hostAnswer = {
     hang: false,
     rejectWith: undefined as Error | undefined,
     throwWith: undefined as Error | undefined,
+    results: [] as UndeliverableAnswer[],
   };
   const logs: string[] = [];
   // The snapshots the host was asked to write, and how many replies were out at each write.
   const persisted: ConsumerDeliverySnapshot[] = [];
   const persistedAfter: number[] = [];
+  // The delivery events the client recorded, in order (`ConsumerDeliveryOptions.record`).
+  const recorded: DeliveryEvent[] = [];
   const state = {
     deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
   };
@@ -190,13 +194,13 @@ function setup(
       ...(options.withoutHostAnswer === true
         ? {}
         : {
-            undeliverable: (frame: RelayFrame) => {
-              hostAnswered.push(frame.streamSeq);
+            undeliverable: (frame: UndeliverableFrame) => {
+              hostAnswered.push(Number(frame.key.slice(frame.key.lastIndexOf(":") + 1)));
               if (hostAnswer.throwWith !== undefined) throw hostAnswer.throwWith;
-              if (hostAnswer.hang) return new Promise<void>(() => undefined);
+              if (hostAnswer.hang) return new Promise<UndeliverableAnswer>(() => undefined);
               const answer =
                 hostAnswer.rejectWith === undefined
-                  ? Promise.resolve()
+                  ? Promise.resolve(hostAnswer.results.shift() ?? "done")
                   : Promise.reject(hostAnswer.rejectWith);
               notices.push(answer.catch(() => undefined));
               return answer;
@@ -231,6 +235,7 @@ function setup(
     every: timers.every,
     after: timers.after,
     ...(options.render === undefined ? {} : { render: options.render }),
+    record: (event) => recorded.push(event),
   };
   const delivery = createConsumerDelivery(config);
   /** Waits until every hand-off the host started has finished, those they let go included, and
@@ -250,6 +255,7 @@ function setup(
     clock,
     timers,
     replies,
+    recorded,
     handed,
     gaps,
     failed,
@@ -568,15 +574,21 @@ describe("replies", () => {
 const repeated = (count: number, body: Published): Published[] =>
   Array.from({ length: count }, () => body);
 
-/** A frame's whole reply list when the host refuses it at 0, 1, 3, 7 and 15 s as `refusal`: at
- *  15 s the next wait, 16 s, would end past the 30 s bound, so the frame is undeliverable there. */
+/** A frame's whole reply list when the host refuses it at 0, 1, 3, 7, 15 and 30 s as `refusal`:
+ *  the last wait is cut to the 15 s left to the 30 s bound, so the frame's last hand-off is at the
+ *  bound, and its refusal there makes it undeliverable. Its heartbeat goes out at 20 s. */
 const refusedPastBound = (refusal: RefusalClass): Published[] => [
   "received",
   ...repeated(5, `refused:${refusal}`),
-  `refusal:undeliverable:15000:15000:5:${refusal}`,
+  "progress",
+  `refused:${refusal}`,
+  `refusal:undeliverable:30000:30000:6:${refusal}`,
   "undeliverable",
   "done",
 ];
+
+/** The replies of a frame that waited behind one refused past the bound, and is taken then. */
+const heldPastBound: Published[] = ["received", "progress", "done"];
 
 /** A host that throws on frame 1 every time, and takes every other frame it is handed. */
 const refusingFirst = (frame: ConsumerFrame) => {
@@ -727,10 +739,14 @@ describe("strict order", () => {
   });
 });
 
-// The bound counts from the first refusal of a frame: once the age of a refusal plus the next
-// wait reaches it, the frame is undeliverable. The client records it, answers it, gives the host
-// the next frame, and only then, off the queue, tells the session and the host of it.
+// The bound counts from the first refusal of a frame. Each wait is cut to the time left to the
+// bound, so the frame's last hand-off is at the bound, and only a refusal at or past it makes the
+// frame undeliverable. The client records it, answers it, gives the host the next frame, and only
+// then, off the queue, tells the session, and asks the host to answer the sender until the host
+// says it did.
 describe("the bound", () => {
+  const frameOne = JSON.stringify({ event_id: "evt-1", source: "agent" });
+
   test("a frame refused past the bound is recorded, answered undeliverable then done, and the host gets the next frame", async () => {
     const {
       delivery,
@@ -750,39 +766,78 @@ describe("the bound", () => {
     delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
     delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
 
-    await step(14_999);
-    expect(seqs(handed)).toEqual([1, 1, 1, 1]);
+    // No give-up before the bound: the fifth refusal, at 15 s, waits the 15 s left to it.
+    await step(29_999);
+    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1]);
     expect(repliesTo(replies, "_INBOX.n")).toEqual([
       "received",
-      ...repeated(4, "refused:busy"),
+      ...repeated(5, "refused:busy"),
+      "progress",
     ]);
     expect(persisted).toEqual([]);
     await step(1);
 
-    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1, 2]);
+    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1, 1, 2]);
     expect(repliesTo(replies, "_INBOX.n")).toEqual(refusedPastBound("busy"));
-    // The record went to the host's store before any answer of the frame's undeliverable end.
+    // The record, with the host's answer owed, went to the host's store before any answer of the
+    // frame's undeliverable end; the answer done, it is stored again without it.
+    await settled();
     expect(persisted).toEqual([
-      { resume: { stream_id: STREAM, seq: 0 }, follows: {}, undeliverable: [`${STREAM}:1`] },
+      {
+        resume: { stream_id: STREAM, seq: 0 },
+        follows: {},
+        undeliverable: [`${STREAM}:1`],
+        owed: [{ key: `${STREAM}:1`, subject: AGENT, data: frameOne }],
+      },
+      { resume: { stream_id: STREAM, seq: 1 }, follows: {}, undeliverable: [`${STREAM}:1`] },
     ]);
     expect(repliesTo(replies.slice(0, persistedAfter[0]), "_INBOX.n")).toEqual([
       "received",
       ...repeated(5, "refused:busy"),
+      "progress",
+      "refused:busy",
     ]);
-    await settled();
     expect(failed).toEqual([{ session: SESSION, eventID: "evt-1" }]);
     expect(hostAnswered).toEqual([1]);
-    handed[5]?.done();
-    expect(repliesTo(replies, "_INBOX.next")).toEqual(["received", "done"]);
+    handed[6]?.done();
+    expect(repliesTo(replies, "_INBOX.next")).toEqual(heldPastBound);
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 2 });
     expect(logs).toEqual([
       "consumer delivery: frame 1 was refused (busy); it goes to the host again in 1000 ms",
       "consumer delivery: frame 1 was refused (busy); it goes to the host again in 2000 ms",
       "consumer delivery: frame 1 was refused (busy); it goes to the host again in 4000 ms",
       "consumer delivery: frame 1 was refused (busy); it goes to the host again in 8000 ms",
-      "consumer delivery: frame 1 was refused for 15000 ms (5 refusals); it is undeliverable, and the frames after it go on",
-      "consumer delivery: the host could not take frames for 15000 ms (refusals 5, classes busy, last refusal after 15000 ms, first frame 1, end undeliverable)",
+      "consumer delivery: frame 1 was refused (busy); it goes to the host again in 15000 ms",
+      "consumer delivery: frame 1 was refused for 30000 ms (6 refusals); it is undeliverable, and the frames after it go on",
+      "consumer delivery: the host could not take frames for 30000 ms (refusals 6, classes busy, last refusal after 30000 ms, first frame 1, end undeliverable)",
     ]);
+  });
+
+  test("a frame refused past the bound: a host that takes the frame at its last hand-off, at the bound, gets it and then the next frame", async () => {
+    const { clock, delivery, handed, hostAnswered, persisted, replies, state, step } = setup();
+    state.deliver = (frame) => {
+      if (frame.streamSeq === 1 && clock.now < T0 + RELAY_REFUSAL_BOUND_MS) {
+        throw new Error("the host is busy");
+      }
+    };
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+
+    await step(30_000);
+    handed[5]?.done();
+    handed[6]?.done();
+
+    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1, 1, 2]);
+    expect(repliesTo(replies, "_INBOX.n")).toEqual([
+      "received",
+      ...repeated(5, "refused:busy"),
+      "progress",
+      "refusal:taken:30000:15000:5:busy",
+      "done",
+    ]);
+    expect(repliesTo(replies, "_INBOX.next")).toEqual(heldPastBound);
+    expect(hostAnswered).toEqual([]);
+    expect(persisted).toEqual([]);
   });
 
   test("a frame refused past the bound: a notice and a host answer that never end hold no frame after it", async () => {
@@ -793,11 +848,11 @@ describe("the bound", () => {
     delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
     delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
 
-    await step(15_000);
-    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1, 2]);
-    handed[5]?.done();
+    await step(30_000);
+    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1, 1, 2]);
+    handed[6]?.done();
     expect(repliesTo(replies, "_INBOX.n")).toEqual(refusedPastBound("busy"));
-    expect(repliesTo(replies, "_INBOX.next")).toEqual(["received", "done"]);
+    expect(repliesTo(replies, "_INBOX.next")).toEqual(heldPastBound);
 
     await step(UNDELIVERABLE_STEP_LIMIT_MS);
     expect(logs.slice(-2)).toEqual([
@@ -813,14 +868,14 @@ describe("the bound", () => {
         hostAnswer: { rejectWith: new Error("Dispatch refused the reply") },
         logged: [
           "consumer delivery: the notice of undeliverable frame 1 failed",
-          "consumer delivery: the host's answer to undeliverable frame 1 failed",
+          "consumer delivery: the host's answer to undeliverable frame 1 failed; it is asked again in 1000 ms",
         ],
       },
       {
         notice: { rejectWith: new Error("this host's own ledger rejected") },
         hostAnswer: { throwWith: new Error("the host's answer threw") },
         logged: [
-          "consumer delivery: the host's answer to undeliverable frame 1 failed",
+          "consumer delivery: the host's answer to undeliverable frame 1 failed; it is asked again in 1000 ms",
           "consumer delivery: the notice of undeliverable frame 1 failed",
         ],
       },
@@ -837,23 +892,111 @@ describe("the bound", () => {
       row.state.deliver = refusingFirst;
       row.delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
       row.delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
-      await row.step(15_000);
+      await row.step(30_000);
 
-      expect(seqs(row.handed)).toEqual([1, 1, 1, 1, 1, 2]);
+      expect(seqs(row.handed)).toEqual([1, 1, 1, 1, 1, 1, 2]);
       expect(repliesTo(row.replies, "_INBOX.n")).toEqual(refusedPastBound("busy"));
       expect(row.logs.slice(-logged.length)).toEqual(logged);
     }
+  });
+
+  // The host's answer to the sender is the one word the sender gets of a message lost after its
+  // `done`, so the client owns it: it asks again on the relay's steps until the host says the
+  // answer went or was refused for good, and holds no frame for it.
+  test("a frame refused past the bound: a host answer that fails twice is asked again until it goes, once, holding no frame after it", async () => {
+    const { delivery, handed, hostAnswer, hostAnswered, logs, persisted, state, step } = setup();
+    hostAnswer.results = ["again", "again", "done"];
+    state.deliver = refusingFirst;
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+
+    await step(30_000);
+    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1, 1, 2]);
+    expect(hostAnswered).toEqual([1]);
+    await step(1_000);
+    expect(hostAnswered).toEqual([1, 1]);
+    await step(2_000);
+    expect(hostAnswered).toEqual([1, 1, 1]);
+    await step(60_000);
+    expect(hostAnswered).toEqual([1, 1, 1]);
+
+    expect(persisted.at(-1)).not.toHaveProperty("owed");
+    expect(logs.filter((line) => line.includes("host's answer"))).toEqual([
+      "consumer delivery: the host's answer to undeliverable frame 1 did not reach its sender; it is asked again in 1000 ms",
+      "consumer delivery: the host's answer to undeliverable frame 1 did not reach its sender; it is asked again in 2000 ms",
+    ]);
+  });
+
+  test("a frame refused past the bound: a restored snapshot with an owed host answer asks it again, handing nothing", async () => {
+    const first = setup();
+    first.hostAnswer.results = ["again"];
+    first.state.deliver = refusingFirst;
+    first.delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
+    await first.step(30_000);
+    // The session leaves before its answer went: the next process owes it.
+    first.delivery.close();
+    await first.step(60_000);
+    expect(first.hostAnswered).toEqual([1]);
+    const stored = first.persisted.at(-1);
+    expect(stored?.owed).toEqual([{ key: `${STREAM}:1`, subject: AGENT, data: frameOne }]);
+
+    const second = setup();
+    second.delivery.restore(
+      ConsumerDeliverySnapshotSchema.parse(JSON.parse(JSON.stringify(stored)))
+    );
+    await second.settled();
+
+    expect(second.hostAnswered).toEqual([1]);
+    expect(second.handed).toEqual([]);
+    expect(second.persisted.at(-1)).not.toHaveProperty("owed");
+    expect(second.delivery.snapshot()).not.toHaveProperty("owed");
+  });
+
+  test("a frame refused past the bound: the owed host answers are kept to the latest, and one dropped is logged", async () => {
+    const { delivery, handed, hostAnswer, logs, settled } = setup();
+    hostAnswer.results = Array.from({ length: OWED_ANSWERS_KEPT + 1 }, () => "again");
+    delivery.receive(relay({ seq: 1_000 }));
+    handed[0]?.done();
+    // Each frame below the one the host placed is undeliverable, and owes its host's answer.
+    for (let seq = 1; seq <= OWED_ANSWERS_KEPT + 1; seq += 1) delivery.receive(relay({ seq }));
+    await settled();
+
+    const owed = delivery.snapshot().owed ?? [];
+    expect(OWED_ANSWERS_KEPT).toBe(64);
+    expect(owed).toHaveLength(OWED_ANSWERS_KEPT);
+    expect(owed[0]?.key).toBe(`${STREAM}:2`);
+    expect(logs).toContain(
+      "consumer delivery: dropped the owed host answer of undeliverable frame 1; the latest 64 are kept"
+    );
+  });
+
+  // A copy of an undeliverable frame comes back only while its `done` has not reached the server,
+  // which holds at most the session consumer's limit of unacked frames, so the keys kept are the
+  // latest of that many.
+  test("a frame refused past the bound: the undeliverable keys are kept to the latest 1,024", async () => {
+    const { delivery, handed, settled } = setup();
+    delivery.receive(relay({ seq: 5_000 }));
+    handed[0]?.done();
+    for (let seq = 1; seq <= UNDELIVERABLE_KEYS_KEPT + 1; seq += 1)
+      delivery.receive(relay({ seq }));
+    await settled();
+
+    const keys = delivery.snapshot().undeliverable ?? [];
+    expect(UNDELIVERABLE_KEYS_KEPT).toBe(1_024);
+    expect(keys).toHaveLength(UNDELIVERABLE_KEYS_KEPT);
+    expect(keys[0]).toBe(`${STREAM}:2`);
+    expect(keys.at(-1)).toBe(`${STREAM}:${UNDELIVERABLE_KEYS_KEPT + 1}`);
   });
 
   test("a frame refused past the bound: a copy of it, also after a restored snapshot, is never handed", async () => {
     const first = setup();
     first.state.deliver = refusingFirst;
     first.delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
-    await first.step(15_000);
+    await first.step(30_000);
 
     first.delivery.receive(relay({ seq: 1, delivered: 7, reply: "_INBOX.copy" }));
     await first.settled();
-    expect(seqs(first.handed)).toEqual([1, 1, 1, 1, 1]);
+    expect(seqs(first.handed)).toEqual([1, 1, 1, 1, 1, 1]);
     expect(repliesTo(first.replies, "_INBOX.copy")).toEqual(["received", "undeliverable", "done"]);
     // A copy tells the session and the host nothing more.
     expect(first.failed).toHaveLength(1);
@@ -883,10 +1026,10 @@ describe("the bound", () => {
     state.deliver = (frame) => frame.nak("startup_deferral");
     delivery.receive(relay({ seq: 1, reply: "_INBOX.request" }));
 
-    await step(15_000);
+    await step(30_000);
     await settled();
 
-    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1]);
+    expect(seqs(handed)).toEqual([1, 1, 1, 1, 1, 1]);
     expect(repliesTo(replies, "_INBOX.request")).toEqual(refusedPastBound("startup_deferral"));
     expect(hostAnswered).toEqual([1]);
     expect(failed).toEqual([{ session: SESSION, eventID: "evt-1" }]);
@@ -896,7 +1039,7 @@ describe("the bound", () => {
     const bare = setup();
     bare.state.deliver = refusingFirst;
     bare.delivery.receive(relay({ seq: 1, reply: "_INBOX.bare", payload: "not an envelope" }));
-    await bare.step(15_000);
+    await bare.step(30_000);
     expect(repliesTo(bare.replies, "_INBOX.bare")).toEqual(refusedPastBound("busy"));
     expect(bare.failed).toEqual([]);
     expect(bare.hostAnswered).toEqual([1]);
@@ -911,7 +1054,7 @@ describe("the bound", () => {
     });
     unread.state.deliver = refusingFirst;
     unread.delivery.receive(relay({ seq: 1, reply: "_INBOX.unread" }));
-    await unread.step(15_000);
+    await unread.step(30_000);
     expect(repliesTo(unread.replies, "_INBOX.unread")).toEqual(refusedPastBound("busy"));
     expect(unread.failed).toEqual([]);
     expect(unread.hostAnswered).toEqual([1]);
@@ -939,6 +1082,18 @@ describe("a frame below a placed frame", () => {
     expect(failed).toEqual([{ session: SESSION, eventID: "evt-1" }]);
     expect(hostAnswered).toEqual([1]);
     expect(persisted).toEqual([
+      {
+        resume: { stream_id: STREAM, seq: 2 },
+        follows: {},
+        undeliverable: [`${STREAM}:1`],
+        owed: [
+          {
+            key: `${STREAM}:1`,
+            subject: AGENT,
+            data: JSON.stringify({ event_id: "evt-1", source: "agent" }),
+          },
+        ],
+      },
       { resume: { stream_id: STREAM, seq: 2 }, follows: {}, undeliverable: [`${STREAM}:1`] },
     ]);
     expect(logs).toEqual([
@@ -1001,6 +1156,85 @@ describe("a frame below a placed frame", () => {
   });
 });
 
+// The client's delivery events - a refusal episode's end, a frame made undeliverable, and the
+// answer to a late copy the session already took - each go through one recorder, which writes the
+// log line and sends the reply bodies, and hands the event to `record`: a recorder of delivery
+// stages added later changes that one place.
+describe("delivery events", () => {
+  test("each delivery event goes through the recorder once: an episode's end, a frame made undeliverable, and a late copy the session took", async () => {
+    const episode = setup();
+    let refusing = true;
+    episode.state.deliver = (frame) => {
+      if (refusing) frame.nak("switch");
+    };
+    episode.delivery.receive(relay({ seq: 1 }));
+    refusing = false;
+    await episode.step(1_000);
+    expect(episode.recorded).toEqual([
+      {
+        kind: "episode_end",
+        key: `${STREAM}:1`,
+        end: "taken",
+        refusedMs: 1_000,
+        lastRefusalMs: 0,
+        refusals: 1,
+        classes: ["switch"],
+      },
+    ]);
+
+    const late = setup();
+    late.delivery.receive(relay({ seq: 3 }));
+    late.handed[0]?.done();
+    late.delivery.receive(relay({ seq: 2 }));
+    await late.settled();
+    expect(late.recorded).toEqual([
+      { kind: "undeliverable", key: `${STREAM}:2`, cause: "late", below: 3 },
+    ]);
+
+    const copy = setup({ ledger: { delivered: (identity) => identity.event_id === "evt-1" } });
+    copy.delivery.receive(relay({ seq: 5 }));
+    copy.handed[0]?.done();
+    copy.delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.copy" }));
+    expect(copy.recorded).toEqual([{ kind: "taken_copy", key: `${STREAM}:1`, answer: "done" }]);
+    expect(repliesTo(copy.replies, "_INBOX.copy")).toEqual(["received", "done"]);
+
+    // A frame refused past the bound is both: its episode ends, inside its undeliverable end, so
+    // the summary reaches the listener before the frame's answer.
+    const bound = setup();
+    bound.state.deliver = refusingFirst;
+    bound.delivery.receive(relay({ seq: 1 }));
+    await bound.step(30_000);
+    expect(bound.recorded).toEqual([
+      {
+        kind: "episode_end",
+        key: `${STREAM}:1`,
+        end: "undeliverable",
+        refusedMs: 30_000,
+        lastRefusalMs: 30_000,
+        refusals: 6,
+        classes: ["busy"],
+      },
+      { kind: "undeliverable", key: `${STREAM}:1`, cause: "bound", refusedMs: 30_000, refusals: 6 },
+    ]);
+
+    // A copy of a frame made undeliverable, and a late copy of one the host placed that no ledger
+    // holds, are recorded too.
+    bound.delivery.receive(relay({ seq: 1, delivered: 7 }));
+    const placed = setup();
+    placed.delivery.receive(relay({ seq: 1 }));
+    placed.handed[0]?.done();
+    placed.delivery.receive(relay({ seq: 2 }));
+    placed.handed[1]?.done();
+    placed.delivery.receive(relay({ seq: 1, delivered: 2 }));
+    expect(bound.recorded.slice(2)).toEqual([
+      { kind: "undeliverable", key: `${STREAM}:1`, cause: "given_up_copy" },
+    ]);
+    expect(placed.recorded).toEqual([
+      { kind: "taken_copy", key: `${STREAM}:1`, answer: "undeliverable", below: 2 },
+    ]);
+  });
+});
+
 describe("versions", () => {
   // A relay of the previous build acts on `received`, `progress`, `done` and `nak`, and ignores
   // every other body. The `done` after `undeliverable` acks the frame there.
@@ -1016,10 +1250,10 @@ describe("versions", () => {
     const { delivery, replies, state, step } = setup();
     state.deliver = refusingFirst;
     delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
-    await step(15_000);
+    await step(30_000);
     delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.copy" }));
 
-    expect(seen(replies, "_INBOX.n")).toEqual(["received", "done"]);
+    expect(seen(replies, "_INBOX.n")).toEqual(["received", "progress", "done"]);
     expect(seen(replies, "_INBOX.copy")).toEqual(["received", "done"]);
   });
 });
@@ -1035,15 +1269,21 @@ describe("hand-over", () => {
     await step(2_000);
     delivery.receive(relay({ seq: 1, delivered: 1, reply: "_INBOX.pod-2" }));
 
-    await step(12_999);
-    expect(repliesTo(replies, "_INBOX.pod-2")).toEqual(["received", "refused:busy", "refused:busy"]);
+    await step(27_999);
+    expect(repliesTo(replies, "_INBOX.pod-2")).toEqual([
+      "received",
+      ...repeated(3, "refused:busy"),
+      "progress",
+    ]);
     await step(1);
 
     expect(repliesTo(replies, "_INBOX.pod-1")).toEqual(refusedPastBound("busy"));
     expect(repliesTo(replies, "_INBOX.pod-2")).toEqual([
       "received",
       ...repeated(3, "refused:busy"),
-      "refusal:undeliverable:15000:15000:5:busy",
+      "progress",
+      "refused:busy",
+      "refusal:undeliverable:30000:30000:6:busy",
       "undeliverable",
       "done",
     ]);
@@ -1175,13 +1415,13 @@ describe("refusal episodes", () => {
     state.deliver = refusingFirst;
     delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
     delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
-    await step(15_000);
+    await step(30_000);
     handed.at(-1)?.done();
 
     expect(repliesTo(replies, "_INBOX.n")).toEqual(refusedPastBound("busy"));
-    expect(repliesTo(replies, "_INBOX.next")).toEqual(["received", "done"]);
+    expect(repliesTo(replies, "_INBOX.next")).toEqual(heldPastBound);
     expect(tookLines(logs)).toEqual([
-      "consumer delivery: the host could not take frames for 15000 ms (refusals 5, classes busy, last refusal after 15000 ms, first frame 1, end undeliverable)",
+      "consumer delivery: the host could not take frames for 30000 ms (refusals 6, classes busy, last refusal after 30000 ms, first frame 1, end undeliverable)",
     ]);
   });
 
@@ -1189,7 +1429,7 @@ describe("refusal episodes", () => {
     const { delivery, replies, state, step } = setup();
     state.deliver = refusingFirst;
     delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
-    await step(15_000);
+    await step(30_000);
     delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.copy" }));
     delivery.close();
     delivery.receive(relay({ seq: 2, reply: "_INBOX.after-close" }));
@@ -1225,10 +1465,10 @@ describe("refusal episodes", () => {
     ]);
   });
 
-  // The episode clock stands still, so the bound is reached only at the sixth refusal, whose
-  // next wait is the ladder's 30 s ceiling.
+  // Refused at 0, 1, 3, 7, 15 and 30 s, the last hand-off at the bound: six refusals, one of each
+  // class.
   test("an episode's classes are listed once each in the fixed order, and a nak naming none is other", async () => {
-    const { delivery, replies, state, step } = setup({ monotonic: () => T0 });
+    const { delivery, replies, state, step } = setup();
     const naks = [undefined, "startup_deferral", "claim_release", "shutdown", "switch"] as const;
     let handOffs = 0;
     state.deliver = (frame) => {
@@ -1238,7 +1478,7 @@ describe("refusal episodes", () => {
       frame.nak(refusal);
     };
     delivery.receive(relay({ seq: 1, reply: "_INBOX.n" }));
-    await step(31_000);
+    await step(30_000);
 
     expect(repliesTo(replies, "_INBOX.n")).toEqual([
       "received",
@@ -1250,7 +1490,7 @@ describe("refusal episodes", () => {
       // The frame is held past the 20 s heartbeat, which goes on while it waits.
       "progress",
       "refused:busy",
-      "refusal:undeliverable:0:0:6:busy+switch+shutdown+claim_release+startup_deferral+other",
+      "refusal:undeliverable:30000:30000:6:busy+switch+shutdown+claim_release+startup_deferral+other",
       "undeliverable",
       "done",
     ]);

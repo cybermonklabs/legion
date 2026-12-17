@@ -53,6 +53,9 @@ import {
   createConsumerDelivery,
   gapNoticeText,
   type RefusalClass,
+  relayRetryDelay,
+  type UndeliverableAnswer,
+  type UndeliverableFrame,
 } from "@legion/envoy-client/consumer-delivery";
 import {
   createDeliveryDedupe,
@@ -90,6 +93,7 @@ import {
 import {
   DispatchServiceError,
   DispatchWriteLandedError,
+  dispatchRefusedForGood,
   stillRunningText,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http";
@@ -217,6 +221,7 @@ import {
   slashCommandFrom,
   type TypedInputOutcome,
   typedInputReply,
+  UNDELIVERABLE_DELIVERY_REPLY,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
   dropInjectedUserTurn,
@@ -2007,14 +2012,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       await postDispatchReply(delivery, result, replySessionID);
     } catch (error) {
-      if (
-        !(error instanceof DispatchServiceError) ||
-        !error.fromDispatch ||
-        error.status >= 500 ||
-        error.status === 429
-      ) {
-        throw error;
-      }
+      if (!dispatchRefusedForGood(error)) throw error;
       await postDispatchReply(
         delivery,
         { ...result, body: `Dispatch refused the command report: ${error.message}` },
@@ -2654,18 +2652,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     movedBtwReplies.set(file, reply);
     return reply;
   };
+  // A moved BTW's frame is placed once its refusal is under way, so the frames after it go on.
+  // A refusal Dispatch did not take is posted again on the relay's retry steps while the relay
+  // stays open, the frame held with its progress: a `nak` would have the server send it again
+  // after the frames behind it. A relay that closes first returns the frame.
   const settleMovedBtw = async (
     owner: Relay,
     frame: ConsumerFrame,
-    answered: Promise<boolean>
+    answer: () => Promise<boolean>
   ): Promise<void> => {
-    frame.release();
-    if (!(await answered)) {
-      frame.nak(relayOpen(owner) ? "other" : closedRelayRefusal());
-      return;
+    if (relayOpen(owner)) frame.release();
+    for (let retries = 0; ; retries += 1) {
+      if (await answer()) {
+        frame.done();
+        if (relayOpen(owner)) owner.delivery.persist();
+        return;
+      }
+      if (!(await waitWhileOpen(owner, relayRetryDelay(retries)))) {
+        frame.nak(closedRelayRefusal());
+        return;
+      }
     }
-    frame.done();
-    if (relayOpen(owner)) owner.delivery.persist();
   };
 
   const acceptForHandoff = async (
@@ -2961,7 +2968,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return;
       }
       if (receipt === "pending") {
-        return settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
+        return settleMovedBtw(owner, relayed, () => replyToMovedBtw(session, btw, btwFile));
       }
     }
     const held = rendered.skip ? undefined : delivered.claim(identity);
@@ -2979,7 +2986,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (owner.waitingHandoffs.delete(held)) {
               rememberMovedBtw(btwFile, "pending");
               held.release();
-              void settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
+              void settleMovedBtw(owner, relayed, () => replyToMovedBtw(session, btw, btwFile));
             }
             return true;
           }
@@ -3181,9 +3188,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         );
       });
       owner.handoff = handoff.catch(() => undefined);
-      // release() can invoke deliver() again synchronously. Install the tail first. This only
-      // frees the pump: the frames still hold their slots in the consumer until done or nak.
-      relayed.release();
+      // The frame is placed when its handoff ends: this returning is what lets the next frame go
+      // (`ConsumerDeliveryHost.deliver`), so a handoff that fails holds every frame behind it.
       await handoff;
     } catch (error) {
       if (held !== undefined) {
@@ -3303,19 +3309,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         relayed.done();
       });
     };
-    // Keep the frame's claim open until Dispatch confirms the answer. A failed post uses the
-    // listener's redelivery delay, not the consumer's give-up path for failed cards.
-    const finishCommand = (answer: Promise<boolean>): void => {
-      void answer
-        .then(async (answered) => {
-          if (answered) await taken();
-          else claim.release();
-        })
+    // Keep the frame's claim open until Dispatch confirms the answer. The frame is placed and the
+    // frames after it go on, so an answer Dispatch did not take is posted again (`again`) on the
+    // relay's retry steps while the relay stays open, the frame held with its progress: a `nak`
+    // would have the server send it again after the frames behind it. A relay that closes first
+    // returns the frame.
+    const finishCommand = (first: Promise<boolean>, again: () => Promise<boolean>): void => {
+      const unsettled = (error: unknown): false => {
+        logger.warn("envoy: a command from Dispatch could not be settled", {
+          error: messageFor(error),
+          messageID: rendered.delivery?.id,
+        });
+        return false;
+      };
+      void (async () => {
+        let answer = first;
+        for (let retries = 0; ; retries += 1) {
+          if (await answer.catch(unsettled)) {
+            await taken();
+            return;
+          }
+          if (!(await waitWhileOpen(owner, relayRetryDelay(retries)))) {
+            claim.release();
+            return;
+          }
+          answer = again();
+        }
+      })()
         .catch((error: unknown) => {
-          logger.warn("envoy: a command from Dispatch could not be settled", {
-            error: messageFor(error),
-            messageID: rendered.delivery?.id,
-          });
+          unsettled(error);
           claim.release();
         })
         .finally(() => owner.waitingHandoffs.delete(held));
@@ -3327,27 +3349,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         (accepted !== undefined || resumedCommand !== undefined) && direct !== undefined
           ? handledAttemptKey(direct.id, direct.attempt)
           : undefined;
-      // A second frame could have queued behind the first with the same pending receipt.
-      // Read the current state again before handing anything to the host.
+      // The receipt as the handoff found it, which the turn path below marks spent.
       const command =
         commandKey === undefined ? undefined : (dispatchCommands.get(commandKey) ?? resumedCommand);
-      if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
+      // What this frame's command is answered with, read from its receipt as it stands now: at
+      // the handoff, where a second frame could have queued behind the first with the same
+      // pending receipt, and again after an answer Dispatch did not take, as a copy of the frame
+      // would be answered. `returned` and `taken` say the frame is settled here; undefined says
+      // the frame is no command this session answers, so it goes on to its card or turn.
+      const answerCommandNow = (): Promise<boolean> | "returned" | "taken" | undefined => {
+        const command =
+          commandKey === undefined
+            ? undefined
+            : (dispatchCommands.get(commandKey) ?? resumedCommand);
+        if (commandKey === undefined || command?.session_id !== session || direct === undefined) {
+          return undefined;
+        }
         if (!relayOpen(owner)) {
           returnPendingCommand(owner, commandKey);
           owner.waitingHandoffs.delete(held);
           goBack();
-          return;
+          return "returned";
         }
         const answering = answeringCommands.get(commandAnswerKey(command));
-        if (answering !== undefined) {
-          finishCommand(answering);
-          return;
-        }
-        if (command.state === "spent" || command.state === "answered") {
-          owner.waitingHandoffs.delete(held);
-          await taken();
-          return;
-        }
+        if (answering !== undefined) return answering;
+        if (command.state === "spent" || command.state === "answered") return "taken";
         const pendingKind = command.state === "pending" ? commandKind(command.body) : undefined;
         let reply: string | undefined;
         if (command.state === "shell-started") {
@@ -3365,20 +3391,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         if (command.state !== "pending" && reply !== undefined) {
           const result = commandReply(reply, command.command_outcome);
-          finishCommand(
-            answerCommand(
-              command,
-              async () => {
-                await postDispatchReply(direct, result, session);
-                // A final reply that names no outcome, as for a shell whose result is unknown,
-                // reads `not known` in the list, as a command not answered yet does, so the
-                // session records the take once Dispatch has the reply.
-                if (result.command_outcome === undefined) recordTake(session, direct.id);
-              },
-              command.state === "refuse" || command.state === "shell-too-late"
-            )
+          return answerCommand(
+            command,
+            async () => {
+              await postDispatchReply(direct, result, session);
+              // A final reply that names no outcome, as for a shell whose result is unknown,
+              // reads `not known` in the list, as a command not answered yet does, so the
+              // session records the take once Dispatch has the reply.
+              if (result.command_outcome === undefined) recordTake(session, direct.id);
+            },
+            command.state === "refuse" || command.state === "shell-too-late"
           );
-          return;
         }
         if (command.state === "pending" && pendingKind === "shell") {
           const shell = shellCommandFrom(command.body);
@@ -3388,25 +3411,38 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (pending === undefined) {
             const answer = refuseCommand(direct, command, "shell-too-late");
             cancelReturnedShell(commandAnswerKey(command));
-            finishCommand(answer);
-            return;
+            return answer;
           }
           if (resumedCommand === undefined) {
             owner.pendingCommands.delete(commandKey);
-            finishCommand(runShellCommandTurn(direct, owner, command, shell));
-          } else {
-            // Copies on this relay share the wait for a free shell slot.
-            pending.answer ??= underWay(session, () =>
-              resumeShellCommandTurn(direct, owner, command, shell)
-            );
-            finishCommand(pending.answer);
+            return runShellCommandTurn(direct, owner, command, shell);
           }
-          return;
+          // Copies on this relay share the wait for a free shell slot.
+          pending.answer ??= underWay(session, () =>
+            resumeShellCommandTurn(direct, owner, command, shell)
+          );
+          return pending.answer;
         }
         if (command.state === "pending" && resumedCommand !== undefined) {
-          finishCommand(refuseCommand(direct, command, "refuse"));
-          return;
+          return refuseCommand(direct, command, "refuse");
         }
+        return undefined;
+      };
+      const answer = answerCommandNow();
+      if (answer === "returned") return;
+      if (answer === "taken") {
+        owner.waitingHandoffs.delete(held);
+        await taken();
+        return;
+      }
+      if (answer !== undefined) {
+        finishCommand(answer, async () => {
+          const again = answerCommandNow();
+          return (
+            again === "taken" || (again !== "returned" && again !== undefined && (await again))
+          );
+        });
+        return;
       }
       // Only a card or BTW needs the full body read. An accepted Send or Aside already has the
       // stored body from Dispatch. A read that fails leaves the card with what the event carried.
@@ -3968,12 +4004,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
      *  notice may hold (`natsFailureReason`): a registration sent while the subject is missing
      *  names it, whoever sends it. */
     missing: string | undefined;
+    /** Aborted when the relay closes: it wakes work that is retried only while the relay is open
+     *  (`waitWhileOpen`). */
+    readonly left: AbortController;
   }
   let relay: Relay | undefined;
   // A stopped relay can still record refusals in its own transcript, but a replaced one cannot.
   let stoppedRelay: Relay | undefined;
   const relayOpen = (owner: Relay): boolean =>
     !shuttingDown && relay === owner && sessionOpen(owner.sessionID);
+  // Waits `ms` while `owner`'s relay stays open: true when the wait ends with the relay still
+  // open, false as soon as it closes, so work retried for an open relay ends with it.
+  const waitWhileOpen = async (owner: Relay, ms: number): Promise<boolean> => {
+    if (!relayOpen(owner)) return false;
+    const { signal } = owner.left;
+    const waited = Promise.withResolvers<void>();
+    const wake = () => waited.resolve();
+    const timer = setTimeout(wake, ms);
+    signal.addEventListener("abort", wake, { once: true });
+    await waited.promise;
+    clearTimeout(timer);
+    signal.removeEventListener("abort", wake);
+    return relayOpen(owner);
+  };
   // Why the host refuses a frame of a relay that is not open (`relayOpen`), or closes one: its
   // process is stopping, or it is no longer on the frame's session (a switch, a `/clear`).
   const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch");
@@ -3981,9 +4034,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
+  // A frame the relay client will never give this session (refused past the bound, or below a
+  // frame the host placed): a Dispatch delivery's attempt is answered with an error as the
+  // relay's session, so Dispatch records the attempt failed and its sender reads that. The client
+  // asks again until this answers `done`: a reply that went, or Dispatch's own refusal of it (the
+  // attempt answered or gone), which asking again cannot change. Any other failure throws, which
+  // the client logs and asks again for.
+  const answerUndeliverable = async (
+    session: string,
+    frame: UndeliverableFrame
+  ): Promise<UndeliverableAnswer> => {
+    const { delivery } = renderInbound(frame.data, session, frame.subject);
+    if (delivery === undefined) return "done";
+    try {
+      await underWay(session, () =>
+        postDispatchReply(delivery, { error: UNDELIVERABLE_DELIVERY_REPLY }, session)
+      );
+    } catch (error) {
+      if (!dispatchRefusedForGood(error)) throw error;
+      logger.warn("envoy: Dispatch refused the reply to an undeliverable message", {
+        id: delivery.id,
+        attempt: delivery.attempt,
+        error: messageFor(error),
+      });
+    }
+    return "done";
+  };
+
   // A relay frame for a session the host is no longer on (a switch, before the next pass closes
   // its relay), or one that drains in while the session shuts down, is one the session cannot
-  // take: `nak`, so the listener sends it again to whoever takes the session next.
+  // take: a refusal, which the relay client holds, with every frame after it, and gives to the
+  // host again, until the relay's close answers it `nak` for whoever takes the session next.
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
     const owner = relay;
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
@@ -4004,6 +4085,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // relay restored is stored already and is not appended again.
   const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
     let persistedFollows = "";
+    let persistedUndeliverable = "";
+    let persistedOwed = "";
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
       ledger: {
@@ -4022,6 +4105,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
+        undeliverable: (frame) => answerUndeliverable(id, frame),
         gap: tellGapNotice,
         log: (message, error) =>
           logger.warn(
@@ -4038,18 +4122,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // once the host records in this session again.
         if (relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
         const follows = JSON.stringify(snapshot.follows);
+        const undeliverable = JSON.stringify(snapshot.undeliverable ?? []);
+        const owed = JSON.stringify(snapshot.owed ?? []);
         pi.appendEntry(CONSUMER_STATE_ENTRY, {
           session_id: id,
           ...(snapshot.resume === undefined ? {} : { resume: snapshot.resume }),
           ...(follows === persistedFollows ? {} : { follows: snapshot.follows }),
+          ...(undeliverable === persistedUndeliverable
+            ? {}
+            : { undeliverable: snapshot.undeliverable ?? [] }),
+          ...(owed === persistedOwed ? {} : { owed: snapshot.owed ?? [] }),
         });
         persistedFollows = follows;
+        persistedUndeliverable = undeliverable;
+        persistedOwed = owed;
         return true;
       },
     });
     const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
-    persistedFollows = JSON.stringify(delivery.snapshot().follows);
+    const stored = delivery.snapshot();
+    persistedFollows = JSON.stringify(stored.follows);
+    persistedUndeliverable = JSON.stringify(stored.undeliverable ?? []);
+    persistedOwed = JSON.stringify(stored.owed ?? []);
     return {
       sessionID: id,
       delivery,
@@ -4059,6 +4154,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       pendingInputs: new Map(),
       subscription: undefined,
       missing: undefined,
+      left: new AbortController(),
     };
   };
 
@@ -4123,12 +4219,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   // The session left (or shut down): its unsettled frames are answered `nak` and its relay
-  // subject is closed. Nothing is relayed until the next registration is answered.
+  // subject is closed. Nothing is relayed until the next registration is answered. The consumer
+  // closes first, so the claims and handoffs given back after it answer nothing more: a `nak`
+  // before the close would be a refusal the relay client holds the frame for.
   const closeRelay = (): void => {
     const owner = relay;
     if (owner === undefined) return;
     relay = undefined;
     if (shuttingDown) stoppedRelay = owner;
+    owner.delivery.close(closedRelayRefusal());
+    owner.left.abort();
     for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -4136,7 +4236,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     owner.waitingHandoffs.clear();
     for (const input of owner.pendingInputs.values()) input.claim.release();
-    owner.delivery.close(closedRelayRefusal());
     const subscription = owner.subscription;
     owner.subscription = undefined;
     subscription?.unsubscribe();

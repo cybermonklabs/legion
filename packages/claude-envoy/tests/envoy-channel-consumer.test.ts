@@ -6,6 +6,7 @@ import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
@@ -13,9 +14,10 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { type ChannelNotifier, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
@@ -125,9 +127,11 @@ test("a terminal session answers a relay frame received at once and done only on
 })
 
 // Each refusal reaches the consumer with its class, which the summary of its episode names on the
-// reply subject of the next frame the session takes (`@legion/envoy-client/consumer-delivery`).
+// reply subject of the frame the session takes next (`@legion/envoy-client/consumer-delivery`).
 // The session moved to another id (a `/clear`) before its relay closed: a frame that reaches the
-// old id's relay then is one the session is no longer on.
+// old id's relay then is one the session is no longer on. The relay is still open, so that is a
+// refusal: the client holds the frame, and the frame after it, and gives it to the session again,
+// which takes it once it is back on the id.
 test("a relay frame that reaches the session after it moved to another id is refused as switch", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -141,29 +145,45 @@ test("a relay frame that reaches the session after it moved to another id is ref
     identity.set("ses_claude_cleared")
     const moved = peerMessage("moved")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: moved.raw, reply: "_INBOX.moved" })
-    await waitFor(async () => nats.repliesOn("_INBOX.moved").includes("nak"), "the moved nak")
-    identity.set(SESSION)
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.moved").includes("refused:switch"),
+      "the moved refusal",
+    )
     const taken = peerMessage("taken-back")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: taken.raw, reply: "_INBOX.taken" })
-    await waitFor(async () => held.written.length === 1, "the taken frame's write")
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.taken").includes("received"),
+      "the frame after it",
+    )
+    await settled()
+    expect(held.written).toEqual([])
+
+    identity.set(SESSION)
+    await waitFor(async () => held.written.length === 1, "the moved frame's write, given again")
     held.pending[0]?.resolve()
+    await waitFor(async () => held.written.length === 2, "the taken frame's write")
+    held.pending[1]?.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.taken").includes("done"), "the taken done")
 
-    expect(nats.repliesOn("_INBOX.moved")).toEqual(["received", "refused:switch", "nak"])
-    expect(nats.repliesOn("_INBOX.taken")).toEqual([
+    expect(held.written.map(({ eventId }) => eventId)).toEqual([moved.id, taken.id])
+    expect(nats.repliesOn("_INBOX.moved")).toEqual([
       "received",
+      "refused:switch",
       expect.stringMatching(/^refusal:taken:\d+:\d+:1:switch$/),
       "done",
     ])
+    expect(nats.repliesOn("_INBOX.taken")).toEqual(["received", "done"])
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
   }
 })
 
-// The server's stop aborts the start signal before its shutdown closes the relay: a frame that
-// reaches the relay in between is refused as shutdown. The frame the session was already writing
-// is still taken, and its done carries that refusal's summary.
+// The server's stop aborts the start signal before its shutdown closes the relay. The frame the
+// session is writing holds the frame after it until its write returns, so it is taken with no
+// refusal before it. The frame after it then reaches a relay whose stop began: refused as
+// shutdown, it waits, and the shutdown's close sends it back to the stream with the summary of
+// that refusal and the close.
 test("a relay frame that reaches the session once its stop began is refused as shutdown", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -185,16 +205,28 @@ test("a relay frame that reaches the session once its stop began is refused as s
     stop.abort()
     const late = peerMessage("late")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: late.raw, reply: "_INBOX.late" })
-    await waitFor(async () => nats.repliesOn("_INBOX.late").includes("nak"), "the late nak")
+    await waitFor(async () => nats.repliesOn("_INBOX.late").includes("received"), "the late frame")
+    await settled()
+    expect(nats.repliesOn("_INBOX.late")).toEqual(["received"])
+
     held.pending[0]?.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("done"), "the first done")
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.late").includes("refused:shutdown"),
+      "the late refusal",
+    )
+    expect(nats.repliesOn("_INBOX.writing")).toEqual(["received", "done"])
+    expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "refused:shutdown"])
 
-    expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "refused:shutdown", "nak"])
-    expect(nats.repliesOn("_INBOX.writing")).toEqual([
+    await session.shutdown()
+    expect(nats.repliesOn("_INBOX.late")).toEqual([
       "received",
-      expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/),
-      "done",
+      "refused:shutdown",
+      expect.stringMatching(/^refusal:closed:\d+:\d+:2:shutdown$/),
+      "refused:shutdown",
+      "nak",
     ])
+    expect(held.written.map(({ eventId }) => eventId)).toEqual([writing.id])
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
@@ -202,8 +234,8 @@ test("a relay frame that reaches the session once its stop began is refused as s
 })
 
 // The shutdown closes the relay while the session still writes a frame: the frame goes back to
-// the stream for whoever takes the session next, its class just before its nak, and the write
-// that ends after the close answers nothing more.
+// the stream for whoever takes the session next, after the summary of the episode the close ends
+// and its class, and the write that ends after the close answers nothing more.
 test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
@@ -225,10 +257,248 @@ test("a shutdown that closes the relay under a frame the session still writes se
     held.pending[0]?.resolve()
     await stopping
 
-    expect(nats.repliesOn("_INBOX.writing")).toEqual(["received", "refused:shutdown", "nak"])
+    expect(nats.repliesOn("_INBOX.writing")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:closed:\d+:\d+:1:shutdown$/),
+      "refused:shutdown",
+      "nak",
+    ])
   } finally {
     for (const write of held.pending) write.resolve()
     await stopping
+  }
+})
+
+// The session places a frame only once its write returns. A write that fails is a refusal: the
+// client holds that frame, and every frame the relay sent after it, and gives it to the session
+// again. So the frame after it, already received when the write failed, is written only after it.
+test("places nothing after a refused frame: the write of N fails after N+1 arrived, and N+1 is written only after N", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    const first = peerMessage("first")
+    const second = peerMessage("second")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: first.raw, reply: "_INBOX.first" })
+    await waitFor(async () => held.written.length === 1, "the first frame's write")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: second.raw, reply: "_INBOX.second" })
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.second").includes("received"),
+      "the second frame, received while the first is written",
+    )
+    held.pending[0]?.reject(new Error("Claude Code is busy"))
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.first").includes("refused:busy"),
+      "the first frame's refusal",
+    )
+    await settled()
+    // The refused frame holds the frame after it, and it does not go back to the stream.
+    expect(held.written.map(({ eventId }) => eventId)).toEqual([first.id])
+    expect(nats.repliesOn("_INBOX.first")).toEqual(["received", "refused:busy"])
+    expect(nats.repliesOn("_INBOX.second")).toEqual(["received"])
+
+    // The client gives the first frame to the session again 1 s after its refusal.
+    await waitFor(async () => held.written.length === 2, "the first frame's write, given again")
+    expect(held.written.map(({ eventId }) => eventId)).toEqual([first.id, first.id])
+    held.pending[1]?.resolve()
+    await waitFor(async () => held.written.length === 3, "the second frame's write")
+    held.pending[2]?.resolve()
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.second").includes("done"),
+      "the second frame's done",
+    )
+
+    expect(held.written.map(({ eventId }) => eventId)).toEqual([first.id, first.id, second.id])
+    expect(nats.repliesOn("_INBOX.first")).toEqual([
+      "received",
+      "refused:busy",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
+      "done",
+    ])
+    expect(nats.repliesOn("_INBOX.second")).toEqual(["received", "done"])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+// A leave closes the consumer first (`ConsumerDelivery.close`), so a frame refused before it is
+// answered once for each refusal, then once for the close, and goes back to the stream: the close
+// is never a refusal of its own, so it never counts toward the bound that makes a frame
+// undeliverable. The frame here is refused once and is being written again when the relay closes.
+for (const leave of ["shutdown", "switch"] as const) {
+  test(`a frame refused before a ${leave === "shutdown" ? "shutdown" : "/clear"} closes its relay gets refused:busy, then the close's summary, refused:${leave} and nak`, async () => {
+    const directory = scratchState()
+    const nats = new FakeNats()
+    const held = heldNotifier()
+    const identity = new SessionIdentity(SESSION, "/tmp")
+    const handoffPid = 779
+    const handoff = sessionHandoffFile(directory, handoffPid)
+    await writeSessionHandoff(handoff, SESSION)
+    const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+    const session = await startChannelSession(
+      sessionOptions(identity, directory, {
+        connection: nats,
+        notifier: held.notifier,
+        client,
+        handoffPid,
+      }),
+    )
+    try {
+      const refused = peerMessage("refused-then-closed")
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: refused.raw, reply: "_INBOX.1" })
+      await waitFor(async () => held.written.length === 1, "the frame's write")
+      held.pending[0]?.reject(new Error("Claude Code is busy"))
+      await waitFor(async () => held.written.length === 2, "the frame's write, given again")
+      expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:busy"])
+
+      if (leave === "shutdown") {
+        await session.shutdown()
+      } else {
+        const next = "ses_claude_next"
+        await writeSessionHandoff(handoff, next)
+        await waitFor(
+          async () => registrations.some((input) => input.sessionID === next),
+          "the registration under the new id",
+        )
+      }
+      await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the close's nak")
+      held.pending[1]?.resolve()
+      await settled()
+
+      expect(nats.repliesOn("_INBOX.1")).toEqual([
+        "received",
+        "refused:busy",
+        expect.stringMatching(new RegExp(`^refusal:closed:\\d+:\\d+:2:busy\\+${leave}$`)),
+        `refused:${leave}`,
+        "nak",
+      ])
+    } finally {
+      for (const write of held.pending) write.resolve()
+      await session.shutdown()
+    }
+  })
+}
+
+/** A person's message on Dispatch to this session, as the listener publishes it. */
+function dispatchMessage(
+  label: string,
+  messageId: string,
+): { readonly raw: string; readonly id: string } {
+  const id = `evt-${label}`
+  const actor = { id: "alice", kind: "user" }
+  return {
+    id,
+    raw: JSON.stringify({
+      event_id: id,
+      source: "dispatch",
+      source_event_id: `source-${label}`,
+      topic: DIRECT,
+      issued_at: 1_760_000_000_000,
+      payload_summary: `Dispatch message ${label}`,
+      payload: JSON.stringify({
+        event: {
+          actor,
+          issue_key: null,
+          type: "message.created",
+          payload: {
+            id: messageId,
+            author: actor,
+            body: `Dispatch message ${label}`,
+            created_at: "2026-09-30T00:00:00Z",
+            deliveries: [],
+            in_reply_to: null,
+            issue_key: null,
+            target: `session:${SESSION}`,
+          },
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+    }),
+  }
+}
+
+// Past the bound the client gives the session the frame after the one it refused. A Dispatch
+// delivery's sender reads its outcome on the delivery's attempt, so the session answers that
+// attempt with an error, as the session the frame was for, through the reply every answer of this
+// session takes. The client refuses on its own clock: 1, 2, 4 and 8 s apart, then the next wait,
+// 16 s, would end past the 30 s bound, so the fifth refusal, about 15 s in, is the last.
+test("a Dispatch delivery refused past the bound is answered on Dispatch with an error, and the frame after it is written", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const posted: { readonly path: string; readonly body: unknown }[] = []
+  // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
+  const server = Bun.serve({
+    port: 0,
+    fetch: keyedLayer(async (request: Request) => {
+      posted.push({ path: new URL(request.url).pathname, body: await request.json() })
+      return Response.json({})
+    }),
+  })
+  process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+  process.env["DISPATCH_TOKEN"] = fixtureSecret("dsp")
+  const messageId = "55555555-5555-4555-8555-555555555555"
+  const refused = dispatchMessage("refused-to-the-bound", messageId)
+  const after = peerMessage("after-the-bound")
+  const written: (string | undefined)[] = []
+  const notifier: ChannelNotifier = {
+    notification: async (notification) => {
+      written.push(notification.eventId)
+      if (notification.eventId === refused.id) throw new Error("Claude Code is busy")
+    },
+  }
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+      connection: nats,
+      notifier,
+      client,
+    }),
+  )
+  try {
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: refused.raw, reply: "_INBOX.1" })
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: after.raw, reply: "_INBOX.2" })
+    // Refused at 0, 1, 3, 7, 15 and 30 s: the last wait is cut to the time left to the bound.
+    await waitFor(async () => posted.length === 1, "the error reply on Dispatch", undefined, 40_000)
+    await waitFor(async () => nats.repliesOn("_INBOX.2").includes("done"), "the frame after it")
+
+    expect(posted).toEqual([
+      {
+        path: `/api/v1/messages/${messageId}/reply`,
+        body: {
+          actor: { kind: "session", id: SESSION },
+          attempt: 1,
+          error:
+            "Envoy could not deliver this message to the session, so the session did not receive it. Please send it again.",
+        },
+      },
+    ])
+    expect(nats.repliesOn("_INBOX.1")).toEqual([
+      "received",
+      ...Array.from({ length: 5 }, () => "refused:busy"),
+      // Both frames are held past the 20 s heartbeat, which goes on while they wait.
+      "progress",
+      "refused:busy",
+      expect.stringMatching(/^refusal:undeliverable:\d+:\d+:6:busy$/),
+      "undeliverable",
+      "done",
+    ])
+    expect(nats.repliesOn("_INBOX.2")).toEqual(["received", "progress", "done"])
+    expect(written.filter((eventId) => eventId !== undefined)).toEqual([
+      ...Array.from({ length: 6 }, () => refused.id),
+      after.id,
+    ])
+  } finally {
+    await session.shutdown()
+    server.stop(true)
   }
 })
 
@@ -295,7 +565,7 @@ async function heldInbox() {
   }
 }
 
-test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async () => {
+test("bridge mode answers done once the inbox says Claude Code took the message, and gives the inbox the message again after an inbox error", async () => {
   const directory = scratchState()
   const inbox = await heldInbox()
   const nats = new FakeNats()
@@ -322,24 +592,23 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: refused.raw, reply: "_INBOX.refused" })
     await waitFor(async () => inbox.lines.length === 2, "the second inbox line")
     inbox.lines[1]?.answer(false)
-    await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("nak"), "nak")
-    // The inbox error is a failed write: a throw that comes again, sent with its class.
-    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy", "nak"])
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.refused").includes("refused:busy"),
+      "the refusal",
+    )
+    // The inbox error is a write that failed before the session took the message: a refusal,
+    // sent with its class. The client holds the frame, with no nak, and gives it to the session
+    // again.
+    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy"])
 
-    nats.emitRelay(SESSION, {
-      subject: DIRECT,
-      seq: 2,
-      raw: refused.raw,
-      reply: "_INBOX.again",
-      delivered: 2,
-    })
-    await waitFor(async () => inbox.lines.length === 3, "the redelivered inbox line")
+    await waitFor(async () => inbox.lines.length === 3, "the inbox line given again")
     expect(inbox.lines[2]?.id).toBe(refused.id)
     inbox.lines[2]?.answer(true)
-    await waitFor(async () => nats.repliesOn("_INBOX.again").includes("done"), "done again")
+    await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("done"), "done again")
     // Taking the frame ends the refusal episode its inbox error opened (a failed write, `busy`).
-    expect(nats.repliesOn("_INBOX.again")).toEqual([
+    expect(nats.repliesOn("_INBOX.refused")).toEqual([
       "received",
+      "refused:busy",
       expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
       "done",
     ])

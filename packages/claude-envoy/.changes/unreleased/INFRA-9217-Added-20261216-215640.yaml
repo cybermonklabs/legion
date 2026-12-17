@@ -1,11 +1,18 @@
 kind: Added
 body: |-
-  Each relay frame the session refuses now tells the relay client why, and the client sends that
-  class to the listener just before the frame's `nak` and in the summary of each refusal episode:
-  `switch` when the session moved to another id (a `/clear`) or its relay closed, `shutdown` once
-  its stop began, and `other` when the refusal of a returned command did not reach Dispatch. A
-  frame a closed relay answers only after Dispatch has its reply keeps the class of that close,
-  whatever began since. A failed write is `busy`, as the client counts every throw.
+  The session takes its messages in stream order, also when it refuses one. A relay frame counts
+  as taken only once its write into Claude Code returns, so no later frame reaches the session
+  before then. A frame whose write fails, or that arrives after the session moved to another id
+  (a `/clear`) or once its stop began, is held with every frame after it and given to the session
+  again after 1, 2, 4, 8 and 15 s, the last try 30 s after its first refusal, and each refusal tells
+  the listener why (`busy`, `switch` or `shutdown`). A frame still refused at its last try is
+  undeliverable: the session is told it missed it, the attempt of a Dispatch delivery is answered
+  with an error that says the session did not receive it (asked again, also after a restart, until
+  Dispatch takes it or refuses it for good), and the frames after it go on. A `/clear` or a stop
+  closes the relay
+  first, so each frame it holds goes back to the stream once, with the class of the close. A
+  returned command whose Dispatch answer is still out, and a BTW, still let the next frame go; a
+  returned command whose refusal did not reach Dispatch goes back to the stream as `other`.
 time: 2026-12-16T21:56:40Z
 custom:
   Issue: INFRA-9217

@@ -19,6 +19,7 @@ import {
   type ConsumerGapNotice,
   createConsumerDelivery,
   gapNoticeText,
+  type UndeliverableAnswer,
 } from "@legion/envoy-client/consumer-delivery"
 import {
   createDeliveryDedupe,
@@ -39,7 +40,11 @@ import {
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  DispatchClient,
+  DispatchWriteLandedError,
+  dispatchRefusedForGood,
+} from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import {
@@ -101,6 +106,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
+  UNDELIVERABLE_DELIVERY_REPLY,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
@@ -1462,19 +1468,21 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
     })
   }
+  /** Answers a Dispatch delivery as `recipient`, the session its frame was for. */
+  const replyAs: ChannelReply = (target, result, recipient) =>
+    postDispatchReply(
+      { id: recipient, directory: identity.directory },
+      options.configFile,
+      target,
+      result,
+      userAgent,
+      recipient,
+    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
     taken,
-    reply: (target, result, recipient) =>
-      postDispatchReply(
-        { id: recipient, directory: identity.directory },
-        options.configFile,
-        target,
-        result,
-        userAgent,
-        recipient,
-      ),
+    reply: replyAs,
     routing: () => routing,
     deliveryWritten: options.deliveryWritten,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
@@ -1718,9 +1726,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
-   * Returns a frame, or settles a command or BTW once Dispatch has its refusal. `refusal` is read
-   * when the relay closed, so a frame answered after Dispatch's reply goes back for why its relay
-   * closed, whatever began since.
+   * Ends a handoff that its relay's leave stopped: it frees a claim whose write never started, and
+   * posts the reply Dispatch must have for a command, BTW or accepted Send, then answers the frame.
+   * After the relay's close (`closeRelay`) those answers are no-ops: the close already sent the
+   * frame back to the stream. A handoff that finds the session gone before any close (a `/clear` or
+   * a stop whose close has not run yet) refuses the frame with `refusal`, and the client holds it
+   * and gives it to the session again until that close sends it back.
    */
   const finishClosedHandoff = (
     handoff: RelayHandoff,
@@ -1738,17 +1749,20 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
-   * Hands one relay frame to the channel and answers it once Claude Code has it:
-   * `done` once the host confirmed the write (`createChannelDelivery`) and the ledger recorded
-   * the frame, or once it is skipped, suppressed (a late BTW), rejected (once the reply is
-   * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
-   * listener sends the frame again (from its third delivery on, `done` with a failure notice).
-   * Releasing a frame lets the next one prepare without settling this one. Both channel queues
-   * stay within the relay's existing window of unacknowledged frames.
+   * Hands one relay frame to the channel and answers it once Claude Code has it: `done` once the
+   * host confirmed the write (`createChannelDelivery`) and the ledger recorded the frame, or once it
+   * is skipped, suppressed (a late BTW), rejected (once the reply is posted) or already shown. The
+   * frame is placed only when the channel's write returns, so the client gives the session no later
+   * frame before then. A write that fails throws before the placement: a refusal, which the client
+   * answers `refused:busy` with no `nak`, holding this frame and every frame after it, and hands
+   * this frame here again on the listener's retry steps until the bound makes it undeliverable
+   * (`undeliverable` in `openRelay`). A returned command whose Dispatch settlement is still out is
+   * placed when its write returns and released then, so the next frame goes while Dispatch
+   * answers; a BTW's side question runs off the queue the same way.
    */
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
-    // The session moved to another id (a `/clear`) or is shutting down: whoever takes it next
-    // gets the frame again.
+    // The session moved to another id (a `/clear`) or its stop began, and the relay is still open:
+    // a refusal, which the client holds until the relay's close sends the frame back to the stream.
     if (!relayOpen(owner)) {
       frame.nak(closedRelayRefusal())
       return
@@ -1769,7 +1783,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     owner.handoffs.add(handoff)
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
-      const queued = delivery.enqueue(
+      const result = await delivery.enqueue(
         {
           subject: frame.subject,
           raw: frame.data,
@@ -1788,9 +1802,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           },
         },
       )
-      frame.release()
-      const result = await queued
-      outcome = typeof result === "object" ? await result.settlement : result
+      if (typeof result === "object") {
+        // A returned command whose Dispatch settlement is still out is placed: the next frame may
+        // go while Dispatch answers it.
+        frame.release()
+        outcome = await result.settlement
+      } else {
+        outcome = result
+      }
     } catch (error) {
       if (error instanceof ClosedRelayError) {
         await finishClosedHandoff(handoff, closedRelayRefusal())
@@ -1835,6 +1854,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       ledger,
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
+        // A Dispatch delivery the session will never be given: its sender reads the outcome on the
+        // delivery's attempt, so the attempt is answered with an error, as the session it was for.
+        // The client asks again until this answers `done`: a reply that went, or Dispatch's own
+        // refusal of it (the attempt answered or gone), which asking again cannot change. Any
+        // other failure throws, which the client logs and asks again for. A frame with no Dispatch
+        // delivery has no sender to answer here.
+        undeliverable: async (frame): Promise<UndeliverableAnswer> => {
+          const rendered = renderInbound(frame.data, owner.sessionID, frame.subject)
+          if (rendered.delivery === undefined) return "done"
+          try {
+            await replyAs(
+              rendered.delivery,
+              { error: UNDELIVERABLE_DELIVERY_REPLY },
+              owner.sessionID,
+            )
+          } catch (error) {
+            if (!dispatchRefusedForGood(error)) throw error
+            sessionStderr(
+              `envoy-channel: Dispatch refused the reply to an undeliverable message — ${messageFor(error)}\n`,
+            )
+          }
+          return "done"
+        },
         gap: tellGapNotice,
         log: (message, error) => {
           sessionStderr(
@@ -1961,32 +2003,28 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
-   * Stop the old subscription at once. Return its frames except those that must first answer on
-   * Dispatch. Their replies can finish while the new relay runs, without waiting for host writes.
+   * Stop the old subscription at once and close its consumer first: every frame it holds goes back
+   * to the stream with why the relay closed, so a frame refused before the close is never refused
+   * again by it, and an answer a handoff gives the frame after it is a no-op. The replies Dispatch
+   * must have for the frames that must answer there still go out, and can finish while the new
+   * relay runs, without waiting for host writes.
    */
   function closeRelay(): void {
     const owner = relay
     if (owner === undefined) return
-    // Read now: the frames answered after Dispatch's replies below, and a close that waits for
-    // them, go back for why the relay closed.
     const refusal = closedRelayRefusal()
     relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
+    owner.delivery.close(refusal)
     const settling: Promise<void>[] = []
     for (const handoff of owner.handoffs) {
       const pending = finishClosedHandoff(handoff, refusal)
       if (pending !== undefined) settling.push(pending)
     }
-    if (settling.length === 0) {
-      owner.delivery.close(refusal)
-      return
-    }
+    if (settling.length === 0) return
     const previous = closingRelays.get(owner.sessionID)
-    const closed = Promise.allSettled(settling).then(() => {
-      owner.delivery.close(refusal)
-      return previous?.closed
-    })
+    const closed = Promise.allSettled(settling).then(() => previous?.closed)
     closingRelays.set(owner.sessionID, { closed, turns: routing?.state })
     void closed.then(() => {
       if (closingRelays.get(owner.sessionID)?.closed !== closed) return
@@ -3138,7 +3176,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // and a timer still pending would hold this process open for the whole of its delay.
       clearRetry()
       if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
-      // Return unanswered frames, except those that must first answer on Dispatch.
+      // Return every unanswered frame; the replies Dispatch must have still go out after.
       closeRelay()
       // The heartbeat is stopped, `follow` refuses while shutting down, `register` does nothing
       // once it is, and a registration on the wire sends nothing again (`registerWithRelay`'s

@@ -278,6 +278,21 @@ export class DispatchServiceError extends Error {
 }
 
 /**
+ * Whether Dispatch itself refused a request for good: its own 4xx, other than a rate limit, which
+ * asking again with the same request cannot change. A 5xx, a 429, an answer something in
+ * Dispatch's place wrote (`DispatchGatewayError`), and no answer at all may clear when asked
+ * again.
+ */
+export function dispatchRefusedForGood(error: unknown): error is DispatchServiceError {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    error.status < 500 &&
+    error.status !== 429
+  );
+}
+
+/**
  * An answer that is not Dispatch's JSON, so whatever answers in its place (a proxy, a load
  * balancer, an auth gateway, a captive portal) wrote it: a non-2xx, or a 2xx that a read, a PUT or
  * a DELETE of a route this client reads as JSON could not read as JSON (`#response`). A keyed

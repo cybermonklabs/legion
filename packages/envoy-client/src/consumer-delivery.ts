@@ -89,14 +89,23 @@ export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
 
 /**
  * How long the client goes on giving the host a frame it refuses, counted from the first refusal:
- * the relay's retry window. A placeholder until production's measured refusal times set it, which
- * they must before the hold ships.
+ * the relay's retry window. Each wait is cut to the time left to it, so a frame's last hand-off is
+ * at the bound, and a refusal at or past it makes the frame undeliverable. A placeholder until
+ * production's measured refusal times set it, which they must before the hold ships.
  */
 export const RELAY_REFUSAL_BOUND_MS = 30_000;
 
-/** How long the notice of an undeliverable frame, and the host's answer to it, may each run
- *  before the client logs it as not ended. Neither holds the stream. */
+/** How long the notice of an undeliverable frame, and each try of the host's answer to its
+ *  sender, may run before the client logs it as not ended. Neither holds the stream. */
 export const UNDELIVERABLE_STEP_LIMIT_MS = 30_000;
+
+/**
+ * How many owed host answers (`ConsumerDeliveryHost.undeliverable`) the snapshot keeps: one per
+ * frame made undeliverable whose sender the host has not answered yet. A session that keeps
+ * losing frames while its answers fail drops the oldest past this, with a log line, rather than
+ * grow the state it stores with every write.
+ */
+export const OWED_ANSWERS_KEPT = 64;
 
 /**
  * How much earlier than a topic's follow time a frame stored on it may be and still be shown. The
@@ -126,6 +135,13 @@ export function relayRetryDelay(retries: number): number {
  * (`bus.SessionConsumerMaxAckPending`, 1,024).
  */
 const PLACED_KEYS_KEPT = 1_024;
+
+/**
+ * How many keys of frames made undeliverable the snapshot keeps, oldest dropped first: a copy of
+ * such a frame comes back only while its `done` has not reached the server, which holds at most
+ * the session consumer's limit of unacked frames (`bus.SessionConsumerMaxAckPending`, 1,024).
+ */
+export const UNDELIVERABLE_KEYS_KEPT = 1_024;
 
 /** A random string per plugin NATS connection: the registration's `delivery.epoch`. */
 function newEpoch(): string {
@@ -191,17 +207,20 @@ export interface ConsumerDeliveryHost {
    * host, or the host releases or answers the frame `done`) or the frame is settled. A throw
    * before the placement, or the host's `nak`, is a refusal: the client sends `refused:<class>`,
    * holds the frame and every later one, and hands the frame here again after 1, 2, 4, 8 and 16
-   * s. A refusal whose next wait would end past `RELAY_REFUSAL_BOUND_MS`, counted from the frame's
-   * first refusal, makes the frame undeliverable (`undeliverable`). A throw after the placement
-   * sends the frame back to the stream.
+   * s, each wait cut to the time left to `RELAY_REFUSAL_BOUND_MS` from the frame's first refusal.
+   * A refusal at or past the bound makes the frame undeliverable (`undeliverable`). A throw after
+   * the placement sends the frame back to the stream.
    */
   deliver(frame: ConsumerFrame): void | Promise<void>;
   /**
-   * Called once, off the queue and within `UNDELIVERABLE_STEP_LIMIT_MS`, for a frame the session
-   * will never be given: the host answers its sender where it has a way to (a Dispatch delivery's
-   * attempt gets an error reply). A throw or a rejection is logged and stops nothing.
+   * Answers the sender of a frame the session will never be given, where the host has a way to
+   * (a Dispatch delivery's attempt gets an error reply): `done` when the answer went or was
+   * refused for good, `again` when it should be tried again. The client owes the answer until
+   * then: it keeps it in its snapshot, asks it off the queue on the relay's retry steps while the
+   * relay is open, each try within `UNDELIVERABLE_STEP_LIMIT_MS`, and asks it again in a process
+   * that restores the snapshot. A throw or a rejection counts as `again`. No frame waits for it.
    */
-  undeliverable?(frame: RelayFrame): void | Promise<void>;
+  undeliverable?(frame: UndeliverableFrame): UndeliverableAnswer | Promise<UndeliverableAnswer>;
   /** Tells the session once that messages may be missing. */
   gap(notice: ConsumerGapNotice): void;
   log(message: string, error?: unknown): void;
@@ -242,14 +261,72 @@ export interface ConsumerDeliveryOptions {
    * so a test gives a render that throws to drive what a defect inside the renderer is answered.
    */
   readonly render?: typeof renderInbound;
+  /**
+   * Receives each delivery event once the client logged it and answered the relay for it. No
+   * host sets it yet: it is where a recorder of delivery stages plugs in.
+   */
+  readonly record?: (event: DeliveryEvent) => void;
 }
 
 /**
+ * One delivery event of the client, each a stream key's: a refusal episode's end (`key` is the
+ * episode's first refused frame), a frame made undeliverable (refused past the bound, below a
+ * frame the host placed, or a copy of a frame made undeliverable before), and the answer to a late
+ * copy of a frame the session already took (from its ledger `done`; of a frame the host placed
+ * that no ledger holds, `undeliverable`). Every one goes through one place in the client, which
+ * writes its log line and sends its reply bodies (`ConsumerDeliveryOptions.record`).
+ */
+export type DeliveryEvent =
+  | {
+      readonly kind: "episode_end";
+      readonly key: string;
+      readonly end: "taken" | "undeliverable" | "closed";
+      readonly refusedMs: number;
+      readonly lastRefusalMs: number;
+      readonly refusals: number;
+      readonly classes: readonly RefusalClass[];
+    }
+  | {
+      readonly kind: "undeliverable";
+      readonly key: string;
+      readonly cause: "bound";
+      readonly refusedMs: number;
+      readonly refusals: number;
+    }
+  | {
+      readonly kind: "undeliverable";
+      readonly key: string;
+      readonly cause: "late";
+      readonly below: number;
+    }
+  | { readonly kind: "undeliverable"; readonly key: string; readonly cause: "given_up_copy" }
+  | { readonly kind: "taken_copy"; readonly key: string; readonly answer: "done" }
+  | {
+      readonly kind: "taken_copy";
+      readonly key: string;
+      readonly answer: "undeliverable";
+      readonly below: number;
+    };
+
+/** What the host's answer to an undeliverable frame's sender reads: the frame's stream key, the
+ *  subject the stream stored it on, and its bytes. */
+export interface UndeliverableFrame {
+  readonly key: string;
+  readonly subject: string;
+  readonly data: string;
+}
+
+/** Whether the host's answer to an undeliverable frame's sender is done (it went, or was refused
+ *  for good) or should be tried again. */
+export type UndeliverableAnswer = "done" | "again";
+
+/**
  * What a host persists and restores: the resume point; when each followed topic was first
- * followed, so frames stored before a follow are dropped across a restart too; and the stream key
+ * followed, so frames stored before a follow are dropped across a restart too; the stream key
  * (`<stream id>:<sequence>`) of each frame made undeliverable, so a process that restores it never
- * hands such a frame to the host. The list is left out while it is empty, so an earlier build
- * reads what this one stores, and this one reads what an earlier build stored.
+ * hands such a frame to the host; and each host answer to such a frame's sender still owed, so a
+ * process that restores it asks it again. A list is left out while it is empty, so an earlier
+ * build reads what this one stores, and this one reads what an earlier build stored.
  */
 export const ConsumerDeliverySnapshotSchema = z.object({
   resume: z
@@ -257,6 +334,7 @@ export const ConsumerDeliverySnapshotSchema = z.object({
     .optional(),
   follows: z.record(z.string(), z.number()).default({}),
   undeliverable: z.array(z.string()).optional(),
+  owed: z.array(z.object({ key: z.string(), subject: z.string(), data: z.string() })).optional(),
 });
 
 export type ConsumerDeliverySnapshot = z.infer<typeof ConsumerDeliverySnapshotSchema>;
@@ -406,6 +484,15 @@ interface Entry {
   stopRetry: () => void;
 }
 
+/** A refusal episode's end, as the client records it (`DeliveryEvent`). */
+type EpisodeEnd = Extract<DeliveryEvent, { readonly kind: "episode_end" }>;
+
+/** A frame the client held made undeliverable, as it records it (`DeliveryEvent`). */
+type HeldUndeliverable = Extract<
+  DeliveryEvent,
+  { readonly kind: "undeliverable"; readonly cause: "bound" | "late" }
+>;
+
 /**
  * A run of the host's refusals: from its first refusal while none is open, to the next frame the
  * host places, to the frame it refused past the bound, or to the relay's close. Its times are on
@@ -413,8 +500,8 @@ interface Entry {
  */
 interface RefusalEpisode {
   readonly startedAt: number;
-  /** The stream sequence of the frame its first refusal was of. */
-  readonly firstSeq: number;
+  /** The stream key of the frame its first refusal was of. */
+  readonly firstKey: string;
   readonly classes: Set<RefusalClass>;
   lastAt: number;
   refusals: number;
@@ -458,9 +545,17 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let streamID: string | undefined;
   let held = new Set<number>();
   let written: number | undefined;
-  // The stream keys of the frames made undeliverable, which the snapshot carries, so a copy of
-  // one is never the host's, in this process or in one that restores the snapshot.
+  // The stream keys of the latest frames made undeliverable, oldest first, which the snapshot
+  // carries, so a copy of one is never the host's, in this process or in one that restores the
+  // snapshot (`UNDELIVERABLE_KEYS_KEPT`).
   let undeliverable = new Set<string>();
+  // The host's answers to the senders of frames made undeliverable that it has not given yet,
+  // by the frame's key, oldest first (`OWED_ANSWERS_KEPT`); the snapshot carries them, so a
+  // process that restores it asks them again. `asking` holds the keys with a try running or a
+  // retry waiting, and `retries` the stops of the waiting retries, which `close` runs.
+  let owed = new Map<string, UndeliverableFrame>();
+  const asking = new Set<string>();
+  const retries = new Set<() => void>();
   // The highest sequence of the stream the host placed: a frame below it that the client does
   // not hold would reach the host after a later message (`isLate`).
   let placedSeq: number | undefined;
@@ -516,7 +611,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const addRefusal = (entry: Entry, refusal: RefusalClass, at = monotonic()) => {
     episode ??= {
       startedAt: at,
-      firstSeq: entry.frame.streamSeq,
+      firstKey: entry.key,
       classes: new Set(),
       lastAt: at,
       refusals: 0,
@@ -526,27 +621,95 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     episode.classes.add(refusal);
   };
 
-  // Ends the open episode at `at`: one line in the host's log, and its summary on each of
-  // `replies`, the reply subjects of a frame the relay still awaits. The summary must reach the
-  // listener before that frame's answer, since the listener forgets a frame's reply subject once
-  // the frame is answered `done` or `nak`.
-  const endEpisode = (
-    end: "taken" | "undeliverable" | "closed",
+  // The sequence a frame's stream key names, for a log line.
+  const seqOf = (key: string): string => key.slice(key.lastIndexOf(":") + 1);
+
+  const answerUndeliverable = (replies: readonly string[]) => {
+    for (const reply of replies) {
+      send(reply, "undeliverable");
+      send(reply, "done");
+    }
+  };
+
+  // The one place the client's delivery events go (`DeliveryEvent`): each writes its log line,
+  // sends its reply bodies on `replies` (the reply subjects of its frame, which the relay still
+  // awaits), and then reaches `options.record`. A frame refused past the bound ends its episode
+  // inside its undeliverable end (`episode`): the line saying it is undeliverable comes first, and
+  // the episode's summary reaches the listener before the frame's answer, since the listener
+  // forgets a reply subject once its frame is answered `done` or `nak`.
+  const record = (
+    event: DeliveryEvent,
     replies: readonly string[],
-    at = monotonic()
+    detail: { readonly error?: unknown; readonly episode?: EpisodeEnd } = {}
   ) => {
+    const seq = seqOf(event.key);
+    switch (event.kind) {
+      case "episode_end": {
+        const classes = event.classes.join("+");
+        log(
+          `the host could not take frames for ${event.refusedMs} ms (refusals ${event.refusals}, classes ${classes}, last refusal after ${event.lastRefusalMs} ms, first frame ${seq}, end ${event.end})`
+        );
+        const summary: RefusalSummary = `refusal:${event.end}:${event.refusedMs}:${event.lastRefusalMs}:${event.refusals}:${classes}`;
+        for (const reply of replies) send(reply, summary);
+        break;
+      }
+      case "undeliverable": {
+        if (event.cause === "bound") {
+          log(
+            `frame ${seq} was refused for ${event.refusedMs} ms (${event.refusals} refusals); it is undeliverable, and the frames after it go on`,
+            detail.error
+          );
+        } else if (event.cause === "late") {
+          log(
+            `frame ${seq} is below frame ${event.below}, which the host placed; it is undeliverable`
+          );
+        } else {
+          log(`frame ${seq} came again after it was made undeliverable; it is answered so`);
+        }
+        if (detail.episode !== undefined) record(detail.episode, replies);
+        answerUndeliverable(replies);
+        break;
+      }
+      case "taken_copy": {
+        if (event.answer === "done") {
+          for (const reply of replies) send(reply, "done");
+          break;
+        }
+        log(
+          `frame ${seq} came again below frame ${event.below}, which the host placed; it is undeliverable`
+        );
+        answerUndeliverable(replies);
+        break;
+      }
+    }
+    const recorder = options.record;
+    if (recorder !== undefined) safely("delivery event record", () => recorder(event));
+  };
+
+  // Ends the open episode at `at`, giving its event (`record`).
+  const closeEpisode = (
+    end: "taken" | "undeliverable" | "closed",
+    at = monotonic()
+  ): EpisodeEnd | undefined => {
     const ended = episode;
-    if (ended === undefined) return;
+    if (ended === undefined) return undefined;
     episode = undefined;
     const refusedMs = summaryNumber(at - ended.startedAt);
-    const lastMs = Math.min(summaryNumber(ended.lastAt - ended.startedAt), refusedMs);
-    const refusals = summaryNumber(ended.refusals);
-    const classes = REFUSAL_CLASSES.filter((refusal) => ended.classes.has(refusal)).join("+");
-    log(
-      `the host could not take frames for ${refusedMs} ms (refusals ${refusals}, classes ${classes}, last refusal after ${lastMs} ms, first frame ${ended.firstSeq}, end ${end})`
-    );
-    const summary: RefusalSummary = `refusal:${end}:${refusedMs}:${lastMs}:${refusals}:${classes}`;
-    for (const reply of replies) send(reply, summary);
+    return {
+      kind: "episode_end",
+      key: ended.firstKey,
+      end,
+      refusedMs,
+      lastRefusalMs: Math.min(summaryNumber(ended.lastAt - ended.startedAt), refusedMs),
+      refusals: summaryNumber(ended.refusals),
+      classes: REFUSAL_CLASSES.filter((refusal) => ended.classes.has(refusal)),
+    };
+  };
+
+  // Ends the open episode at `at` and records it on `replies` (`record`).
+  const endEpisode = (end: "taken" | "closed", replies: readonly string[], at = monotonic()) => {
+    const ended = closeEpisode(end, at);
+    if (ended !== undefined) record(ended, replies);
   };
 
   const switchStream = (id: string) => {
@@ -583,18 +746,18 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   };
 
   // A `refusal` names why a `nak` goes: each reply subject is told it (`RefusedReply`) just before
-  // its `nak`. `undeliverable` is followed at once by `done`, which a relay that predates the word
-  // acks the frame on.
+  // its `nak`. An `undeliverable` frame's bodies went with its event (`record`).
   const settle = (entry: Entry, body: "done" | "nak" | "undeliverable", refusal?: RefusalClass) => {
     if (entry.settled) return;
     entry.settled = true;
     entry.stopProgress();
     entry.stopRetry();
     entries.delete(entry.key);
-    for (const reply of entry.replies) {
-      if (refusal !== undefined) send(reply, `refused:${refusal}`);
-      send(reply, body);
-      if (body === "undeliverable") send(reply, "done");
+    if (body !== "undeliverable") {
+      for (const reply of entry.replies) {
+        if (refusal !== undefined) send(reply, `refused:${refusal}`);
+        send(reply, body);
+      }
     }
     if (body !== "nak" && entry.frame.streamID === streamID) {
       held.delete(entry.frame.streamSeq);
@@ -603,7 +766,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (body === "done" && entry.placed && entry.frame.streamID === streamID) {
       placedKeys.add(entry.key);
       const oldest = placedKeys.values().next();
-      if (placedKeys.size > PLACED_KEYS_KEPT && oldest.done !== true) placedKeys.delete(oldest.value);
+      if (placedKeys.size > PLACED_KEYS_KEPT && oldest.done !== true)
+        placedKeys.delete(oldest.value);
     }
     release(entry);
   };
@@ -674,10 +838,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     });
   };
 
-  // Tells the session of a frame it will never be given (`DeliveryLedger.liveFailed`), and lets
-  // the host answer the frame's sender (`ConsumerDeliveryHost.undeliverable`), each on its own:
-  // neither waits for the other, and the frames after it wait for neither. `reason` is what the
-  // notice says the frame failed with.
+  // Tells the session of a frame it will never be given (`DeliveryLedger.liveFailed`), off the
+  // queue: the frames after it do not wait for it. `reason` is what the notice says the frame
+  // failed with.
   const tellUndeliverable = (frame: RelayFrame, reason: unknown) => {
     const seq = frame.streamSeq;
     // The render is read in its own try: `renderInbound` answers bytes it cannot read with no
@@ -692,69 +855,142 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     } catch (error) {
       log(`undeliverable frame ${seq} could not be read to tell the session of it`, error);
     }
-    if (envelope !== undefined) {
-      const named = envelope;
-      const notice = `the notice of undeliverable frame ${seq}`;
-      offQueue(notice, () =>
-        ledger.liveFailed(sessionID, named, reason).then((told) => {
-          if (!told) log(`${notice} reached nobody`);
-        })
-      );
-    }
-    if (host.undeliverable !== undefined) {
-      offQueue(`the host's answer to undeliverable frame ${seq}`, () => host.undeliverable?.(frame));
+    if (envelope === undefined) return;
+    const named = envelope;
+    const notice = `the notice of undeliverable frame ${seq}`;
+    offQueue(notice, () =>
+      ledger.liveFailed(sessionID, named, reason).then((told) => {
+        if (!told) log(`${notice} reached nobody`);
+      })
+    );
+  };
+
+  // Keeps `key` among the frames made undeliverable, dropping the oldest past
+  // `UNDELIVERABLE_KEYS_KEPT`.
+  const rememberUndeliverable = (key: string) => {
+    undeliverable.add(key);
+    const oldest = undeliverable.values().next();
+    if (undeliverable.size > UNDELIVERABLE_KEYS_KEPT && oldest.done !== true) {
+      undeliverable.delete(oldest.value);
     }
   };
 
-  // `entry` will never be the host's: its key goes into the snapshot the host stores before any
-  // answer, it is answered `undeliverable` then `done` on each of its reply subjects, the next
-  // frame goes to the host, and only then the session and the host are told.
-  const undeliver = (entry: Entry, reason: unknown, end?: "undeliverable") => {
-    undeliverable.add(entry.key);
+  // Owes the host's answer to `frame`'s sender, where the host gives one, dropping the oldest
+  // owed answer past `OWED_ANSWERS_KEPT`, which is logged: that sender is then never told.
+  const owe = (frame: UndeliverableFrame) => {
+    if (host.undeliverable === undefined) return;
+    owed.set(frame.key, frame);
+    const oldest = owed.keys().next();
+    if (owed.size > OWED_ANSWERS_KEPT && oldest.done !== true) {
+      owed.delete(oldest.value);
+      log(
+        `dropped the owed host answer of undeliverable frame ${seqOf(oldest.value)}; the latest ${OWED_ANSWERS_KEPT} are kept`
+      );
+    }
+  };
+
+  // Asks the host to answer the sender of the owed frame `key`, off the queue, one try at a time:
+  // a try still running at `UNDELIVERABLE_STEP_LIMIT_MS` is logged, and never doubled, since its
+  // answer may still go. A try that does not answer `done` is made again on the relay's retry
+  // steps while the relay is open; `done` ends what is owed, which the host then stores.
+  const askOwed = (key: string, tries = 0) => {
+    const frame = owed.get(key);
+    const answer = host.undeliverable;
+    if (frame === undefined || answer === undefined || closed || asking.has(key)) return;
+    asking.add(key);
+    const what = `the host's answer to undeliverable frame ${seqOf(key)}`;
+    const stop = later(UNDELIVERABLE_STEP_LIMIT_MS, () =>
+      log(`${what} did not end within ${UNDELIVERABLE_STEP_LIMIT_MS} ms`)
+    );
+    const ended = (result: UndeliverableAnswer, failure?: { readonly error: unknown }) => {
+      stop();
+      asking.delete(key);
+      if (result === "done") {
+        if (owed.delete(key)) persist();
+        return;
+      }
+      if (closed || !owed.has(key)) return;
+      const wait = relayRetryDelay(tries);
+      if (failure === undefined) {
+        log(`${what} did not reach its sender; it is asked again in ${wait} ms`);
+      } else {
+        log(`${what} failed; it is asked again in ${wait} ms`, failure.error);
+      }
+      asking.add(key);
+      const retry = later(wait, () => {
+        retries.delete(retry);
+        asking.delete(key);
+        askOwed(key, tries + 1);
+      });
+      retries.add(retry);
+    };
+    let trying: Promise<UndeliverableAnswer>;
+    try {
+      trying = Promise.resolve(answer.call(host, frame));
+    } catch (error) {
+      trying = Promise.reject(error);
+    }
+    trying.then(
+      (result) => ended(result === "done" ? "done" : "again"),
+      (error: unknown) => ended("again", { error })
+    );
+  };
+
+  // `entry` will never be the host's: its key, and the host's answer to its sender, go into the
+  // snapshot the host stores before any answer; it is answered `undeliverable` then `done` on each
+  // of its reply subjects (`record`); the next frame goes to the host; and only then the session
+  // is told and the host asked to answer the sender.
+  const undeliver = (entry: Entry, reason: unknown, event: HeldUndeliverable) => {
+    rememberUndeliverable(entry.key);
+    owe({ key: entry.key, subject: entry.frame.subject, data: entry.frame.data });
     persist();
-    if (end !== undefined) endEpisode(end, entry.replies);
+    const episodeEnd = event.cause === "bound" ? closeEpisode("undeliverable") : undefined;
+    record(event, entry.replies, {
+      error: event.cause === "bound" ? entry.refusedWith : undefined,
+      ...(episodeEnd === undefined ? {} : { episode: episodeEnd }),
+    });
     settle(entry, "undeliverable");
     tellUndeliverable(entry.frame, reason);
+    askOwed(entry.key);
   };
 
   // A frame below one the host placed: given now, it would reach the session after a later
   // message, which no agent can detect.
-  const undeliverLate = (entry: Entry) => {
-    log(
-      `frame ${entry.frame.streamSeq} is below frame ${placedSeq}, which the host placed; it is undeliverable`
-    );
+  const undeliverLate = (entry: Entry) =>
     undeliver(
       entry,
-      new Error("it arrived after a later message of this session was given to the session")
+      new Error("it arrived after a later message of this session was given to the session"),
+      { kind: "undeliverable", key: entry.key, cause: "late", below: placedSeq ?? 0 }
     );
-  };
 
   // The host refused `entry` before placing it: its `deliver` threw, or it answered `nak`. The
   // frame, and every frame after it, waits for the next hand-off of it on the listener's retry
-  // ladder; no `nak` goes, so the server sends nothing again after the frames behind it. Once the
-  // age of this refusal, counted from the frame's first, and the next wait reach the bound, the
-  // frame is undeliverable instead.
+  // ladder, each wait cut to the time left to the bound, counted from the frame's first refusal,
+  // so its last hand-off is at the bound. No `nak` goes, so the server sends nothing again after
+  // the frames behind it. A refusal at or past the bound makes the frame undeliverable instead.
   const refuse = (entry: Entry, refusal: RefusalClass, error?: unknown) => {
     const at = monotonic();
     addRefusal(entry, refusal, at);
     for (const reply of entry.replies) send(reply, `refused:${refusal}`);
     if (error !== undefined) entry.refusedWith = error;
     entry.firstRefusedAt ??= at;
-    const wait = relayRetryDelay(entry.refusals);
-    entry.refusals += 1;
     const refusedMs = summaryNumber(at - entry.firstRefusedAt);
-    if (refusedMs + wait >= RELAY_REFUSAL_BOUND_MS) {
-      log(
-        `frame ${entry.frame.streamSeq} was refused for ${refusedMs} ms (${entry.refusals} refusals); it is undeliverable, and the frames after it go on`,
-        entry.refusedWith
-      );
+    entry.refusals += 1;
+    if (refusedMs >= RELAY_REFUSAL_BOUND_MS) {
       undeliver(
         entry,
         entry.refusedWith ?? new Error(`the session refused it for ${refusedMs} ms`),
-        "undeliverable"
+        {
+          kind: "undeliverable",
+          key: entry.key,
+          cause: "bound",
+          refusedMs,
+          refusals: entry.refusals,
+        }
       );
       return;
     }
+    const wait = Math.min(relayRetryDelay(entry.refusals - 1), RELAY_REFUSAL_BOUND_MS - refusedMs);
     log(
       `frame ${entry.frame.streamSeq} was refused (${refusal}); it goes to the host again in ${wait} ms`,
       error
@@ -912,9 +1148,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     // A copy of a frame made undeliverable, here or in the process whose snapshot this one
     // restored: answered so again, and told to nobody again.
     if (undeliverable.has(key)) {
-      log(`frame ${frame.streamSeq} came again after it was made undeliverable; it is answered so`);
-      send(frame.reply, "undeliverable");
-      send(frame.reply, "done");
+      record({ kind: "undeliverable", key, cause: "given_up_copy" }, [frame.reply]);
       written = Math.max(written ?? 0, frame.streamSeq);
       return;
     }
@@ -925,7 +1159,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
-      send(frame.reply, "done");
+      // A late copy of a frame the session took is one of its delivery events (`record`).
+      if (!unfollowed && isLate(frame)) {
+        record({ kind: "taken_copy", key, answer: "done" }, [frame.reply]);
+      } else {
+        send(frame.reply, "done");
+      }
       written = Math.max(written ?? 0, frame.streamSeq);
       return;
     }
@@ -934,11 +1173,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     // did not reach the server): never the host's again, and the session, which has it, is told
     // nothing.
     if (placedKeys.has(key) && isLate(frame)) {
-      log(
-        `frame ${frame.streamSeq} came again below frame ${placedSeq}, which the host placed; it is undeliverable`
-      );
-      send(frame.reply, "undeliverable");
-      send(frame.reply, "done");
+      record({ kind: "taken_copy", key, answer: "undeliverable", below: placedSeq ?? 0 }, [
+        frame.reply,
+      ]);
       return;
     }
 
@@ -992,6 +1229,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...(resume === undefined ? {} : { resume }),
       follows: Object.fromEntries(follows),
       ...(undeliverable.size === 0 ? {} : { undeliverable: [...undeliverable] }),
+      ...(owed.size === 0 ? {} : { owed: [...owed.values()] }),
     };
   };
 
@@ -1076,11 +1314,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       streamID = restored.resume?.stream_id;
       held = new Set();
       written = restored.resume?.seq;
-      undeliverable = new Set(restored.undeliverable);
+      undeliverable = new Set((restored.undeliverable ?? []).slice(-UNDELIVERABLE_KEYS_KEPT));
+      owed = new Map(
+        (restored.owed ?? []).slice(-OWED_ANSWERS_KEPT).map((frame) => [frame.key, frame])
+      );
       placedSeq = undefined;
       placedKeys = new Set();
       // What a host restored is already stored: only a change after it is written.
       persisted = JSON.stringify(snapshot());
+      // The answers a process before this one owed its senders are asked again now.
+      for (const key of owed.keys()) askOwed(key);
     },
     close(refusal = "switch") {
       closed = true;
@@ -1091,6 +1334,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       endEpisode("closed", unsettled[0]?.replies ?? [], at);
       for (const entry of unsettled) settle(entry, "nak", refusal);
       blocking = undefined;
+      // An owed answer is asked no more here: the snapshot keeps it for the next process.
+      for (const stop of retries) stop();
+      retries.clear();
     },
   };
 }

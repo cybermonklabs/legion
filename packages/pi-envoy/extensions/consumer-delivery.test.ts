@@ -3,10 +3,12 @@
 // session file carries, the session's only subscriptions and its connection probe, a reconnect's
 // new epoch, a gap, a relayed subscription removal, and the class each refusal of a frame reaches
 // the relay client with. The rows on the outage report are in
-// `consumer-delivery-outage.test.ts`, and the rows on the card a frame becomes are in
-// `consumer-delivery-cards.test.ts`. Each of the three files has the `describe` "consumer
-// delivery". They are apart from `envoy.test.ts` and from each other so that each file holds the
-// rows of one subject and stays under 1,000 lines.
+// `consumer-delivery-outage.test.ts`, the rows on the card a frame becomes are in
+// `consumer-delivery-cards.test.ts`, and the rows on strict order (a refused frame holding the
+// frames after it, the bound, work after placement) are in `consumer-delivery-order.test.ts`.
+// Each of the four files has the `describe` "consumer delivery". They are apart from
+// `envoy.test.ts` and from each other so that each file holds the rows of one subject and stays
+// under 1,000 lines.
 // They boot one session (`../test/consumer-delivery-session`) on one harness
 // (`../test/extension-harness`).
 //
@@ -619,12 +621,13 @@ describe("consumer delivery", () => {
   );
 
   // Each refusal reaches the consumer with its class, which the summary of its episode names on
-  // the reply subject of the frame that ends it (`@legion/envoy-client/consumer-delivery`): a
-  // frame the host takes ends it `taken`, and the relay's close ends it `closed`. Each frame is
+  // the reply subject of the frame that ends it (`@legion/envoy-client/consumer-delivery`): the
+  // frame the host takes ends it `taken`, and the relay's close ends it `closed`. A refused frame
+  // is held, with every frame after it, and goes to the host again a second on. Each frame is
   // held from its relay to its answer, so these rows relay on the test's clock (`onPassClock`),
-  // as this file's header says, which also holds the times the summary reads at 0.
+  // as this file's header says, which also holds the times the summary reads.
   test(
-    "a frame relayed while the host is on another session is refused as switch, which the next frame the host takes names",
+    "a frame relayed while the host is on another session is refused as switch, holds the frame after it, and is taken when the host is back",
     inRow(async () => {
       let live = SESSION;
       const session = await bootConsumer("consumer-refusal-switch", { hostSessionID: () => live });
@@ -632,13 +635,23 @@ describe("consumer delivery", () => {
         // The host is on another conversation, with no handler fired for the move.
         live = "ses_refusal_elsewhere";
         const refused = session.relay(1, peer("refused-moved"));
-        await clock.hold("the moved frame's nak", () => session.replies(refused).includes("nak"));
+        await clock.hold("the moved frame's refusal", () =>
+          session.replies(refused).includes("refused:switch")
+        );
         live = SESSION;
-        const taken = session.relay(2, peer("taken-back"));
-        await clock.hold("the next frame's done", () => session.replies(taken).includes("done"));
+        const next = session.relay(2, peer("after-moved"));
+        await clock.turns(50, "the next frame, held behind the refused one");
+        expect(session.replies(next)).toEqual(["received"]);
+        await clock.advance(1_000);
+        await clock.hold("the next frame's done", () => session.replies(next).includes("done"));
 
-        expect(session.replies(refused)).toEqual(["received", "refused:switch", "nak"]);
-        expect(session.replies(taken)).toEqual(["received", "refusal:taken:0:0:1:switch", "done"]);
+        expect(session.replies(refused)).toEqual([
+          "received",
+          "refused:switch",
+          "refusal:taken:1000:0:1:switch",
+          "done",
+        ]);
+        expect(session.replies(next)).toEqual(["received", "done"]);
       });
     })
   );
@@ -701,9 +714,9 @@ describe("consumer delivery", () => {
   );
 
   // A Legion controller holds a person's Dispatch request back while its start turn is due
-  // (`checkControllerRequest`): the relay sends it again after startup.
+  // (`checkControllerRequest`): the relay client gives it to the host again after startup.
   test(
-    "a person's request a controller holds back for its start turn is refused as startup_deferral, which the next frame the host takes names",
+    "a person's request a controller holds back for its start turn is refused as startup_deferral, and taken once the start turn is sent",
     inRow(async () => {
       const message = "11111111-1111-4111-8111-111111111111";
       const session = await bootConsumer("consumer-refusal-startup", {
@@ -727,19 +740,21 @@ describe("consumer delivery", () => {
       await onPassClock(async (clock) => {
         // The read of the stored request first reads the session's envoy.json files from disk.
         const deferred = session.relay(1, targetedDispatchEnvelope("aside", "refusal-startup"));
-        await clock.wait("the deferred request's nak", () =>
-          session.replies(deferred).includes("nak")
+        await clock.wait("the deferred request's refusal", () =>
+          session.replies(deferred).includes("refused:startup_deferral")
         );
         plugin.startupTurn = undefined;
-        const taken = session.relay(2, peer("after-startup"));
-        await clock.hold("the next frame's done", () => session.replies(taken).includes("done"));
+        const next = session.relay(2, peer("after-startup"));
+        await clock.advance(1_000);
+        await clock.wait("the next frame's done", () => session.replies(next).includes("done"));
 
-        expect(session.replies(deferred)).toEqual(["received", "refused:startup_deferral", "nak"]);
-        expect(session.replies(taken)).toEqual([
+        expect(session.replies(deferred)).toEqual([
           "received",
-          "refusal:taken:0:0:1:startup_deferral",
+          "refused:startup_deferral",
+          "refusal:taken:1000:0:1:startup_deferral",
           "done",
         ]);
+        expect(session.replies(next)).toEqual(["received", "done"]);
       });
     })
   );
@@ -747,14 +762,17 @@ describe("consumer delivery", () => {
   // A late BTW's card is for the session the frame names; with the host gone from it inside the
   // read of its body, the card is handed to nobody and its delivery claim is released.
   test(
-    "a frame whose delivery claim the host released is refused as claim_release, which the next frame the host takes names",
+    "a frame whose delivery claim the host released is refused as claim_release, and taken on its next hand-off",
     inRow(async () => {
       let live = SESSION;
+      let reads = 0;
       const session = await bootConsumer("consumer-refusal-claim", {
         hostSessionID: () => live,
         dispatch: (url) => {
           if (!url.pathname.includes("/messages/")) return undefined;
-          live = "ses_refusal_claim_elsewhere";
+          // The host moves inside the first read alone.
+          reads += 1;
+          if (reads === 1) live = "ses_refusal_claim_elsewhere";
           return response({
             message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
             replies: [],
@@ -767,19 +785,21 @@ describe("consumer delivery", () => {
           targetedDispatchEnvelope("btw", "refusal-claim", { bodyTruncated: true }),
           { delivered: 2 }
         );
-        await clock.wait("the released frame's nak", () =>
-          session.replies(released).includes("nak")
+        await clock.wait("the released frame's refusal", () =>
+          session.replies(released).includes("refused:claim_release")
         );
         live = SESSION;
-        const taken = session.relay(2, peer("after-claim"));
-        await clock.hold("the next frame's done", () => session.replies(taken).includes("done"));
+        const next = session.relay(2, peer("after-claim"));
+        await clock.advance(1_000);
+        await clock.wait("the next frame's done", () => session.replies(next).includes("done"));
 
-        expect(session.replies(released)).toEqual(["received", "refused:claim_release", "nak"]);
-        expect(session.replies(taken)).toEqual([
+        expect(session.replies(released)).toEqual([
           "received",
-          "refusal:taken:0:0:1:claim_release",
+          "refused:claim_release",
+          "refusal:taken:1000:0:1:claim_release",
           "done",
         ]);
+        expect(session.replies(next)).toEqual(["received", "done"]);
       });
     })
   );

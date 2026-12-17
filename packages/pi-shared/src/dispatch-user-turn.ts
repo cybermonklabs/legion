@@ -33,6 +33,11 @@ export const MOVED_ACCEPTED_SEND_REPLY =
 /** Refusal for a queued BTW that cannot start in the original session. */
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 
+/** Error reply for a Dispatch delivery the relay client will never give its session: refused
+ *  past the delivery bound, or arrived below a later message the session already took. */
+export const UNDELIVERABLE_DELIVERY_REPLY =
+  "Envoy could not deliver this message to the session, so the session did not receive it. Please send it again.";
+
 /** First reply for a confirmed slash command that did not reach the addressed session. */
 export const MOVED_COMMAND_REFUSAL =
   "The message was not sent: this session closed before the command ran.";

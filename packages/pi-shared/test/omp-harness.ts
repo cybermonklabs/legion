@@ -215,7 +215,8 @@ export const relayFirstAnswers = {
   nak: { takes: false, means: "the session cannot take the frame" },
   undeliverable: {
     takes: false,
-    means: "the session will never be given the frame, which it refused past the bound or got below a later one",
+    means:
+      "the session will never be given the frame, which it refused past the bound or got below a later one",
   },
 } as const satisfies Readonly<
   Record<RelayReply, { readonly takes: boolean; readonly means: string }>

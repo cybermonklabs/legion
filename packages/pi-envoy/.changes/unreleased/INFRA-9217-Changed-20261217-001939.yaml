@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The session takes its relay frames in strict stream order. A frame whose handoff fails, or that
+  the session refuses (a controller's start turn), holds every frame after it and goes to the host
+  again after 1, 2, 4, 8 and 15 s, the last try 30 s after its first refusal, instead of the next
+  frame going first and the refused one coming back after it. The session lets the next frame go
+  only once its handoff of the current one ends, not as soon as it queued it; a side question and a
+  Dispatch command's answer still run after their handoff and hold nothing. A frame still refused
+  at its last try is undeliverable: the session is shown the card naming it, and a Dispatch
+  delivery's attempt gets an error reply, so the person who sent it sees it failed; the session
+  file owes that reply until Dispatch takes it or refuses it for good, and the session's next
+  process posts a reply still owed. A command's answer or a moved side question's refusal that
+  Dispatch does not take is posted again on the relay's steps while the session stays on the relay,
+  with the frame held, instead of the frame going back to the stream to come again after later
+  frames.
+time: 2026-12-17T00:19:39Z
+custom:
+  Issue: INFRA-9217

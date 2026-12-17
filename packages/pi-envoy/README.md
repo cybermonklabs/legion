@@ -205,10 +205,21 @@ No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
 It answers `done` after writing the card or turn to the session file (`message_end`).
 It also answers `done` when it deliberately skips the frame.
-It answers `nak` when the host leaves the frame unwritten and unsettled.
+Frames reach the host in stream order, one at a time: the next waits until the host's handoff of
+this one ends, and a side question or a Dispatch command's answer, which run after it, hold no
+frame behind them.
+A frame the host cannot take (its handoff fails, or it refuses it, as a controller does during its
+start turn) holds every frame after it, and goes to the host again after 1, 2, 4, 8 and 15 s, the
+last try 30 s after its first refusal.
+A frame still refused at that last try is undeliverable: the session is shown a card naming it, a
+Dispatch delivery's attempt gets an error reply, posted again until Dispatch takes it (also by the
+session's next process), and the frames after it go on.
+A command's answer or a moved side question's refusal Dispatch does not take is posted again on
+the same steps, up to 30 s apart, while the session stays on the relay.
+It answers `nak` when the session leaves (a switch or a stop) with a frame unwritten.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
-Each frame is shown once unless the session skips it.
+Each frame is shown once unless the session skips it, and never after a later frame.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
 `packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
 (its "Session consumers" item).
@@ -226,7 +237,8 @@ the original session posts one refusal instead. That question does not return as
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
-fails to show three times is replaced by one card naming it and saying how to read it. The
+refuses until its last try, 30 s after the first, is replaced by one card naming it and saying how
+to read it. The
 session file keeps what it was shown (the delivery ledger), and a frame the ledger already holds
 is dropped, so a restart at the consumer's ack floor shows nothing again (up to 20,000 messages
 shown in 72 hours); a crash between

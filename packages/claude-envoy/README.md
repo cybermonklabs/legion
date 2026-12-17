@@ -118,9 +118,15 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
   session once the mod reports the write: a row stored in the turn running
   (`$.session.append`), or, while the session is idle, a prompt the engine took
-  (`$.prompt.submit`). Envoy sends a frame the mod reported no write for again, and the mod
-  writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
-  repeat is answered from the first write's record.
+  (`$.prompt.submit`). A frame goes to the session only once the write of the frame before it
+  returns, so the session takes its messages in stream order. A frame whose write fails, or that
+  the mod reported no write for, is held with every frame after it and written again after 1, 2,
+  4, 8 and 15 s, the last try 30 s after its first refusal; the mod writes each Envoy event once,
+  by its event id (`writeOnce` in `hooks/mod-writer.ts`), so a repeat is answered from the first
+  write's record. A frame still refused at its last try is undeliverable: the session is told it
+  missed it, a Dispatch delivery's attempt is answered with an error that says the session did not
+  receive it (asked again, also after a restart, until Dispatch takes it or refuses it for good),
+  and the frames after it go on.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
@@ -149,10 +155,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `replay-<session id>.json` in the plugin's
   data directory, so a resume delivers nothing again (up
   to 20,000 messages in 72 hours); a crash between handing a message over and recording it
-  can deliver it twice, never lose it. A message that fails three times is replaced by one notice
-  naming it. A registration the listener can give no consumer is refused by name, and the server
-  says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
-  again at every heartbeat. When a registration is accepted after that, it says once on stderr that
+  can deliver it twice, never lose it. A message the session refuses past that 30 s bound is
+  replaced by one notice naming it. A registration the listener can give no consumer is refused
+  by name, and the server says once, on stderr and as a notice to the session, that Envoy inbound
+  is unavailable, and asks again at every heartbeat. When a registration is accepted after that,
+  it says once on stderr that
   the session receives again, and tells the session once, as a notice, that Envoy inbound is
   restored and that what the stream stored meanwhile arrives now. A registration the listener
   answers with the bus-outage 503 (its message bus did not answer) is held for two minutes from
