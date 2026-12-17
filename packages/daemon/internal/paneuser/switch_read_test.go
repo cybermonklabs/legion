@@ -4,6 +4,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -30,6 +34,32 @@ func pipeHolding(t *testing.T, written string) (answers, helper *os.File) {
 	return answers, helper
 }
 
+// endedPipe is pipeHolding's pipe with the helper's end closed: the output of a helper that wrote
+// written and exited. A clone copies every descriptor of this process into its child, which holds
+// them until its exec closes the close-on-exec ones or until it exits, so a clone between the
+// pipe's making and the close, which this package's rows of Host make beside these rows, would
+// hold the helper's end open past the close. A start of a process makes its child under
+// syscall.ForkLock's write side, so the read side, held from the pipe's making to the close, keeps
+// that child from getting the end. The one clone that takes no lock is the os package's check, at
+// the process's first start, that pidfds work (os.checkPidfd), and every start waits for that
+// check to end, so it has ended once firstStart has.
+func endedPipe(t *testing.T, written string) *os.File {
+	t.Helper()
+	if err := firstStart(); err != nil {
+		t.Fatalf("start a process before the pipe: %v", err)
+	}
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	answers, helper := pipeHolding(t, written)
+	if err := helper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return answers
+}
+
+// firstStart starts a process once (endedPipe).
+var firstStart = sync.OnceValue(func() error { return exec.Command("true").Run() })
+
 // Go's poller answers a read past its deadline without reading the pipe, also where the pipe
 // holds a line. Host's reader still takes that line, and nothing a process the helper started
 // writes after the read found its deadline passed: that could be written for ever.
@@ -55,15 +85,53 @@ func TestAReadPastItsDeadlineStillTakesWhatThePipeHolds(t *testing.T) {
 // (Host).
 func TestAReadPastItsDeadlineAnswersTheEndOfTheOutput(t *testing.T) {
 	t.Parallel()
-	answers, helper := pipeHolding(t, `{"kind":"done"}`)
-	if err := helper.Close(); err != nil {
-		t.Fatal(err)
-	}
+	answers := endedPipe(t, `{"kind":"done"}`)
 	line, err := readLine(outputOf(answers))
 	if string(line) != `{"kind":"done"}` || !errors.Is(err, io.EOF) {
 		t.Fatalf("the read past its deadline answered %q, %v; want the last line and the end of the output", line, err)
 	}
 }
+
+// The row above, while this process starts other processes, as this package's rows of Host do
+// beside it. A fork in the span between the pipe's making and the close of the helper's end held
+// that end open past the close, and a read past its deadline then found the pipe empty with a
+// writer still there and answered the deadline, not the end of the output (test-arm64 run
+// 50161364964). The row reads until forksBeside processes have started beside its reads.
+func TestAReadPastItsDeadlineAnswersTheEndOfTheOutputWhileThisProcessForks(t *testing.T) {
+	t.Parallel()
+	var forks atomic.Int64
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := exec.Command("true").Run(); err != nil {
+				t.Errorf("start a process beside the reads: %v", err)
+				return
+			}
+			forks.Add(1)
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
+	for read := 0; forks.Load() < forksBeside && !t.Failed(); read++ {
+		answers := endedPipe(t, `{"kind":"done"}`)
+		line, err := readLine(outputOf(answers))
+		_ = answers.Close()
+		if string(line) != `{"kind":"done"}` || !errors.Is(err, io.EOF) {
+			t.Fatalf("read %d, beside %d processes started, answered %q, %v past its deadline; want the last line and the end of the output", read, forks.Load(), line, err)
+		}
+	}
+}
+
+// forksBeside is how many processes the forking row starts beside its reads.
+const forksBeside = 100
 
 // A deadline the daemon sets after a read found its deadline passed — the stop's, or the one set
 // as the helper exits — cuts none of the reads of what the pipe held then.
