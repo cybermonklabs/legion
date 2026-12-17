@@ -31,7 +31,11 @@
 -- unconditionally, so every database at the version before this one holds them, and `if exists`
 -- would pass over a schema that is not the one this migration was written for.
 --
--- Squawk's ban-drop-table guards a client that still reads the table; no release does.
+-- Squawk's ban-drop-table and ban-drop-function guard a client that still calls what a migration
+-- drops. No release calls any of these: the table's trigger is the one caller of
+-- pull_request_texts_keys(), which is the one caller of attribution_keys(…) and, through
+-- attribution_reading(), of that function's catalog lookup; the two wrappers are called by the
+-- table's own policies alone; and no Go statement names the table or a function of it.
 --
 -- Locks: the drop takes ACCESS EXCLUSIVE on pull_request_texts and on pull_request_heads, whose
 -- foreign-key triggers it removes. It reads no row, so it holds both for the catalog write alone,
@@ -42,12 +46,17 @@
 -- squawk-ignore ban-drop-table
 drop table public.pull_request_texts;
 
+-- squawk-ignore ban-drop-function
 drop function public.pull_request_texts_keys();
 
+-- squawk-ignore ban-drop-function
 drop function public.attribution_reading();
 
+-- squawk-ignore ban-drop-function
 drop function public.attribution_keys(text, text, text, text, text[]);
 
+-- squawk-ignore ban-drop-function
 drop function public.dispatch_rule_pull_request_texts(text, integer);
 
+-- squawk-ignore ban-drop-function
 drop function public.dispatch_limited_rule_pull_request_texts(text, integer);
