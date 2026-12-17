@@ -582,7 +582,7 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/report-port.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/process-tree.sh
+# shellcheck source-path=SCRIPTDIR source=lib/process-tree.sh disable=SC1091 # followed under shellcheck -x
 . "$repo_root/scripts/e2e/lib/process-tree.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$repo_root/scripts/e2e/lib/dispatch-identity.sh"

@@ -46,7 +46,7 @@ It runs the native admission driver's served fixtures serially.
 Each fixture installs that plugin through the published host's own marketplace commands.
 The installed MCP plugin registers with the production listener relay and uses the real `DispatchClient`; its isolated fake-client router is not used as browser evidence.
 The browser sends a unique plain Send and requires the explicit failure explaining that it did not reach the agent and how to enable and trust `UserPromptSubmit` in `/hooks`, while the recorded native PID still lives.
-The live view must show it as `Failed: ` and that failure, with no Waiting or Not delivered notice.
+The live view must show it as `Failed:` and that failure, with no Waiting or Not delivered notice.
 A Send the plugin queued instead fails the case on that first assertion, once Dispatch holds it written or unconfirmed, naming its accept requests and native user rows.
 It requires no acceptance or accept request, no native user row, no marked inbox file or durable host-queue handoff, no change in the published host's native queue revision, and no new model request for that session.
 The untrusted fixture chooses "Continue without trusting" at the host's own hook-review screen with `3`, never Enter, once the screen has drawn nothing for 300 ms.
@@ -71,7 +71,7 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
 - `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.
   The driver SIGKILLs the process in its native queue call, which leaves an accepted, unwritten reservation in its state file.
   The resumed process's admission hook is not trusted: it must post the plugin's admission refusal once through the production reply path, Dispatch must store it as the attempt's failure, and three later heartbeats post nothing.
-  The live view must show the Send's notice as `Failed: ` and that refusal, naming `/hooks`, with no Waiting or Not delivered notice.
+  The live view must show the Send's notice as `Failed:` and that refusal, naming `/hooks`, with no Waiting or Not delivered notice.
 
 A warning, a card or a native queue call from a resumed process fails its case.
 
@@ -90,7 +90,7 @@ The fixture hands the plugin the run's heartbeat as `ENVOY_HEARTBEAT_MS`, as the
   Once that prompt's turn has ended, the rollout must still hold one user row of the Send, the admission hook must have admitted the first prompt and blocked the second, and the plugin must have made one accept request.
 
 - `shared-untrusted`: every plugin hook but `UserPromptSubmit` is trusted, so the thread still registers, and the fixture leaves the client's hook review with "Continue without trusting".
-  The browser sends a unique plain Send, and the case requires what the 0.154.0 cases require while the app server lives: the plugin's admission refusal naming `/hooks`, stored at once and shown as `Failed: ` with no Waiting or Not delivered notice, and no accept request, native user row, marked inbox file, host-queue record, native queue change or model request.
+  The browser sends a unique plain Send, and the case requires what the 0.154.0 cases require while the app server lives: the plugin's admission refusal naming `/hooks`, stored at once and shown as `Failed:` with no Waiting or Not delivered notice, and no accept request, native user row, marked inbox file, host-queue record, native queue change or model request.
 
 Five more cases, `codexSharedRecovery` in the same file, end the shared app server while a person's Send is in flight, each on a trusted fixture of its own.
 The proxy holds the Send's accept, or the refusal reply of a `/` Send, while the fixture ends the app server, and then lets it go: a held accept is forwarded, so Dispatch commits it after the end, and a held reply is answered 503 unforwarded, so Dispatch never stores it.
@@ -119,7 +119,7 @@ The resume carries a prompt of its own, as a person who comes back and types: Co
   The live view, opened again, shows that answer.
 
 - `shared-recovery-untrusted`, as `recovery-untrusted`: the accept is held, and the app server is resumed after the fixture has taken the trust of the plugin's `UserPromptSubmit` hook away through `config/batchWrite`; the resumed client's hook review is left with "Continue without trusting".
-  Dispatch must store the plugin's admission refusal, naming `/hooks`, as the attempt's failure, posted once and not again in five heartbeats, and the live view must show it as `Failed: ` with no Waiting or Not delivered notice.
+  Dispatch must store the plugin's admission refusal, naming `/hooks`, as the attempt's failure, posted once and not again in five heartbeats, and the live view must show it as `Failed:` with no Waiting or Not delivered notice.
 
 Each outcome the person waits for must come within the bound: twice the run's gone horizon (60 s) from the app server's end, or from the resume for the reply of `shared-recovery-slash`.
 Dispatch expires an accepted Send at its first due check after the thread reads gone, one horizon after its last heartbeat.

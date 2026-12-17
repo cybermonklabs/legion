@@ -18,7 +18,7 @@ check_script="$script_dir/check-claude-code-pin.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
+# shellcheck source=.github/scripts/test-lib.sh disable=SC1091 # followed under shellcheck -x
 source "$script_dir/test-lib.sh"
 
 list=packages/daemon/internal/claudebridge/coverage-versions.json

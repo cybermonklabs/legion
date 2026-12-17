@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # lib/kind-sandbox.sh assigns the kind_* variables
 # The first replacement of a Claude Code worker pod across the upgrade, on a kind cluster of its
 # own with Agent Sandbox v1.0.3 and gVisor: from the worker image every deployment on record runs
 # (built at f050e034, whose bridge keeps no journal) onto the image of this checkout's head, through
@@ -35,14 +36,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 evidence=${UPGRADE_ROW_KIND_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-upgrade-row-kind-evidence.XXXXXXXX")}
 mkdir -p "$evidence/images/deployed" "$evidence/images/head"
 evidence=$(cd "$evidence" && pwd)
-# shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
+# shellcheck source-path=SCRIPTDIR source=lib/transcript.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
-# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
+# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/run-verdict.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
 # The worker image every deployment on record runs: worker-image.yaml's build of
