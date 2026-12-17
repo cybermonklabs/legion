@@ -172,10 +172,10 @@ func heldClaim(t *testing.T, issue string, role claim.Role) string {
 }
 
 // The executor reads the issue's set from the claims at run time and sends it whole: a claim
-// counts while it holds its role (supervise.HoldsRole) and records a session. A retired, a
-// failed and a suspended claim leave the set, and so does a claim with no session yet. The set is
-// read when the row runs, not when it is queued, so a
-// claim that ended between the two is gone.
+// counts while it holds its role (supervise.HoldsRole) and records a session. A claim whose
+// session the daemon ended stands queued and still holds its role, so it counts; a retired and a
+// failed claim leave the set, and so does a claim with no session yet. The set is read when the
+// row runs, not when it is queued, so a claim that ended between the two is gone.
 func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -184,16 +184,18 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateRetired, time.Minute)
 	r.seedClaim(issue, claim.RoleReviewer, "ses-3", supervise.StateQueued, time.Minute)
 	r.seedClaim(issue, claim.RolePlanner, "", supervise.StateQueued, time.Minute)
+	reviewer := dispatch.RoleHolder{Role: "reviewer", Session: "ses-3", Claim: heldClaim(t, issue, claim.RoleReviewer), WorksStep: true}
 
 	r.enqueue(issue)
-	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-1", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}}
+	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{reviewer,
+		{Role: "tester", Session: "ses-1", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("published %+v, want %+v", got, want)
 	}
 
 	r.enqueue(issue)
 	r.moveClaim(tester, supervise.StateFailed)
-	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{}}}
+	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{reviewer}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the tester failed, published %+v, want %+v", got, want)
 	}

@@ -69,7 +69,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 				return 0, "", false, false
 			}
 			if forgot = left; forgot != "" {
-				s.log.Info("api: a retry in a new session left the claim's recorded session behind", "claim", token, "session", forgot)
+				s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", forgot)
 			}
 		}
 		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
@@ -402,7 +402,7 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 		return 0, "", false, false
 	}
 	state := m.View().State
-	s.log.Warn("api: a retry in a new session left the claim's recorded session behind, and its start was refused",
+	s.log.Warn("api: a fresh session left the claim's recorded session behind, and its start was refused",
 		"claim", token, "session", forgot, "state", state, "refusal", refusal)
 	return http.StatusOK, fmt.Sprintf("%s left its recorded session %s behind for a fresh session, and its start was refused: %s. It is %s now, with no session recorded; %s",
 		token, forgot, refusal, state, showsItsState), false, true
