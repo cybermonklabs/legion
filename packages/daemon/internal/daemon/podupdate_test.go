@@ -1248,7 +1248,7 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 	reason := notices[0].Reason
 	for _, want := range []string{
 		"The controller suspended implementer (suspended), reviewer (suspended). Only the controller can resume them.",
-		"resume them yourself with the `legion` tool's `resume_agent`",
+		"ask the controller to resume them with the `legion` tool's `escalate`",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {

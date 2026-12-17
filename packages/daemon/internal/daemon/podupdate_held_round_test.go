@@ -106,7 +106,7 @@ func TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold(t *te
 		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it.",
 			lift: "To have this lifted, ask a person."},
 		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). Only the controller can resume it.",
-			lift: "resume it yourself with the `legion` tool's `resume_agent`"},
+			lift: "ask the controller to resume it with the `legion` tool's `escalate`"},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)
