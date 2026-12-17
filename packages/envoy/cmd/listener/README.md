@@ -430,7 +430,7 @@ During a roll two builds run for one machine id, and each must deliver what the 
 
 A build from before INFRA-557 binds the durable with `nats.Bind` and knows no lease.
 Run one beside this build only during a roll from the old build to this one:
-this build's lease holder, finding the durable push-bound when it took an absent record or a released one carrying neither `stale_binding` nor `unsettled`, waits (`/healthz` 200 standby, `receive` `waiting for another
+this build's lease holder, finding the durable push-bound when it took an absent record it need not settle (it had known no record and seen no bucket lost) or a released one carrying neither `stale_binding` nor `unsettled`, waits (`/healthz` 200 standby, `receive` `waiting for another
 subscriber's push binding to end`) and subscribes within a second of that binding's end.
 Past 135 s it logs `lease holder cannot deliver from the durable` at ERROR, and again every 5 min, which the AWS `subscribe-exhausted` alarm matches; it never exits for it.
 
