@@ -109,12 +109,16 @@ fixture() {
   # cybermonklabs/legion, because the gate takes GITHUB_REPOSITORY out of its environment.
   ln -s "$repo_paths_script" "$root/.github/scripts/repo-paths.sh"
   pins "$root"
+  # The first row is its own pin, unless it is named for a row a pin file holds.
+  local own_pin="    own_pin: true"
+  case "${2:-tool}" in bazel | bazelisk) own_pin="" ;; esac
   cat > "$root/.github/ci-tools.yaml" <<YAML
 registry: $REGISTRY
 
 tools:
   - name: ${2:-tool}
     version: 1.0.0
+$own_pin
     digest: $TOOL
     digest_of: the release tarball, whole
     primary_source: github-release
@@ -321,6 +325,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift
     version: 4.4.4
+    own_pin: true
     digest: $BUN
     digest_of: the release tarball, whole
     primary_source: github-release
@@ -437,6 +442,37 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row and the base row it lacks" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
+
+echo "case: rule 2 — a row no pin file holds and that writes no own_pin"
+# A row added without saying where its version is pinned answers to nothing, and the gate
+# refuses it by name, where a comment that listed the own-pin rows let such a row pass.
+root=$(fixture pin-own-missing)
+arm64_row "$root" unpinned 1.0.0
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row and the field it does not write" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the unpinned row answers to no pin: no file this gate reads pins its version, and it writes no \`own_pin: true\`.")"
+check "and refuses that row alone" \
+  "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
+
+echo "case: rule 2 — an -aarch64 row that writes own_pin"
+# The arm64 row answers to the row of its base name, so an own_pin on it names a second pin.
+root=$(fixture pin-own-twice)
+arm64_row "$root" tool-aarch64 1.0.0
+printf '    own_pin: true\n' >> "$root/.github/ci-tools.yaml"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row and says it names two pins" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the tool-aarch64 row writes \`own_pin: true\`, and this gate holds it to a pin file")"
+
+echo "case: rule 2 — an own_pin that is not true"
+root=$(fixture pin-own-not-true)
+arm64_row "$root" unpinned 1.0.0
+printf '    own_pin: "yes"\n' >> "$root/.github/ci-tools.yaml"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row and the value" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the unpinned row's own_pin is yes. A row that is its own pin writes \`own_pin: true\`")"
 
 echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
 root=$(fixture pin-bazel-agrees bazel)
@@ -844,6 +880,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift-second
     version: 4.4.4
+    own_pin: true
     digest: $BUN
     digest_of: the release tarball, whole
     primary_source: pulumi-releases
@@ -872,6 +909,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift-wheel
     version: 4.4.4
+    own_pin: true
     digest: $BUN
     digest_of: the binary inside the wheel
     primary_source: github-release
@@ -901,6 +939,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift-tarball
     version: 4.4.4
+    own_pin: true
     digest: $BUN
     digest_of: the binary inside the release tarball
     primary_source: github-release
@@ -927,6 +966,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift-copy
     version: 4.4.4
+    own_pin: true
     digest: $BUN
     digest_of: the binary inside the release tarball
     primary_source: github-release
@@ -941,6 +981,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift-packaged
     version: 4.4.4
+    own_pin: true
     digest: $SOLO
     digest_of: the installed binary
     primary_source: github-release
@@ -969,6 +1010,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: unversioned-copy
     version: 4.4.4
+    own_pin: true
     digest: $BUN
     digest_of: the binary inside the release tarball
     primary_source: github-release
@@ -983,6 +1025,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: unversioned-packaged
     version: 4.4.4
+    own_pin: true
     digest: $SOLO
     digest_of: the installed binary
     primary_source: github-release
@@ -997,6 +1040,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: unversioned-member
     version: 4.4.4
+    own_pin: true
     digest: $TOOL
     digest_of: the binary inside the release tarball
     primary_source: github-release
@@ -1020,6 +1064,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift-held
     version: 4.4.4
+    own_pin: true
     digest: $BUN
     digest_of: the binary inside the wheel
     primary_source: github-release
@@ -1034,6 +1079,7 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: adrift-whole
     version: 4.4.4
+    own_pin: true
     digest: $PLUGIN
     digest_of: the release tarball, whole
     primary_source: pulumi-releases
@@ -2110,7 +2156,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the line the earlier entry is on" \
-  "$(contains "$out" "^.github/ci-tools.yaml:80: this URL is also declined by the no_second_source entry on line 75, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
+  "$(contains "$out" "^.github/ci-tools.yaml:81: this URL is also declined by the no_second_source entry on line 76, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
 
 echo "case: rule 4 — a short reference to a tool blob"
 root=$(fixture short-reference)
