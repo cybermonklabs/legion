@@ -143,11 +143,11 @@ type planCorpusStatement struct {
 // question read, in each scope, at the present and at a cut, bound for viewer as their callers bind
 // them for a search of projectAccessWord: of OPEN alone where they name one project, of the
 // projects severalProjects lists where they name several, and of every project where they name
-// none. The present's seven meaning forms are read twice: as written, and in their vector form
-// (searchStatements.vectors, named with planCorpusVectorsSuffix), which runMeaningSearch runs where
-// a searched project's graph is warm, bound with the projects its arms walk as it binds them: each
-// searched project viewer may read whose partition has a graph (meaningVectorCandidates, over every
-// such project held warm).
+// none. The present's seven meaning forms (searchMeaningForms.forms) are read twice, each over the
+// scope it is written for: as written, and in their vector form (searchStatements.vectors, named
+// with planCorpusVectorsSuffix), which runMeaningSearch runs where a searched project's graph is
+// warm, bound with the projects its arms walk as it binds them: each searched project viewer may
+// read whose partition has a graph (meaningVectorCandidates, over every such project held warm).
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
 	identity := f.served.deps.Embedder.Identity()
@@ -241,20 +241,27 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),
 		search("keywordUntil", statements.keywordUntil, until, false, true),
 		search("keywordSeveralUntil", statements.keywordSeveralUntil, severalUntil, false, true),
-		search("meaningEvery", statements.meaningEvery, nil, true, true),
-		search("meaningScoped", statements.meaningScoped, one, true, true),
-		search("meaningJoined", statements.meaningJoined, one, true, true),
-		search("meaningSeveral", statements.meaningSeveral, several, true, true),
-		search("meaningSeveralJoined", statements.meaningSeveralJoined, several, true, true),
-		search("meaningJoinedUntil", statements.meaningJoinedUntil, until, true, true),
-		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true, true),
-		vectors("meaningEvery", statements.vectors.meaningEvery, nil),
-		vectors("meaningScoped", statements.vectors.meaningScoped, one),
-		vectors("meaningJoined", statements.vectors.meaningJoined, one),
-		vectors("meaningSeveral", statements.vectors.meaningSeveral, several),
-		vectors("meaningSeveralJoined", statements.vectors.meaningSeveralJoined, several),
-		vectors("meaningJoinedUntil", statements.vectors.meaningJoinedUntil, until),
-		vectors("meaningSeveralJoinedUntil", statements.vectors.meaningSeveralJoinedUntil, severalUntil),
+	}
+	scope := func(form searchMeaningForm) func(*searchParameters) {
+		switch {
+		case form.scope == meaningEveryProject:
+			return nil
+		case form.projects == searchSeveralProjects && form.window == searchUntil:
+			return severalUntil
+		case form.projects == searchSeveralProjects:
+			return several
+		case form.window == searchUntil:
+			return until
+		}
+		return one
+	}
+	for _, form := range statements.forms() {
+		list = append(list, search(form.name, *form.text, scope(form), true, true))
+	}
+	for _, form := range statements.vectors.forms() {
+		list = append(list, vectors(form.name, *form.text, scope(form)))
+	}
+	list = append(list,
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
@@ -263,8 +270,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
 		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
-	}
+		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
+	)
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
 		if ranked {

@@ -466,7 +466,7 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 	var list []searchSplitExplain
 	for _, word := range subjects.words() {
 		for _, form := range subjects.forms() {
-			_, meaningShape := meaningStatementFor(searchKinds(0).statements(), form.project, subjects.Filled, false)
+			_, meaningShape := meaningStatementFor(&searchKinds(0).statements().searchMeaningForms, form.project, subjects.Filled, false)
 			for _, statement := range []struct{ name, shape string }{
 				{searchSplitKeyword, searchShapeKeyword}, {searchSplitMeaning, meaningShape},
 			} {

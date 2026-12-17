@@ -61,13 +61,6 @@ const meaningVectorWalkDepth = 3000
 // serve it, and the walk reads no full vector to order a window.
 const meaningVectorPrefixDistance = `v.embedding_prefix <=> subvector($9::vector, 1, 1024)::halfvec(1024)`
 
-// searchMeaningVectorParam is where a meaning statement of the present numbered by p binds the
-// projects its vector arms walk: after the bm25 read's four arrays (searchBM25Top), the last of
-// what searchBM25StatementArguments appends, so runMeaningSearch appends them last.
-func searchMeaningVectorParam(p searchBM25Params) int {
-	return p.top + 4
-}
-
 // hasVectorArm reports whether this set ranks a kind whose meaning arm reads meaning_vectors: a
 // document or a comment.
 func (k searchKinds) hasVectorArm() bool {
@@ -159,7 +152,8 @@ var meaningVectorCommentReads = `
 // removes the artifact row, which no walk then joins; the arm over embeddings and the keyword arms
 // read the mark the same way), the reader may see its node (refs.VisibleKind, one read of
 // graph_nodes by its key), and the reader may see every block the window covers
-// (meaningVectorBlocksSeen), with the acting credential at seen.
+// (searchOwnWindowKind.blocksSeen, the test the own-window legs make), with the acting credential
+// at seen.
 //
 // The deleted test is written in meaningVectorTestNeutral's form. A bare not exists becomes an
 // anti join, and over an artifact_deletions without statistics (empty, as production's is) the
@@ -171,29 +165,17 @@ func meaningVectorDocumentLive(seen string) string {
 	return `a.kind = 'doc' and ` + meaningVectorTestNeutral("a.project_key = v.project_key") + `
      and ` + meaningVectorTestNeutral("not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", seen) + `
-     and ` + meaningVectorBlocksSeen(refs.BlockNodeKind, "a.ref_key", seen)
+     and ` + searchOwnWindowDocument.blocksSeen("e", "a", seen)
 }
 
 // meaningVectorCommentLive is the comment arm's tests of a walked window's live rows that read a
-// table: the comment is not deleted, its project is the walked partition's, the reader may see its
-// node, and the reader may see every block the window covers, as meaningVectorDocumentLive is the
-// document arm's.
+// table: the comment is not deleted, its project (searchMeaningCommentProject) is the walked
+// partition's, the reader may see its node, and the reader may see every block the window covers,
+// as meaningVectorDocumentLive is the document arm's.
 func meaningVectorCommentLive(seen string) string {
-	return `c.deleted_at is null and ` + meaningVectorTestNeutral("coalesce(i.project_key, a.project_key) = v.project_key") + `
+	return `c.deleted_at is null and ` + meaningVectorTestNeutral(searchMeaningCommentProject+" = v.project_key") + `
      and ` + refs.VisibleKind("comment", "c.id::text", seen) + `
-     and ` + meaningVectorBlocksSeen(refs.ItemComment.BlockKind(), "'"+refs.ItemComment.WindowOwnerKey("")+"' || c.id", seen)
-}
-
-// meaningVectorBlocksSeen is true of a walked window whose every covered block (e.covers, the
-// source row's) the reader may see: the test the own-window legs make of a window
-// (searchOwnWindowLeg's seen), over blocks of blockKind whose node is keyed owner || '#' || the
-// block's id. A window over a block the reader may not see gives them no meaning, even where they
-// may see its owner.
-func meaningVectorBlocksSeen(blockKind, owner, seen string) string {
-	return `not exists (
-           select from unnest(e.covers) covered(block_id)
-            where (` + refs.VisibleEnd(searchBlockKinds, "'"+blockKind+"'", owner+" || '#' || covered.block_id", true, seen) + `) is not true
-         )`
+     and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
 // searchMeaningVectorDocumentArm is the document arm over meaning_vectors: a document block's
@@ -390,7 +372,7 @@ func meaningVectorGraphs(projects int) string {
                                     and c.relfilenode = pg_relation_filenode(c.oid), false)), false) as current
     from unnest(` + searchParam(projects) + `::text[]) k
     left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(k)
-    left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
+    left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + store.MeaningVectorGraphSuffix + `'
 ),
 `
 }
@@ -401,5 +383,14 @@ func meaningVectorGraphs(projects int) string {
 // legs' test of a walked project's candidate (searchOwnWindowLegs), it lets those legs read the
 // candidate's windows where the walks do not start.
 const meaningVectorGraphsGate = `(select current from meaning_vector_graphs)`
+
+// meaningVectorWalked is true of a candidate whose project, as project writes it from the
+// candidate's row, is one of the projects bound at projects whose partitions the statement's
+// vector arms walk, while those walks start (meaningVectorGraphsGate): the own-window legs' test
+// of a candidate whose windows they may leave to an arm (searchOwnWindowLegs). It reads the
+// gate's CTE, which searchMeaningVectorArms writes.
+func meaningVectorWalked(project string, projects int) string {
+	return "(coalesce(" + project + " = any(" + searchParam(projects) + "::text[]), false) and " + meaningVectorGraphsGate + ")"
+}
 
 const meaningVectorReadFailedLine = "dispatch search: reading the meaning vector graphs failed, so the search ranks documents and comments without them"

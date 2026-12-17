@@ -709,7 +709,7 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// The statements of a search naming no kind, which is what this helper's callers run.
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, (&server{}).embeddingProjectKeysFilled(ctx, tx), false)
+	statement, _ := meaningStatementFor(&searchKinds(0).statements().searchMeaningForms, project, (&server{}).embeddingProjectKeysFilled(ctx, tx), false)
 	return statement
 }
 
