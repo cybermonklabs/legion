@@ -142,14 +142,14 @@ func searchStepNames(steps []searchStep) []string {
 }
 
 // requireStepsWithinTotal fails what when record's steps take more than its total time, or a step
-// a negative one: no two steps overlap but a search of the present's embedding, which runs beside
-// its BM25 read (a record with a bm25_read step), whether the search then waited for it (embed_wait)
-// or ended it uncollected, as where its read failed or ran out of time. So the other steps' sum is
-// at most the whole, and that embedding alone is too. A search at a cut embeds before its statement
-// and reads no bm25_read, so its embedding counts with the rest.
+// a negative one: no two steps overlap but the embedding of a search of the present (one whose
+// filters name no as_of), which runs beside the rest of the search from before its BM25 read,
+// whether the search then waited for it (embed_wait) or ended it uncollected, as where its read
+// failed or ran out of time. So the other steps' sum is at most the whole, and that embedding alone
+// is too. A search at a cut embeds before its statement, so its embedding counts with the rest.
 func requireStepsWithinTotal(t *testing.T, what string, record storedSearchRecord) {
 	t.Helper()
-	beside := slices.Contains(searchStepNames(record.Steps), searchStepBM25Read)
+	beside := record.Filters.AsOf == ""
 	var sum int64
 	for _, step := range record.Steps {
 		if step.US < 0 {
