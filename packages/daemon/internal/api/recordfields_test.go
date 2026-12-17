@@ -98,6 +98,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		Generation: 3, TreeEpoch: 2,
 		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
 		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		AnsweredModel:     "anthropic/claude-sonnet-4-5",
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
 		RoleEntries:    supervise.RoleEntries{claim.RoleTester: {Given: 2, Served: 1}},
 		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},

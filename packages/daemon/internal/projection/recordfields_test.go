@@ -263,6 +263,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Generation: 3, TreeEpoch: 2,
 		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
 		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		AnsweredModel:  "anthropic/claude-sonnet-4-5",
 		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},
 		WorkRevision:   9, WorkRevisionOp: "operation",
 		WorkAdvance:       supervise.WorkAdvance{Base: 9, IDs: []string{"pending"}},

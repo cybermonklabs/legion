@@ -223,6 +223,13 @@ type Claim struct {
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
+	// AnsweredModel is the model that answered last in Session, as the claim's machine held it
+	// (LastAnswer) when it wrote the claim retired, and empty in a write of any other state
+	// (Machine.retiredAnswer). A retired claim ignores every later answer, so it is the model the
+	// retired machine names until the daemon evicts it, and the one a reader of the stored claim
+	// names after (internal/daemon's stepAgent); a machine built from the row starts with it as its
+	// last answer (NewMachine).
+	AnsweredModel string `json:"-"`
 	// CompletedPhase records a phase assignment that this registered session completed.
 	CompletedPhase PhaseCompletion
 	// WorkRevision orders completion against work invalidated after it. Zero means unknown.
@@ -2984,8 +2991,9 @@ type armed struct {
 
 // NewMachine builds the machine for one claim: a new one the spawn route just stored, or one the
 // daemon read back at boot (build, which names a confirmation it finds in doubt there by the event
-// "daemon restart"). A new claim holds no confirmed delivery, so its build finds none. ctx bounds
-// the machine's own work — its timers and its sends.
+// "daemon restart"). A new claim holds no confirmed delivery, so its build finds none. A retired
+// claim's row starts the machine with the answer its retirement kept (Claim.AnsweredModel), the one
+// the machine that retired it named. ctx bounds the machine's own work — its timers and its sends.
 func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if err := deps.check(); err != nil {
 		return nil, err
@@ -3002,6 +3010,9 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 		if err != nil {
 			return nil, fmt.Errorf("restore claim %s wake position: %w", c.Token, err)
 		}
+	}
+	if c.State == StateRetired && c.AnsweredModel != "" {
+		m.answer.Store(&sessionAnswer{Answer: Answer{Model: c.AnsweredModel}, session: c.Session})
 	}
 	return m, nil
 }
@@ -8342,11 +8353,13 @@ func ClearEnrollment(c *Claim) *Enrollment {
 // the write's answer rather than here: it joins the acts that wait for the claim's record
 // (awaitRecord), so the write that records the claim without it revokes it once it has landed or
 // failed owed, and a refusal of that write drops it, since the claim is then built again over a
-// row that still holds it (recorded).
+// row that still holds it (recorded). A retired claim's write keeps its last answer
+// (retiredAnswer).
 func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
+	m.claim.AnsweredModel = m.retiredAnswer()
 	c := StoredClaim(m.claim)
 	c.WorkAdvance = m.workAdvance
 	if m.deps.WakePace.Pacer != nil {

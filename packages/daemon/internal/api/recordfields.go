@@ -73,6 +73,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the session its agent registered, which is how a seat is addressed and how a transcript is found"},
 	{Field: "SessionFile", Column: ColumnOperator, Keys: []string{"sessionFile"},
 		Reason: "a path on the pod's own disk, which the operator's tools open and no agent reads of another seat"},
+	{Field: "AnsweredModel", Column: ColumnWithheld,
+		Reason: "the model a retired claim's machine named last, kept for the daemon's own record of a step that ends after the machine is evicted; no claim view carries it"},
 	{Field: "CompletedPhase", Column: ColumnWithheld,
 		Reason: "the supervisor's durable evidence for deciding whether a phase resume is owed; no claim view carries this internal fence"},
 	{Field: "WorkRevision", Column: ColumnWithheld, Reason: BookkeepingReason},
