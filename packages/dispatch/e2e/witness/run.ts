@@ -43,7 +43,13 @@ import { Y } from "@legion/proof-editor/sync-wire";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import type { Actor } from "../../web/src/api/types";
-import { createIssue, createProject, e2eAgentToken, getArtifactBlocks } from "../api";
+import {
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  getArtifactBlockPath,
+  getArtifactBlocks,
+} from "../api";
 import { stackValue } from "../harness-ports";
 import {
   type DispatchProcess,
@@ -73,7 +79,13 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "./record";
-import { type BlocksRead, reportedLines, rollbackFindings } from "./rollback";
+import {
+  type BlocksRead,
+  type ItemPathRead,
+  listItemBlocks,
+  reportedLines,
+  rollbackFindings,
+} from "./rollback";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import {
   orderHow,
@@ -650,13 +662,14 @@ async function readPage(
   }
 }
 
-/** Opens a fresh reader of the document on `target`, in a context of its own, which holds no
- *  IndexedDB, and answers its admission, access and tree. */
+/** Opens a fresh reader of the document with its socket on `target` and its page from a, in a
+ *  context of its own, which holds no IndexedDB, and answers its admission, access and tree. */
 async function freshReader(driving: Driving, target: DispatchProcess): Promise<PageRead> {
   const reader = await openDocumentPage(driving.browser, {
     issueKey: driving.issueKey,
     label: `reader-${target}-${driving.readers.length + 1}`,
     login: "alice",
+    pageFrom: "a",
     process: target,
   });
   driving.readers.push(reader);
@@ -780,7 +793,7 @@ async function prepare(driving: Driving): Promise<void> {
  *  settled seed. */
 async function seedAndOpen(driving: Driving): Promise<void> {
   const { browser, record, run } = driving;
-  await createProject({ key: "WIT", name: "Witness" });
+  await createProject({ key: "WIT", name: "Witness" }, { process: "a" });
   const issue = await createIssue(
     {
       force: true,
@@ -1145,6 +1158,25 @@ async function readBlocks(artifactId: string, target: DispatchProcess): Promise<
   }
 }
 
+/** `target`'s path of the first block of each list item of `tree` (`listItemBlocks`), pinned to it
+ *  as `readText` pins its read, or the refusal it answered. */
+async function readItemPaths(
+  artifactId: string,
+  target: DispatchProcess,
+  tree: DocumentJSON
+): Promise<ItemPathRead[]> {
+  const reads: ItemPathRead[] = [];
+  for (const { block, item } of listItemBlocks(tree)) {
+    try {
+      const path = await getArtifactBlockPath(artifactId, block, { as: "agent", process: target });
+      reads.push({ block, item, path });
+    } catch (error) {
+      reads.push({ block, item, refused: describe(error) });
+    }
+  }
+  return reads;
+}
+
 /** Closes `contexts`, keeping first the value of each cookie each holds (`Driving.credentials`). */
 async function closeContexts(driving: Driving, contexts: readonly BrowserContext[]): Promise<void> {
   for (const context of contexts) {
@@ -1158,9 +1190,9 @@ async function closeContexts(driving: Driving, contexts: readonly BrowserContext
  *  page or reader on that server: closes a's observer, every reader and every writer page, stops
  *  a and reads the stored state, then starts b on the same database, attaches a room observer to
  *  it, waits one schema-admission re-check of b's own, and reads b's live Markdown, newest version
- *  and blocks, the stored state again, and each line b wrote to `log` since it started. A page
- *  left open would reconnect to b once b serves, since the proxy routes a pin around a stopped
- *  process. */
+ *  and blocks, its path of each stored list item's first block, the stored state again, and each
+ *  line b wrote to `log` since it started. A page left open would reconnect to b once b serves,
+ *  since the proxy routes a pin around a stopped process. */
 async function rollBack(driving: Driving, log: string): Promise<void> {
   const probe = driving.probes.get("a");
   if (probe === undefined) throw new Error("rollback has no observer on a");
@@ -1204,6 +1236,7 @@ async function rollBack(driving: Driving, log: string): Promise<void> {
     newest: await newestVersion(driving.artifactId, "b"),
   };
   const blocks = await readBlocks(driving.artifactId, "b");
+  const paths = await readItemPaths(driving.artifactId, "b", before.tree);
   const after = await readStored(driving.artifactId);
   after.doc.destroy();
   const lines = await linesSince(log, offset);
@@ -1238,14 +1271,16 @@ async function rollBack(driving: Driving, log: string): Promise<void> {
       closes,
       log: lines,
       markdown: markdown.live.markdown,
+      paths,
       tree: before.tree,
     }),
     judgement: judge({ added: [], deleted: [], fixture: wanted, surfaces }),
     log: { lines: reportedLines(lines), offset },
     markdown,
+    paths,
     stored: storedForRecord(after),
   };
-  note(driving, "read the stored document, b's room, Markdown, blocks and log with only b serving");
+  note(driving, "read the stored document, b's room, Markdown, blocks, paths and log with b alone");
 }
 
 /** Drives the run, filling `driving.record` as it observes. */

@@ -26,8 +26,10 @@ import { connectedDot, documentEditor } from "../editor";
 import { harnessPorts } from "../harness-ports";
 import {
   apiPinCookie,
+  binaryB,
   type DispatchProcess,
   harnessProcessCount,
+  pageOrigin,
   pagePinCookie,
   pinnedTo,
   processPinCookie,
@@ -320,11 +322,12 @@ export async function openDocumentPage(
     readonly issueKey: string;
   }
 ): Promise<DocumentPage> {
+  const origin = pageOrigin(options.process, options.pageFrom, binaryB !== undefined);
   const context = await browser.newContext();
   try {
     await context.addCookies([
       { name: processPinCookie, url: baseUrl, value: options.process },
-      { name: pagePinCookie, url: baseUrl, value: options.pageFrom ?? options.process },
+      { name: pagePinCookie, url: baseUrl, value: origin },
       { name: apiPinCookie, url: baseUrl, value: options.process },
     ]);
     await signIn(context, options.login);

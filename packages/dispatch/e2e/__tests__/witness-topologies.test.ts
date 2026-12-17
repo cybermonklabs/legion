@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
+import { pageOrigin } from "../harness-processes";
 import {
   type OrderId,
   ordersOf,
@@ -20,7 +21,7 @@ import { measuredAtMergeBase } from "../witness/merge-base-results";
 import { placementOf } from "../witness/placement";
 import { emptyRecord, recordName } from "../witness/record";
 import { recordHeading, witnessDocuments } from "../witness/report";
-import { rollsBack, topologiesOf, topologyOf } from "../witness/run-plan";
+import { pageProcessOf, rollsBack, topologiesOf, topologyOf } from "../witness/run-plan";
 
 function named(id: string): WitnessCase {
   const entry = witnessCases.find((candidate) => candidate.id === id);
@@ -176,6 +177,31 @@ test("a cross-build run puts a page's socket or the API on b only where it meets
   expect(topologiesOf(alone, 2, true)).toEqual(["replacer-on-b"]);
   expect(() => topologyOf(alone, 2, "typist-on-b")).toThrow("types beside its edit");
   expect(topologiesOf(tab, 1, true)).toEqual([]);
+});
+
+test("a cross-build run loads every page from a: each writer of each placement it runs, and a reader whose socket is on b, while a page from b is refused", () => {
+  for (const entry of witnessCases) {
+    const names = [
+      ...topologiesOf(entry, 2, true),
+      ...(ordersOf(entry, 2).some((order) => rollsBack(entry, order))
+        ? (["all-on-a"] as const)
+        : []),
+    ];
+    for (const name of names) {
+      const topology = topologyOf(entry, 2, name);
+      for (const writer of ["A", "B"] as const) {
+        const process = topology.writers[writer];
+        if (process === undefined) continue;
+        expect(
+          pageOrigin(process, pageProcessOf(topology, writer), true),
+          `${entry.id} ${name}`
+        ).toBe("a");
+      }
+    }
+  }
+  expect(pageOrigin("b", "a", true)).toBe("a");
+  expect(() => pageOrigin("b", undefined, true)).toThrow("previous release's dashboard");
+  expect(pageOrigin("b", undefined, false)).toBe("b");
 });
 
 test("table line 1: this-release writers carry KEPT and a row refuses its loss", () => {

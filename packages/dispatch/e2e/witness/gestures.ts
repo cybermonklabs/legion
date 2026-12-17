@@ -928,7 +928,7 @@ export async function prepareSteps(
       continue;
     }
     if (!madeProject) {
-      await createProject({ key: "TRY", name: "Producer trials" });
+      await createProject({ key: "TRY", name: "Producer trials" }, { process: "a" });
       madeProject = true;
     }
     const trials: ProducerTrial[] = [];
@@ -944,7 +944,7 @@ export async function prepareSteps(
           spec: fixture(witnessCase.seed).markdown,
           title: `Producer ${witnessCase.id} ${step.writer} ${producer}`,
         },
-        { as: "agent", process }
+        { as: "agent", process: "a" }
       );
       let opened: DocumentPage | undefined;
       let before: DocumentJSON | null = null;

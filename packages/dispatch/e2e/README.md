@@ -1108,19 +1108,20 @@ The row reads what this release stored with the previous release's server alone:
 It stops b before it seeds and runs its case on a alone, every page and the API on a (`all-on-a`), which each record's `topology.placement` names.
 Once it has read a's result, it closes a's raw observer, every reader and every writer page, stops a, and reads the stored state.
 It then takes the length in bytes of b's log, starts b on the same database, attaches a raw room observer to b, waits one schema-admission re-check of b's own, and waits for b to settle.
-It reads b's live Markdown, newest version and blocks (`GET /api/v1/artifacts/{id}/blocks`), each pinned to b, then the stored state again and each line b wrote to its log since it started.
+It reads b's live Markdown, newest version and blocks (`GET /api/v1/artifacts/{id}/blocks`), and the path of each stored list item's first block (`GET /api/v1/artifacts/{id}/blocks/{block_id}`), each pinned to b, then the stored state again and each line b wrote to its log since it started.
 The stopped process's intentional observer shutdown is not a probe error.
 No process-local hook runs against a stopped process.
 The driver's `finally` starts both processes again before the next row (`restoreProcesses`), including when an assertion fails or the row stops between stopping b and starting it.
 
 The rollback judgement requires every stored word, formatting mark and checked state still present on b's room observer, in the stored document and in b's live and version Markdown, with placement checked again for carried rows.
 Its findings must be empty.
-The observer on b must meet no schema or admission close, and the stored state vector must not change across the rollback.
+Every close of the observer on b is a finding, whatever its code, and the stored state vector must not change across the rollback.
 Every block of the stored tree read before b started must read back from b's blocks.
 A block b lists by its id must cover, in b's live Markdown, the letters and digits of its stored text where it is a text block.
 A table's rows and cells must be in that table's block, each cell with its opening words, and a task item must hold its box just before its first block.
-The blocks read gives findings only, not a judged surface: its ranges index the live Markdown the judgement already reads.
-No line b logged since it started may report a schema or admission refusal, a deletion, or a repair of a document's stored history; `witness/rollback.ts` lists those messages as `packages/envoy/internal/dispatch/docs` logs them.
+b's blocks list no list item, so a list item's own block ID is read through b's block path of its first block: the node that path puts directly above that block must be a list item with the stored item's ID.
+The blocks read and the paths give findings only, not a judged surface: the blocks' ranges index the live Markdown the judgement already reads.
+No line b logged since it started may report a schema or admission refusal, a deletion, a repair of a document's stored history or a failed document room; `witness/rollback.ts` lists those messages as `packages/envoy/internal/dispatch/docs` logs them, in this tree and in the previous release.
 b's log is `dispatch-b.log` in `DISPATCH_E2E_SERVER_LOG_DIR`, which `e2e/harness-pool.ts` sets for each stack in witness mode, and a rollback row fails where the stack names no such directory.
 Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
 

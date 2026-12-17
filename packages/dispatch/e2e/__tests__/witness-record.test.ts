@@ -28,7 +28,12 @@ import {
   type WitnessDocument,
   witnessDocuments,
 } from "../witness/report";
-import { type RollbackEvidence, reportedLines, rollbackFindings } from "../witness/rollback";
+import {
+  type ItemPathRead,
+  type RollbackEvidence,
+  reportedLines,
+  rollbackFindings,
+} from "../witness/rollback";
 
 // The witness record (e2e/witness/record.ts) against the plan's "Witness record" table: every
 // field of the table is written out here, and a record missing any of them, or a key a field must
@@ -810,11 +815,12 @@ test("a written record keeps each before and after step in order, and its sever 
 });
 
 // A rollback's findings (e2e/witness/rollback.ts), read from what a rollback row reads with only
-// the previous release serving: each schema close of the room observer on b, a stored state
-// vector that moved, each block of the stored tree that b's blocks do not read back, and each
-// line of b's log that reports a refusal, a deletion or a repair of a document. The Markdown
-// holds characters of more than one byte before most blocks, since b's ranges count bytes, and a
-// character reference, which reads as the character it stands for.
+// the previous release serving: each close of the room observer on b, whatever its code, a stored
+// state vector that moved, each block of the stored tree that b's blocks do not read back, each
+// list item whose own block ID b's path of its first block does not read back, and each line of
+// b's log that reports a refusal, a deletion, a repair or a failed room of a document. The
+// Markdown holds characters of more than one byte before most blocks, since b's ranges count
+// bytes, and a character reference, which reads as the character it stands for.
 
 const ROLLBACK_MARKDOWN = "&#32;Intro — naïve\n\n- [x] KEPT **AFIRST**\n\n| H1 |\n| --- |\n| A1 |";
 
@@ -909,6 +915,23 @@ function rollbackBlocks(table = rollbackTable()): ArtifactBlock[] {
   ];
 }
 
+/** b's path of the stored item's first block, with `above` the node directly over it, or none. */
+function itemPath(above?: { readonly type: string; readonly id: string }): ItemPathRead {
+  return {
+    block: "p-item",
+    item: "i-item",
+    path: {
+      id: "p-item",
+      path: [
+        { id: "l-list", index: 1, type: "bullet_list" },
+        ...(above === undefined ? [] : [{ ...above, index: 0 }]),
+        { id: "p-item", index: 0, type: "paragraph" },
+      ],
+      type: "paragraph",
+    },
+  };
+}
+
 /** What a rollback reads where it holds every observation, with the stored document `doc`. */
 function rollbackEvidence(doc: Y.Doc): RollbackEvidence {
   const state = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
@@ -919,6 +942,7 @@ function rollbackEvidence(doc: Y.Doc): RollbackEvidence {
     closes: [],
     log: [],
     markdown: ROLLBACK_MARKDOWN,
+    paths: [itemPath({ id: "i-item", type: "list_item" })],
     tree: ROLLBACK_TREE,
   };
 }
@@ -951,20 +975,24 @@ test("rollback: an unchanged stored vector, no close, every block read back and 
   }
 });
 
-test("rollback: a schema close of the room observer on b is a finding", () => {
+test("rollback: every close of the room observer on b is a finding, whatever its code", () => {
   const doc = storedDoc();
   try {
     const code = Number(Object.keys(DOCUMENT_CLOSE_CODES)[0]);
-    const close: WireClose = {
+    expect(DOCUMENT_CLOSE_CODES[1006]).toBeUndefined();
+    const close = (closed?: number): WireClose => ({
       at: 1,
       by: "server",
-      code,
+      ...(closed === undefined ? {} : { code: closed }),
       connection: "probe-b",
       page: "probe-b",
       unsent: 0,
-    };
-    expect(rollbackFindings({ ...rollbackEvidence(doc), closes: [close] })).toEqual([
-      `probe-b: schema close ${code} (${DOCUMENT_CLOSE_CODES[code]})`,
+    });
+    const closes = [close(code), close(1006), close()];
+    expect(rollbackFindings({ ...rollbackEvidence(doc), closes })).toEqual([
+      `probe-b: closed ${code} (${DOCUMENT_CLOSE_CODES[code]})`,
+      "probe-b: closed 1006",
+      "probe-b: closed with no code",
     ]);
   } finally {
     doc.destroy();
@@ -998,6 +1026,105 @@ test("rollback: a line of b's log that reports a schema or admission refusal, a 
       `b's log reports a repair of the stored history: ${repair}`,
     ]);
     expect(reportedLines(log)).toEqual([schema, deletion, repair]);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test("rollback: a line of each message the previous release logs where it refuses, deletes, rebuilds or fails a document is a finding", () => {
+  const line = (level: string, message: string, rest: string) =>
+    `${LOGGED} level=${level} msg="${message}" room=0198 ${rest}`;
+  const reported = [
+    [
+      "a schema or admission refusal",
+      line("WARN", "dispatch: updated document outside Proof schema", 'error="outside"'),
+    ],
+    [
+      "a schema or admission refusal",
+      line(
+        "WARN",
+        "dispatch: updated document holds an element this build cannot read",
+        'error="newer"'
+      ),
+    ],
+    [
+      "a schema or admission refusal",
+      line(
+        "WARN",
+        "dispatch: close a document socket whose token step could not read the document's count of deletes under its lock; the page connects again",
+        'error="lock wait"'
+      ),
+    ],
+    [
+      "a deletion",
+      line(
+        "INFO",
+        "dispatch: close a document socket whose page read the document before a delete the room loaded after; the page reads it again",
+        "carried_deletes=0 deletes=1"
+      ),
+    ],
+    [
+      "a deletion",
+      line(
+        "INFO",
+        "dispatch: close a document socket that joined a room behind the document's deletes or one that dropped an update; the page reads the document again",
+        "deletes=1 room_deletes=0"
+      ),
+    ],
+    [
+      "a deletion",
+      line(
+        "INFO",
+        "dispatch: close a document socket whose room is not the document's at the count of deletes its token step read under the lock; the page reads the document again",
+        "deletes=1 room_deletes=0"
+      ),
+    ],
+    [
+      "a repair of the stored history",
+      line(
+        "INFO",
+        "dispatch: an upload past the decode cap rebuilt its document's history",
+        "removed_updates=4 head=9"
+      ),
+    ],
+    [
+      "a failed document room",
+      line("WARN", "dispatch: a document room failed", 'error="room behind head"'),
+    ],
+  ] as const;
+  const doc = storedDoc();
+  try {
+    const log = reported.map(([, logged]) => logged);
+    expect(rollbackFindings({ ...rollbackEvidence(doc), log })).toEqual(
+      reported.map(([kind, logged]) => `b's log reports ${kind}: ${logged}`)
+    );
+    expect(reportedLines(log)).toEqual(log);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test("rollback: a list item whose path through b holds another list item or none above its first block is a finding", () => {
+  const doc = storedDoc();
+  try {
+    const evidence = rollbackEvidence(doc);
+    const findings = (paths: readonly ItemPathRead[]) => rollbackFindings({ ...evidence, paths });
+    expect(findings([itemPath({ id: "i-other", type: "list_item" })])).toEqual([
+      "list_item i-item reads as list_item i-other above its first block p-item on b",
+    ]);
+    expect(findings([itemPath()])).toEqual([
+      "list_item i-item reads as bullet_list l-list above its first block p-item on b",
+    ]);
+    expect(findings([itemPath({ id: "", type: "list_item" })])).toEqual([
+      "list_item i-item reads as list_item with no ID above its first block p-item on b",
+    ]);
+    const refused = "GET /api/v1/artifacts/x/blocks/p-item failed: 404";
+    expect(findings([{ block: "p-item", item: "i-item", refused }])).toEqual([
+      `list_item i-item: b refused its first block's path: ${refused}`,
+    ]);
+    expect(findings([])).toEqual([
+      "list_item i-item: the path of its first block p-item was not read",
+    ]);
   } finally {
     doc.destroy();
   }

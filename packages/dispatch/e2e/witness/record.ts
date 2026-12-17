@@ -26,7 +26,7 @@ import type { OrderId, StepEdit, WitnessCase, Writer } from "./cases";
 import type { WireAdmission, WireClose, WireFrame, WireNavigation } from "./doc-wire";
 import type { RowExpectation } from "./expectations";
 import type { Judgement } from "./judge";
-import type { BlocksRead, ServerLogRead } from "./rollback";
+import type { BlocksRead, ItemPathRead, ServerLogRead } from "./rollback";
 import type { ElementChange, StoredState } from "./shadow";
 import { draggedTableShape, type TableShapeChange } from "./step-edits";
 import type { GateEvent } from "./store-gate";
@@ -187,7 +187,8 @@ export interface WitnessRecord {
   /** What a rollback read with a stopped and b, the previous release, serving alone, with no
    *  page or reader on b (`rollBack`, `run.ts`): the stored state before b started and after its
    *  reads, each close of the room observer on b, b's live Markdown, newest version and blocks,
-   *  its log over the rollback, what the reads violate (`rollbackFindings`) and their judgement. */
+   *  b's path of each stored list item's first block, its log over the rollback, what the reads
+   *  violate (`rollbackFindings`) and their judgement. */
   rollback?: {
     readonly before: string;
     readonly after: string;
@@ -195,6 +196,7 @@ export interface WitnessRecord {
     readonly closes: readonly WireClose[];
     readonly markdown: MarkdownRead;
     readonly blocks: BlocksRead;
+    readonly paths: readonly ItemPathRead[];
     readonly log: ServerLogRead;
     readonly findings: readonly string[];
     readonly judgement: Judgement;
