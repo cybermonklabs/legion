@@ -2354,7 +2354,9 @@ func TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T
 // pending. The message's bounds run as in
 // TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt, but the clock is
 // raised no further than they need, so the pass bound its being held undecided starts ends only
-// once the test raises the clock past it. A bridge that holds N until the next start never writes it.
+// once the test raises the clock past it. While N waits, the bridge's clock starts one read for
+// the held message, which finds no row, and the clock's next read falls past the pass bound
+// (rereadOwed). A bridge that holds N until the next start never writes it.
 func TestASendBehindAnAgentsMessageOfferedAgainWithNoSignGoesPastItAtItsPassBound(t *testing.T) {
 	clock, held := &stopClock{}, &fakeHeld{}
 	r := startRigWith(t, noLifecycle, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
@@ -2398,10 +2400,15 @@ func TestASendBehindAnAgentsMessageOfferedAgainWithNoSignGoesPastItAtItsPassBoun
 	behind := heldCall{method: "Attempt", attempt: nAttempt, reason: HeldBehindUndecided}
 	within(t, r, "N reported held behind the agent's message", func() bool { return slices.Contains(held.taken(), behind) })
 	clock.raise(undecidedAt + unreadBound - time.Second)
+	// The test ends the clock's read only once the clock's fifth wait, which ends past the pass
+	// bound, is set: a read the clock started after that end would still be under way when N's
+	// step ends, and so would not cover N.
+	r.owedWait(5, readBackoff(5))
+	r.readSucceeds(transcript, "", 4)
 	notPastYet(t, r, nUUID)
 	clock.raise(undecidedAt + unreadBound)
 	within(t, r, "N to go past the agent's message at its pass bound", func() bool { return r.writes(nUUID) == 1 })
-	r.readSucceeds(transcript, "", 4)
+	r.readSucceeds(transcript, "", 5)
 	settledUnder(t, r, receipts, "n", "")
 	inbox.writeLine(message)
 	inbox.noAnswer()

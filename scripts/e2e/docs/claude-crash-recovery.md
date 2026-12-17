@@ -127,7 +127,9 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
   The capture's model answers, one with a tool use, are committed, and the restore drops the rest.
   With the baseline transcript, the restart answers `undecided`, hands nothing over and the effect count stays 1; with the transcript as Claude Code left it, the restart takes the Send from its row and runs no tool.
 
-- `native-read-failure`: Claude Code writes the Send's row and its model request waits at the provider, so the journal holds no model answer after the hand-over and the cut would be replayed.
+- `native-read-failure`: Claude Code is stopped for the hand-over, every read of the transcript fails from then until the kill (a directory where a project's transcript file would be), and Claude Code, resumed, writes the Send's row while its model request waits at the provider.
+  The read that request starts would take the Send from its row while its step is open, as in `durable-take-loss`, so the cut keeps the reads failing: the journal holds no take, no undecided mark and no model answer after the hand-over, and the cut would be replayed.
+  The fault ends after the kill.
   A directory where a transcript file would be makes the restart's read fail: the restart records `owed`, answers `transcript_unread`, and hands nothing over and decides nothing.
   Once the transcript is readable, the restart takes the Send from its row.
 

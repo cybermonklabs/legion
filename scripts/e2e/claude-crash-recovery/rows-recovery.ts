@@ -527,18 +527,39 @@ export async function healthy(c: Case): Promise<void> {
 /**
  * native-read-failure: the restored transcript cannot be read; the restart keeps the attempt
  * owed and hands nothing over until a read succeeds.
+ *
+ * The cut needs a hand-over with no evidence of the frame in the journal while Claude Code's row of
+ * it exists. The read the capture's first model request starts would take the frame from that row
+ * while its step is open (seekRow), so every read of the transcript fails from before that request
+ * until the kill, which comes long before the frame's 30 s bound.
  */
 export async function failedRead(c: Case): Promise<void> {
   await c.prepare();
   c.responseGate = new Gate();
   await c.control("arm_pipe");
-  await c.send();
+  // Found before the fault: its directory, named as a transcript file, would be a second match
+  // when the kill waits for the keeper's save.
+  c.transcriptPath();
+  await handOverStopped(c);
+  const unblock = await blockReads(c, "unread");
+  process.kill(nativePid(c), "SIGCONT");
   await waitFor(
     () => c.requests.some((r) => JSON.stringify(r.body).includes(c.token)),
     "native request before response"
   );
   await waitFor(() => c.own(), "authentic native own row before model response");
+  await waitFor(
+    () => c.stderr().includes("the read of the native transcript failed"),
+    "a failed read of the transcript after the model request",
+    30
+  );
+  setup(
+    c.committed("take", undefined, { uuid: c.uuid }).length === 0,
+    "the frame was taken while its reads were blocked"
+  );
   const durable = await c.crash();
+  // Ended before the snapshot, which would otherwise hold the fault as a second main transcript.
+  unblock();
   coveragePreconditions(c, durable, false);
   const authentic = c.snapshots("authentic-before-response");
   poison(c);
