@@ -91,17 +91,18 @@ after ci-ok has posted on a merge group's first attempt with a failed job. It de
 
 ```sh
 bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- entries --run <run id> \
-  --self <the job's own check run id> --base <base.txt's commit> --head <the group's head> [--wait 5m] --record entries.json
+  --self <the job's own check run id> --base <base.txt's commit> --head <the group's head> [--wait 2m] --record entries.json
 ```
 
 It writes a table with one row for each failed target of the run: the entries of the group whose
 change reaches it (`mergebot.FindCause`, with one member for each commit of the queue's chain from
 the base to the head) and the earliest group ahead on that chain whose run failed the same target.
-It reads each group ahead's merge-group run again every 20 seconds until every job but
-`group-entries` has completed, for at most `--wait`, and names a group whose result it could not
-read. The checkout must hold the chain; `group-entries.sh` fetches it. `untouched` and `entries`
-leave the job `group-entries` out of every run's jobs they read, by its name (`entriesJobName`).
-`--from-file entries.json` replays a reading.
+It reads each group ahead's merge-group run again every 20 seconds until its ci-ok is listed and
+completed, for at most `--wait`, and names a group whose result it could not read, or whose
+failed-target file is not complete. The checkout must hold the chain; `group-entries.sh` fetches it
+with `edited-migrations-base.sh --hold`. `mergebotgithub.RunFailuresOf`, which `untouched`,
+`entries` and the merge bot share, leaves the job `group-entries` out of every run's jobs by its
+name (`mergebot.EntriesJobName`). `--from-file entries.json` replays a reading.
 
 ## Record and replay
 

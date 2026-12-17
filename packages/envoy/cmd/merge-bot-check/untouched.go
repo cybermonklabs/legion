@@ -131,17 +131,14 @@ func attemptEvidenceOf(ctx context.Context, c *apiClient, repo string, run int64
 }
 
 // failures is mergebotgithub.RunFailuresOf over e's jobs, leaving out the job whose check run id
-// is self and the entries job (entriesJobName), which runs after ci-ok and decides nothing. seen
-// says whether a job of the run had the id self.
+// is self; RunFailuresOf itself leaves out the job group-entries. seen says whether a job of the
+// run had the id self.
 func (e attemptEvidence) failures(self int64, staging bool) (failures mergebot.RunFailures, seen bool, err error) {
 	var jobs []delivery.FetchedJob
 	for _, j := range e.Jobs {
 		id := j.checkRunID()
 		if self != 0 && id == self {
 			seen = true
-			continue
-		}
-		if j.Name == entriesJobName {
 			continue
 		}
 		job := delivery.FetchedJob{CheckRunID: id, Name: j.Name, Status: j.Status, Conclusion: j.Conclusion}

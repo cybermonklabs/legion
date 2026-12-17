@@ -974,8 +974,8 @@ class Shape(unittest.TestCase):
                     evaluator.status["success"] = not failed
                     want = failed and case.event == "merge_group" and case.attempt == "1"
                     self.assertEqual(runs(job, evaluator, case.name), want)
-        source = (REPO / "packages/envoy/cmd/merge-bot-check/entries.go").read_text()
-        self.assertIn(f'const entriesJobName = "{job["name"]}"', source)
+        source = (REPO / "packages/envoy/internal/dispatch/mergebot/entries_job.go").read_text()
+        self.assertIn(f'const EntriesJobName = "{job["name"]}"', source)
 
     def verdict_faults(self, document):
         jobs = document["jobs"]

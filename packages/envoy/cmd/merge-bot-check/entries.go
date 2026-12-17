@@ -6,18 +6,13 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
-
-// entriesJobName is the name of ci.yaml's job group-entries, which runs `merge-bot-check entries`
-// on a merge group where a job failed, once ci-ok has posted. It decides nothing, so untouched and
-// entries leave it out of every run's jobs. ci-route.test.sh holds ci.yaml's name for the job equal
-// to this one.
-const entriesJobName = "Name the entries behind each failed target"
 
 // entriesPoll is how often entries reads again a group ahead whose run has not finished.
 var entriesPoll = 20 * time.Second
@@ -48,9 +43,8 @@ type groupEntry struct {
 	Group  *aheadGroup `json:"group,omitempty"`
 }
 
-// aheadGroup is the merge-group run of ci.yaml that tested an entry ahead's commit. Done says
-// every job of it but the entries job had completed when it was last read; Unread says why it was
-// not read.
+// aheadGroup is the merge-group run of ci.yaml that tested an entry ahead's commit. Done says its
+// ci-ok was listed and completed when it was last read; Unread says why it was not read.
 type aheadGroup struct {
 	Run  int64 `json:"run"`
 	Done bool  `json:"done"`
@@ -111,9 +105,9 @@ func chainEntries(dir, base, head string) ([]groupEntry, error) {
 	return entries, nil
 }
 
-// readAhead reads the run of each entry ahead's group, reading again every entriesPoll a run some
-// job of which has not completed, until each has or wait has passed. A read that fails leaves that
-// group unread; it never fails the reading of the others.
+// readAhead reads the run of each entry ahead's group, reading again every entriesPoll a run whose
+// ci-ok has not completed, until each has or wait has passed. A read that fails leaves that group
+// unread; it never fails the reading of the others.
 func readAhead(ctx context.Context, c *apiClient, repo string, ahead []groupEntry, wait time.Duration) {
 	deadline := time.Now().Add(wait)
 	for {
@@ -139,7 +133,7 @@ func readAhead(ctx context.Context, c *apiClient, repo string, ahead []groupEntr
 				g.Unread = err.Error()
 				continue
 			}
-			if !jobsDone(jobs) {
+			if !verdictPosted(jobs) {
 				g.Jobs = jobs
 				pending = true
 				continue
@@ -178,14 +172,11 @@ func mergeGroupRun(ctx context.Context, c *apiClient, repo, commit string) (int6
 	return page.Runs[0].ID, nil
 }
 
-// jobsDone is whether every job but the entries job has completed.
-func jobsDone(jobs []runJob) bool {
-	for _, j := range jobs {
-		if j.Name != entriesJobName && j.Status != "completed" {
-			return false
-		}
-	}
-	return len(jobs) > 0
+// verdictPosted is whether the run's ci-ok is listed and completed. GitHub lists a job only once
+// its needs have ended, so every listed job can be completed while the legs are not listed yet; ci-ok
+// needs every job of the run but group-entries, so its completion is the end of all of them.
+func verdictPosted(jobs []runJob) bool {
+	return slices.ContainsFunc(jobs, func(j runJob) bool { return j.Name == mergebot.CIOKCheck && j.Status == "completed" })
 }
 
 // entryName is how the summary names an entry: its pull request, or its commit.
@@ -240,6 +231,15 @@ func aheadFailuresOf(e groupEntry) aheadFailures {
 		}
 		for _, t := range file.Targets {
 			f.failed[t.Label] = true
+		}
+		// An incomplete file names the targets that failed before its leg stopped; the rest of the
+		// leg's targets have no result there, so they are not known to have passed.
+		if !file.Complete {
+			reason := file.Reason
+			if reason == "" {
+				reason = "it gives no reason"
+			}
+			f.unknown = fmt.Sprintf("its job %s's failed-target file is incomplete: %s", job.Name, reason)
 		}
 	}
 	if failures.Cancelled && f.unknown == "" {

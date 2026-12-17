@@ -1020,16 +1020,19 @@ jobs:
   # target, and which group ahead on the queue's chain failed it first. It decides nothing, and it
   # starts only once ci-ok has posted, so it never delays the verdict the queue acts on. failure()
   # holds for a failed job ci-ok needs, so it also runs where ci-ok passed a failure no entry reaches.
+  # The run completes only after it, so a reader of the run's completion time reads a later one.
   # why: .github/ci-notes/ci-job-targets.md#the-entries-behind-a-failed-group
   group-entries:
-    # merge-bot-check holds this name (entriesJobName), to leave this job out of the runs it reads.
+    # mergebot.EntriesJobName holds this name: every reader of a run's failures leaves this job out.
     name: Name the entries behind each failed target
     needs: ci-ok
     if: ${{ failure() && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # x86, not ci-ok's arm64: it holds its runner while it waits for the groups ahead, so it takes
+    # none from the pool every group's ci-ok uses.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       # For the jobs and artifacts of this run and of the groups ahead of it.
@@ -1045,9 +1048,9 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       - name: Name the entries behind each failed target
-        timeout-minutes: 9
+        timeout-minutes: 7
         env:
-          STEP_TIMEOUT_MINUTES: 9
+          STEP_TIMEOUT_MINUTES: 7
           GH_TOKEN: ${{ github.token }}
           CHECK_RUN_ID: ${{ job.check_run_id }}
         run: .github/scripts/group-entries.sh

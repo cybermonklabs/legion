@@ -7,6 +7,7 @@ go_library(
         "cause.go",
         "cause_projection.go",
         "departure_evidence.go",
+        "entries_job.go",
         "group.go",
         "intervals.go",
         "modes.go",
@@ -180,4 +181,10 @@ go_test(
 exports_files(
     ["testdata/main-record.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# ci-route.test.sh holds ci.yaml's name for the job group-entries equal to EntriesJobName.
+exports_files(
+    ["entries_job.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

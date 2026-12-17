@@ -32,6 +32,7 @@ go_test(
         "attempts_test.go",
         "audit_reads_test.go",
         "completed_attempts_test.go",
+        "entries_job_test.go",
         "flaky_record_lazy_test.go",
         "flaky_record_test.go",
         "job_conclusions_test.go",
@@ -53,6 +54,7 @@ go_test(
     deps = [
         ":mergebotgithub",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/store/storetest",

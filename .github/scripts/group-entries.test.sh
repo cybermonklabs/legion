@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for group-entries.sh, with a stand-in gh and merge-bot-check in a shallow clone of a
-# scratch repository whose chain from the base to the head is two entries long.
+# Tests for group-entries.sh, with a stand-in gh and merge-bot-check in a depth-1 clone of a
+# scratch repository whose chain from the base to the head is four entries long, deeper than
+# edited-migrations-base.sh --hold's first fetch, so the hold must fetch deeper to reach the base.
 # Run from anywhere: .github/scripts/group-entries.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -16,13 +17,19 @@ commit() {
   git -C "$work/origin" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m "$1"
   git -C "$work/origin" rev-parse HEAD
 }
-git init -q "$work/origin"
+git init -q -b main "$work/origin"
 mkdir -p "$work/origin/.github/scripts"
-cp "$script_dir/group-entries.sh" "$script_dir/gh-read.sh" "$work/origin/.github/scripts/"
+cp "$script_dir/group-entries.sh" "$script_dir/gh-read.sh" "$script_dir/edited-migrations-base.sh" \
+  "$script_dir/fetch-depth-if-shallow.sh" "$work/origin/.github/scripts/"
 git -C "$work/origin" add -A
 base=$(commit base)
+git -C "$work/origin" checkout -q -b side
+off_chain=$(commit "an older entry, off this chain (#10)")
+git -C "$work/origin" checkout -q main
 commit "feat: one (#11)" > /dev/null
-head=$(commit "fix: two (#12)")
+commit "feat: two (#12)" > /dev/null
+commit "feat: three (#13)" > /dev/null
+head=$(commit "fix: four (#14)")
 git -C "$work/origin" config uploadpack.allowAnySHA1InWant true
 
 mkdir "$work/bin"
@@ -75,6 +82,13 @@ check "merge-bot-check reads the run, this job's own check run, the base and the
 check "the chain from the base was fetched before merge-bot-check ran" "$(contains "$summary" "the chain is held")"
 check "the summary holds the table" "$(contains "$summary" "| //a:a_test | FAILED | #12 | #12's group (run 202) |")"
 check "the summary holds no PASS line, since nothing is judged" "$(is "$(grep -c 'PASS' <<< "$summary" || true)" 0)"
+check "the hold reached the base by fetching deeper than its first fetch" "$(contains "$(cat "$work/log")" "the base this run's targets job chose, held at $head")"
+
+echo "a base off the head's chain cannot be held: the summary says so, and the job still exits 0"
+entries "$off_chain"
+check "exits 0" "$(is "$status" 0)"
+check "it names the history it could not fetch" "$(contains "$summary" "the history from $off_chain to $head could not be fetched, so the entries are not known")"
+check "merge-bot-check still runs, given that base" "$(contains "$(paste -sd ' ' "$work/check-args")" "--base $off_chain --head $head")"
 
 echo "merge-bot-check's unknown is named, and the job still exits 0"
 entries "$base" CHECK_STATUS=3

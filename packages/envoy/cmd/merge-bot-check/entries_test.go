@@ -15,6 +15,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+// bTestFile is a leg's failed-target file that names //b:b_test alone; bTestStopped is the same
+// leg's file where the build stopped first, so its other targets have no result.
+const (
+	bTestFile    = `{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//b:b_test","status":"FAILED","inputs":["b/BUILD.bazel","b/b.go"]}]}`
+	bTestStopped = `{"version":1,"complete":false,"reason":"the build stopped at //b:b_lib","global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//b:b_test","status":"FAILED","inputs":["b/BUILD.bazel","b/b.go"]}]}`
 )
 
 // failedLeg is a test leg that failed in its verdict step and uploaded the failed-target file of id.
@@ -58,7 +67,7 @@ func entriesFixture() entriesRecord {
 				failedLeg("test-arm64 (1)", "11"),
 				passedLeg("test-arm64 (2)", "12"),
 				failedVerdict("1"),
-				{Name: entriesJobName, Status: "in_progress", CheckRunURL: checkRunURL("2")},
+				{Name: mergebot.EntriesJobName, Status: "in_progress", CheckRunURL: checkRunURL("2")},
 			},
 			Artifacts:     []string{"bazel-failed-11", "ci-targets"},
 			FailedTargets: map[string]json.RawMessage{"11": json.RawMessage(aTestFile)},
@@ -119,6 +128,16 @@ func TestEntriesNamesTheEntriesThatReachEachFailedTargetAndWhereItFirstFailed(t 
 		{"an entry's subject names no pull request", func(r *entriesRecord) {
 			r.Entries[1].Number, r.Entries[1].Commit = 0, "0123456789abcdef"
 		}, 0, "| //a:a_test | FAILED | 01234567 | 01234567's group (run 202) |"},
+		{"a group before the first failure failed another target with a complete file", func(r *entriesRecord) {
+			g := groupThatFailed(201, "21")
+			g.FailedTargets["21"] = json.RawMessage(bTestFile)
+			r.Entries[0].Group = g
+		}, 0, "| //a:a_test | FAILED | #12 | #12's group (run 202) |"},
+		{"a group before the first failure stopped before its leg's targets all ran", func(r *entriesRecord) {
+			g := groupThatFailed(201, "21")
+			g.FailedTargets["21"] = json.RawMessage(bTestStopped)
+			r.Entries[0].Group = g
+		}, 0, "| //a:a_test | FAILED | #12 | #12's group (run 202) (not known for #11's group (run 201): its job test-arm64 (1)'s failed-target file is incomplete: the build stopped at //b:b_lib) |"},
 		{"the entries were not read", func(r *entriesRecord) {
 			r.Entries, r.EntriesUnread = nil, "the checkout does not hold base as an ancestor of c13"
 		}, 3, "| //a:a_test | FAILED | not read | not read |"},
@@ -201,8 +220,10 @@ func TestChainEntriesReadsEachCommitOfTheQueuesChain(t *testing.T) {
 	}
 }
 
-// TestReadAheadWaitsForTheGroupAheadToFinish serves a group ahead whose leg is still running on the
-// first read and has failed on the next. Not parallel: it shortens entriesPoll.
+// TestReadAheadWaitsForTheGroupAheadToFinish serves a group ahead whose first read lists only its
+// completed targets job (GitHub lists the legs only once targets has ended, so every listed job is
+// completed), whose second lists its leg still running, and whose third lists the leg failed and
+// ci-ok completed. Only the third reads as finished. Not parallel: it shortens entriesPoll.
 func TestReadAheadWaitsForTheGroupAheadToFinish(t *testing.T) {
 	entriesPoll = 10 * time.Millisecond
 	t.Cleanup(func() { entriesPoll = 20 * time.Second })
@@ -216,12 +237,16 @@ func TestReadAheadWaitsForTheGroupAheadToFinish(t *testing.T) {
 			}
 			_, _ = fmt.Fprint(w, `{"workflow_runs":[{"id":202}]}`)
 		case r.URL.Path == "/repos/acme/widgets/actions/runs/202/attempts/1/jobs":
-			leg := failedLeg("test-arm64 (1)", "22")
-			if jobReads.Add(1) == 1 {
-				leg = runJob{Name: "test-arm64 (1)", Status: "in_progress", CheckRunURL: checkRunURL("22")}
+			jobs := []runJob{{Name: "targets", Status: "completed", Conclusion: new("success"), CheckRunURL: checkRunURL("21")}}
+			switch jobReads.Add(1) {
+			case 1:
+			case 2:
+				jobs = append(jobs, runJob{Name: "test-arm64 (1)", Status: "in_progress", CheckRunURL: checkRunURL("22")})
+			default:
+				jobs = append(jobs, failedLeg("test-arm64 (1)", "22"), failedVerdict("23"),
+					runJob{Name: mergebot.EntriesJobName, Status: "in_progress", CheckRunURL: checkRunURL("24")})
 			}
-			entries := runJob{Name: entriesJobName, Status: "in_progress", CheckRunURL: checkRunURL("23")}
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []runJob{leg, entries}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
 		case r.URL.Path == "/repos/acme/widgets/actions/runs/202/artifacts":
 			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":7,"name":"bazel-failed-22"}]}`)
 		case r.URL.Path == "/repos/acme/widgets/actions/artifacts/7/zip":
@@ -240,14 +265,14 @@ func TestReadAheadWaitsForTheGroupAheadToFinish(t *testing.T) {
 	ahead := []groupEntry{{Commit: "c12", Number: 12}}
 	readAhead(t.Context(), c, "acme/widgets", ahead, time.Minute)
 	g := ahead[0].Group
-	if g == nil || !g.Done || g.Run != 202 || g.FailedTargets["22"] == nil || jobReads.Load() != 2 {
-		t.Fatalf("group %+v after %d job reads: want run 202 read again once its leg finished, with its file", g, jobReads.Load())
+	if g == nil || !g.Done || g.Run != 202 || g.FailedTargets["22"] == nil || jobReads.Load() != 3 {
+		t.Fatalf("group %+v after %d job reads: want run 202 read until its ci-ok completed, with its leg's file", g, jobReads.Load())
 	}
 
 	jobReads.Store(0)
 	ahead = []groupEntry{{Commit: "c12", Number: 12}}
 	readAhead(t.Context(), c, "acme/widgets", ahead, 0)
-	if g := ahead[0].Group; g == nil || g.Done || g.Run != 202 || len(g.Jobs) != 2 || jobReads.Load() != 1 {
-		t.Fatalf("group %+v after %d job reads: with no wait, want one read that leaves it running", g, jobReads.Load())
+	if g := ahead[0].Group; g == nil || g.Done || g.Run != 202 || len(g.Jobs) != 1 || jobReads.Load() != 1 {
+		t.Fatalf("group %+v after %d job reads: with no wait, want one read, of the targets job alone, that leaves it running", g, jobReads.Load())
 	}
 }

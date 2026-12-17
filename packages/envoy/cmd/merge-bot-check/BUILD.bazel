@@ -67,9 +67,3 @@ exports_files(
     ["testdata/staging/synthetic-pass.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
-
-# ci-route.test.sh holds ci.yaml's name for the job group-entries equal to entriesJobName.
-exports_files(
-    ["entries.go"],
-    visibility = ["//.github/scripts:__pkg__"],
-)

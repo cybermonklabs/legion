@@ -153,7 +153,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.Int64Var(&o.self, "self", 0, "this job's own check run id (job.check_run_id), left out of the run's jobs")
 		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
 		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
-		fs.DurationVar(&o.wait, "wait", 5*time.Minute, "how long to wait for the groups ahead to finish their jobs")
+		fs.DurationVar(&o.wait, "wait", 2*time.Minute, "how long to wait for the ci-ok of each group ahead to complete")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

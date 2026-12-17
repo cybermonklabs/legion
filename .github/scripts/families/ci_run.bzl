@@ -262,7 +262,7 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "workflow_expressions.py",
             "//:github_workflows",
-            "//packages/envoy/cmd/merge-bot-check:entries.go",
+            "//packages/envoy/internal/dispatch/mergebot:entries_job.go",
         ],
     )
 

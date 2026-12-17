@@ -270,15 +270,18 @@ The change is measured from `base.txt`, `main` beneath the group, and not from t
 
 When a job of a merge group's first attempt fails, the job `group-entries` (`.github/scripts/group-entries.sh`, which runs `merge-bot-check entries`) names, in its step summary, who is behind each failed target, so that a removal by hand takes the entry at fault rather than the group's own.
 It needs ci-ok and runs on `failure()`, so it starts only after ci-ok has posted, also where ci-ok passed a failure no entry reaches: the verdict the queue acts on never waits for it.
-It decides nothing: ci-ok does not need it (`VERDICT_EXEMPT` in `ci-route.test.sh`), and `untouched` and `entries` leave it out of every run's jobs they read, by its name.
+It decides nothing: ci-ok does not need it (`VERDICT_EXEMPT` in `ci-route.test.sh`), and `mergebotgithub.RunFailuresOf`, the one rule by which the merge bot, ci-ok's excuse step and `entries` read a run's failures, leaves it out by its name (`mergebot.EntriesJobName`), so its failure, time-out or cancellation changes no cause.
+The run now completes only after it, about 2 to 4 minutes after ci-ok: the merge bot takes a group run's completion time from the run's `updated_at` (`GroupRun.CompletedAt`), so a `failed_checks` removal made while the job still runs links to no run of that group.
+It runs on `ubuntu-24.04`, not ci-ok's arm64 pool, since it holds its runner while it waits.
 For each failed target it gives:
 
 - the entries whose change reaches it: `mergebot.FindCause` over the run's failed-target files, with one member for each commit of the queue's chain from `base.txt` to the group's head, each commit's own change;
 - the earliest group ahead on that chain whose run failed the same target: the queue's groups are cumulative, so the first group that fails a target is the first that holds the entry that brings the failure, or a flaky test fails there by chance.
-  A group ahead whose result for the target is not known (still running, a failed job with no failed-target file, no run found) is named beside it.
+  A group ahead whose result for the target is not known (still running, a failed job with no failed-target file, a failed-target file that is not complete, no run found) is named beside it.
 
-The job reads the groups ahead again every 20 seconds until every job of each but its own `group-entries` has completed, for at most 5 minutes; groups that build side by side finish within a minute or two of each other.
-The checkout holds the group's head alone, so the script fetches up to 50 commits of its history to reach `base.txt`'s commit; an entry list it cannot read is UNKNOWN in the summary.
+A group ahead counts as finished only once its ci-ok is listed and completed: GitHub lists a job only once its needs have ended, so every listed job can be completed while the legs are not listed yet.
+The job reads the groups ahead again every 20 seconds until each is finished, for at most 2 minutes; groups that build side by side finish within a minute or two of each other, and a group not finished by then is named as still running.
+The checkout holds the group's head alone, so the script runs `edited-migrations-base.sh --hold` with `base.txt`'s commit, which fetches deeper until the base is an ancestor of the head, however many entries the queue built; an entry list it cannot read is UNKNOWN in the summary.
 Its reading is kept as the artifact `group-entries`.
 The reach is the coarse rule above, so an entry that reaches a target is not shown to be at fault; the first failing group is the stronger sign.
 On 2026-12-17, group run 50022824425 (#9599's) failed four targets that #9599's own change reaches, as do #7417's and #10049's; the first failing group names #7417 for `e2e_full_shard_20` and #10049 for `readme_guard`, and #9599 was the entry removed by hand.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # group-entries.sh: merge-bot-check entries over this failed merge-group run (ci.yaml's job
-# group-entries, which runs after ci-ok failed). It writes to the step summary, for each failed
-# target, the entries of the group whose change reaches it and the earliest group ahead on the
-# queue's chain whose run failed it, and keeps its reading as $RUNNER_TEMP/group-entries/record.json.
-# It decides nothing, so it exits 0 whatever it finds; a reading it could not make is UNKNOWN in
-# the summary.
+# group-entries, which runs once ci-ok has posted on a run where a job failed). It writes to the
+# step summary, for each failed target, the entries of the group whose change reaches it and the
+# earliest group ahead on the queue's chain whose run failed it, and keeps its reading as
+# $RUNNER_TEMP/group-entries/record.json. It decides nothing, so it exits 0 whatever it finds; a
+# reading it could not make is UNKNOWN in the summary.
 #
 # Env beside what Actions sets (the job needs actions: read): CHECK_RUN_ID, this job's own
 # job.check_run_id; JOB_TIMEOUT_MINUTES, for gh-read.sh; MERGE_BOT_CHECK, optional, the command that
@@ -47,11 +47,13 @@ if ! [[ $base =~ ^[0-9a-f]{40}$ ]]; then
   exit 0
 fi
 # The checkout holds the group's head alone. The entries are the commits from the base to it, one
-# for each pull request of the group, on a linear chain; 50 commits is far above the longest chain
-# the queue builds, and a chain the fetch does not reach is UNKNOWN in the summary.
+# for each pull request of the group, so the history down to the base is fetched first, however
+# deep the queue built it: --hold fetches deeper until the base is an ancestor of the head, as each
+# test leg does (ci-leg.sh validate). A base it cannot hold leaves the entries UNKNOWN in the
+# summary.
 head=$(git rev-parse HEAD)
-if ! git merge-base --is-ancestor "$base" "$head" 2> /dev/null; then
-  git fetch --no-tags --depth=50 origin "$head" || note "the chain from $base to $head could not be fetched"
+if ! GITHUB_SHA=$head "$script_dir/edited-migrations-base.sh" --hold "$base" > /dev/null; then
+  note "the history from $base to $head could not be fetched, so the entries are not known (the job's log says why)"
 fi
 
 read -r -a check <<< "${MERGE_BOT_CHECK:-bazel run --config=ci --ui_event_filters=-info --noshow_progress //packages/envoy/cmd/merge-bot-check --}"

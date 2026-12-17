@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func ranStep(name, conclusion string) runStep {
@@ -95,7 +97,7 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 		{"the change lists no file", func(r *untouchedRecord) { r.Change.Files = nil }, 3, "lists no file"},
 		{"a listed file was not read", func(r *untouchedRecord) { delete(r.FailedTargets, "11") }, 3, "was not read"},
 		{"the entries job waits on ci-ok", func(r *untouchedRecord) {
-			r.Jobs = append(r.Jobs, runJob{Name: entriesJobName, Status: "pending", CheckRunURL: checkRunURL("16")})
+			r.Jobs = append(r.Jobs, runJob{Name: mergebot.EntriesJobName, Status: "pending", CheckRunURL: checkRunURL("16")})
 		}, 0, "//a:a_test (FAILED): the group's change does not reach it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
