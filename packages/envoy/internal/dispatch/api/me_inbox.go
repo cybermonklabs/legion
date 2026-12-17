@@ -48,8 +48,8 @@ type meInbox struct {
 // answers for it, or a thread or agent conversation of the reader's, carrying the item GET
 // /api/v2/me/threads answers for it.
 type meInboxEntry struct {
-	Kind         string                   `json:"kind"`
-	Type         string                   `json:"type"`
+	Kind         string                   `json:"kind" enum:"ask,thread"`
+	Type         string                   `json:"type" enum:"question,decision,approval,thread"`
 	At           string                   `json:"at"`
 	Ask          *inboxAsk                `json:"ask,omitempty"`
 	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
