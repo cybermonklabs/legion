@@ -155,6 +155,36 @@ func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue reco
 	return err == nil && record.IssueMerged(pr), err
 }
 
+// returnable is the tasks of failed that a failure can send back: each whose own pull request has
+// not merged (ownPullRequestMerged). Merged work stands, so no path of a failure returns it, tells
+// its implementer of the failure, or tells its dependents it has a head to decide on.
+func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) ([]string, error) {
+	var back []string
+	for _, id := range failed {
+		task, _ := stored.TaskOf(id)
+		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		if err != nil {
+			return nil, err
+		}
+		if !merged {
+			back = append(back, id)
+		}
+	}
+	return back, nil
+}
+
+// failureOnMain is whether a failure that names failed is the failure of main: it names a task, and
+// none it names can go back (returnable). Each way a failure reaches the engine asks it before it
+// records anything: a completion's report (onMainFailure), and a pull request review that requests
+// changes, joined or not (rejectionReturnsWork).
+func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
+	if len(failed) == 0 {
+		return false, nil
+	}
+	back, err := e.returnable(ctx, tx, issue, stored, failed)
+	return err == nil && len(back) == 0, err
+}
+
 // inputDone is whether need holds neither a task that needs it nor the merge's gate: it is done, or
 // its steps passed and its own pull request merged, so it stands as merged and is done only as any
 // task is, through finishAttested.
@@ -392,20 +422,17 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		joinedText = text.String()
 	}
-	for _, id := range failedOrder {
-		// Merged work stands and is not returned below, so its dependents have no head to decide on.
-		input, _ := s.plan.TaskOf(id)
-		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil {
-			return err
-		} else if merged {
-			continue
-		}
+	back, err := e.returnable(ctx, tx, s.issue, s.plan, failedOrder)
+	if err != nil {
+		return err
+	}
+	for _, id := range back {
 		a := failed[id].evidence
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
 			return err
 		}
 	}
-	for _, id := range failedOrder {
+	for _, id := range back {
 		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
 		if err != nil {
@@ -418,15 +445,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
 			// Another attester already returned this input. Never start it twice.
-			continue
-		}
-		// Work whose own pull request merged is already merged: no return can take it back, and it
-		// may already have released the tasks that need it (inputDone).
-		merged, err := e.ownPullRequestMerged(ctx, tx, *current, stored, input)
-		if err != nil {
-			return err
-		}
-		if merged {
 			continue
 		}
 		reportText := joinedText
@@ -498,14 +516,8 @@ func (e *Engine) onMainFailure(ctx context.Context, tx pgx.Tx, s TaskScope, fact
 			failed = append(failed, a.Task)
 		}
 	}
-	if len(failed) == 0 {
-		return nil, nil
-	}
-	for _, id := range failed {
-		input, _ := s.plan.TaskOf(id)
-		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil || !merged {
-			return nil, err
-		}
+	if onMain, err := e.failureOnMain(ctx, tx, s.issue, s.plan, failed); err != nil || !onMain {
+		return nil, err
 	}
 	slices.Sort(failed)
 	return refused("FAILED_INPUTS_ON_MAIN", fmt.Sprintf("the failure of task %s's step names only implementation tasks %s, and the own pull request of each is merged, "+
@@ -734,13 +746,14 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 	return nil
 }
 
-// returnLacking returns each task whose own head's read lacks an input (readLacksInput) to its
-// last implementation step through the ordinary start, naming that head and what it lacks: a task
-// that passed, and the task that merges where it waits for attestation at the merge's gate. The
-// head cannot change, so only its implementer can bring the input in, and a task that merges
-// reaches the gate again only through a read of its new head. A passed task no read can serve
-// (unreadable) goes back the same way: the implementer's next run gives it a head and a read. A
-// task whose own pull request merged is not returned: it stands as merged (inputDone).
+// returnLacking is the one place a settle sends back a task whose own head can never finish it: a
+// task that passed, or the task that merges where it waits for attestation at the merge's gate,
+// whose read lacks an input (readLacksInput) or which no read can serve (unreadable). A head cannot
+// change, so only new work can: a task that implements goes back to its last implementation step
+// through the ordinary start, naming its head and what it lacks, and a task that merges reaches the
+// gate again only through a read of its new head; a passed task that implements nothing is joined
+// again (rejoinAttester), so its own step runs again. A task whose own pull request merged is not
+// sent back: it stands as merged (inputDone).
 func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) {
@@ -757,6 +770,12 @@ func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error
 	for _, task := range stored.Tasks {
 		s, _ := scopeOn(*issue, stored, task.Task)
 		if task.State != record.TaskPassed && (task.State != record.TaskRunning || task.StepWait != record.StepWaitAttestation || !s.walk.Merges) {
+			continue
+		}
+		if merged, err := e.ownPullRequestMerged(ctx, tx, *issue, stored, task); err != nil || merged {
+			if err != nil {
+				return err
+			}
 			continue
 		}
 		lacks, err := e.readLacksInput(ctx, tx, *issue, stored, task, evidence)
@@ -776,16 +795,17 @@ func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error
 			if !unreadable {
 				continue
 			}
+			if !stored.Implements(task.Task) {
+				if task.State == record.TaskPassed {
+					if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			why = fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
 				"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
 				task.Task, task.PassedHead)
-		}
-		merged, err := e.ownPullRequestMerged(ctx, tx, *issue, stored, task)
-		if err != nil {
-			return err
-		}
-		if merged {
-			continue
 		}
 		current, err := e.store.Issue(ctx, tx, key)
 		if err != nil || current == nil {
@@ -921,15 +941,12 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 }
 
 // rejectionReturnsWork is whether a rejected review that fails the inputs failed returns any of
-// them. Where each is merged as its own work (ownPullRequestMerged), none can go back, so the
-// failure is main's: the rejection is not applied, so nothing waits on it or starts its reviewer
-// again, and the reviewer is told once, as onMainFailure tells a completion.
+// them. Where the failure is main's (failureOnMain), the rejection is not applied, so nothing waits
+// on it or starts its reviewer again, and the reviewer is told once, as onMainFailure tells a
+// completion.
 func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string) (bool, error) {
-	for _, id := range failed {
-		input, _ := s.plan.TaskOf(id)
-		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil || !merged {
-			return err == nil, err
-		}
+	if onMain, err := e.failureOnMain(ctx, tx, s.issue, s.plan, failed); err != nil || !onMain {
+		return err == nil, err
 	}
 	token, err := entryWorker(s, claim.RoleReviewer, run)
 	if err != nil {
@@ -989,11 +1006,12 @@ func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, task
 	return run, err == nil && found && run.Ref.Task() == task.ID, err
 }
 
-// unreadable is whether task is a passed implementing task whose needs are done and whose join is
-// ready, with no read of its head standing for the inputs it needs now, and no run of its own at
-// its place (ownRun): no read can be fenced on such a task, so none can ever finish it.
+// unreadable is whether task's needs are done and its join is ready, with no read of its head
+// standing for the inputs it needs now, and no run of its own at its place (ownRun): no read can be
+// fenced on such a task, so none can ever finish it. Which tasks it is asked of, and what follows,
+// is returnLacking's.
 func (e *Engine) unreadable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if task.State != record.TaskPassed || !stored.Implements(task.Task) || stored.ReadStands(task, evidence) {
+	if stored.ReadStands(task, evidence) {
 		return false, nil
 	}
 	if _, ready := stored.ReadInputs(task.Task, evidence); !ready {
@@ -1183,15 +1201,13 @@ func (e *Engine) deliverLateAttestationReport(ctx context.Context, tx pgx.Tx, s 
 		return fmt.Errorf("deliver the late attestation report: its original run is not stored")
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	for _, id := range failedInputs(s.plan, task, run.Ref.Position(), run.Entry.Entry, evidence) {
+	// Merged work was not returned (returnable), so its implementer has no rejection to read.
+	returned, err := e.returnable(ctx, tx, s.issue, s.plan, failedInputs(s.plan, task, run.Ref.Position(), run.Entry.Entry, evidence))
+	if err != nil {
+		return err
+	}
+	for _, id := range returned {
 		back, _ := scopeOn(s.issue, s.plan, id)
-		// Merged work was not returned (returnAttested), so its implementer has no rejection to read.
-		input, _ := s.plan.TaskOf(id)
-		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil {
-			return err
-		} else if merged {
-			continue
-		}
 		step, ok := record.StepOfPlace(back.walk.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		if !ok {
 			return fmt.Errorf("deliver the late review report to task %s: no implementation step", id)
