@@ -11,7 +11,8 @@
   GitHub refuses to enqueue a head whose required check has not passed, and under the pull-request test gate an approval is what starts the head's tests.
   Then ask the owner's proxy, the agent that acts for the repository's owner, to jump it: `envoy_publish` the pull request's URL and head on the topic `notifications.role._.owner-proxy`.
   The message is a request, not a jump: the proxy decides by its own rule.
-  Only the proxy jumps a pull request, and only for P0 work, for an outage, or within a minute after a rebuild (a group ahead failed or its entry left), because each jump cancels and rebuilds every merge group behind it.
+  When the publish answers that no live session holds the role, leave the pull request enqueued without the jump and do nothing more.
+  Only the proxy jumps a pull request, and only for P0 work, for an outage, or within a minute after a rebuild (a group ahead fails or its entry leaves, when the groups behind restart anyway), because each jump cancels and rebuilds every merge group behind it.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
