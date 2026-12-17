@@ -31,7 +31,7 @@
 # Exit status: 0 every selected row passed; 1 a row failed or a step failed (`FAIL <step>: …`);
 # 2 refused (an input or tool is missing).
 set -Eeuo pipefail
-# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
 
 chromium=${SERVED_ROWS_CHROMIUM:-}
@@ -64,6 +64,7 @@ done
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 driver=$root/scripts/e2e/claude-served-rows.ts
 check=setup
+# shellcheck disable=SC2034 # until_true (lib/rig.sh) reads it
 timeout_hook=
 note() { printf '   %s\n' "$*"; }
 begin() {
@@ -94,9 +95,9 @@ evidence=$(cd -- "$out" && pwd -P)
 mkdir -p "$evidence/logs"
 work=$(mktemp -d "${TMPDIR%/}/sr.XXXXXX")
 export LEGION_E2E_RUN=$work
-# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/rig.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 applied='' databases=() driver_status=''

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154,SC2329 # lib/rig.sh (with the files it sources) and lib/dispatch-identity.sh assign the <name>_pid, port, DSN, started_at, setting_flags and dispatch_identity_* variables; the EXIT trap, until_true, soft_wait and "run_case_$name" call the functions
 # Person's Sends across the first relaunch of a Claude Code tmux pane onto this checkout's bridge,
 # from a daemon whose bridge keeps no journal. The gates: no accepted Send is lost, none reaches the
 # model twice, none comes back as a card in place of the person's own turn, and the relaunched pane
@@ -49,7 +50,7 @@
 # only where no tmux is on PATH), LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and
 # drops its databases on).
 set -Eeuo pipefail
-# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
 
 cases=${UPGRADE_ROW_CASES:-A,W}
@@ -67,6 +68,7 @@ done
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 check=setup
+# shellcheck disable=SC2034 # until_true (lib/rig.sh) reads it
 timeout_hook=
 person=upgrade-row
 note() { printf '   %s\n' "$*"; }
@@ -82,9 +84,9 @@ fail() {
 mkdir -p "$evidence/logs"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ur.XXXXXX")
 export LEGION_E2E_RUN=$work
-# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/rig.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 daemons=()
@@ -249,7 +251,7 @@ provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header"
 )
 dispatch_identity_start
-listener_port='' dispatch_port='' provider_port=''
+listener_port='' dispatch_port=''
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
   ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="upgrade-row-$$" NATS_URLS="$nats_url" "${dispatch_identity_listener_env[@]}")
 setting_flags "${listener_settings[@]}"

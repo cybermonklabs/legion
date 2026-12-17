@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2154,SC2317 # lib/rig.sh's starts and keepers and lib/loopback-dsn.sh assign the <name>_pid, port and DSN variables; until_true, soft_wait and the EXIT trap call the functions
+# shellcheck disable=SC2154,SC2317,SC2329 # lib/rig.sh's starts and keepers and lib/loopback-dsn.sh assign the <name>_pid, port and DSN variables; until_true, soft_wait, drain_wait and the EXIT trap call the functions
 # A person's Send behind a session's full in-flight limit of held agent frames, on a real Claude
 # Code tmux pane under the real `legion start` daemon: the frames are held because the bridge's
 # journal cannot be opened, and the Send waits at the listener behind them.
@@ -49,7 +49,7 @@
 # The last line is `held in-flight limit: <verdict> …`; report.md and report.json in the evidence
 # hold each assertion with the values it was judged on.
 set -Eeuo pipefail
-# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
 
 pin=${HELD_LIMIT_PIN:-}
@@ -74,6 +74,7 @@ release_sha256=6519a276a14b606fcc7e7a6d0b4f78472957a5612056516112f49d679e4e0121
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 check=setup
+# shellcheck disable=SC2034 # until_true (lib/rig.sh) reads it
 timeout_hook=
 person='held-limit'
 note() { printf '   %s\n' "$*"; }
@@ -89,9 +90,9 @@ fail() {
 mkdir -p "$evidence/logs" "$evidence/sends" "$evidence/browser"
 work=$(mktemp -d "${TMPDIR:-/tmp}/hl.XXXXXX")
 export LEGION_E2E_RUN=$work
-# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/rig.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 helper() { bun "$root/scripts/e2e/held-in-flight-limit.ts" "$@"; }
