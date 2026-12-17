@@ -1,8 +1,10 @@
 package embedqueue
 
 import (
+	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -58,4 +60,26 @@ func (d Deps) PaceIntervalForTest() time.Duration {
 		return 0
 	}
 	return d.pace.Interval()
+}
+
+// ClaimPendingForTest claims at most limit pending rows on s as a scan of this build claims them
+// (claimBound, claimUpTo), under the development embedder's identity, and answers each row it
+// claimed as its kind and its id. Package main's two-build test claims through it beside the
+// statements of the release before, which claims through next_attempt_at; it cannot reach the
+// unexported scan.
+func ClaimPendingForTest(ctx context.Context, s *store.Store, limit int) ([][2]string, error) {
+	deps := Deps{Store: s, Embedder: embed.NewDev()}
+	end, err := claimBound(ctx, deps, limit)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := claimUpTo(ctx, deps, end)
+	if err != nil {
+		return nil, err
+	}
+	claimed := make([][2]string, len(rows))
+	for i, row := range rows {
+		claimed[i] = [2]string{row.kind, row.id}
+	}
+	return claimed, nil
 }
