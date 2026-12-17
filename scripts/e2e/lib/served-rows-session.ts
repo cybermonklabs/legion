@@ -17,7 +17,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { type FileSink, SQL } from "bun";
-import { field, jsonLines, type RunRecord, type Stack, sleep, waitFor } from "./served-rows-stack";
+import {
+  field,
+  jsonLines,
+  pgUrl,
+  type RunRecord,
+  type Stack,
+  sleep,
+  waitFor,
+} from "./served-rows-stack";
 import type { StoreProxy } from "./served-rows-store";
 import { alive, type OwnedProcess, processStart } from "./session-recovery-host";
 
@@ -33,6 +41,19 @@ export interface SessionOptions {
 export interface StderrLine {
   at: number;
   line: string;
+}
+
+/** What claude-served-rows.sh's TestServedRowsLaunch wrote: the start command's environment of a
+ *  Claude Code implementer's pod launch, and its agent command and MCP document with a placeholder
+ *  in braces for each path a session gives. */
+interface LaunchSpec {
+  role: string;
+  env: string[];
+  configDir: string;
+  generationDir: string;
+  fresh: string[];
+  resumed: string[];
+  mcp: unknown;
 }
 
 let launches = 0;
@@ -105,6 +126,7 @@ export class Session {
   private stdin: FileSink | undefined;
   private exited: Promise<number> | undefined;
   private providerUrl = "";
+  private built: LaunchSpec | undefined;
 
   constructor(
     private readonly stack: Stack,
@@ -119,8 +141,9 @@ export class Session {
     this.config = join(this.dir, "c");
     this.cwd = join(this.dir, "w");
     this.tmp = join(this.dir, "t");
-    this.pluginData = join(this.dir, "p");
-    for (const directory of [this.home, this.config, this.cwd, this.tmp, this.pluginData])
+    // Where the launch builder's MCP document has the claude-envoy server keep its data.
+    this.pluginData = join(this.config, "envoy-plugin-data");
+    for (const directory of [this.home, this.config, this.cwd, this.tmp])
       mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
 
@@ -145,8 +168,8 @@ export class Session {
     return undefined;
   }
 
-  /** Writes the session's files: envoy.json, the MCP document, the system prompt and, with the
-   *  capture off, the project setting that turns it off. */
+  /** Writes the session's files: envoy.json, the MCP document the launch builder gave, the system
+   *  prompt and, with the capture off, the project setting that turns it off. */
   prepare(providerUrl: string): void {
     const read = (file: string) => readFileSync(file, "utf8").trim();
     writeFileSync(
@@ -165,19 +188,10 @@ export class Session {
       }),
       { mode: 0o600 }
     );
-    writeFileSync(
-      join(this.config, "mcp.json"),
-      JSON.stringify({
-        mcpServers: {
-          legion: {
-            command: this.stack.bun,
-            args: [join(this.stack.plugin, "dist/envoy-channel.js")],
-            env: { CLAUDE_PLUGIN_DATA: this.pluginData },
-          },
-        },
-      }),
-      { mode: 0o600 }
-    );
+    const mcp = JSON.stringify(this.launchSpec.mcp)
+      .replaceAll("{bun}", this.stack.bun)
+      .replaceAll("{config}", this.config);
+    writeFileSync(join(this.config, "mcp.json"), mcp, { mode: 0o600 });
     writeFileSync(
       join(this.dir, "prompt.md"),
       "You are the implementer of a Legion served-stack proof. Answer each message in one line.\n"
@@ -194,61 +208,99 @@ export class Session {
     this.providerUrl = providerUrl;
   }
 
-  /** The `claude` command line claudelaunch.Argv builds for the implementer, fresh or resumed. */
-  private claudeArgv(resume: boolean): string[] {
-    const roles = join(this.stack.plugin, "legion", "roles", "implementer");
-    return [
-      this.claudeBinary,
-      "-p",
-      "--input-format",
-      "stream-json",
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      "--replay-user-messages",
-      "--thinking-display",
-      "summarized",
-      "--permission-mode",
-      "bypassPermissions",
-      "--strict-mcp-config",
-      "--mcp-config",
-      join(this.config, "mcp.json"),
-      "--plugin-dir",
-      this.stack.plugin,
-      ...["legion", "superpowers", "compound-engineering"].flatMap((plugin) => [
-        "--plugin-dir",
-        join(roles, plugin),
-      ]),
-      resume ? "--resume" : "--session-id",
-      this.id,
-      "--append-system-prompt-file",
-      join(this.dir, "prompt.md"),
-    ];
+  /** What the head's daemon builds for a Claude Code implementer's pod launch (the shell's
+   *  TestServedRowsLaunch, over internal/runtime/sandbox and internal/claudelaunch). */
+  private get launchSpec(): LaunchSpec {
+    this.built ??= JSON.parse(readFileSync(this.stack.launch, "utf8")) as LaunchSpec;
+    return this.built;
   }
 
-  private environment(): Record<string, string> {
-    const env: Record<string, string> = {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: this.home,
-      TMPDIR: this.tmp,
-      XDG_RUNTIME_DIR: this.tmp,
-      LEGION_E2E_RUN: this.stack.work,
+  /** The command line and environment of this launch: the launch builder's, each path it names
+   *  in the pod made this session's own, each address the stack's, and the launcher's and
+   *  daemon's own variables left out, since the stack runs neither; the record says which. */
+  private launchPlan(resume: boolean): {
+    argv: string[];
+    env: Record<string, string>;
+    record: object;
+  } {
+    const spec = this.launchSpec;
+    const argv = (resume ? spec.resumed : spec.fresh).map((word) =>
+      word
+        .replaceAll("{claude}", this.claudeBinary)
+        .replaceAll("{mcp}", join(this.config, "mcp.json"))
+        .replaceAll("{session}", this.id)
+        .replaceAll("{prompt}", join(this.dir, "prompt.md"))
+    );
+    const store = this.options.store !== false;
+    const under = (name: string) => join(this.home, name);
+    const mapped: Record<string, string | undefined> = {
       CLAUDE_CONFIG_DIR: this.config,
-      CLAUDE_CODE_DISABLE_CRON: "1",
-      LEGION_ROLE: "implementer",
-      LEGION_ISSUE: "SRV-1",
-      ENVOY_HEARTBEAT_MS: String(this.stack.heartbeatMs),
-      ANTHROPIC_BASE_URL: this.providerUrl,
-      // The stand-in reads no key; Claude Code needs one to call it.
-      ANTHROPIC_API_KEY: this.id,
+      ENVOY_URL: this.stack.envoy,
+      ENVOY_NATS_URL: this.stack.nats,
       DISPATCH_URL: this.stack.dispatch,
       DISPATCH_TOKEN_FILE: this.stack.agentTokenFile,
+      ENVOY_TOKEN_FILE: this.stack.envoyTokenFile,
+      OMP_SESSION_STORAGE: store ? "sql" : undefined,
+      OMP_SESSION_SQL_DSN_FILE: store ? join(this.dir, "store.dsn") : undefined,
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      TMPDIR: this.tmp,
+      LEGION_WORKSPACE: this.cwd,
+      LEGION_STATE_DIR: under("state"),
+      XDG_CONFIG_HOME: under(".config"),
+      XDG_CACHE_HOME: under(".cache"),
+      XDG_DATA_HOME: under(".local/share"),
+      XDG_STATE_HOME: under(".local/state"),
+      GH_CONFIG_DIR: under("gh"),
+      LEGION_GH_OWNERS_DIR: under("gh"),
+      GOCACHE: under("go/build"),
+      GOMODCACHE: under("go/mod"),
+      BUN_INSTALL_CACHE_DIR: under("bun"),
+      UV_PYTHON_INSTALL_DIR: under("uv/python"),
+      UV_CACHE_DIR: under("uv/cache"),
+      // The daemon's turn reports, the launcher's session save and the installed leak check:
+      // the stack runs no daemon, launcher or check.
+      LEGION_DAEMON_URL: undefined,
+      LEGION_BOOT_TOKEN_FILE: undefined,
+      LEGION_CLAUDE_SESSION_ID: undefined,
+      LEGION_GH_PATH: undefined,
+      PUBLIC_LEAK_CHECK: undefined,
+      LEGION_LEAK_CHECKER_MANIFEST_SHA256: undefined,
     };
-    if (this.options.store !== false) {
-      env.OMP_SESSION_STORAGE = "sql";
-      env.OMP_SESSION_SQL_DSN_FILE = join(this.dir, "store.dsn");
+    const env: Record<string, string> = {};
+    const changed: Record<string, { built: string; used: string | null }> = {};
+    for (const pair of spec.env) {
+      const at = pair.indexOf("=");
+      const name = pair.slice(0, at);
+      const built = pair.slice(at + 1);
+      if (!(name in mapped)) {
+        env[name] = built;
+        continue;
+      }
+      const used = mapped[name];
+      changed[name] = { built, used: used ?? null };
+      if (used !== undefined) env[name] = used;
     }
-    return env;
+    const added: Record<string, string> = {
+      HOME: this.home,
+      XDG_RUNTIME_DIR: this.tmp,
+      LEGION_E2E_RUN: this.stack.work,
+      ENVOY_HEARTBEAT_MS: String(this.stack.heartbeatMs),
+      // The pod reads these from the providers directory; here they name the stand-in, which
+      // reads no key, though Claude Code needs one to call it.
+      ANTHROPIC_BASE_URL: this.providerUrl,
+      ANTHROPIC_API_KEY: this.id,
+    };
+    Object.assign(env, added);
+    const record = {
+      source:
+        "TestServedRowsLaunch: internal/runtime/sandbox launcherCommand and claudelaunch.Layouts, MCPConfig",
+      role: spec.role,
+      argv,
+      changed,
+      added: Object.keys(added),
+      keptAsBuilt: Object.keys(env).filter((name) => !(name in changed) && !(name in added)),
+    };
+    return { argv, env, record };
   }
 
   /** Starts the bridge, fresh at the first launch and resumed at every later one. */
@@ -257,16 +309,14 @@ export class Session {
     const resume = this.generation > 0;
     this.generation++;
     const generation = this.generation;
-    const command = [
-      "setsid",
-      this.stack.legion,
-      "claude-bridge",
-      "--",
-      ...this.claudeArgv(resume),
-    ];
-    const child = Bun.spawn(command, {
+    const plan = this.launchPlan(resume);
+    writeFileSync(
+      join(this.evidence, `launch-${this.id.slice(0, 8)}-${generation}.json`),
+      `${JSON.stringify(plan.record, null, 2)}\n`
+    );
+    const child = Bun.spawn(["setsid", ...plan.argv], {
       cwd: this.cwd,
-      env: this.environment(),
+      env: plan.env,
       stdin: "pipe",
       stdout: Bun.file(join(this.evidence, `rpc-${generation}.jsonl`)),
       stderr: "pipe",
@@ -367,7 +417,7 @@ export class Session {
 
   /** The bridge's journal as the session store's row holds it. */
   async journalStore(): Promise<Record<string, unknown>[]> {
-    const sql = new SQL(this.stack.storeDsn);
+    const sql = new SQL(pgUrl(this.stack.storeDsn).toString());
     try {
       const rows: unknown[] = await sql.unsafe(
         "SELECT 0 AS kind, 0::bigint AS start_offset, content FROM public.omp_session_files WHERE path = $1 " +

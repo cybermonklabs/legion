@@ -100,6 +100,7 @@ export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 applied='' databases=() driver_status=''
+launch_helper=$root/packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go launch_copied=''
 cleanup() {
   local status=$? name pid
   trap - EXIT
@@ -112,6 +113,7 @@ cleanup() {
   for name in "${databases[@]}"; do
     psql_env LEGION_TEST_PG_DSN -X -q -c "drop database if exists \"$name\" with (force)" >>"$evidence/logs/psql.log" 2>&1
   done
+  [[ -z $launch_copied ]] || rm -f -- "$launch_helper"
   if [[ -n $applied ]]; then
     git -C "$root" apply -R -- "$applied" || printf 'claude-served-rows: could not revert %s; the checkout keeps the control\n' "$applied" >&2
   fi
@@ -169,6 +171,20 @@ bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/plugin" >"$evide
 for role_plugin in legion superpowers compound-engineering; do
   [[ -d $work/plugin/legion/roles/implementer/$role_plugin ]] || fail "the claude-envoy build wrote no role plugin legion/roles/implementer/$role_plugin"
 done
+# The bridge's command line and environment are the ones the head's daemon builds for a Claude Code
+# implementer's pod launch: TestServedRowsLaunch, copied into internal/runtime/sandbox for this run
+# alone, writes what that runtime and internal/claudelaunch build, and each session takes them from
+# there (lib/served-rows-session.ts, launchPlan).
+[[ ! -e $launch_helper ]] || fail "$launch_helper exists; this script copies its helper there and removes it, and overwrites nothing"
+cp -- "$root/scripts/e2e/claude-served-rows/launch_test.go.txt" "$launch_helper"
+launch_copied=1
+(cd "$root/packages/daemon" && SERVED_ROWS_LAUNCH_OUT="$work/launch.json" SERVED_ROWS_LEGION="$work/bin/legion" \
+  SERVED_ROWS_PLUGIN="$work/plugin" go test -count=1 -run '^TestServedRowsLaunch$' ./internal/runtime/sandbox) \
+  >"$evidence/logs/launch.log" 2>&1 || fail "the launch builder's helper failed; see logs/launch.log"
+rm -f -- "$launch_helper"
+launch_copied=''
+[[ -s $work/launch.json ]] || fail "the launch builder's helper wrote no launch.json"
+jq '{role, configDir, generationDir, fresh, resumed, mcp, env: [.env[] | sub("=.*"; "=…")]}' "$work/launch.json" >"$evidence/launch-builder.json"
 python3 - "$work/claude" "${wanted_pins[@]}" >"$evidence/logs/claude-fetch.log" 2>&1 <<'PY' || fail "Claude Code was not fetched; see logs/claude-fetch.log"
 # The native builds Legion's coverage runs list, from the registry, each held to the registry's
 # integrity and to the binary's own sha256.
@@ -256,12 +272,12 @@ jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg hea
   --arg nats "$nats_url" --arg envoy "$envoy_url" --arg envoyToken "$work/envoy-token" \
   --arg dispatch "$dispatch_url" --arg agentToken "$work/dispatch-token" --arg storeDsn "$store_dsn" \
   --argjson heartbeatMs "$heartbeat_ms" --arg liveWindow "$live_window" --arg goneHorizon "$gone_horizon" \
-  --arg control "$control" --arg chromium "$chromium" \
+  --arg control "$control" --arg chromium "$chromium" --arg launch "$work/launch.json" \
   '{root: $root, work: $work, evidence: $evidence, head: $head, legion: $legion, claude: $claude,
     plugin: $plugin, pluginManifest: $pluginManifest, bun: $bun, nats: $nats, envoy: $envoy,
     envoyTokenFile: $envoyToken, dispatch: $dispatch, agentTokenFile: $agentToken, storeDsn: $storeDsn,
     heartbeatMs: $heartbeatMs, liveWindow: $liveWindow, goneHorizon: $goneHorizon, control: $control,
-    chromium: $chromium}' \
+    chromium: $chromium, launch: $launch}' \
   >"$work/stack.json"
 jq 'del(.storeDsn)' "$work/stack.json" >"$evidence/stack.json"
 driver_status=0

@@ -26,10 +26,29 @@ export interface Stack {
   goneHorizon: string;
   control: string;
   chromium: string;
+  // What TestServedRowsLaunch wrote: the head's launch builder's command line and environment.
+  launch: string;
 }
 
 export function readStack(path: string): Stack {
   return JSON.parse(readFileSync(path, "utf8")) as Stack;
+}
+
+/** The PostgreSQL DSN `dsn`, a postgres:// URL or libpq's keyword form (`host='…' port='…'`, as
+ *  lib/loopback-dsn.sh writes it), as a postgres:// URL. */
+export function pgUrl(dsn: string): URL {
+  if (/^postgres(ql)?:\/\//.test(dsn)) return new URL(dsn);
+  const keys: Record<string, string> = {};
+  for (const match of dsn.matchAll(/(\w+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|(\S+))/g))
+    keys[match[1] as string] = (match[2] ?? match[3] ?? "").replace(/\\(.)/g, "$1");
+  const url = new URL("postgres://localhost/");
+  url.hostname = keys.host ?? keys.hostaddr ?? "localhost";
+  url.port = keys.port ?? "5432";
+  url.username = encodeURIComponent(keys.user ?? "");
+  url.password = encodeURIComponent(keys.password ?? "");
+  url.pathname = `/${encodeURIComponent(keys.dbname ?? "")}`;
+  if (keys.sslmode) url.searchParams.set("sslmode", keys.sslmode);
+  return url;
 }
 
 /** The person every browser request and every Send of the run is. */

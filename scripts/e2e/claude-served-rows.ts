@@ -16,7 +16,14 @@ import type { BrowserType } from "../../packages/dispatch/node_modules/@playwrig
 import { sendToHandoff } from "./lib/served-rows-durability";
 import { Provider } from "./lib/served-rows-provider";
 import { RowContext } from "./lib/served-rows-run";
-import { PERSON, RowFailure, RunRecord, readStack, rowDirectory } from "./lib/served-rows-stack";
+import {
+  PERSON,
+  pgUrl,
+  RowFailure,
+  RunRecord,
+  readStack,
+  rowDirectory,
+} from "./lib/served-rows-stack";
 import { StoreProxy } from "./lib/served-rows-store";
 import { Dispatch } from "./lib/served-rows-view";
 
@@ -82,9 +89,9 @@ const rows = selected(args);
 const stack = readStack(stackPath);
 const record = new RunRecord(join(stack.evidence, "proof.jsonl"));
 const provider = new Provider(join(stack.evidence, "provider.jsonl"));
-const storeUrl = new URL(stack.storeDsn);
+const storeUrl = pgUrl(stack.storeDsn);
 const store = new StoreProxy(
-  storeUrl.hostname,
+  storeUrl.hostname === "localhost" ? "127.0.0.1" : storeUrl.hostname,
   Number(storeUrl.port || "5432"),
   join(stack.evidence, "store.jsonl")
 );

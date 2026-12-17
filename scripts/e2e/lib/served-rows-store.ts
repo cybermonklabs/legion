@@ -7,6 +7,7 @@
 // that bound fails the call that waits on it.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { pgUrl } from "./served-rows-stack";
 
 export type StoreMode = "pass" | "down" | "stall";
 
@@ -54,7 +55,7 @@ export class StoreProxy {
 
   /** Writes a DSN file naming the proxy in place of `dsn`'s host and port, for a bridge to read. */
   writeDsnFile(dsn: string, path: string): void {
-    const url = new URL(dsn);
+    const url = pgUrl(dsn);
     url.hostname = "127.0.0.1";
     url.port = String(this.port);
     writeFileSync(path, `${url.toString()}\n`, { mode: 0o600 });
