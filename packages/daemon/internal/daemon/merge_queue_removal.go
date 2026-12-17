@@ -164,7 +164,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
-		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: true})
+		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: supervise.MergerRulesApply(claim.RoleMerger, issue.Phase)})
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
@@ -184,13 +184,14 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
 // Zero sets no minimum. mergeRules is whether the message leads the merger to merge or enqueue the
-// issue's pull request, so it ends with the merger's rules before one (supervise.MergingTask): a
+// issue's pull request, so it ends with the merger's rules before one (supervise.MergingTask),
+// which its caller sets where supervise.MergerRulesApply holds of the message's role and phase: a
 // merge-queue removal, which leads it to enqueue again, and a merge-forward ask or landing to the
 // merger in merging, each of which ends with record.MergedHeadApproval. A hold, which tells the
-// merger not to merge, and a conflict notice do not set it.
-// Zero sets no minimum. reviews is whether role is a review role on the issue, which the caller
-// reads once for this attempt (supervise.Deps.RoleCommits; mergeForwardMessage composes its text
-// by it), so the delivery reads no role's definition; the merger, one of Legion's roles, is none.
+// merger not to merge, and a conflict notice do not set it. reviews is whether role is a review
+// role on the issue, which the caller reads once for this attempt (supervise.Deps.RoleCommits;
+// mergeForwardMessage composes its text by it), so the delivery reads no role's definition; the
+// merger, one of Legion's roles, is none.
 type heldMessage struct {
 	issue               record.Issue
 	phase               phase.Phase

@@ -630,9 +630,9 @@ type sentences struct{ abandoned, ended bool }
 // a let-go that left a head the record no longer holds (leftReviewHead), and that of the process
 // before a launch at another head (launchedAtAnotherHead). Each task of a merger ends with its
 // rules before a merge (MergingTask), unless the task is of a phase other than merging: a wake or
-// an operator's task names no phase. Each is the daemon's because a repository role file in
-// `mode: replace` takes the place of the role's own text, and the daemon reads what these rules
-// produce.
+// an operator's task names no phase (MergerRulesApply). Each is the daemon's because a repository
+// role file in `mode: replace` takes the place of the role's own text, and the daemon reads what
+// these rules produce.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
@@ -665,7 +665,7 @@ func (d Delivery) message(c Claim, linked []reviewround.Linked) (string, sentenc
 			text = body + recorded + footer
 		}
 	}
-	if c.Role == claim.RoleMerger && !relaunch && (d.Phase == phase.Merging || d.Phase == "") {
+	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
 		text = MergingTask(text, c.Issue)
 	}
 	again := !relaunch && c.sentAgain(d)
@@ -733,6 +733,15 @@ func MergingTask(task, issue string) string {
 	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for: the call moves nothing. " +
 		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
 		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body."
+}
+
+// MergerRulesApply says whether a message to role of phase at ends with the merger's rules before
+// a merge (MergingTask): one to the merger while it merges, or one that names no phase, a wake's or
+// an operator's task. It is the one statement of that condition: each task of a claim's send asks
+// it (Delivery.message), and so does the daemon of each message it holds for a role that leads it
+// to merge or enqueue (internal/daemon's heldMessage.mergeRules).
+func MergerRulesApply(role claim.Role, at phase.Phase) bool {
+	return role == claim.RoleMerger && (at == phase.Merging || at == "")
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token

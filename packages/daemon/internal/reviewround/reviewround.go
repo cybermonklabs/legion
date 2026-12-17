@@ -22,9 +22,10 @@
 // (Contract, which supervise's Delivery.message and the daemon's deliverHeld append): the rules of
 // a deciding round and the Legion footer, `<!-- legion: {...} -->`, that the reviewer ends each
 // deciding review with, one for each pull request the round names, the task's own and each it
-// links (Linked). The footer is the package's: intake reads its session, head and entry back off a
-// review (intake.PullRequestReview's LegionSession, LegionHead and LegionEntry), and the workflow
-// decides a round only on a review whose footer names the head of the pull request it is on.
+// links (Linked). The footer is the package's: FooterMarker and FooterEnd delimit it, and intake
+// reads its session, head and entry back off a review between them (intake.PullRequestReview's
+// LegionSession, LegionHead and LegionEntry), and the workflow decides a round only on a review
+// whose footer names the head of the pull request it is on.
 // IsHead is the one test of how a head is spelled, in the sentences and in the footer alike. The
 // package also holds the clause that ends the failure of a reviewer whose assigned pull request
 // moved (MovedHeadFix).
@@ -176,6 +177,16 @@ func Entry(sentences string) int64 {
 	return entry
 }
 
+// FooterMarker opens the Legion footer, the JSON object a Legion role ends a pull-request review
+// with, and FooterEnd closes it. footerLine writes the footer between them, and intake reads the
+// last footer of a review's body from its last FooterMarker to the next FooterEnd
+// (intake.PullRequestReview's LegionSession, LegionHead and LegionEntry): this is the one
+// definition of both.
+const (
+	FooterMarker = "<!-- legion:"
+	FooterEnd    = "-->"
+)
+
 // footer is the Legion footer a reviewer ends a deciding review with, in the field order its
 // readers expect: intake reads session, head and entry off it (intake.PullRequestReview's
 // LegionSession, LegionHead and LegionEntry), and the entry is a JSON string of digits.
@@ -266,7 +277,7 @@ func footerLine(session, head string, entry int64) string {
 	encoder := json.NewEncoder(&line)
 	encoder.SetEscapeHTML(false)
 	_ = encoder.Encode(fill)
-	return "`<!-- legion: " + strings.TrimSpace(line.String()) + " -->`"
+	return "`" + FooterMarker + " " + strings.TrimSpace(line.String()) + " " + FooterEnd + "`"
 }
 
 // MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound

@@ -296,6 +296,9 @@ func composeParts(role claim.Role, isRoot bool) []string {
 	return slices.Concat(compositions[role](isRoot), issueParts)
 }
 
+// replacedParts is the parts ComposeReplaced joins and assemblePrompts writes. It stays a function
+// of its own because its one return line is what role-profile-tmux.sh's
+// replace-drops-the-shared-parts control rewrites (scripts/e2e/lib/role-profile-controls.sh).
 func replacedParts() []string {
 	return issueParts
 }
