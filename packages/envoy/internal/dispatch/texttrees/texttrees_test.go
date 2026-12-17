@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -12,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -365,5 +369,84 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 				t.Fatalf("round %d: a store of %d texts beside one of the same texts in the opposite order failed: %v", round, size, err)
 			}
 		}
+	}
+}
+
+// partitionOf is the partition of text_trees the row of text in mode at version landed in, and
+// whether there is such a row.
+func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.DisplayMode, version int) (string, bool) {
+	t.Helper()
+	sum := pmdoc.TextSum(text)
+	var table string
+	err := database.Pool.QueryRow(context.Background(), `select tableoid::regclass::text from text_trees
+		where sum = $1 and mode = $2 and version = $3`, sum[:], int16(mode), version).Scan(&table)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("read where the row of %q landed: %v", text, err)
+	}
+	return table, true
+}
+
+// Two databases of one test process both store at one version, and both stores land: the set of
+// versions known to have a partition is each pool's, so the second database's first store makes its
+// own partition rather than trusting the first database's. Each test database is cloned from a
+// template migrated from empty, whose legacy partition covers no version, so every database needs
+// its own.
+func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
+	ctx := context.Background()
+	first, second := storetest.Open(t), storetest.Open(t)
+	const text = "Stored in *two* databases at one version."
+	for index, database := range []*store.Store{first, second} {
+		if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+			t.Fatalf("store in database %d: %v", index+1, err)
+		}
+		table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow())
+		if want := fmt.Sprintf("text_trees_v%d", pmdoc.DisplayTreeVersionNow()); !held || table != want {
+			t.Errorf("database %d holds the row in %q (held %t), want %s", index+1, table, held, want)
+		}
+	}
+}
+
+// A store at a version no partition covers makes text_trees_v<N> and lands there.
+func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersion + 5
+	restore := pmdoc.SetDisplayTreeVersionForTest(version)
+	defer restore()
+	const text = "A text read at a version nothing has stored yet."
+	if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+		t.Fatalf("store at version %d: %v", version, err)
+	}
+	if table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || table != fmt.Sprintf("text_trees_v%d", version) {
+		t.Errorf("the row landed in %q (held %t), want text_trees_v%d", table, held, version)
+	}
+}
+
+// A store at a version whose partition this pool has made, which retention dropped since, finds no
+// partition (23514), forgets the version, makes the partition again and stores once more.
+func TestAStoreWhosePartitionWasDroppedMakesItAgainAndStoresOnceMore(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	table := texttrees.New(database.Pool)
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := table.Store(ctx, pmdoc.DisplayLatest, "The first text, which makes the partition."); err != nil {
+		t.Fatalf("store the first text: %v", err)
+	}
+	partition := fmt.Sprintf("text_trees_v%d", version)
+	if _, err := database.Pool.Exec(ctx, `alter table public.text_trees detach partition public.`+partition); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `drop table public.`+partition); err != nil {
+		t.Fatal(err)
+	}
+	const text = "The second text, stored after its partition was dropped."
+	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+		t.Fatalf("store after the partition was dropped: %v", err)
+	}
+	if landed, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || landed != partition {
+		t.Errorf("the row landed in %q (held %t), want %s", landed, held, partition)
 	}
 }
