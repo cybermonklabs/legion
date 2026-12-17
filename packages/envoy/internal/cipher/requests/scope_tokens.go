@@ -252,8 +252,8 @@ var errScopeMintPanicked = errors.New("the mint of the scope's token panicked")
 // drop forgets every token held for a scope a release of name was minted for or served, and keeps
 // any mint in flight for such a scope from being held: a release of such a scope after that mint
 // settles mints from the value as the reread of name found it. A release that joins the mint while
-// it runs is served its token, which is of the same stored value (the scope's key holds the value's
-// digest) and which GitHub minted after the reread began.
+// it runs is served its token, which is of the same stored value the release read (the scope's key
+// holds the value's digest).
 func (c *scopeTokens) drop(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
