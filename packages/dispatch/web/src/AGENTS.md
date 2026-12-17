@@ -26,4 +26,5 @@
    The reader sets the width and opens each disclosure.
 
 `bun run e2e:layout` checks points 3 and 4, and the cut text of point 2, at 360, 900, 1280, 1440 and 1920 px.
+A page marked `fillsWidth` in `e2e/layout-routes.ts` is read at 2560 and 3840 px too, and its content column must fill the room beside navigation and open panels, less the page's padding (`capped-column`).
 A reviewer checks the other points.

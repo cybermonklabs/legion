@@ -18,12 +18,12 @@ import { webDistOf } from "./harness-processes";
 import {
   expectDrawnInPinnedFaces,
   judgeReading,
-  type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
 import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+import { entries, failureIdentities, LONG, measure } from "./layout-measure-page";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
@@ -31,9 +31,6 @@ import { stubbed } from "./stub/stub-test";
 
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
-
-/** Words enough to run past any box below. */
-const LONG = "a line of words much wider than the box it is drawn in, with no place to break it";
 
 /** An 80-character path with no space, which no line of a narrow box can hold; the browser may
  *  break it at its hyphens. */
@@ -44,46 +41,6 @@ const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwi
 
 /** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;
-
-/** `count` spans, each one entry of a group. */
-function entries(count: number): string {
-  return Array.from({ length: count }, (_, index) => `<span>entry ${index + 1}</span>`).join(" ");
-}
-
-/** What names each failure of `judgeReading`, without its message: its type and its place, and
- *  for a breach its kind, locator and count. */
-function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
-  return failures.map((failure) =>
-    failure.type === "breach"
-      ? {
-          count: failure.count,
-          element: failure.element,
-          kind: failure.kind,
-          place: failure.place,
-          type: failure.type,
-        }
-      : { place: failure.place, type: failure.type }
-  );
-}
-
-/** The viewport the controls draw in: a phone's width. */
-const PHONE_SIZE = { height: 900, width: 360 } as const;
-
-/** Draws `body` as a page's own region at a phone's width, and reads it as a layout row reads a
- *  page. The viewport is written only when it is another size: a row's later cases find it set.
- *  With `column`, the region takes the shell's 24 px inset and the reading holds the page's
- *  column to the room inside it. */
-async function measure(page: Page, body: string, column = false): Promise<LayoutReading> {
-  const size = page.viewportSize();
-  if (size === null || size.width !== PHONE_SIZE.width || size.height !== PHONE_SIZE.height) {
-    await page.setViewportSize(PHONE_SIZE);
-  }
-  const inset = column ? ' style="padding: 0 24px"' : "";
-  await page.setContent(
-    `<!doctype html><html><body style="margin: 0"><main data-testid="main-content"${inset}>${body}</main></body></html>`
-  );
-  return await page.evaluate(measureLayout, { column });
-}
 
 /** A row of chips that scrolls sideways: the defect the judgement controls below list. */
 const chipStrip = {
@@ -522,122 +479,6 @@ test("the layout measure reports nothing of what the rule allows @pr", async ({ 
     reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
   ).toEqual([]);
   expect([...reading.groups].sort()).toEqual(["components", "labels"]);
-});
-
-/** A section held to a maximum width: the cap a page's column carried. */
-const cappedSection = {
-  body: `<section data-testid="capped" style="max-width: 200px">${LONG}</section>`,
-  locator: '[data-testid="capped"]',
-  name: "a column held to a maximum width",
-} as const;
-
-/** Each way a page's column stops short of the room beside navigation, and the one breach it must
- *  be reported as: the outermost block that stops short, never a block it holds. */
-const cappedColumns: readonly {
-  readonly name: string;
-  readonly body: string;
-  readonly locator: string;
-}[] = [
-  cappedSection,
-  {
-    body: '<section data-testid="centred" style="margin: 0 auto; max-width: 200px">words</section>',
-    locator: '[data-testid="centred"]',
-    name: "a column centred at a maximum width",
-  },
-  {
-    body: '<div data-testid="fixed" style="width: 200px">words</div>',
-    locator: '[data-testid="fixed"]',
-    name: "a column of a fixed width",
-  },
-  {
-    body: '<section data-testid="min-capped" style="max-width: min(200px, 100%)">words</section>',
-    locator: '[data-testid="min-capped"]',
-    name: "a column held to the smaller of a length and the room",
-  },
-  {
-    body: '<section data-testid="inset" style="margin-left: 32px">words</section>',
-    locator: '[data-testid="inset"]',
-    name: "a column a page's own margin narrows",
-  },
-  {
-    body:
-      '<section><h2>Jobs</h2><div data-testid="capped-table" style="max-width: 200px">' +
-      "<table><tr><td>a job</td></tr></table></div></section>",
-    locator: '[data-testid="capped-table"]',
-    name: "a table's box held to a maximum width inside a column that fills",
-  },
-  {
-    body:
-      '<section style="display: flex; flex-direction: column">' +
-      '<div data-testid="capped-in-flex" style="max-width: 200px">words</div></section>',
-    locator: '[data-testid="capped-in-flex"]',
-    name: "a block held to a maximum width in a column flexbox that stretches it",
-  },
-  {
-    body:
-      '<section data-testid="outer-cap" style="max-width: 200px">' +
-      '<div style="max-width: 100px">words</div></section>',
-    locator: '[data-testid="outer-cap"]',
-    name: "a capped column and the capped block it holds",
-  },
-  {
-    body:
-      '<div style="display: contents">' +
-      '<section data-testid="capped-in-contents" style="max-width: 200px">words</section></div>',
-    locator: '[data-testid="capped-in-contents"]',
-    name: "a capped column inside a wrapper that draws no box",
-  },
-];
-
-/** Every block the column rule leaves to its own width, on one page: none may be reported. */
-const fullColumns = [
-  `<section><h1>Settings</h1><p>${LONG}</p><div><p>a block in a block</p></div></section>`,
-  // A box with an inset of its own holds its content, not the page's column.
-  '<div style="border: 1px solid; padding: 16px"><p style="max-width: 100px">inside a box</p></div>',
-  '<div style="display: flex; gap: 8px"><div style="width: 100px">a</div><div style="max-width: 120px">b</div></div>',
-  '<div style="display: flex; flex-direction: column; align-items: flex-start"><div>short</div></div>',
-  '<div style="display: grid; grid-template-columns: 1fr 1fr"><div>a</div><div>b</div></div>',
-  '<span style="display: inline-block; width: 100px">a chip</span>',
-  "<table><tr><td>a table as wide as what it holds</td></tr></table>",
-  '<div style="float: left; width: 100px">a float</div><div style="clear: both"></div>',
-  '<div style="left: 0; position: absolute; top: 0; width: 100px">a layer</div>',
-  '<div style="left: 0; position: fixed; top: 0; width: 100px">a panel</div>',
-  '<section style="display: none; max-width: 100px">not drawn</section>',
-  '<details><summary>More</summary><section style="max-width: 100px">folded</section></details>',
-  `<a href="#main-content" style="clip-path: inset(50%); height: 44px; overflow: hidden; position: absolute; white-space: nowrap; width: 44px">Skip to content</a>`,
-].join("");
-
-test("the layout measure holds a page's column to the room beside navigation, and leaves every other block to its own width @pr", async ({
-  page,
-}) => {
-  const missed: string[] = [];
-  for (const capped of cappedColumns) {
-    const reading = await measure(page, capped.body, true);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `capped-column ${capped.locator}`) {
-      missed.push(`${capped.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "capped columns the measure did not report as their one breach").toEqual([]);
-
-  const full = await measure(page, fullColumns, true);
-  expect(full.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)).toEqual(
-    []
-  );
-
-  // The rule is read only where a row asks for it.
-  expect((await measure(page, cappedSection.body)).breaches).toEqual([]);
-
-  // A reading of a capped column fails, naming the breach and the route.
-  const place = { route: "settings", width: 360 } as const;
-  const failures = judgeReading(
-    place,
-    await measure(page, `${cappedSection.body}${entries(120)}`, true)
-  );
-  expect(failureIdentities(failures)).toEqual([
-    { count: 1, element: cappedSection.locator, kind: "capped-column", place, type: "breach" },
-  ]);
-  expect(failures[0]?.message).toMatch(/^settings at 360: capped-column /);
 });
 
 /** The rules of the built sheets that set a font stack the pin does not open, each with why the

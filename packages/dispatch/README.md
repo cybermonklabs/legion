@@ -502,7 +502,11 @@ the sheet that declares them never reached the page, or if the root's `Inter` te
 in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other.
+case, and holds the instrument to reporting the one and not the other;
+`e2e/layout-measure-column.stub.e2e.ts` does the same for `capped-column`.
+The Delivery setup form and the machine login page's lookup error and looked-up login, states the
+layout recordings do not draw, are held to the column rule in their own real-stack rows
+(`e2e/delivery.e2e.ts`, `e2e/machine-login.e2e.ts`) through `expectColumnFills`.
 `e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
 size observer has seen the new width and the frame it queued has drawn.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at

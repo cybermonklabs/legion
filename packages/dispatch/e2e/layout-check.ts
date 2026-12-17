@@ -652,6 +652,63 @@ async function measureSettledPage(page: Page, column: boolean): Promise<LayoutRe
   return await page.evaluate(measureLayout, { column });
 }
 
+/** Where each drawn, in-flow child of the page's own region runs past the room the shell leaves
+ *  it: its content box, less its inset. Runs in the page, so it closes over nothing. */
+function columnsPastTheRoom(): string[] {
+  const main = document.querySelector("[data-testid='main-content']");
+  if (main === null) return ["no [data-testid='main-content'] to read the room in"];
+  const style = getComputedStyle(main);
+  const left =
+    main.getBoundingClientRect().left + main.clientLeft + Number.parseFloat(style.paddingLeft);
+  const right =
+    left +
+    main.clientWidth -
+    Number.parseFloat(style.paddingLeft) -
+    Number.parseFloat(style.paddingRight);
+  return [...main.children]
+    .filter((child) => {
+      const position = getComputedStyle(child).position;
+      return child.getClientRects().length > 0 && position !== "absolute" && position !== "fixed";
+    })
+    .map((child) => ({ child, box: child.getBoundingClientRect() }))
+    .filter(({ box }) => box.left < left - 1 || box.right > right + 1)
+    .map(
+      ({ child, box }) =>
+        `${child.tagName.toLowerCase()} spans ${Math.round(box.left)}-${Math.round(box.right)}px past the room at ${Math.round(left)}-${Math.round(right)}px`
+    );
+}
+
+/** Holds the page as it is drawn now to the room beside navigation at every width of the column
+ *  rule from the wide layout's first, 1280 px, to 3840 px, then puts the viewport back: no
+ *  column, outer or inner, narrower than the room (`capped-column`), and no child of the page's
+ *  region running past it. A real-stack row calls it on a state the layout rows' recordings do
+ *  not draw, such as a form shown only before a setting is saved or a lookup's answer. Of the
+ *  layout rule's breaches only `capped-column` is judged: such a row draws in the host's own
+ *  faces, which the other kinds are not read in. */
+export async function expectColumnFills(page: Page): Promise<void> {
+  const before = page.viewportSize();
+  const found: string[] = [];
+  try {
+    for (const width of [...LAYOUT_WIDTHS.filter((layout) => layout >= 1280), ...WIDE_WIDTHS]) {
+      await page.setViewportSize({ height: before?.height ?? HEIGHT, width });
+      await resizeDrawn(page, width);
+      const reading = await page.evaluate(measureLayout, { column: true });
+      found.push(
+        ...reading.breaches
+          .filter((breach) => breach.kind === "capped-column")
+          .map((breach) => `at ${width}: capped-column ${breach.where}: ${breach.detail}`),
+        ...(await page.evaluate(columnsPastTheRoom)).map((past) => `at ${width}: ${past}`)
+      );
+    }
+  } finally {
+    if (before !== null) {
+      await page.setViewportSize(before);
+      await resizeDrawn(page, before.width);
+    }
+  }
+  expect(found, "content columns narrower than the room beside navigation, or past it").toEqual([]);
+}
+
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
  *  since a state draws on the page its route loads. */
 export function requiredGroupsOf(

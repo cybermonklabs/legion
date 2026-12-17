@@ -64,8 +64,8 @@
  *    and, in turn, each block such a column lays out the same way, down to a box with an inset of
  *    its own (horizontal padding or border), whose content is that box's and not the page's
  *    column. Only the outermost column that stops short is reported: what it holds is narrow
- *    because it is. An inline-level box, a table, a float, a positioned layer and the items of a
- *    row or a grid keep their own widths.
+ *    because it is. An inline-level box, a table, a float, a positioned layer, the items of a row
+ *    or a grid, and a picture, an icon or a form control drawn as a block keep their own widths.
  *
  *  An element is read only where it draws (`checkVisibility`): the content of a closed
  *  `<details>` keeps a box in Chromium, and is no breach.
@@ -604,6 +604,9 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
         Number.parseFloat(style.borderRightWidth)
       );
     };
+    /** A picture, an icon or a form control keeps its own width even drawn as a block: it is the
+     *  page's content, never its column. */
+    const OWN_WIDTH = `${PICTURE_OR_ICON}, iframe, input, select, textarea, button`;
     /** Reads the columns among `children`, which `box` lays out: a wrapper that draws no box
      *  (`display: contents`) hands its own children to `box`. */
     const readColumns = (box: Element, children: HTMLCollection): void => {
@@ -615,7 +618,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
         }
         const inFlow =
           style.float === "none" && style.position !== "absolute" && style.position !== "fixed";
-        if (!BLOCK_LEVEL.includes(style.display) || !inFlow) continue;
+        if (!BLOCK_LEVEL.includes(style.display) || !inFlow || child.matches(OWN_WIDTH)) continue;
         if (!shown(child) || visuallyHidden(child) || !laysAcross(box, child)) continue;
         const width = child.getBoundingClientRect().width;
         if (width < room - SLACK) {
