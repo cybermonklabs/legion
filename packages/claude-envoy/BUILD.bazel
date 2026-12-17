@@ -214,7 +214,10 @@ bun_script_test(
 # stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
 # which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
 # names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go. It runs outside the sandbox, as the session-stall suites of
+# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
+# runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
+# runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
+# the data for the test's key. It runs outside the sandbox, as the session-stall suites of
 # //packages/envoy-client do, so the natsd of every stack on the runner claims its loopback address
 # in the one claim directory under /tmp.
 bun_test(
@@ -223,6 +226,7 @@ bun_test(
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,
     env = {
+        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },

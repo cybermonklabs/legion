@@ -12,8 +12,7 @@ runs it under the graph-input audit's ceiling, beside the Go name lists.
 Each case prints one PASS or FAIL line, and one ::error:: line for each problem it found:
   every-step-file-declared       each tracked file ExecutedByCI names (Files and Data; a test file
                                  is its own test target's input, not a step's) is a source file a
-                                 test target reads: a harness, or a retained native job's
-                                 //.github/ci/jobs:<job>_steps, checks it.
+                                 test target reads: the harness that checks it.
   step-directories-declared      a step that reads a directory whole is a test now, whose inputs
                                  hold every tracked file there: STEP_DIRECTORIES names each test and
                                  its directories (files under a directory REPO.bazel ignores are
@@ -172,8 +171,7 @@ def every_step_file_declared(execution):
     for label in sorted(labels):
         if label not in read:
             problems.append(f"{labels[label]}: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target "
-                            "reads it: put it in the data of the harness that checks it, or of the retained job's "
-                            "//.github/ci/jobs:<job>_steps")
+                            "reads it: put it in the data of the harness that checks it")
 
 
 def step_directories_declared():

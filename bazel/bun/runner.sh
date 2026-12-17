@@ -13,8 +13,7 @@
 # pinned Bun. Options:
 #   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
 #                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command), as
-#                         .github/scripts/bun_test_run.py appends it in CI's steps today
+#                         test`: Bun gives the flags to the script's last command)
 #   --check PATH          once the command has passed, run PATH (a runfiles path, as the Bun's)
 #                         over that report, `PATH $XML_OUTPUT_FILE`, from the command's directory
 #                         with the command's environment; the test fails with the check's status
@@ -34,6 +33,11 @@
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
 #                         inside the repository's root, which a store outside the copy is not
+#   --overlay PATH        a declared directory (a runfiles path under _main/, as the Bun's) whose
+#                         files are each at their path from the root: copy them onto the copy's
+#                         root, in place of the directory itself, before the install and
+#                         $BUN_RUNNER_BEFORE; repeatable. A browser spec group's inputs
+#                         (packages/dispatch/e2e/import-closure.bzl) are such a directory
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
 # BUN_RUNNER_RUNFILE_ONLY_<name> names a declared rlocationpath consumed from TEST_SRCDIR,
@@ -52,6 +56,7 @@ checkout=false
 git_index=false
 store_in_copy=false
 output_files=()
+overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
@@ -73,6 +78,17 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     --checkout) checkout=true ;;
     --git-index) git_index=true ;;
     --store-in-copy) store_in_copy=true ;;
+    --overlay)
+      [ "$#" -gt 1 ] || { echo "runner.sh: --overlay needs a runfiles path" >&2; exit 2; }
+      shift
+      relative=${1#_main/}
+      if [[ "$1" != _main/* || -z "$relative" || "/$relative/" = */../* || "/$relative/" = */./* ]]; then
+        printf 'runner.sh: --overlay needs a runfiles path under _main/ with no . or .. component: %s\n' "$1" >&2
+        exit 2
+      fi
+      [ -d "$TEST_SRCDIR/$1" ] || { echo "runner.sh: --overlay $1 is no directory of the runfiles" >&2; exit 2; }
+      overlays+=("$relative")
+      ;;
     *) echo "runner.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -93,6 +109,7 @@ checkout_root() {
 
 if [ "$checkout" = true ]; then
   [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
   ws=$(checkout_root)
 else
   ws="$TEST_TMPDIR/ws"
@@ -122,12 +139,18 @@ else
         ;;
     esac
   done
+  for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
+  # A build output is read-only: the copies take default modes, and -f replaces a read-only file
+  # the copy holds already, so the steps after this one can write beside them.
+  for relative in "${overlays[@]}"; do
+    cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
+  done
 fi
 
 if [ "$git_index" = true ]; then
