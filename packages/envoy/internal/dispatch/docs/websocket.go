@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -35,19 +34,6 @@ type connectionState struct {
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
 	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
 	admission *schemaAdmission
-	// fence is what the socket's admission knew of the document's count of deletes
-	// (artifact_deletions.delete_count): the count the page carried on its request, as the query's
-	// delete_count, and the row's own as the admission read it (deleteFence). A page of the build
-	// before this one sends no count, and is admitted whatever the document's. ServeHTTP refuses a
-	// socket whose count is below the row's, or whose room is stale, before any sync
-	// (admitDeleteFence), and the answer to the socket's token closes one whose room is not the
-	// room its count names (authorizeSchemaVersion, closeSocketBehindRoom).
-	fence deleteFence
-	// closeAfter is the close of the stale room this socket joined (closeSocketBehindRoom), which
-	// ServeHTTP runs once the socket has ended, so that the room's close does not reach the socket
-	// before its own close frame does. It is set from ygo's goroutine for the socket and read on
-	// the request's, hence the atomic.
-	closeAfter atomic.Pointer[func()]
 }
 
 type connectionContextKey struct{}
@@ -62,7 +48,7 @@ type ownerVerifiedContextKey struct{}
 // comment's anchor operations under WithCommentMarks, whose caller holds the owner's lock and
 // decided under it that the comment is written, or deleted. Their injections skip the issue
 // read in allowInject - for the settlement that read would be a second pooled connection taken
-// while its transaction is open (store.ErrNestedAcquire), for its warm-up a refusal its closed
+// while its transaction is open (poolguard.ErrNestedAcquire), for its warm-up a refusal its closed
 // issue does not make (a closed issue's document settles as an open one's does), for the publish
 // a read other writers' connections can starve (see publishLiveUpdate), for the backfill a
 // question already answered, and for a comment's anchor a refusal its closed issue does not make.
@@ -830,9 +816,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// and before ygo publishes this room, which it does only once this hook has returned: the room
 	// is then published at the count from before them, behind the row. What holds of such a room is
 	// this: the one door to a resident room (residentRoom, residentRoomAt) takes it as absent, so a
-	// reader that takes document state from a room reads the stored document, and a socket in it is
-	// made writable only where the room carries the count the row holds at the socket's token step,
-	// read under the document's lock (roomAtRowsCount).
+	// reader that takes document state from a room reads the stored document, the next admission
+	// to it is refused (admitDeleteFence), and the gate refuses every run of its instance
+	// (gateAppend, roomCursor.outlivedDelete).
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
@@ -992,9 +978,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // An update carrying the history a rebuild replaced is refused before the apply, which then never
 // runs (refuseRetiredClients).
 // An update that reaches the hook once its socket's request context has ended is refused first,
-// and neither the apply nor the durable append runs (refuseClosedSocket). ygo drops a message
-// whose first frame arrives after the close. It reads whole a message whose first frame came
-// before the close, though, so such a message reaches this hook during the closing handshake.
+// and neither the apply nor the durable append runs (refuseClosedSocket). The connection withholds
+// the last byte of a message completed after the socket ends (awarenessLimitConn.Read). A message
+// whose last byte reached ygo before the end can still reach this hook after it; the refusal
+// covers that window.
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal

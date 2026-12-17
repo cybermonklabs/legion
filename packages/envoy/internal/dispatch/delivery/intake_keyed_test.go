@@ -230,11 +230,13 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 	}
 }
 
-// With the merge window off, every subject but a pull request's own, a workflow run's and a push
-// of a branch's is acknowledged on its subject alone, with no decode: a comment, a mention, a
-// review and the checks of a pull request, a merge group, an issue, a push of a tag and a job
-// event. The pull request's own message is decoded, once. (A window repository's review, checks
-// and merge group are decoded: TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
+// With the merge window off, every subject but a pull request's own, the settlement of its checks,
+// a workflow run's and a push of a branch's is acknowledged on its subject alone, with no decode:
+// a comment, a mention and a review of a pull request, a merge group, an issue, a push of a tag and
+// a job event. The pull request's own message is decoded, once, and so is the settlement of its
+// checks, which marks the issues holding the pull request whatever the window. (A window
+// repository's review and merge group are decoded:
+// TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
 	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
 	// the process decodes with, so another test's intake would count in decodes.
@@ -253,7 +255,7 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	awaitBoundDurable(t, natsClient)
 
 	payload := `{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`
-	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "pr.7.checks", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
+	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
 		publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", kind), payload)
 	}
 	awaitAcknowledged(t, natsClient)
@@ -267,6 +269,13 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	awaitAcknowledged(t, natsClient)
 	if got := decodes.Load(); got != 1 {
 		t.Fatalf("decoded %d envelopes for one pull request message, want 1", got)
+	}
+
+	publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", "pr.7.checks"),
+		settlementPayload("acme/widgets", 7, "5555555555555555555555555555555555555555"))
+	awaitAcknowledged(t, natsClient)
+	if got := decodes.Load(); got != 2 {
+		t.Fatalf("decoded %d envelopes for one pull request message and one settlement of its checks, want 2", got)
 	}
 }
 
@@ -1071,12 +1080,13 @@ func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool)
 // envelope or a payload that does not decode, or a payload with no repo -- is wanted, since it
 // cannot be judged, and a pull request or a workflow run is keyed as it was keyed before the rule.
 // A push of a branch is wanted under its subject's repository, whether or not its envelope
-// decodes, and a push of a tag is not wanted at all. A pull request's review and checks are keyed
-// with the pull request, for a repository of the merge window's alone, and a merge group by its
-// repository, for a repository of the merge window's or of a merge-group cancel entry's
-// (TestMergeGroupCancelIntake holds the latter; no row here names a cancel entry): with the window
-// off, or for another repository, those subjects are not wanted, and hold none of the intake's
-// in-flight slots. A mention is not wanted.
+// decodes, and a push of a tag is not wanted at all. The settlement of a pull request's checks is
+// keyed with the pull request in every repository, the window's or not, since it marks the issues
+// holding the pull request; a review is keyed with the pull request, for a repository of the merge
+// window's alone, and a merge group by its repository, for a repository of the merge window's or of
+// a merge-group cancel entry's (TestMergeGroupCancelIntake holds the latter; no row here names a
+// cancel entry): with the window off, or for another repository, those subjects are not wanted,
+// and hold none of the intake's in-flight slots. A mention is not wanted.
 func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1085,6 +1095,11 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		pushPayload       = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/heads/main"}`
 		tagPushPayload    = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/tags/v1.0.0"}`
 		mergeGroupPayload = `{"kind":"merge_group","action":"checks_requested","repo":"cybermonklabs/legion","head_sha":"group"}`
+		// checksPayload is the listener's settlement of #42's check runs at one commit
+		// (cistore.Summary), with its groups and its runs, which are no strings.
+		checksPayload = `{"kind":"checks","repo":"cybermonklabs/legion","number":"42","sha":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",` +
+			`"check_runs":[{"name":"go-checks","id":901,"conclusion":"success"}],"generation":1,` +
+			`"passed":{"count":1,"checks":["go-checks"]},"failed":{"count":0,"checks":[]},"failing_checks":[]}`
 	)
 	for _, tc := range []struct {
 		name     string
@@ -1099,7 +1114,18 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		windowOff bool
 	}{
 		{name: "a review with the window off", subject: "notifications.github.cybermonklabs.legion.pr.42.review", payload: prPayload, windowOff: true},
-		{name: "the checks of a pull request with the window off", subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload, windowOff: true},
+		{
+			name:    "the checks of a pull request with the window off",
+			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: checksPayload, windowOff: true,
+			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
+		},
+		{
+			name:    "the checks of a repository outside the window",
+			subject: "notifications.github.acme.widgets.pr.42.checks", payload: `{"kind":"checks","repo":"acme/widgets","number":"42"}`,
+			key: "pr acme/widgets#42", wanted: true, envelope: true,
+		},
+		{name: "the checks under the repository's former name with the window off", subject: "notifications.github.sjawhar.legion.pr.42.checks", payload: checksPayload, windowOff: true},
+		{name: "a subject past a settlement's", subject: "notifications.github.cybermonklabs.legion.pr.42.checks.more", payload: checksPayload, windowOff: true},
 		{name: "a merge group with the window off", subject: "notifications.github.cybermonklabs.legion.merge_group", payload: mergeGroupPayload, windowOff: true},
 		{
 			name:    "a pull request with the window off",
@@ -1183,7 +1209,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		},
 		{
 			name:    "the checks of a pull request",
-			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload,
+			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: checksPayload,
 			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
 		},
 		{name: "the review under the repository's former name", subject: "notifications.github.sjawhar.legion.pr.42.review", payload: prPayload},
