@@ -241,8 +241,9 @@ test("a body's table filled in two batches reads each cell once, to the widths t
     const frame = (): void => {
       for (const callback of frames.splice(0)) callback(0);
     };
+    type Box = InstanceType<typeof window.Element>;
     /** Makes `change` under `root` and waits until the root's observers are told of it. */
-    const changed = async (root: Element, change: () => void): Promise<void> => {
+    const changed = async (root: Box, change: () => void): Promise<void> => {
       // Made after the watch's own, so it is told of a change after the watch is.
       let delivered = false;
       const delivery = new window.MutationObserver(() => {
@@ -259,7 +260,7 @@ test("a body's table filled in two batches reads each cell once, to the widths t
         (_, at) =>
           `<tr><td><p>${from + at}</p></td><td><p>${"x".repeat(1 + from + at)}</p></td></tr>`
       ).join("");
-    const widths = (root: Element): string[] =>
+    const widths = (root: Box): string[] =>
       Array.from(root.querySelectorAll("td"), (cell) =>
         (cell as unknown as HTMLElement).style.getPropertyValue("--proof-cell-line")
       );
