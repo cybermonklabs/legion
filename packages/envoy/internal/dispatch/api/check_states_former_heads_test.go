@@ -227,8 +227,8 @@ func abbreviated(commits []string) []string {
 // and one former head; and a result's commit alone makes none. Each record of a former head marks
 // the pull request's issue, and the settler computes and publishes the issue's states at exactly
 // the open head and the former heads, a head both being one subject. Each case runs in a rig of
-// its own, so no case's heads are another's. Each fails at main, where no write records a former
-// head and no settler publishes.
+// its own, so no case's heads are another's. Each fails where no write records a former head, and
+// each case that waits for a state fails at a settler that appends no check.state_changed.
 func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -343,8 +343,9 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 // former head another pull request's open head shares marks the issue from the reopen alone, and a
 // close of a pull request an issue links marks that issue; each publishes the head's new state
 // from that write alone. The settler computes and publishes states at exactly the heads each
-// write leaves. Each case runs in a rig of its own. Each fails at main, where no write records a
-// former head or bounds a lifetime, and no settler publishes.
+// write leaves. Each case runs in a rig of its own. Each fails where no write records a former head
+// or bounds a lifetime, and each case that waits for a state fails at a settler that appends no
+// check.state_changed.
 func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -602,8 +603,9 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 // holds k3's run in progress when #70 moves; the run at H2 concludes with success, and k3 at H2 is
 // published yes while k3 at H1 stays no for not_completed: a later head's result never counts at a
 // former head. One pass of the CI reconcile then asks GitHub nothing about H1 and leaves its
-// record as it was, since H1 is no open pull request's head. It fails at main, where no settler
-// keeps a former head.
+// record as it was, since H1 is no open pull request's head. It fails where no settler keeps a
+// former head, and its cases that wait for a state fail at a settler that appends no
+// check.state_changed.
 //
 // With the delivery intake and the listener running, the rows after them hold the CI reconcile to
 // the former head too:
@@ -909,8 +911,8 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 // it (the attribution alone decides an issue's own repository's pull requests). A write that
 // changes only the repository the issue resolves to, to acme/widgets, marks the issue, and the
 // settler publishes its states at (acme/gadgets, H7), k3's from #71's record among them: through
-// the issue's own repo, its parent, its project and its project's default repository. It fails at
-// main, which has no settler.
+// the issue's own repo, its parent, its project and its project's default repository. It fails at a
+// settler that appends no check.state_changed.
 func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 	t.Parallel()
 	const linked, h7 = "acme/gadgets", "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"

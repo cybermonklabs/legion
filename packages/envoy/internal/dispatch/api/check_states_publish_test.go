@@ -29,7 +29,7 @@ import (
 // TestAStateEventIsPublishedForEachCheckAtEachOpenHead: ACME-1 has the open pull requests #70 at
 // H1 and #71 at H3. When the two heads appear, the settler publishes one state of each check at
 // each head: no, for no_result. Then the tester records a fail of k1 at H1, and one more event
-// comes: k1 at H1, no, for fail. It fails at main, which has no settler.
+// comes: k1 at H1, no, for fail. It fails at a settler that appends no check.state_changed.
 func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -207,7 +207,7 @@ console.log("parsed " + payloads.length);`)
 // record holds as concluded, whose settlement the test stands in for with check_states_owe, a
 // check removed, which publishes the head's new set of checks in the set form, and a read of the
 // record that failed, which publishes unknown for read_failed and leaves one mark for a later
-// read. It fails at main, which has no settler.
+// read. It fails at a settler that appends no check.state_changed.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
@@ -428,7 +428,7 @@ func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 // publishes the set form with no check. Every one parses with @legion/contracts' schema, and each
 // issue's serials run on from 1 across the events of both forms with no gap: the bare issue's set
 // form carries 1, and the issue's four events, H1's two states and its two set forms, carry 1 to 4.
-// It fails at main, which has no settler.
+// It fails at a settler that appends no check.state_changed.
 func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -481,7 +481,7 @@ func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 
 // TestACheckThatIsNotBeforeMergeHasNoState: an `after_merge` and a `default_branch` check beside
 // k1 publish no state at an open head, whatever results they hold there, and the head's set of
-// checks names k1 alone. It fails at main, which has no settler.
+// checks names k1 alone. It fails at a settler that appends no check.state_changed.
 func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check.")+"\n"+
@@ -514,7 +514,7 @@ func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 // alone, serial 5, and the set's row names it. (3) With every row carried by an event, a pass
 // publishes nothing. It fails at a settler that settles only the issues that hold a due mark, whose
 // passes never reach ACME-1, and at one that takes event_seq for no part of a row's state, whose
-// passes publish only k1's change; at main, which withholds the event, no event comes at all.
+// passes publish only k1's change; at a settler that appends no check.state_changed, no event comes.
 func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)

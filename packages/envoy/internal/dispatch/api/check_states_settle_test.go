@@ -39,7 +39,7 @@ import (
 // mark has the lower id, A's first round reads the mark of k2 alone and its second the mark of
 // writer 3, which the first round left. Each of these is asserted after the step's stored-state
 // comparison, so a fault that changes the step's events still fails at its events first. It fails
-// at main, which has no settler.
+// at a settler that appends no check.state_changed.
 func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -355,8 +355,8 @@ func startIdleHubbedLoop(t *testing.T, rig *checkStatesRig) (*checkStatesHub, *l
 // signals, and starts after the tester's fail of k1 at H1, as a process starts after another
 // stopped with a mark owed, or before its hub listens. Its first report is its attempt at start;
 // that pass publishes k1 at H1, no for fail, and leaves no mark; and the loop then rests with no
-// timer, since nothing is owed and no mark is held for later. It fails at main, whose idle loop
-// arms its timer a second on, a period. Without duty.RunWoken's pass at start, the loop's first
+// timer, since nothing is owed and no mark is held for later. It fails at a loop that, idle, arms
+// its timer a second on, a period. Without duty.RunWoken's pass at start, the loop's first
 // report is a rest, and the mark stays owed.
 func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.T) {
 	t.Parallel()
@@ -386,7 +386,7 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 // H1: its mark is due, its notification reaches no process, and the loop reports nothing, so it
 // runs no pass. Once the hub listens on a new connection, the loop runs one pass and rests again;
 // that pass has published k1 at H1, no for fail, and left no mark, with no other write. It fails
-// at main, whose idle loop arms its timer a second on, a period. Without the hub's signal after a
+// at a loop that, idle, arms its timer a second on, a period. Without the hub's signal after a
 // LISTEN on a new connection (pglisten.Hub's onConnected), and with no periodic pass, the loop
 // runs no pass after the reconnect and the mark stays owed.
 func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN(t *testing.T) {
@@ -425,8 +425,8 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
 // (c) With its timer armed for a mark due 10 minutes on, the loop is woken by a mark due 5
 // minutes on and moves its timer earlier, to the new mark's due time: the earliest of the marks
-// held, read while a later timer stands. Each fails at main, whose idle loop arms its timer a
-// second on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
+// held, read while a later timer stands. Each fails at a loop that, idle, arms its timer a second
+// on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
 // (c)'s loops never wake; with the latest due time read in place of the earliest, (c)'s loop
 // keeps its timer for the later mark.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
@@ -520,8 +520,8 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 // falls due while the pass settles the rig's issue, after the pass has read which issues hold a
 // due mark: the hook moves its due time to the past with no insert, so nothing notifies, as the
 // clock reaching a due time does. The pass answers a next pass no later than now, so the loop runs
-// one after the least gap. It fails at main, whose pass reads the next due time of the marks not
-// due yet alone and answers a pass a period on; with the read limited so and no period, the pass
+// one after the least gap. It fails at a pass that reads the next due time of the marks not due
+// yet alone and answers a pass a period on; with the read limited so and no period, the pass
 // answers no next pass at all and the second issue's mark is never settled.
 func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	t.Parallel()
@@ -614,7 +614,7 @@ func (c *countingCIRecords) Head(ctx context.Context, owner, repo, number, sha s
 
 // TestTheSettlerReadsNoCIRecordWithoutAMark: a settle of an issue whose head carries k3, a check CI
 // proves, reads the head's record; then ten passes with no mark read none, so the settler polls
-// no record. It fails at main, which has no settler.
+// no record. It fails at a settler that appends no check.state_changed.
 func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
