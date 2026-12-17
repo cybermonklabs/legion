@@ -21,9 +21,9 @@ import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
-import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
   EMPTY_STATE_LINES,

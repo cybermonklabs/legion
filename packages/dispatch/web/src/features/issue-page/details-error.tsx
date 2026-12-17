@@ -13,7 +13,7 @@ import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "..
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
-import { pageChrome } from "./page-structure";
+import { pageChrome } from "../issue/text-marks";
 import { CONTROL_LABELS } from "./page-words";
 
 /** What a row of Details is handed of a read or a write that failed. */

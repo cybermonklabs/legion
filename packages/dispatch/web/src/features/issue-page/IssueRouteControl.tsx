@@ -8,10 +8,10 @@ import {
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "../issue/RouteReach";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 import { detailsOpener } from "./details-rows";
-import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";

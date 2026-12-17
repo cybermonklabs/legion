@@ -1,8 +1,8 @@
 /**
  * The issue page's structural vocabulary: what it calls each property of an issue, what it calls
- * each section of its panel, the sentences it draws where a tooltip used to hold the meaning,
- * and the two marks it divides its own words from an author's with (dispatch://INFRA-1196 R11,
- * R21).
+ * each section of its panel, and the sentences it draws where a tooltip used to hold the meaning
+ * (dispatch://INFRA-1196 R11, R21). The two marks it divides its own words from an author's
+ * with are `../issue/text-marks.ts`'s.
  *
  * It sits beside `page-words.ts`, which names the things the page draws - a node's type, its
  * state, a preset, a control - and derives `DECLARED_WORDS` from both modules, so a label added
@@ -25,29 +25,6 @@ export function freeze<T>(value: T): T {
   }
   return Object.freeze(value);
 }
-
-/** The attribute every element carries whose visible text is the page's own vocabulary. */
-export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
-
-/**
- * The attribute every element carries whose visible text is not the page's own vocabulary: what
- * a person or an agent wrote - a title, a name, a node's own text, a value - and what another
- * surface the page hosts draws in its own words, such as a document's rendered body on its
- * stage (`document-stage.tsx`) or the margin's own cards inside the panel (`IssueMargin.tsx`).
- * The page declares the words it says itself, and marks the rest as text it did not author.
- */
-export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
-
-/** The mark an element wears whose text is the page's own vocabulary: `<span {...pageChrome}>`,
- *  so the attribute is spelled once. */
-export const pageChrome: Readonly<Record<string, string>> = freeze({
-  [PAGE_CHROME_ATTRIBUTE]: "",
-});
-
-/** The same, for text the page did not author (`AUTHOR_TEXT_ATTRIBUTE`). */
-export const authorText: Readonly<Record<string, string>> = freeze({
-  [AUTHOR_TEXT_ATTRIBUTE]: "",
-});
 
 /**
  * The name of every property the page draws beside its value, in the identity block and in the

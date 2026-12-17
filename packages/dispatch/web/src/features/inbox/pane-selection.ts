@@ -11,7 +11,7 @@ import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 import type { InboxSection } from "./sections";
 
 /** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,

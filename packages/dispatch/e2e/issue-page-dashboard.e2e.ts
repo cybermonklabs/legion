@@ -56,11 +56,8 @@ import {
   DECISION_LINE_WORDS,
   DECISION_STATE_WORDS,
 } from "../web/src/features/decision-card/decision-card-words";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../web/src/features/issue/text-marks";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import {
-  AUTHOR_TEXT_ATTRIBUTE,
-  PAGE_CHROME_ATTRIBUTE,
-} from "../web/src/features/issue-page/page-structure";
 import {
   CONTROL_LABELS,
   DASHBOARD_WORDS,

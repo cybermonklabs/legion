@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 
-import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../issue/text-marks";
 
 /**
  * Where each document the issue page has open is drawn (R2, R16).

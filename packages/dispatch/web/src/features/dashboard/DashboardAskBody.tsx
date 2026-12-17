@@ -5,7 +5,7 @@ import { AskBody, type AskBodyProps } from "../ask-body/AskBody";
 import type { AskPalette } from "../ask-body/ask-text";
 import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
-import { authorText } from "../issue-page/page-structure";
+import { authorText } from "../issue/text-marks";
 import { CachedNaming } from "../refs/agent-registry";
 import { rowText, textMarks } from "./row-text";
 

@@ -47,6 +47,7 @@ import {
 } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -55,7 +56,6 @@ import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /** One control a row of the tree draws of its own: Keep and Change on a decision. */

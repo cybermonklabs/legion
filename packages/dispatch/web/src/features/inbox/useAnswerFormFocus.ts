@@ -4,7 +4,7 @@ import type { ApiError } from "../../api/client";
 import { focusLost } from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
 import { useSendFormRef } from "./own-send-landing";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 
 /** The form's nearest focusable ancestor outside the ask's card, else null. The card itself - its
  *  article, or the ask body where no card stands around it - takes the focus of a press on its

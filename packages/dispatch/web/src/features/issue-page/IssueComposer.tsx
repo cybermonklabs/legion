@@ -19,6 +19,7 @@ import {
   type OutlineNames,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -40,7 +41,6 @@ import {
   statementTargetOf,
   useOutlineWriter,
 } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
   BOX_PICKER_LINES,

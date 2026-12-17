@@ -9,11 +9,11 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
+import { pageChrome } from "../issue/text-marks";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
-import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";

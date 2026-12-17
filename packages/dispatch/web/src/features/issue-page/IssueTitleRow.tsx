@@ -4,9 +4,9 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { authorText } from "../issue/text-marks";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { hearPresses } from "./focus-keeper";
-import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
 /** Edit title, the button laid over the title's heading (`IssueTitleRow`), as the header finds

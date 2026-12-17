@@ -6,9 +6,10 @@ import { HolderLine } from "../../components/list/holder";
 import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { buildIssuePath } from "../refs/page-routes";
 import { PAGE_WORDS } from "./NoTooltips";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 
 /**
  * What a child issue's row of the outline draws beside its title (R12, the

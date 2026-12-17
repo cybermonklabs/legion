@@ -45,6 +45,7 @@ import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../issue/text-marks";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
@@ -96,7 +97,6 @@ import { FOOT_BOX_TEST_ID, FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { buildIssueTree, type TreeNode } from "./issue-tree";
 import type { OutlineWriter } from "./outline-writer";
-import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import {
   ANSWER_LINES,
   ANSWER_PHRASES,

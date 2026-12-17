@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { LegionIssueResponse } from "../../api/types";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { legionRuns } from "./phase-track";
 import { agentsAtWork } from "./role-words";

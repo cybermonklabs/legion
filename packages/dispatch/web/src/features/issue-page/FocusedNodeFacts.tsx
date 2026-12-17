@@ -39,6 +39,7 @@ import {
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
@@ -51,7 +52,7 @@ import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,

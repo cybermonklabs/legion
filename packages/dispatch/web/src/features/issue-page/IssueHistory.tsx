@@ -18,6 +18,7 @@ import { dateKey } from "../activity/activity-model";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
@@ -49,7 +50,6 @@ import {
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 

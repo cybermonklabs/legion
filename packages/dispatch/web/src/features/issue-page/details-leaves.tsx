@@ -3,9 +3,10 @@ import { flushSync } from "react-dom";
 
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
-import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
+import { MARGIN_SECTION_NAMES, type MarginSection } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { MarginSections } from "./useMarginSections";
 

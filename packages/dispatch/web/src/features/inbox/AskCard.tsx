@@ -35,8 +35,8 @@ import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
 export interface AskCardProps {

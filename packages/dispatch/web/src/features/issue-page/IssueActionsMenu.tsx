@@ -8,7 +8,7 @@ import {
   pageRowHoverBg,
 } from "../../theme/classes";
 import { pageInkText, secondaryButtonDisabledText } from "../../theme/shell-classes";
-import { pageChrome } from "./page-structure";
+import { pageChrome } from "../issue/text-marks";
 import { CONTROL_LABELS } from "./page-words";
 
 /**

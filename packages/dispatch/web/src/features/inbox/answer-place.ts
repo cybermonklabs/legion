@@ -1,6 +1,6 @@
 import { moveTheBox, scrollportHeight, scrollportTop } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
-import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 
 /** The question's header (`AskHeader`). A change of the question is one the reader sees happen,
  *  so it moves the place the answer is held at rather than the column. */

@@ -7,9 +7,9 @@ import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
+import { pageChrome } from "../issue/text-marks";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
-import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 

@@ -1,5 +1,5 @@
 import type { AskTextRenderer, TextMarks } from "../ask-body/ask-text";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { RowText } from "../issue-page/RowText";
 
 /** The renderer Dashboard hands the ask body (dispatch://INFRA-5702/spec#b-r-ask-reads): every

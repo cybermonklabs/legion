@@ -196,12 +196,12 @@ import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
+import { ReadingView } from "./ReadingView";
 import {
   PANE_SCROLLER_SELECTOR,
-  ReadingView,
   type ReadingViewTarget,
   useReadingViewLanding,
-} from "./ReadingView";
+} from "./reading-view-landing";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import {
   BulkSnoozingContext,

@@ -10,8 +10,9 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { pageChrome } from "../issue/text-marks";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { HELP_LINES, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { HELP_LINES, PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 

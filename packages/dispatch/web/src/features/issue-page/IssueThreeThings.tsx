@@ -4,13 +4,13 @@ import { useNavigate } from "react-router-dom";
 import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
 import { presetPath } from "./issue-address";
 import { isCheck, type TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, referenceStandIns } from "./one-line";
-import { authorText, pageChrome } from "./page-structure";
 import {
   type CheckState,
   CONTROL_LABELS,

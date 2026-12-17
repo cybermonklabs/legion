@@ -14,6 +14,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -45,7 +46,6 @@ import {
   useOutlineWriter,
 } from "./outline-writer";
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
-import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { FailedReadLine } from "./slots/failed-read-line";

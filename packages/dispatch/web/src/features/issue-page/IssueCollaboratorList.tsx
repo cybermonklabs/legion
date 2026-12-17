@@ -14,11 +14,12 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { pageChrome } from "../issue/text-marks";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
-import { PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 
 /** The page's word for each Legion role's list, and for each way a collaborator worked the
