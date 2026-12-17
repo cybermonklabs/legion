@@ -169,11 +169,14 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 	start(1, "")
 	socket := inbox()
 	requirePinnedBridge(t, r, legion, claudeCode)
-	if answer := liveInboxRound(t, socket, frame); !liveTaken(answer) {
+	answer := liveInboxRound(t, socket, frame)
+	t.Logf("generation 1: the Send %s was answered %v", uuid, answer)
+	if !liveTaken(answer) {
 		t.Fatalf("the Send was answered %v; want it taken; the launcher's log: %s", answer, r.log.String())
 	}
 	receipts := liveInboxOpen(t, socket, map[string]any{"kind": "receipts", "id": "live-receipts"})
 	settled := receipts.read(t)
+	t.Logf("generation 1: the receipts connection read %v", settled)
 	if want := map[string]any{"kind": "settled", "id": frame["id"], "uuid": uuid}; !mapsEqual(settled, want) {
 		t.Fatalf("the receipts connection read %v; want %v; the launcher's log: %s", settled, want, r.log.String())
 	}
@@ -182,6 +185,7 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 		return liveHas(records, "take", uuid) && liveHas(records, "ack", uuid)
 	})
 	receipts.close()
+	t.Logf("generation 1: the journal's row, read from the database: %s", row)
 	transcripts, _ := filepath.Glob(filepath.Join(config, "projects", "*", session+".jsonl"))
 	if len(transcripts) != 1 {
 		t.Fatalf("Claude Code wrote the transcripts %q; want one", transcripts)
@@ -211,7 +215,9 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 	}
 	socket = inbox()
 	requirePinnedBridge(t, r, legion, claudeCode)
-	if answer := liveInboxRound(t, socket, frame); !liveTaken(answer) {
+	answer = liveInboxRound(t, socket, frame)
+	t.Logf("generation 2: the same Send given again was answered %v; the fake dialer saw %d dials before the restart and %d now", answer, dialsBefore, dialer.dials())
+	if !liveTaken(answer) {
 		t.Fatalf("the Send given again after the restart was answered %v; want it taken; the launcher's log: %s", answer, r.log.String())
 	}
 	if dials := dialer.dials(); dials <= dialsBefore {
@@ -224,14 +230,17 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 		}
 	}
 	final := liveRowHolds(t, dsn, journalPath, func([]map[string]any) bool { return true })
+	t.Logf("generation 2: the journal's row: %s", final)
 	for _, record := range liveRecords(final) {
 		if seq, _ := record["seq"].(float64); record["kind"] == "handover" && record["uuid"] == uuid && seq > last {
 			t.Errorf("the restart handed the Send over again (%v); the journal's row: %s", record, final)
 		}
 	}
-	if log := r.log.String(); strings.Contains(log, "refused a connection") {
+	log := r.log.String()
+	if strings.Contains(log, "refused a connection") {
 		t.Errorf("the proxy refused a connection: %s", log)
 	}
+	t.Logf("the launcher's log, which holds the proxy's lines and the bridge's own:\n%s", log)
 }
 
 // requirePinnedBridge holds the running generation's process tree to the daemon's shape, as the
@@ -268,6 +277,7 @@ func requirePinnedBridge(t *testing.T, r *writerRig, legion, claudeCode string) 
 	}) {
 		t.Fatalf("the shim has no direct child running %s (%v) with Claude Code %s under it; the launcher's log: %s", legion, bridge, claudeCode, r.log.String())
 	}
+	t.Logf("role-init pid %d: the shim's direct child pid %d runs %s, with Claude Code under it", roleInit, bridge.PID, bridge.Exe)
 }
 
 func mustLauncherExecutable(t *testing.T) string {
