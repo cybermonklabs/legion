@@ -10,7 +10,11 @@
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
-import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
+import {
+  DOCUMENT_DELETED_CLOSE_CODE,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
+} from "@legion/contracts/dispatch-api-limits";
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
@@ -106,8 +110,8 @@ export interface ConnectionCallbacks {
    * refuses a socket whose count is below the document's: the document was deleted after this
    * page read it, and what the page holds of it, or kept of it in IndexedDB, is not the
    * document's to store. `undefined` when that answer carried none, a server of the build
-   * before; the socket then sends none, and a server that checks the count holds it to 0, so it
-   * is refused once the document has been deleted.
+   * before; the socket then sends none, and a server of S1 or later holds it to a count of 0, so
+   * it closes it with 4410 (`DOCUMENT_DELETED_CLOSE_CODE`) once the document has been deleted.
    */
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
@@ -203,9 +207,12 @@ export function createDocumentConnection({
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates
-  // `schema_creatable` ignores that parameter, and one that predates `delete_count` ignores
-  // that one. The count is left out, not sent as a word, when the read that opened this
-  // connection answered none: a server that checks the count then holds the socket to 0.
+  // `schema_creatable` ignores that parameter, and one that predates `delete_count` or
+  // `web_capabilities` ignores those. The count is left out, not sent as a word, when the read
+  // that opened this connection answered none, as only a server of the build before the count
+  // answers: a server that checks the count then holds the socket to 0. The capability goes with
+  // every socket, with a count or without: a server that reads it takes a socket without it for
+  // an earlier page's, which it refuses at a count above 0.
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
@@ -213,6 +220,7 @@ export function createDocumentConnection({
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
+      [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
     },
     url,
   });

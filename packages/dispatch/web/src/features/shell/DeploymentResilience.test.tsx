@@ -1371,6 +1371,36 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
+// The check names the page's build and nothing else: no answer of the builds route depends on what
+// the page's code can do. So a page with neither an entry chunk nor a build id - bun's test runner
+// defines none - sends its check with no header at all.
+test("the check of a page with no build names no build and no capability", async () => {
+  jest.useFakeTimers();
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({
+      status: 200,
+      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+    })
+  );
+  const view = render(<DeploymentResilience />);
+
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await settleCheck();
+
+    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
+  } finally {
+    realClock();
+    fetch.mockRestore();
+    view.unmount();
+  }
+});
+
 test("waits one minute before checking for another deployment on focus", async () => {
   const currentScript = runningPage("/assets/index-current.js");
   let now = 100_000;

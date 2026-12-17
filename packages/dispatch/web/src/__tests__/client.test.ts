@@ -1175,12 +1175,14 @@ test("API client sends inline artifacts as JSON", async () => {
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
   ]);
   // Every request the page makes carries `Dispatch-Trees: 1`, which is how the server is asked
-  // for the reading it made of each stored text in its answer (`api/display_trees.go`); the
-  // headers reach `fetch` as the pairs `answered` builds.
+  // for the reading it made of each stored text in its answer (`api/display_trees.go`), and
+  // `Dispatch-Web-Capabilities: document-delete`, also with no build to name; the headers reach
+  // `fetch` as the pairs `answered` builds.
   expect(stub.requests[0]?.init?.headers).toEqual([
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
+    ["Dispatch-Web-Capabilities", "document-delete"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1202,15 +1204,17 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   // routes send `Dispatch-Asks: 1` and are served markdown with none of an ask block's
   // server-owned attributes (`contracts.DispatchAsksHeader`, generated from
   // `DISPATCH_ASKS_HEADER`); no other read sends it.
+  const capabilities: [string, string] = ["Dispatch-Web-Capabilities", "document-delete"];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
+    capabilities,
   ];
   expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
+    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
   ]);
 });
 
