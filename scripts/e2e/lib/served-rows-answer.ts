@@ -260,4 +260,14 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
       histories: histories.length,
     }
   );
+  // The recovery answer is joined to its actual parent, so it is no new active leaf: the turns
+  // after it stay the conversation, between it and the live answer.
+  const lastPadding = first.findIndex((row) => row.text.includes("Fixture padding answer 109."));
+  ctx.facts.lastPaddingIndex = lastPadding;
+  check(
+    lastPadding > (summary[2]?.index ?? Number.POSITIVE_INFINITY) &&
+      lastPadding < (summary[3]?.index ?? Number.NEGATIVE_INFINITY),
+    "the recovery answer is no new active leaf: the turns after it stay visible, before the live answer",
+    { lastPadding, recovery: summary[2]?.index, live: summary[3]?.index }
+  );
 }
