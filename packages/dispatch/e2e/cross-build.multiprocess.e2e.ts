@@ -3102,8 +3102,6 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     );
 
     await stopProcess("a");
-    // What the pages meet: the one check.state_changed A's settle appended, k1 no for no_result at
-    // the head (`api/check_states.go`, publish), which B's Activity tab draws below.
     expect(
       await sql(
         `select count(*) from events where issue_key = ${sqlLiteral(issue.key)} and type = 'check.state_changed'`

@@ -334,8 +334,6 @@ func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, i
 	return marks, failures, nil
 }
 
-// holdsUnpublishedStates reports whether issue holds a row of check_states or check_state_sets
-// that no event published (event_seq 0), which a release that withheld check.state_changed stored.
 func holdsUnpublishedStates(ctx context.Context, q queryer, issue string) (bool, error) {
 	var held bool
 	if err := q.QueryRow(ctx, `
@@ -926,7 +924,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
 	for _, head := range computed.heads {
-		var lastSeq int64
+		var setEventSeq int64
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -942,7 +940,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			if err != nil {
 				return nil, err
 			}
-			lastSeq = seq
+			setEventSeq = seq
 			if err := upsertCheckState(ctx, tx, issue, key, artifact, state, seq); err != nil {
 				return nil, err
 			}
@@ -955,15 +953,15 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		// The head's set of checks moved, the head is new, or no event carried the set stored. A
 		// check's event at this head carries the new set; with none, the set form tells it, so a
 		// reader can tell a head with no check from a head no event has reached yet.
-		if lastSeq == 0 {
-			if lastSeq, err = appendState(model.CheckStateChangedEventPayload{
+		if setEventSeq == 0 {
+			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks,
 			}); err != nil {
 				return nil, err
 			}
 		}
-		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, lastSeq); err != nil {
+		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq); err != nil {
 			return nil, err
 		}
 	}
@@ -1076,7 +1074,6 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	return published, sets, nil
 }
 
-// upsertCheckState stores the state one event published of a check at a head.
 func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkStateKey, artifact *string, state checkStateAt, seq int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state,
@@ -1092,8 +1089,6 @@ func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkSta
 	return nil
 }
 
-// upsertCheckStateSet stores the set of checks, and the pull requests, one event published at a
-// head.
 func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set checkSetKey, artifact *string, head headStates, seq int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, pull_requests, event_seq)
