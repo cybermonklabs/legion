@@ -103,6 +103,7 @@ import {
   judgedClass,
   keptWords,
   type KeptWords,
+  MODEL_THREW,
   NAMED,
   NATIVE_EDIT_BREACH,
   NO_OP_CHANGED,
@@ -698,17 +699,23 @@ async function collect(args: Args) {
   );
   writeFileSync(join(args.out, `documents-${name}.json`), JSON.stringify(documents));
   writeFileSync(join(args.out, `states-${name}.json`), JSON.stringify(states));
-  // The input model runs even for a baseline-differs text: no skipped key loses its witness.
+  // The input model runs even for a baseline-differs text: no skipped key loses its witness. Where
+  // the model throws, the case's line holds its error, and compare lists it as `model-threw`.
+  type Witness = { readonly input: string; readonly spec: CaseSpec } & ((ReadBackRefusal & { readonly plainMove: string }) | { readonly modelError: string });
   const witnesses = chosen.flatMap((plan) =>
-    plan.cases.flatMap((spec) => {
+    plan.cases.flatMap((spec): Witness[] => {
       if (spec.id % shards !== shard - 1) return [];
-      const refusal = readBackRefusalAt(plan.spec.text, readers.parse, plan.items, spec);
-      return refusal === undefined ? [] : [{
-        ...refusal,
-        input: plan.spec.text,
-        plainMove: plainMoveAt(plan.spec.text, readers.parse, plan.items, spec),
-        spec,
-      }];
+      try {
+        const refusal = readBackRefusalAt(plan.spec.text, readers.parse, plan.items, spec);
+        return refusal === undefined ? [] : [{
+          ...refusal,
+          input: plan.spec.text,
+          plainMove: plainMoveAt(plan.spec.text, readers.parse, plan.items, spec),
+          spec,
+        }];
+      } catch (error) {
+        return [{ input: plan.spec.text, modelError: error instanceof Error ? error.message : String(error), spec }];
+      }
     })
   );
   writeFileSync(join(args.out, `read-back-witnesses-${name}.jsonl`), witnesses.map((witness) => `${JSON.stringify(witness)}\n`).join(""));
@@ -860,6 +867,8 @@ interface Comparison {
   readonly box?: BoxConduct;
   /** For an `interlocked-chains` comparison, the words both boxes had to keep (`keptWords`). */
   readonly words?: KeptWords;
+  /** For a `model-threw` case, the independent model's error on the text the key met. */
+  readonly modelError?: string;
 }
 
 /** A case: its comparison right after the key (for Enter, at the key), and for Enter and a caret
@@ -1594,25 +1603,6 @@ async function compare(args: Args) {
     const reading = readingOf(linkSplitTexts.has(record.textId));
     const plan = planned.get(record.id);
     if (!interlocked.has(record.text)) interlocked.set(record.text, interlockedChains(record.text, readers.parse));
-    const plain = plan === undefined || interlocked.get(record.text) !== true
-      ? undefined
-      : record.key === "Enter"
-        ? plainNewlineAt(record.text, readers.parse, plan.items, plan.spec)
-        : { caret: undefined, text: plainMoveAt(record.text, readers.parse, plan.items, plan.spec) };
-    const decision =
-      plan === undefined
-        ? undefined
-        : noOpDecision(record.text, readers.parse, plan.items, plan.spec, {
-            after: record.at.state.docItems,
-            before: record.before.state.docItems,
-            taken: record.editor.taken,
-          });
-    const kind = decision?.kind;
-    const readBack =
-      plan === undefined || kind !== "read-back-refusal" ? undefined : readBackRefusalAt(record.text, readers.parse, plan.items, plan.spec);
-    const witness = readBack === undefined || plan === undefined
-      ? undefined
-      : { ...readBack, input: record.text, plainMove: plainMoveAt(record.text, readers.parse, plan.items, plan.spec) };
     // Held: the box took the key and left its text and its caret or selection as they were.
     const [start, end] = record.textarea.selectionAfterKey;
     const kept =
@@ -1622,38 +1612,76 @@ async function compare(args: Args) {
       end === record.textarea.range[1];
     const caret = record.textarea.taken ? record.textarea.caretAfterKey : undefined;
     const text = record.textarea.text;
-    const newItemLine = plan === undefined ? undefined : newItemLineAt(record.text, readers.parse, plan.items, plan.spec, text, caret);
+    const modelled = () => {
+      const plain = plan === undefined || interlocked.get(record.text) !== true
+        ? undefined
+        : record.key === "Enter"
+          ? plainNewlineAt(record.text, readers.parse, plan.items, plan.spec)
+          : { caret: undefined, text: plainMoveAt(record.text, readers.parse, plan.items, plan.spec) };
+      const decision =
+        plan === undefined
+          ? undefined
+          : noOpDecision(record.text, readers.parse, plan.items, plan.spec, {
+              after: record.at.state.docItems,
+              before: record.before.state.docItems,
+              taken: record.editor.taken,
+            });
+      const readBack =
+        plan === undefined || decision?.kind !== "read-back-refusal" ? undefined : readBackRefusalAt(record.text, readers.parse, plan.items, plan.spec);
+      return {
+        boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
+        decision,
+        movedEmptyMarkers: plan === undefined ? undefined : movedEmptyMarkersAt(record.text, readers.parse, plan.items, plan.spec),
+        movedLines: plan === undefined ? undefined : movedLinesAt(record.text, readers.parse, plan.items, plan.spec),
+        movedQuoteLines: plan === undefined ? undefined : movedQuoteLinesAt(record.text, readers.parse, plan.items, plan.spec),
+        newItemLine: plan === undefined ? undefined : newItemLineAt(record.text, readers.parse, plan.items, plan.spec, text, caret),
+        plain,
+        witness: readBack === undefined || plan === undefined
+          ? undefined
+          : { ...readBack, input: record.text, plainMove: plainMoveAt(record.text, readers.parse, plan.items, plan.spec) },
+      };
+    };
+    const { model, modelError } = (() => {
+      try {
+        return { model: modelled(), modelError: undefined };
+      } catch (error) {
+        return { model: undefined, modelError: error instanceof Error ? error.message : String(error) };
+      }
+    })();
+    const kind = model?.decision?.kind;
     const splitColumn = record.key !== "Enter" || plan === undefined || caret === undefined
       ? undefined
       : boxSplitColumnKept(record.text, offsetOf(plan.items, plan.spec.from), text, caret, readers.parse);
-    const movedEmptyMarkers = plan === undefined ? undefined : movedEmptyMarkersAt(record.text, readers.parse, plan.items, plan.spec);
+    const judged = judge(
+      record,
+      reading,
+      {
+        afterTyping: false,
+        beforeTyping: undefined,
+        conduct: record.textarea,
+        noOp: model?.decision === undefined ? undefined : { byBox: model.decision.byBox, kept, kind: model.decision.kind },
+        witness: model?.witness,
+        refusedMove: model !== undefined && kind === undefined && record.key !== "Enter" && kept && record.editor.doc !== record.editor.before,
+        boxEmptySink: model?.boxEmptySink,
+        newItemLine: model?.newItemLine,
+        splitColumn,
+        movedQuoteLines: model?.movedQuoteLines,
+        movedEmptyMarkers: model?.movedEmptyMarkers,
+        movedLines: model?.movedLines,
+        plainResult: model?.plain,
+        textareaCaret: caret,
+        typedAt: undefined,
+      },
+      record.textarea.text,
+      record.at,
+      record.asParsedAt
+    );
     return {
-      afterKey: judge(
-        record,
-        reading,
-        {
-          afterTyping: false,
-          beforeTyping: undefined,
-          conduct: record.textarea,
-          noOp: decision === undefined ? undefined : { byBox: decision.byBox, kept, kind: decision.kind },
-          witness,
-          refusedMove: kind === undefined && record.key !== "Enter" && kept && record.editor.doc !== record.editor.before,
-          boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
-          newItemLine,
-          splitColumn,
-          movedQuoteLines: plan === undefined ? undefined : movedQuoteLinesAt(record.text, readers.parse, plan.items, plan.spec),
-          movedEmptyMarkers,
-          movedLines: plan === undefined ? undefined : movedLinesAt(record.text, readers.parse, plan.items, plan.spec),
-          plainResult: plain,
-          textareaCaret: caret,
-          typedAt: undefined,
-        },
-        record.textarea.text,
-        record.at,
-        record.asParsedAt
-      ),
+      // The independent model threw on the text the key met: the case is listed under a class of
+      // its own, which fails the gate, and judged no further.
+      afterKey: modelError === undefined ? judged : { ...judged, class: MODEL_THREW, modelError },
       boxKept: kept,
-      ...(plain === undefined ? {} : { plain }),
+      ...(model?.plain === undefined ? {} : { plain: model.plain }),
       editor: { selection: record.editor.selection, taken: record.editor.taken },
       editorAsParsed: record.editorAsParsed === undefined ? undefined : { taken: record.editorAsParsed.taken },
       id: record.id,
@@ -1662,7 +1690,7 @@ async function compare(args: Args) {
       noOp: kind === undefined ? undefined : {
         editorChanged: record.editor.doc !== record.editor.before,
         kind,
-        readBack: witness === undefined || plan === undefined ? undefined : { ...witness, spec: plan.spec },
+        readBack: model?.witness === undefined || plan === undefined ? undefined : { ...model.witness, spec: plan.spec },
       },
       place: record.place,
       r7Edge: record.r7Edge,
@@ -1676,7 +1704,7 @@ async function compare(args: Args) {
         taken: record.textarea.taken,
       },
       textId: record.textId,
-      typed: [...typedOf(record, reading, "key-caret", movedEmptyMarkers, plain), ...typedOf(record, reading, "new-item", movedEmptyMarkers, plain)],
+      typed: model === undefined ? [] : [...typedOf(record, reading, "key-caret", model.movedEmptyMarkers, model.plain), ...typedOf(record, reading, "new-item", model.movedEmptyMarkers, model.plain)],
     };
   });
   const dir = join(args.out, `compare-${args.mode}`);
@@ -1946,6 +1974,10 @@ async function compare(args: Args) {
       say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place} (${result.textarea.range.join("..")})${typedHere}: text ${JSON.stringify(result.text)}, textarea ${JSON.stringify(comparison.textarea.text)}: ${(comparison.box?.[what] ?? []).join("; ")}`);
     }
   }
+  const modelThrew = results.filter((result) => result.afterKey.class === MODEL_THREW);
+  say(`${MODEL_THREW} (fails the gate): ${modelThrew.length} cases, where the independent model threw on the text the key met:`);
+  for (const result of modelThrew.slice(0, args.list))
+    say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place}: text ${JSON.stringify(result.text)}: ${result.afterKey.modelError?.slice(0, 300)}`);
   say();
   // The typing: which listener of the checkout's the textarea ran, then the classes of the typed
   // comparisons per word shape and path, per word shape, and per path, counted in one pass.

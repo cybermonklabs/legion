@@ -365,9 +365,9 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// The seeds, and after them the nested marker-words, footnote-list, list-respell, tab-box and
-// closed-HTML families, are appended after every earlier case so no recorded case id moves, and
-// an appended text that repeats an earlier text would count one shape twice.
+// The seeds, and after them the families from nested marker-words to link-break-run, are appended
+// after every earlier case so no recorded case id moves, and an appended text that repeats an
+// earlier text would count one shape twice.
 export async function appendedGroupControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
@@ -375,7 +375,7 @@ export async function appendedGroupControls(root: string) {
     { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
     { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
     { holds: (id: string) => id.includes("/footnote-list/"), name: "footnote lists" },
-    ...["list-respell", "tab-box", "closed-html"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
+    ...["list-respell", "tab-box", "closed-html", "box-below-sweep", "tab-box-below", "moved-tab-boxes", "definition-task-below", "link-break-run"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
   ];
   const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
   const all = appended.flat();
@@ -389,7 +389,7 @@ export async function appendedGroupControls(root: string) {
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds, the nested marker-words, footnote-list, list-respell, tab-box and closed-HTML families append both phases after every earlier case, each text with every key family", [
+  want("seeds and the appended families after them (nested marker-words to link-break-run) append both phases after every earlier case, each text with every key family", [
     earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
     appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
     texts.size === all.length,
@@ -1921,7 +1921,7 @@ const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions and the
 // groups appended after them.
-const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/"].some((group) => id.includes(group));
+const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/", "/box-below-sweep/", "/tab-box-below/", "/moved-tab-boxes/", "/definition-task-below/", "/link-break-run/"].some((group) => id.includes(group));
 const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !appendedLast(plan.spec.id));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
@@ -7528,6 +7528,8 @@ await listRespellControls(root);
 await codeBlanksControls(root);
 await openHtmlControls(root);
 await keptTabBoxControls(root);
+await tabBoxWordsControls(root);
+await taskBelowAndBreakControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7739,7 +7741,8 @@ export async function movedWordsControls(root: string) {
 // stand 4 columns past the label, whatever the label's width (ruling 9). The family holds the
 // texts and carets where the newline key threw (`- [^1]: - a` at 10 and 11, in a quote at 13,
 // after a sibling at 15, on an item's later line at 15 and 16) and the Shift+Tab that changed
-// nothing on `b` under `a` on such a line; the same lists without their label are the controls.
+// nothing on `b` under `a` on such a line; the same lists without their label are the controls. An
+// empty sub-item the newline key removes leaves its line at its parent's content column there too.
 export async function footnoteListControls(root: string) {
   const { classOf, isReference, parse, read } = await fixtureHelpers(root);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
@@ -7776,6 +7779,17 @@ export async function footnoteListControls(root: string) {
     [{ form: 1, operation: "O3" }, { caret: 24, text: "- x\n\n  [^1]: - \n      - a\n" }, null],
     [{ form: 1, operation: "O1" }, { caret: 25, text: "- x\n\n  [^1]: - a\n      - \n" }, null],
     [{ form: 1, operation: "O1" }, { caret: 15, text: "- x\n\n  - a\n  - \n" }, null],
+  ]);
+  const removal = "[^9]: - p\n      - q\n      - \n      - y";
+  const outside = "- p\n  - q\n  - \n  - y";
+  want("footnote lists: removing an empty sub-item between two leaves its line at the parent's content column, 6 in the definition, as outside it", [
+    enter(removal, plain(removal), { from: { item: 2, name: "at-22" }, key: "Enter", scope: "caret" }),
+    enter(removal, plain(removal), { from: { item: 2, name: "at-28" }, key: "Enter", scope: "caret" }),
+    enter(outside, plain(outside), { from: { item: 2, name: "at-14" }, key: "Enter", scope: "caret" }),
+  ], [
+    [{ form: 1, operation: "O6" }, { caret: 27, text: "[^9]: - p\n      - q\n\n      \n\n      - y" }, null],
+    [{ form: 1, operation: "O6" }, { caret: 27, text: "[^9]: - p\n      - q\n\n      \n\n      - y" }, null],
+    [{ form: 1, operation: "O6" }, { caret: 13, text: "- p\n  - q\n\n  \n\n  - y" }, null],
   ]);
   const sublist = "bullet/footnote-list/later-sublist";
   const move = (key: "Tab" | "Shift-Tab", offset: number) => {
@@ -7908,8 +7922,8 @@ export async function codeBlanksControls(root: string) {
   ]);
 }
 
-// The architect's ruling L2: the newline key's change on an empty item (O5 to O7) right after an
-// HTML block of CommonMark's kinds 1 to 5 that stays open there changes nothing under X1, in every
+// The newline key's change on an empty item (O5 to O7) right after an HTML block of CommonMark's
+// kinds 1 to 5 that stays open there changes nothing, under the later-block refusal, in every
 // holder, and throws nothing. The same text with that block closed, or with a block of kind 6,
 // which a blank line ends, still moves.
 export async function openHtmlControls(root: string) {
@@ -7942,21 +7956,25 @@ export async function openHtmlControls(root: string) {
     enter("- > - y\n  >   <!--\n  > - \n  > - x", 25),
     enter("> - y\n>   <!--\n> - \n> - x", 19),
     enter("[^1]: - y\n      <!--\n    - \n    - x", 27),
-  ], [held("O7"), held("O7"), held("O7"), held("O7"), held("O7"), held("O7"), held("O6"), held("O5"), held("O6"), held("O7"), held("O7")]);
+    enter("[^9]: * <!--\n    * [x] \n    - x", 13),
+    enter("[^9]: * <!--\n    * [x] \n    - x", 23),
+    enter("[^9]: - y\n      <!--\n    - [ ] \n    - x", 21),
+  ], [held("O7"), held("O7"), held("O7"), held("O7"), held("O7"), held("O7"), held("O6"), held("O5"), held("O6"), held("O7"), held("O7"), held("O7"), held("O7"), held("O7")]);
   want("open HTML (L2) controls: the block closed, on its line or a later one, or of kind 6, and the key moves", [
     enter("- y\n  <!-- x -->\n- \n- x", 19),
     enter("- y\n  <!--\n  -->\n- \n- x", 19),
     enter("- a\n  - y\n    <!-- z -->\n  - ", 29),
     enter("[^1]: - y\n      <!-- z -->\n    - \n    - x", 33),
+    enter("[^9]: * <!-- z -->\n    * [x] \n    - x", 19),
     enter("- y\n  <div>\n- \n- x", 12),
-  ], [["O7", null, null, null], ["O7", null, null, null], ["O5", null, null, null], ["O7", null, null, null], ["O7", null, null, null]]);
+  ], [["O7", null, null, null], ["O7", null, null, null], ["O5", null, null, null], ["O7", null, null, null], ["O7", null, null, null], ["O7", null, null, null]]);
 }
 
-// The architect's ruling on PL5: GFM reads `[\t]` as a task's box only where its tab takes one
-// column. Where a line the newline key moves keeps a task's `[\t]` box, R2's bytes, and the move
-// makes it words, the key changes nothing, a refusal of its own name (`KEPT_TAB_BOX`). A moved
-// `[ ]` box, and a `[\t]` box whose line keeps its column, move as they stand; a `[\t]` box of
-// words that the move would make a task's takes a backslash before it, and the key moves.
+// GFM reads `[\t]` as a task's box only where its tab takes one column. Where a line the newline
+// key moves keeps a task's `[\t]` box, its bytes kept, and the move makes it words, the key
+// changes nothing, a refusal of its own name (`KEPT_TAB_BOX`). A moved `[ ]` box, and a `[\t]` box
+// whose line keeps its column, move as they stand; a `[\t]` box of words that the move would make
+// a task's takes a backslash before it, and the key moves.
 export async function keptTabBoxControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   // The model's operation at `caret`, its read-back refusal's reason, the no-change condition, the
@@ -7995,14 +8013,15 @@ export async function keptTabBoxControls(root: string) {
     moves("O1", 9, "9. a\n10. \n    - \\[\t] b"),
     moves("O3", 18, "[^1]: 9. \n    10. a\n        - \\[\t] b"),
   ]);
-  // Tab and Shift+Tab write no escape: a lift that makes a `[\t]` box's task words, or its words a
-  // task's box, changes nothing (`moved-item-not-preserved`); a `[ ]` box lifts as it stands.
+  // A lift that makes a `[\t]` box's task words changes nothing (`moved-item-not-preserved`); one
+  // that makes its words a task's box writes a backslash before the box and moves; a `[ ]` box
+  // lifts as it stands.
   const lift = (text: string) => {
     const places = itemPlaces(text, parse(text), isReference);
     const spec = { from: { item: 1, name: "line-start" }, key: "Shift-Tab", scope: "caret" } as const;
     return [readBackRefusalAt(text, parse, places, spec)?.reason ?? null, plainMoveAt(text, parse, places, spec)];
   };
-  want("kept tab box (PL5): Shift+Tab that would make a [\\t] box's task words, or its words a task's, changes nothing; a [ ] box lifts", [
+  want("kept tab box (PL5): Shift+Tab that would make a [\\t] box's task words changes nothing, words that would read as a task take a backslash, and a [ ] box lifts", [
     lift("99. a\n    - [\t] b"),
     lift("1. a\n    - [\t] b"),
     lift("> 9. a\n>      - [\t] b"),
@@ -8010,7 +8029,237 @@ export async function keptTabBoxControls(root: string) {
   ], [
     ["moved-item-not-preserved", "99. a\n100. [\t] b"],
     ["moved-item-not-preserved", "1. a\n2. [\t] b"],
-    ["moved-item-not-preserved", "> 9. a\n> 10. [\t] b"],
+    [null, "> 9. a\n> 10. \\[\t] b"],
     [null, "99. a\n100. [ ] b"],
+  ]);
+}
+
+// GFM reads `[\t]` as a task's box only where its tab takes one column. Where Tab or Shift+Tab
+// moves a line whose `[\t]` opens an item's words, and the move puts it at a column where GFM would
+// read a task, the key writes a backslash before the box, keeps its tab and moves, as the editor
+// stores it; that holds for the moved item and its descendants, on the marker line and where a
+// join puts the box onto the marker line, in a quote and in a footnote definition. A task the move
+// would make words still changes nothing.
+export async function tabBoxWordsControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  // The model's read-back refusal and plain move for `key` with the caret at the start of `word`.
+  const press = (key: "Tab" | "Shift-Tab", text: string, word: string) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const caret = text.indexOf(word);
+    const spec = { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key, scope: "caret" } as const;
+    return [readBackRefusalAt(text, parse, places, spec)?.reason ?? null, plainMoveAt(text, parse, places, spec)];
+  };
+  const refused = (plain: string) => ["moved-item-not-preserved", plain];
+  want("tab box words: Tab and Shift+Tab that would make [\\t] words a task write \\[\\t] and move, in each holder and for a descendant", [
+    press("Shift-Tab", "- Al0x\n  - [\t] Qu9x", "Qu9x"),
+    press("Tab", "1. Al0x\n2. [\t] Qu9x", "Qu9x"),
+    press("Tab", "- Al0x\n- Br1x\n  - [\t] Qu9x", "Br1x"),
+    press("Tab", "> - Al0x\n> - [\t] Qu9x", "Qu9x"),
+    press("Shift-Tab", "> - Al0x\n>   - Br1x\n>     - [\t] Qu9x", "Qu9x"),
+    press("Shift-Tab", "> - Al0x\n>   - Br1x\n>     - [\t] Qu9x", "Br1x"),
+    press("Shift-Tab", "[^1]: - Al0x\n      - [\t] Qu9x", "Qu9x"),
+    press("Tab", "[^1]: - Al0x\n    - Br1x\n      - [\t] Qu9x", "Br1x"),
+    press("Tab", "[^1]: 1. Al0x\n    2. [\t] Qu9x", "Qu9x"),
+  ], [
+    [null, "- Al0x\n- \\[\t] Qu9x"],
+    [null, "1. Al0x\n   1. \\[\t] Qu9x"],
+    [null, "- Al0x\n  - Br1x\n    - \\[\t] Qu9x"],
+    [null, "> - Al0x\n>   - \\[\t] Qu9x"],
+    [null, "> - Al0x\n>   - Br1x\n>   - \\[\t] Qu9x"],
+    [null, "> - Al0x\n> - Br1x\n>   - \\[\t] Qu9x"],
+    [null, "[^1]: - Al0x\n    - \\[\t] Qu9x"],
+    [null, "[^1]: - Al0x\n      - Br1x\n        - \\[\t] Qu9x"],
+    [null, "[^1]: 1. Al0x\n       1. \\[\t] Qu9x"],
+  ]);
+  want("tab box words controls: a move that would make a [\\t] task words changes nothing, in each holder", [
+    press("Tab", "- Al0x\n- [\t] Qu9x", "Qu9x"),
+    press("Shift-Tab", "- Al0x\n  - Br1x\n    - [\t] Qu9x", "Qu9x"),
+    press("Shift-Tab", "- Al0x\n  - Br1x\n    - [\t] Qu9x", "Br1x"),
+    press("Shift-Tab", "> - Al0x\n>   - [\t] Qu9x", "Qu9x"),
+    press("Tab", "[^1]: - Al0x\n    - [\t] Qu9x", "Qu9x"),
+  ], [
+    refused("- Al0x\n  - [\t] Qu9x"),
+    refused("- Al0x\n  - Br1x\n  - [\t] Qu9x"),
+    refused("- Al0x\n- Br1x\n  - [\t] Qu9x"),
+    refused("> - Al0x\n> - [\t] Qu9x"),
+    refused("[^1]: - Al0x\n      - [\t] Qu9x"),
+  ]);
+  want("tab box words: a join that would make [\\t] words under a bare marker a task writes \\[\\t] and moves; one that would make a task words changes nothing", [
+    press("Tab", "1. Al0x\n2.\n   [\t] Qu9x", "Qu9x"),
+    press("Tab", "- Pa0x\n  - Al0x\n  -\n    [\t] Qu9x", "Qu9x"),
+    press("Tab", "> - Al0x\n> -\n>   [\t] Qu9x", "Qu9x"),
+    press("Tab", "[^1]: - Pa0x\n      - Al0x\n      -\n        [\t] Qu9x", "Qu9x"),
+    press("Tab", "[^1]: 1. Al0x\n    2.\n       [\t] Qu9x", "Qu9x"),
+    press("Tab", "- Pa0x\n  - Al0x\n  - \n    [\t] Qu9x", "Qu9x"),
+    press("Tab", "- Al0x\n-\n  [\t] Qu9x", "Qu9x"),
+    press("Tab", "> - Pa0x\n>   - Al0x\n>   -\n>     [\t] Qu9x", "Qu9x"),
+    press("Tab", "[^1]: - Al0x\n    -\n      [\t] Qu9x", "Qu9x"),
+    press("Shift-Tab", "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [\t] Qu9x", "Qu9x"),
+  ], [
+    [null, "1. Al0x\n   1. \\[\t] Qu9x"],
+    [null, "- Pa0x\n  - Al0x\n    - \\[\t] Qu9x"],
+    [null, "> - Al0x\n>   - \\[\t] Qu9x"],
+    [null, "[^1]: - Pa0x\n      - Al0x\n        - \\[\t] Qu9x"],
+    [null, "[^1]: 1. Al0x\n       1. \\[\t] Qu9x"],
+    [null, "- Pa0x\n  - Al0x\n    - \\[\t] Qu9x"],
+    refused("- Al0x\n  - [\t] Qu9x"),
+    refused("> - Pa0x\n>   - Al0x\n>     - [\t] Qu9x"),
+    refused("[^1]: - Al0x\n      - [\t] Qu9x"),
+    refused("- Pa0x\n  - Al0x\n    - Br1x\n  - [\t] Qu9x"),
+  ]);
+}
+
+// A task whose box opens the line under its bare marker keeps that marker bare where a key moves
+// or respells it, since a blank after the marker would make the box words, and Enter before its
+// words splits it as any kept-box task, a new empty task above, its box alone on its line too; the
+// newline key splits a task on a footnote definition's first line, its words below, the same way,
+// the label staying on the new task's line; a two-space break after the caret, at a link's end or
+// not, goes into the new item written as a backslash, as the editor's Enter carries it; a selection
+// whose two ends meet at an item's words acts as a caret there, as the editor collapses it, and an
+// end on the first line of words below a marker line that holds none stands at those words; and a
+// `[\t]` box alone that a move puts where a box with words would be a task's takes a backslash, as
+// the editor escapes it.
+export async function taskBelowAndBreakControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  const specAt = (text: string, caret: number, key: "Enter" | "Tab" | "Shift-Tab") => {
+    const places = itemPlaces(text, parse(text), isReference);
+    return { places, spec: { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key, scope: "caret" } as const };
+  };
+  // The model's read-back refusal and plain move for Tab or Shift+Tab at `caret`.
+  const press = (key: "Tab" | "Shift-Tab", text: string, caret: number) => {
+    const { places, spec } = specAt(text, caret, key);
+    return [readBackRefusalAt(text, parse, places, spec)?.reason ?? null, plainMoveAt(text, parse, places, spec)];
+  };
+  // The model's newline operation, read-back refusal and result at `caret`.
+  const enter = (text: string, caret: number) => {
+    const { places, spec } = specAt(text, caret, "Enter");
+    return [newlineIntentAt(text, parse, places, spec)?.operation ?? null, readBackRefusalAt(text, parse, places, spec)?.reason ?? null, plainNewlineAt(text, parse, places, spec) ?? null];
+  };
+  want("bare marker over a task box: Tab and Shift+Tab keep the moved or respelled marker bare; over words it takes a space", [
+    press("Shift-Tab", "9. a\n\n   -\n     [ ] c", 6),
+    press("Tab", "- a\n-\n  [x]\n  q", 4),
+    press("Shift-Tab", "9. a\n\n   -\n     c", 6),
+  ], [
+    [null, "9. a\n\n10.\n    [ ] c"],
+    [null, "- a\n  -\n    [x]\n    q"],
+    [null, "9. a\n\n10. \n    c"],
+  ]);
+  want("bare marker over a task box: a split whose number gains a digit moves the marker bare; over words, or with no digit gained, as before", [
+    enter("9. a\n\n   -\n     [ ] c", 0),
+    enter("9. a\n\n   -\n     [ ] c", 4),
+    enter("> 9. a\n>\n>    -\n>      [ ] c", 2),
+    enter("9. a\n\n   -\n     c", 0),
+    enter("1. a\n\n   -\n     [ ] c", 0),
+  ], [
+    ["O3", null, { caret: 8, text: "9. \n10. a\n\n    -\n      [ ] c" }],
+    ["O1", null, { caret: 10, text: "9. a\n\n10. \n    -\n      [ ] c" }],
+    ["O3", null, { caret: 12, text: "> 9. \n> 10. a\n>\n>     -\n>       [ ] c" }],
+    ["O3", null, { caret: 8, text: "9. \n10. a\n\n    - \n      c" }],
+    ["O3", null, { caret: 7, text: "1. \n2. a\n\n   -\n     [ ] c" }],
+  ]);
+  want("definition task below: the label stays on the new task's line and the kept task goes at the definition's columns; a [\\t] box made words changes nothing; words on the box's line or no box split as before", [
+    enter("[^9]: 99. [ ]\n        a", 6),
+    enter("> [^9]: 99. [ ]\n>         a", 8),
+    enter("[^9]: 99. [\t]\n        a", 6),
+    enter("[^9]: 99. [ ] a", 6),
+    enter("[^9]: 99. a\n        b", 6),
+  ], [
+    ["O3", null, { caret: 37, text: "[^9]: 99. [ ] \n    100. [ ] \n         a" }],
+    ["O3", null, { caret: 43, text: "> [^9]: 99. [ ] \n>     100. [ ] \n>          a" }],
+    ["O3", KEPT_TAB_BOX, { caret: 37, text: "[^9]: 99. [ ] \n    100. [\t]\n         a" }],
+    ["O3", null, { caret: 28, text: "[^9]: 99. [ ] \n    100. [ ] a" }],
+    ["O3", null, { caret: 20, text: "[^9]: 99. \n    100. a\n         b" }],
+  ]);
+  want("break after the caret: a two-space break goes into the new item as a backslash, after a link's end too; a caret past the break, and a backslash break, as before", [
+    enter("- a  \n  b", 3),
+    enter("- [a](u)  \n  b", 8),
+    enter("- [a  \n  ](u)  \n  b", 13),
+    enter("> - [a  \n>   ](u)  \n>   b", 17),
+    enter("- a  \n  b", 5),
+    enter("- a\\\n  b", 3),
+  ], [
+    ["O2", null, { caret: 6, text: "- a\n- \\\n  b" }],
+    ["O2", null, { caret: 11, text: "- [a](u)\n- \\\n  b" }],
+    ["O2", null, { caret: 16, text: "- [a  \n  ](u)\n- \\\n  b" }],
+    ["O2", null, { caret: 22, text: "> - [a  \n>   ](u)\n> - \\\n>   b" }],
+    ["O2", null, { caret: 15, text: "- a  \n  []()\n- b" }],
+    ["O2", null, { caret: 6, text: "- a\n- \\\n  b" }],
+  ]);
+  want("bare marker over a task box: Enter before the task's words writes a new empty task above and keeps the marker bare, counting it on, the box alone on its line too; over words, or with the box on the marker line, as before", [
+    enter("- a\n-\n  [x] q", 5),
+    enter("1. a\n2.\n   [ ] q", 7),
+    enter("9. a\n9.\n   [ ] q", 7),
+    enter("- a\n-\n  [x]\n  q", 5),
+    enter("- a\n-\n  [x]\n  q", 11),
+    enter("1. a\n2.\n   [ ]\n   q", 7),
+    enter("- a\n-\n  q", 5),
+    enter("- a\n- [x]\n  q", 9),
+    enter("- a\n- \n  [x]\n  q", 6),
+  ], [
+    ["O3", null, { caret: 19, text: "- a\n- [ ] \n-\n  [x] q" }],
+    ["O3", null, { caret: 23, text: "1. a\n2. [ ] \n3.\n   [ ] q" }],
+    ["O3", null, { caret: 25, text: "9. a\n9. [ ] \n10.\n    [ ] q" }],
+    ["O3", null, { caret: 21, text: "- a\n- [ ] \n-\n  [x]\n  q" }],
+    ["O3", null, { caret: 21, text: "- a\n- [ ] \n-\n  [x]\n  q" }],
+    ["O3", null, { caret: 26, text: "1. a\n2. [ ] \n3.\n   [ ]\n   q" }],
+    ["O3", null, { caret: 8, text: "- a\n-\n- q" }],
+    ["O3", null, { caret: 19, text: "- a\n- [ ] \n- [x]\n  q" }],
+    ["O3", null, { caret: 9, text: "- a\n- \n- \\[x]\n  q" }],
+  ]);
+  // The model's read-back refusal and plain move for Tab or Shift+Tab over a selection between two
+  // named places.
+  const select = (key: "Tab" | "Shift-Tab", text: string, from: readonly [number, string], to: readonly [number, string]) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: from[0], name: from[1] }, key, scope: "selection", to: { item: to[0], name: to[1] } } as CaseSpec;
+    return [readBackRefusalAt(text, parse, places, spec)?.reason ?? null, plainMoveAt(text, parse, places, spec)];
+  };
+  want("collapsed selection: a selection from an item's marker line to the very start of its words acts as a caret there; one that takes a character of the words, or ends in another item, as before", [
+    select("Tab", "- a\n-\n  [x] q", [1, "line-start"], [1, "cont-1-start"]),
+    select("Shift-Tab", "- a\n  - b\n  -\n    [x] q", [2, "line-start"], [2, "cont-1-start"]),
+    select("Tab", "- Al0x\n-\n  [\t] Qu9x", [1, "line-start"], [1, "cont-1-start"]),
+    select("Tab", "- a\n- b", [1, "line-start"], [1, "words-start"]),
+    select("Tab", "- a\n-\n  [x] q", [1, "line-start"], [1, "cont-1-end"]),
+    select("Tab", "- a\n- b", [0, "words-start"], [1, "line-start"]),
+  ], [
+    [null, "- a\n  - [x] q"],
+    [null, "- a\n  - b\n- [x] q"],
+    ["moved-item-not-preserved", "- Al0x\n  - [\t] Qu9x"],
+    [null, "- a\n  - b"],
+    [null, "- a\n  - [x] q"],
+    [null, "- a\n- b"],
+  ]);
+  want("words below a bare marker: a selection end on their first line touches the item, whose box-shaped words a join would make a task take a backslash; a task box below, and an empty task's box, stay as they are", [
+    select("Tab", "- a\n- \n  [x] q", [1, "at-9"], [1, "at-13"]),
+    select("Tab", "- a\n- \n  [x] q", [1, "at-7"], [1, "at-9"]),
+    select("Tab", "- a\n- b\n- \n  [x] q", [1, "at-4"], [2, "at-17"]),
+    select("Tab", "- a\n- \n  q", [1, "at-7"], [1, "at-8"]),
+    select("Tab", "1. a\n2. \n   [x] q", [1, "at-11"], [1, "at-15"]),
+    select("Tab", "- a\n-\n   [ ] q", [1, "at-9"], [1, "at-13"]),
+    select("Tab", "- a\n-\n  [x] q", [1, "at-8"], [1, "at-12"]),
+    select("Tab", "- [ ] Alpha\n- [x] \n- [ ] Bravo", [1, "line-start"], [1, "line-end"]),
+  ], [
+    [null, "- a\n  - \\[x] q"],
+    [null, "- a\n  - \\[x] q"],
+    [null, "- a\n  - b\n  - \\[x] q"],
+    [null, "- a\n  - q"],
+    [null, "1. a\n   1. \\[x] q"],
+    [null, "- a\n  - \\[ ] q"],
+    [null, "- a\n  - [x] q"],
+    [null, "- [ ] Alpha\n  - [x] \n- [ ] Bravo"],
+  ]);
+  want("a [\\t] box alone that a move puts where a box with words would be a task takes a backslash after Enter and Tab alike; words after it as before; one that stood where a box with words was a task stays as it is", [
+    enter("8. a\n9. b\n   - [\t]", 9),
+    enter("8. a\n9. b\n   - [\t]\n   - c", 9),
+    enter("8. a\n9. b\n   - [\t] q", 9),
+    press("Tab", "- a\n  - b\n   - [\t]", 15),
+    press("Tab", "- a\n  - b\n   - [\t] q", 15),
+    enter("- a\n- [\t]", 3),
+  ], [
+    ["O1", null, { caret: 14, text: "8. a\n9. b\n10. \n    - \\[\t]" }],
+    ["O1", null, { caret: 14, text: "8. a\n9. b\n10. \n    - \\[\t]\n    - c" }],
+    ["O1", null, { caret: 14, text: "8. a\n9. b\n10. \n    - \\[\t] q" }],
+    [null, "- a\n  - b\n    - \\[\t]"],
+    [null, "- a\n  - b\n    - \\[\t] q"],
+    ["O1", null, { caret: 6, text: "- a\n- \n- [\t]" }],
   ]);
 }

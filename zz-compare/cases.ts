@@ -27,6 +27,10 @@ export interface TextSpec {
    *  each of its keys, Enter where it names none. */
   readonly carets?: readonly { readonly item: number; readonly offset: number; readonly keys?: readonly Key[] }[];
   readonly exactCarets?: readonly number[];
+  /** Exact Tab and Shift+Tab selections, as offsets, where no named place stands at an end, such
+   *  as one in the indent or the task box of a line under a bare marker: each end is pressed at its
+   *  offset (`at-<offset>`) in the item whose line holds it. */
+  readonly selections?: readonly { readonly from: number; readonly to: number }[];
 }
 
 /** One line of a text before it is written in a kind: an item at a depth (1 is top level), empty
@@ -1210,7 +1214,7 @@ export function listRespellTexts(): TextSpec[] {
  *  whose label line opens them. */
 export const TAB_BOX_HOLDERS = ["top", "quote", "footnote"] as const;
 
-/** The shapes of `tabBoxTexts` (the architect's ruling on PL5). GFM reads `[\t]` as a task's box
+/** The shapes of `tabBoxTexts`. GFM reads `[\t]` as a task's box
  *  only where its tab takes one column, and tab stops count from the line's start. A split of the
  *  numbered item `a` whose number gains a digit moves `b`'s line one column right: in `task` that
  *  move would make a task's box words, so the key changes nothing; in `words` it would make words a
@@ -1237,7 +1241,7 @@ export function tabBoxTexts(): TextSpec[] {
   );
 }
 
-/** The HTML blocks of `closedHtmlTexts`, the controls of the architect's ruling L2: blocks that end
+/** The HTML blocks of `closedHtmlTexts`, the controls of the open-HTML refusal: blocks that end
  *  themselves, so an O5 to O7 change on the empty item right after them still moves; a comment
  *  closed on its line or on a later one, and a `<div>` (kind 6), which a blank line ends. An open
  *  block of kinds 1 to 5 has no text here: the editor holds it as a paragraph whose stored
@@ -1273,6 +1277,185 @@ export function closedHtmlTexts(): TextSpec[] {
       })
     )
   );
+}
+
+/** The outer markers of `boxBelowSweepTexts`: three whose number gains a digit where the newline
+ *  key splits their item, and two that do not. */
+export const BOX_BELOW_OUTER: Readonly<Record<string, string>> = { "9-dot": "9. ", "99-dot": "99. ", "9-paren": "9) ", dash: "- ", "1-dot": "1. " };
+/** The bare markers of `boxBelowSweepTexts`' sublist item. */
+export const BOX_BELOW_SUBLIST: Readonly<Record<string, string>> = { dash: "-", star: "*", "1-dot": "1." };
+/** The task boxes that open that item's words on the line under its bare marker. */
+export const BOX_BELOW_BOXES: Readonly<Record<string, string>> = { unchecked: "[ ]", checked: "[x]" };
+/** What stands between the outer item's words and the blank line before the sublist: nothing, an
+ *  item `- b` whose sublist it is, or a second line of the outer item's words. */
+export const BOX_BELOW_CONTEXTS = ["blank", "item", "words"] as const;
+
+/** A sublist item whose words open with a task's box on the line under its bare marker, after a
+ *  blank line, under an outer item of each marker of `BOX_BELOW_OUTER`, at the top level or in a
+ *  quote: `9. a` / blank / `   -` / `     [ ] c` and its kin. Where the newline key's split of the
+ *  outer item gives its number a digit, the bare marker's line moves, and a space after that
+ *  marker would make the box words. */
+export function boxBelowSweepTexts(): TextSpec[] {
+  return Object.entries(BOX_BELOW_OUTER).flatMap(([outerName, outer]) =>
+    (["plain", "quote"] as const).flatMap((holder) =>
+      BOX_BELOW_CONTEXTS.flatMap((context) =>
+        Object.entries(BOX_BELOW_SUBLIST).flatMap(([subName, sub]) =>
+          Object.entries(BOX_BELOW_BOXES).map(([boxName, box]) => {
+            const indent = " ".repeat(outer.length);
+            const at = context === "item" ? `${indent}  ` : indent;
+            const between = context === "item" ? [`${indent}- b`] : context === "words" ? [`${indent}w`] : [];
+            const lines = [`${outer}a`, ...between, "", `${at}${sub}`, `${at}${" ".repeat(sub.length + 1)}${box} c`];
+            const kind = outer === "- " ? "bullet" : "numbered";
+            const text = (holder === "quote" ? lines.map((line) => (line === "" ? ">" : `> ${line}`)) : lines).join("\n");
+            return { id: `${kind}/box-below-sweep/${holder}-${outerName}-${context}-${subName}-${boxName}`, kind, shape: "box-below-sweep", text };
+          })
+        )
+      )
+    )
+  );
+}
+
+/** The selections of a `tabBoxBelowTexts` text with a task box: each offset of the box's line up to
+ *  the task's words (its start, its indent and quotes, the marker where the box is on the marker
+ *  line, the box itself and the blanks after it) is one end, the end of the words line the other;
+ *  or, with `from`, a selection from the start of that word to each such offset. */
+function boxLineSelections(text: string, from?: string): { readonly from: number; readonly to: number }[] {
+  const box = /\[[ xX\t]\]/.exec(text);
+  if (box === null) throw new Error(`no task box in ${JSON.stringify(text)}`);
+  const lineStart = text.lastIndexOf("\n", box.index) + 1;
+  const lineEnd = text.indexOf("\n", box.index) === -1 ? text.length : text.indexOf("\n", box.index);
+  const words = box.index + 3 + (/^[ \t]*(?:\n[ \t>]*)?/.exec(text.slice(box.index + 3))?.[0].length ?? 0);
+  const wordsEnd = text.indexOf("\n", words) === -1 ? text.length : text.indexOf("\n", words);
+  const ends = Array.from({ length: Math.min(words, lineEnd) - lineStart + 1 }, (_, index) => lineStart + index);
+  return from === undefined ? ends.map((end) => ({ from: end, to: wordsEnd })) : ends.map((end) => ({ from: text.indexOf(from), to: end }));
+}
+
+/** Texts whose items open their words with a task box or with `[\t]`, which Tab and Shift+Tab move,
+ *  at the top level, in a quote and in a footnote definition. `selection-*`: a task box below a bare
+ *  marker, and three controls with the box on the marker line, each with selections that end on the
+ *  box's line before the task's words (`boxLineSelections`), where the editor keeps the task.
+ *  `joined-*`: `[\t]` words at the content column under a bare marker, which the move joins onto the
+ *  marker line, where a tab one column wide makes them a task, so they take a backslash; controls
+ *  with a blank after the marker, and boxes that were tasks and would become words, which change
+ *  nothing. `moved-*`: `[\t]` words on a marker line, of the moved item or a descendant, that the
+ *  move puts at a column where GFM reads a task, and controls where a task would become words. */
+export function tabBoxBelowTexts(): TextSpec[] {
+  const selected: readonly (readonly [string, string, string?])[] = [
+    ["selection-plain", "- a\n-\n  [x] q"],
+    ["selection-nested", "- a\n  - b\n  -\n    [x] q"],
+    ["selection-quote", "> - a\n>   - b\n>   -\n>     [x] q"],
+    ["selection-footnote", "[^1]: - a\n    -\n      [x] q"],
+    ["selection-box-alone", "- a\n-\n  [x]\n  q"],
+    ["selection-numbered", "1. a\n2.\n   [ ] q"],
+    ["selection-after-item", "- a\n- b\n-\n  [x] q", "b"],
+    ["selection-marker-line", "- a\n- [x] q"],
+    ["selection-marker-line-nested", "- a\n  - b\n  - [x] q"],
+    ["selection-marker-line-after-item", "- a\n- b\n- [x] q", "b"],
+  ];
+  const plain: readonly (readonly [string, string])[] = [
+    ["joined-numbered", "1. Al0x\n2.\n   [\t] Qu9x"],
+    ["joined-nested", "- Pa0x\n  - Al0x\n  -\n    [\t] Qu9x"],
+    ["joined-quote", "> - Al0x\n> -\n>   [\t] Qu9x"],
+    ["joined-footnote-nested", "[^1]: - Pa0x\n      - Al0x\n      -\n        [\t] Qu9x"],
+    ["joined-footnote-numbered", "[^1]: 1. Al0x\n    2.\n       [\t] Qu9x"],
+    ["joined-blank-after-marker", "- Pa0x\n  - Al0x\n  - \n    [\t] Qu9x"],
+    ["joined-footnote-blank-after-marker", "[^1]: - Pa0x\n      - Al0x\n      - \n        [\t] Qu9x"],
+    ["joined-task", "- Al0x\n-\n  [\t] Qu9x"],
+    ["joined-task-quote", "> - Pa0x\n>   - Al0x\n>   -\n>     [\t] Qu9x"],
+    ["joined-task-footnote", "[^1]: - Al0x\n    -\n      [\t] Qu9x"],
+    ["joined-task-lift", "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [\t] Qu9x"],
+    ["joined-deep", "*\n  [X]\n  W4x\n  - W2x\n    1. [X] W0x\n    2.\n       [\t] W1x\n  - W3x\n*"],
+    ["moved-lift", "- Al0x\n  - [\t] Qu9x"],
+    ["moved-numbered", "1. Al0x\n2. [\t] Qu9x"],
+    ["moved-descendant", "- Al0x\n- Br1x\n  - [\t] Qu9x"],
+    ["moved-quote", "> - Al0x\n> - [\t] Qu9x"],
+    ["moved-quote-nested", "> - Al0x\n>   - Br1x\n>     - [\t] Qu9x"],
+    ["moved-footnote-lift", "[^1]: - Al0x\n      - [\t] Qu9x"],
+    ["moved-footnote-descendant", "[^1]: - Al0x\n    - Br1x\n      - [\t] Qu9x"],
+    ["moved-footnote-numbered", "[^1]: 1. Al0x\n    2. [\t] Qu9x"],
+    ["moved-task", "- Al0x\n- [\t] Qu9x"],
+    ["moved-task-lift", "- Al0x\n  - Br1x\n    - [\t] Qu9x"],
+    ["moved-task-quote", "> - Al0x\n>   - [\t] Qu9x"],
+    ["moved-task-footnote", "[^1]: - Al0x\n    - [\t] Qu9x"],
+  ];
+  return [
+    ...selected.map(([name, text, from]) => ({ id: `${outerKind(text)}/tab-box-below/${name}`, kind: outerKind(text), selections: boxLineSelections(text, from), shape: "tab-box-below", text })),
+    ...plain.map(([name, text]) => ({ id: `${outerKind(text)}/tab-box-below/${name}`, kind: outerKind(text), shape: "tab-box-below", text })),
+  ];
+}
+
+/** The kind of a text by its first list marker, a quote or a footnote label before it aside. */
+function outerKind(text: string): Kind {
+  return /^(?:> )?(?:\[\^\d\]: +)?\d/.test(text) ? "numbered" : "bullet";
+}
+
+/** Two or three `[\t]` words, each opening a sublist item's words, under a number that gains a
+ *  digit where the newline key splits its item, so each moved box's tab takes one column and
+ *  would read as a task: at the top level and in a footnote definition under `9.` or `9)`, and in a
+ *  quote under `999.` or `999)`, where the quote's `> ` puts the box at the same tab stop. */
+export function movedTabBoxesTexts(): TextSpec[] {
+  const holders = [
+    ["top", "", "", ""],
+    ["quote", "> ", "> ", "99"],
+    ["footnote", "[^9]: ", "    ", ""],
+  ] as const;
+  return holders.flatMap(([holder, lead, later, wider]) =>
+    (["dot", "paren"] as const).flatMap((delimiter) =>
+      [2, 3].map((count) => {
+        const marker = `${wider}9${delimiter === "dot" ? "." : ")"}`;
+        const boxes = ["b", "c", "d"].slice(0, count).map((word) => `${later}${" ".repeat(marker.length + 1)}- [\t] ${word}`);
+        const text = [`${lead}${marker} a`, ...boxes].join("\n");
+        return { id: `numbered/moved-tab-boxes/${holder}-${delimiter}-${count}`, kind: "numbered" as const, shape: "moved-tab-boxes", text };
+      })
+    )
+  );
+}
+
+/** A task on a footnote definition's first line whose words open on the next line, under a number
+ *  that gains a digit where the newline key splits its item, so the new marker line takes the
+ *  definition's columns in place of its label: with `[ ]`, `[x]` and `[\t]`, `9.` and `99)`, a
+ *  second space after the label, a later line of words, in a quote and on an item's marker line;
+ *  and controls whose number gains no digit, whose marker is a bullet, whose words stand on the
+ *  box's line, or with no box. */
+export function definitionTaskBelowTexts(): TextSpec[] {
+  const texts: readonly (readonly [string, string])[] = [
+    ["dot", "[^9]: 99. [ ]\n        a"],
+    ["one-digit", "[^9]: 9. [ ]\n       a"],
+    ["paren", "[^9]: 99) [ ]\n        a"],
+    ["checked", "[^9]: 99. [x]\n        a b"],
+    ["label-two-spaces", "[^9]:  9. [ ]\n        a"],
+    ["later-line", "[^9]: 99. [ ]\n        a\n        b"],
+    ["quote", "> [^9]: 99. [ ]\n>         a"],
+    ["item", "- [^9]: 99. [ ]\n          a"],
+    ["tab-box", "[^9]: 99. [\t]\n        a"],
+    ["tab-box-paren", "[^9]: 99) [\t]\n        a"],
+    ["no-digit-one", "[^9]: 1. [ ]\n       a"],
+    ["no-digit-ten", "[^9]: 10. [ ]\n        a"],
+    ["bullet", "[^9]: - [ ]\n      a"],
+    ["words-on-box-line", "[^9]: 99. [ ] a"],
+    ["no-box", "[^9]: 99. a\n        b"],
+  ];
+  return texts.map(([name, text]) => ({ id: `${outerKind(text)}/definition-task-below/${name}`, kind: outerKind(text), shape: "definition-task-below", text }));
+}
+
+/** A link whose words end with a hard break, a hard break right after the link, and a later line
+ *  of the item's words: two spaces or a backslash, under emphasis or strikethrough, with a title
+ *  and as a full reference, in a quote and in a nested item; and a control whose link holds no
+ *  break. */
+export function linkBreakRunTexts(): TextSpec[] {
+  const texts: readonly (readonly [string, string])[] = [
+    ["spaces", "- [a  \n  ](u)  \n  b"],
+    ["backslash-inside", "- [a\\\n  ](u)  \n  b"],
+    ["backslash-after", "- [a  \n  ](u)\\\n  b"],
+    ["strong", "1. **[a b  \n   ](u)**  \n   b"],
+    ["strikethrough", "- ~~[a  \n  ](u)~~  \n  b"],
+    ["title", "- [a  \n  ](u \"t\")  \n  b"],
+    ["full-reference", "- [a  \n  ][r]  \n  b\n\n[r]: u"],
+    ["quote", "> - [a  \n>   ](u)  \n>   b"],
+    ["nested", "- x\n  - [a  \n    ](u)  \n    b"],
+    ["no-break-inside", "- [a](u)  \n  b"],
+  ];
+  return texts.map(([name, text]) => ({ id: `${outerKind(text)}/link-break-run/${name}`, kind: outerKind(text), shape: "link-break-run", text }));
 }
 
 /** Every text of the set, each with a stable id. */
@@ -1885,6 +2068,7 @@ export function generateTexts(): TextSpec[] {
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
   texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts(), ...tabBoxTexts(), ...closedHtmlTexts());
+  texts.push(...boxBelowSweepTexts(), ...tabBoxBelowTexts(), ...movedTabBoxesTexts(), ...definitionTaskBelowTexts(), ...linkBreakRunTexts());
   return texts;
 }
 
@@ -2237,7 +2421,8 @@ const SELECTION_STARTS: readonly PlaceName[] = ["line-start", "in-marker", "word
  *  The construct item of a text with a construct (`TextSpec.construct`) has every offset of its
  *  marker line as a place (`col-<n>`), and its selections are those with an end inside the
  *  construct (`constructSelections`); any other text has every selection from a start place of
- *  item i to any place of item j, i < j. The places on the lines that continue an item's first
+ *  item i to any place of item j, i < j, and its exact selections (`TextSpec.selections`) where no
+ *  such selection has both their offsets. The places on the lines that continue an item's first
  *  paragraph have their own cases (`contCasesFor`). */
 export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: number): CaseSpec[] {
   const cases: CaseSpec[] = [];
@@ -2289,6 +2474,14 @@ export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: nu
           }
         }
       }
+    }
+  }
+  const exact = (offset: number): Place => ({ item: items.findLastIndex((item) => item.lineStart <= offset), name: `at-${offset}` });
+  for (const key of ["Tab", "Shift-Tab"] as const) {
+    for (const { from, to } of text.selections ?? []) {
+      if (!cases.some((each) => each.key === key && each.scope === "selection" && each.to !== undefined &&
+        offsetOf(items, each.from) === from && offsetOf(items, each.to) === to))
+        add({ from: exact(from), key, scope: "selection", to: exact(to) });
     }
   }
   return cases;
@@ -2376,8 +2569,14 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const listRespell = plans.findIndex(({ spec }) => spec.id.includes("/list-respell/"));
   const tabBox = plans.findIndex(({ spec }) => spec.id.includes("/tab-box/"));
   const closedHtml = plans.findIndex(({ spec }) => spec.id.includes("/closed-html/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, plans.length];
+  const boxBelowSweep = plans.findIndex(({ spec }) => spec.id.includes("/box-below-sweep/"));
+  const tabBoxBelow = plans.findIndex(({ spec }) => spec.id.includes("/tab-box-below/"));
+  const movedTabBoxes = plans.findIndex(({ spec }) => spec.id.includes("/moved-tab-boxes/"));
+  const definitionTaskBelow = plans.findIndex(({ spec }) => spec.id.includes("/definition-task-below/"));
+  const linkBreakRun = plans.findIndex(({ spec }) => spec.id.includes("/link-break-run/"));
+  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun];
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

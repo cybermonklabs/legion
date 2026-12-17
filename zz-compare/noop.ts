@@ -339,8 +339,8 @@ function htmlWords(text: string, node: MdNode): string {
  *  reads `a`'s item as checked), where the box's reader and the editor read that box as words. */
 function taskStateOf(text: string, node: MdNode): boolean | null {
   if (typeof node.checked !== "boolean") return null;
-  const box = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]*\r?\n(?:[ \t]*>)*)?[ \t]*\[([ xX])\](?=[ \t\r\n]|$)/.exec(text.slice(node.position?.start.offset ?? 0));
-  return box === null ? null : box[1] !== " ";
+  const box = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]*\r?\n(?:[ \t]*>)*)?[ \t]*\[([ xX\t])\](?=[ \t\r\n]|$)/.exec(text.slice(node.position?.start.offset ?? 0));
+  return box === null ? null : box[1] !== " " && box[1] !== "\t";
 }
 
 /** The family a unit's id counts it in on its line: each kind of container its own, so a leaf that
@@ -418,9 +418,9 @@ interface TakenBlocks {
   readonly elsewhere: ReadonlySet<number>;
 }
 
-/** The read-back reason of the architect's ruling on PL5: where a line the newline key moves keeps
- *  the bytes of a task's `[\t]` box (R2), and the move would make that box words, the key changes
- *  nothing. It runs through X1's code path, every form rejected, under a name of its own. */
+/** A read-back reason of the newline key: where a line it moves keeps the bytes of a task's `[\t]`
+ *  box, and the move would make that box words, the key changes nothing. It runs through the
+ *  later-block refusal's code path, every form rejected, under a name of its own. */
 export const KEPT_TAB_BOX = "R2 kept bytes (moved [\\t] box)";
 
 /** The reasons of a `read-back-refusal`. */
@@ -613,12 +613,15 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
     }
   }
   // GFM reads `[\t]` as a task's box only where its tab takes one column, so an item on a moved line
-  // whose `[\t]` box the move keeps, R2's bytes, can read as a task on one side and as words on the
-  // other; then the key changes nothing (the architect's ruling on PL5 names the newline key's such
-  // refusal on its own, `KEPT_TAB_BOX`).
+  // whose `[\t]` box opens its content, on its marker line or on the line under a bare marker, can
+  // read as a task on one side and as words on the other. The plain move escapes words that would
+  // read as a task (`movedTabWordsKept`); a task the move would make words keeps its bytes, so the
+  // key changes nothing (the newline key's such refusal has a name of its own, `KEPT_TAB_BOX`).
   for (const unit of [...was.values()].flat()) {
     const other = afterById.get(unit.id);
-    if (other === undefined || !/^(?:[-+*]|\d{1,9}[.)])[ \t]+\[\t\]/.test(reading.text.slice(unit.node.position?.start.offset ?? 0))) continue;
+    const from = unit.node.position?.start.offset ?? 0;
+    const content = unit.node.children?.[0]?.position?.start.offset ?? from;
+    if (other === undefined || !/^(?:[-+*]|\d{1,9}[.)])[ \t]*(?:\n[ \t>]*)?\[\t\]/.test(reading.text.slice(from, content + 3))) continue;
     if ((typeof unit.node.checked === "boolean") !== (typeof other.node.checked === "boolean"))
       return { actual: readingOf(other, other.container), expected: readingOf(unit, unit.container), reason: "moved-item-not-preserved", unit: unit.id };
   }
@@ -842,8 +845,9 @@ function markerGain(from: string, token: string): number {
 /** `item`, whose marker line `lines` holds at its place after a move (after the outer markers a
  *  split leaves above it), with its marker `token` in place of `from`: the padding after it stays
  *  as written, as the box and the editor keep it (`- 1.` lifted out of `1. 1.`), and an empty
- *  marker takes one space. Its later lines move by `markerGain` in the same `shift` that moves
- *  the item. */
+ *  marker takes one space, unless the item is a task whose box opens the next line, which a blank
+ *  after the marker would make words. Its later lines move by `markerGain` in the same `shift`
+ *  that moves the item. */
 function rewriteMarker(lines: string[], item: ListItem, from: string, token: string): void {
   if (token === from) return;
   const text = lines[item.startLine];
@@ -851,7 +855,8 @@ function rewriteMarker(lines: string[], item: ListItem, from: string, token: str
   const line = text.slice(cut);
   const at = line.indexOf(from, indentOf(line).lead.length);
   const after = line.slice(at + from.length);
-  lines[item.startLine] = `${text.slice(0, cut)}${line.slice(0, at)}${token}${after.trim() === "" ? " " : after}`;
+  const bare = typeof item.node.checked === "boolean" ? "" : " ";
+  lines[item.startLine] = `${text.slice(0, cut)}${line.slice(0, at)}${token}${after.trim() === "" ? bare : after}`;
 }
 
 /** Lift the run and put its later siblings under its last item, a new numbered sublist counted
@@ -1153,7 +1158,7 @@ interface KeyModel {
  *  (`list-tab.ts`, `touchesParagraph`): each end where R7 reads it (`r7Offset`), held to its own
  *  item's words, which an item without words on its marker line has empty at its marker; an empty
  *  item's words are touched where an end reaches them, any other item's where the selection takes
- *  in one of their characters. */
+ *  in one of their characters, or where both ends, so held, meet in them, as a caret would. */
 function keyModel(
   text: string,
   parse: (text: string) => MdNode,
@@ -1251,9 +1256,13 @@ function keyModel(
     };
     const from = end(spec.from);
     const to = end(spec.to);
+    // Where both ends meet, as a selection from an item's marker line to the very start of its
+    // words, which takes none of their characters, the editor collapses the selection and acts as
+    // for a caret there, on the item whose words hold it.
+    const collapsed = from === to;
     touched = items.flatMap((_, index) => {
       const [start, stop] = words[index];
-      const hit = start === stop ? from <= stop && start <= to : from < stop && start < to;
+      const hit = start === stop || collapsed ? from <= stop && start <= to : from < stop && start < to;
       return hit || laterWords[index].some(([first, last]) => from < last && first < to) ? [index] : [];
     });
   } else touched = [acting(spec.from)].filter((index) => index !== -1);
@@ -1266,12 +1275,16 @@ function keyModel(
   const item = items[touched[0]];
   const at = spec.key === "Enter" ? editorCaret(reading, reading.offsetIn(r7Offset(text, places, spec.from, spec.key, spec.scope))) : -1;
   const line = at === -1 ? -1 : lineOf(boxStarts, at);
+  const first = item?.node.children?.[0];
   const words = (item?.node.children ?? []).find((block) => {
     if (block.type !== "paragraph") return false;
     const start = block.position?.start.offset ?? -1;
     const end = block.position?.end?.offset ?? -1;
     return start >= 0 && end >= 0 && lineOf(boxStarts, start) <= line && line <= lineOf(boxStarts, end);
-  }) ?? (item !== undefined && line === item.startLine && item.node.children?.[0]?.type === "paragraph" ? item.node.children[0] : undefined);
+  }) ?? (first?.type === "paragraph" && item !== undefined &&
+    // On the marker line, or on the line of a task's box alone under its bare marker, which goes
+    // with the paragraph the box opens.
+    (line === item.startLine || (item.startLine < line && line < lineOf(boxStarts, first.position?.start.offset ?? 0))) ? first : undefined);
   const caret = words === undefined ? -1 : at;
   const wordless = caret !== -1 && words !== undefined && places[kept.indexOf(touched[0])]?.box === undefined &&
     caret >= (words.children?.[0]?.position?.start.offset ?? words.position?.start.offset ?? caret) &&
@@ -1343,18 +1356,19 @@ function wordsAfter(text: string, paragraph: MdNode, definitions: ReadonlyMap<st
     (leaf.kind === "text" ? /[^ \t\r\n]/.test(leaf.source.slice(Math.max(0, offset - leaf.start), until - leaf.start)) : leaf.value !== HARD_BREAK && /\S/.test(leaf.value)));
 }
 
-/** Whether a backslash hard break outside every link starts at `offset` of `text` or after it on
- *  its line, in `paragraph`. The editor's Enter there carries the break into the new item, so the
- *  key's new marker line holds it (table v45 O2: `- Zed‸\` / `  More` gives `- Zed` / `- \` /
- *  `  More`); a new marker line under the caret's line would leave the backslash ending the split
- *  item's words, where it reads as a literal one. A break inside a link stays inside it, and the
- *  link closes after it. */
+/** Whether a hard break outside every link stands after `offset` of `text` on its line, in
+ *  `paragraph`: a backslash break that starts at `offset` or after it, or the blanks of a two-space
+ *  break that end the line, the caret before the line's end. The editor's Enter there carries the
+ *  break into the new item, so the key's new marker line holds it (table v45 O2: `- Zed‸\` /
+ *  `  More` gives `- Zed` / `- \` / `  More`); a new marker line under the caret's line would leave
+ *  a backslash ending the split item's words, where it reads as a literal one, or drop a two-space
+ *  break. A break inside a link stays inside it, and the link closes after it. */
 function breakAfter(text: string, paragraph: MdNode, definitions: ReadonlyMap<string, string>, offset: number): boolean {
   const lineEnd = text.indexOf("\n", offset);
   const until = lineEnd === -1 ? text.length : lineEnd;
   return markdownLeaves(text, paragraph.children ?? [], definitions).some((leaf) =>
-    leaf.kind === "atom" && leaf.value === HARD_BREAK && text[leaf.start] === "\\" && leaf.start >= offset && leaf.start < until &&
-    !leaf.marks.some((mark) => mark.startsWith("link:")));
+    leaf.kind === "atom" && leaf.value === HARD_BREAK && leaf.start < until && !leaf.marks.some((mark) => mark.startsWith("link:")) &&
+    (text[leaf.start] === "\\" ? leaf.start >= offset : leaf.end > offset && offset < until));
 }
 
 /** The editor's own list items (`editorItems`) right before its key and right after it, and
@@ -2218,9 +2232,21 @@ function splitCandidate(
   const blankHead = (text: string) => new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}[ \\t]*$`).test(text);
   const { column, lead, token: next } = newItemStart(lines, reading.items, item);
   const inline = words === undefined ? [] : markdownLeaves(reading.text, words.children ?? [], reading.definitions);
+  // A two-space break that ends the caret's line with only blanks before it goes into the new item,
+  // as the editor's Enter carries it, written as a backslash: blanks after the new marker would
+  // read as no break.
+  const lineEnd = starts[caretLine] + lines[caretLine].length;
+  if (/^[ \t]+$/.test(rest) && inline.some((leaf) => leaf.kind === "atom" && leaf.value === HARD_BREAK && reading.text[leaf.start] !== "\\" &&
+    leaf.start < lineEnd && leaf.end > offset && !leaf.marks.some((mark) => mark.startsWith("link:")))) {
+    head = head.replace(/[ \t]+$/, "");
+    rest = "\\";
+  }
   const precedingIndex = inline.findLastIndex((leaf) => leaf.start < offset);
   const preceding = inline[precedingIndex];
-  const completedRun = preceding?.kind === "atom" && preceding.value === HARD_BREAK && preceding.end <= offset;
+  // A break inside a link ends no run the caret completes past the link's closing delimiter: the
+  // split item keeps that link as written. A caret still inside the link completes the run.
+  const completedRun = preceding?.kind === "atom" && preceding.value === HARD_BREAK && preceding.end <= offset &&
+    (!preceding.marks.some((mark) => mark.startsWith("link:")) || cut.some((mark) => mark.link));
   if (completedRun) {
     let firstBreak = precedingIndex;
     while (firstBreak > 0 && inline[firstBreak - 1].kind === "atom" && inline[firstBreak - 1].value === HARD_BREAK) firstBreak--;
@@ -2757,7 +2783,10 @@ function movedLine(reading: BoxReading, originalLines: readonly string[], placed
     const trimmed = line.trimEnd();
     // A new numbered sublist's first item is counted from 1, so its number may differ from the
     // token read before the key; R7's removal of an empty item's marker leaves no marker to follow.
+    // A task whose box opens the next line keeps its marker bare: a blank after it makes the box
+    // words.
     const endsInMarker = /^\d/.test(token) ? new RegExp(`\\d{1,9}\\${token.slice(-1)}$`).test(trimmed) : trimmed.endsWith(token);
+    if (endsInMarker && typeof empty.node.checked === "boolean") return trimmed;
     return endsInMarker || /[ \t]\[[ x]\]$/.test(trimmed) ? `${trimmed} ` : line;
   }
   const original = originalLines[index];
@@ -2855,21 +2884,37 @@ function plainMoveWith(
       newItemEnd = keptLine.length;
       splitEmpty = true;
       moveLaterLines(lines, literalLines, item.startLine + 1, item.endLine, lead, column + item.width, column + token.length + 1, moved);
-    } else if (taskStateOf(reading.text, item.node) !== null && /^[ \t]+\[[ xX]\][ \t]*$/.test(originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length)) &&
-      paragraph !== undefined && paragraph === content[0] && lineOf(lineStarts(reading.text), firstWordOf(reading, paragraph)) === item.startLine + 1 &&
-      offset <= firstWordOf(reading, paragraph)) {
-      // A task whose box ends its marker line and whose words open on the next line, with the
-      // caret before them: O3 writes a new unchecked empty task above it, as above a box alone on
-      // its line, counts the kept item on and puts the caret before its first word.
+    } else if (taskStateOf(reading.text, item.node) !== null && /^(?:[ \t]+\[[ xX\t]\][ \t]*)?$/.test(originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length)) &&
+      paragraph !== undefined && paragraph === content[0] && offset <= firstWordOf(reading, paragraph) &&
+      (lineOf(lineStarts(reading.text), firstWordOf(reading, paragraph)) === item.startLine + 1 ||
+        (lineOf(lineStarts(reading.text), firstWordOf(reading, paragraph)) === item.startLine + 2 &&
+          originalLines[item.startLine].length === reading.items[index].markerIndex + item.token.length))) {
+      // A task whose box ends its marker line and whose words open on the next line, or whose box
+      // opens the line under its bare marker, its words on that line or alone on the one after,
+      // with the caret before them: O3 writes a new unchecked empty task above it, as above a box
+      // alone on its line, counts the kept item on and puts the caret before its first word. A
+      // footnote label or an outer item that opens the marker line stays on the new task's line,
+      // and the kept item goes at the new item's column, as for a box alone below. A bare kept
+      // marker stays bare, its box line moving by the digit its number gains.
       const { column, lead, token } = newItemStart(lines, items, item);
-      const kept = countedOnBoxLine(originalLines[item.startLine], reading.items[index].markerIndex, item.token, token);
-      lines[item.startLine] = `${lead}${" ".repeat(column)}${item.token} [ ] \n${kept.line}`;
+      const marker = reading.items[index].markerIndex;
+      const markerLine = originalLines[item.startLine];
+      const kept = markerLine.length === marker + item.token.length
+        ? { line: `${markerLine.slice(0, marker)}${token}`, shift: token.length - item.token.length }
+        : countedOnBoxLine(markerLine, marker, item.token, token);
+      const prefixed = item.labels.length > 0 || items.some((each) => each.startLine === item.startLine && each.markerIndex < item.markerIndex);
+      const keptLine = prefixed ? `${lead}${" ".repeat(column)}${kept.line.slice(marker)}` : kept.line;
+      lines[item.startLine] = prefixed
+        ? `${originalLines[item.startLine].slice(0, marker)}${item.token} [ ] \n${keptLine}`
+        : `${lead}${" ".repeat(column)}${item.token} [ ] \n${keptLine}`;
       moved.add(item.startLine);
       above = true;
       const next = item.startLine + 1;
       if (kept.shift !== 0) moveLaterLines(lines, literalLines, next, item.endLine, lead, column + item.width, column + item.width + kept.shift, moved);
-      const shifted = moved.has(next) ? lines[next].length - originalLines[next].length : 0;
-      newItemEnd = kept.line.length + 1 + firstWordOf(reading, paragraph) - lineStarts(reading.text)[next] + shifted;
+      const wordLine = lineOf(lineStarts(reading.text), firstWordOf(reading, paragraph));
+      let shifted = 0;
+      for (let line = next; line <= wordLine; line++) if (moved.has(line)) shifted += lines[line].length - originalLines[line].length;
+      newItemEnd = keptLine.length + 1 + firstWordOf(reading, paragraph) - lineStarts(reading.text)[next] + shifted;
     } else if (wordless !== undefined && !empty) {
       const { column, lead, token } = newItemStart(lines, items, item);
       const task = taskStateOf(reading.text, item.node) !== null;
@@ -3024,7 +3069,7 @@ function plainMoveWith(
       if (source !== undefined && text !== result[index].text) final[reading.sourceLines.indexOf(source)] = text;
     }
   }
-  return {
+  const move: PlainMove = {
     above,
     closingFence,
     inserted,
@@ -3038,6 +3083,7 @@ function plainMoveWith(
     splitEmpty,
     taken,
   };
+  return spec.key === "Enter" ? move : movedTabWordsKept(reading, move, parse);
 }
 
 /** The independent line move shared by refusal checking and the diagnostic plain-text seam. At
@@ -4047,32 +4093,81 @@ function tabBoxTasks(text: string, tree: MdNode): Set<number> {
   return found;
 }
 
+/** Whether GFM reads the box at `at` of `text` as a list item's own task box, or would where words
+ *  followed it on its line: a box alone reads as words, and the editor escapes one that a move
+ *  puts where a box with words would be a task. */
+function opensTask(text: string, at: number, parse: (text: string) => MdNode): boolean {
+  const end = text.indexOf("\n", at);
+  const lineEnd = end === -1 ? text.length : end;
+  const probe = /^[ \t]*$/.test(text.slice(at + 3, lineEnd)) ? `${text.slice(0, at + 3)} x${text.slice(lineEnd)}` : text;
+  let found = false;
+  const visit = (node: MdNode) => {
+    if (node.type === "listItem" && typeof node.checked === "boolean") {
+      const from = node.position?.start.offset ?? 0;
+      const to = node.children?.[0]?.position?.start.offset ?? from;
+      const boxes = [...probe.slice(from, to).matchAll(/\[[ xX\t]\]/g)];
+      if (from + (boxes.at(-1)?.index ?? -Infinity) === at) found = true;
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(parse(probe));
+  return found;
+}
+
+/** For Tab and Shift+Tab: `move` with a backslash before each box, `[ ]`, `[x]`, `[X]` or `[\t]`,
+ *  that opened an item's words as words before the key, and would not have opened a task there
+ *  with words after it, on a line the move puts at a column or a place where GFM reads the box as
+ *  a task's (`opensTask`): a `[\t]` whose tab the move makes one column wide, or box-shaped words
+ *  that a join puts onto the marker line. The box keeps its bytes and stays words, as the editor
+ *  escapes it and as the newline key's forms do (`movedTabBoxesKept`). */
+function movedTabWordsKept(reading: BoxReading, move: PlainMove, parse: (text: string) => MdNode): PlainMove {
+  const result = plainLinesOf(reading, move);
+  const text = result.map((each) => each.text).join("\n");
+  const starts = lineStarts(reading.text);
+  const rows = lineStarts(text);
+  const lines = [...move.lines];
+  for (const item of reading.items) {
+    const first = item.node.children?.[0];
+    const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+    if (typeof item.node.checked === "boolean" || at === undefined || !/^\[[ xX\t]\]/.test(reading.text.slice(at, at + 3)) || opensTask(reading.text, at, parse)) continue;
+    const boxLine = lineOf(starts, at);
+    const line = move.removed.has(boxLine) ? item.startLine : boxLine;
+    const end = reading.text.indexOf("\n", at);
+    const rest = reading.text.slice(at, end === -1 ? undefined : end);
+    const row = result.findIndex((each) => each.source !== undefined && each.source === reading.sourceLines[line]);
+    const column = lines[line].length - rest.length;
+    if (!move.moved.has(line) || row === -1 || !lines[line].endsWith(rest) || !opensTask(text, rows[row] + column, parse)) continue;
+    lines[line] = `${lines[line].slice(0, column)}\\${lines[line].slice(column)}`;
+  }
+  return { ...move, lines };
+}
+
 /** The offset in `form`'s text of the box at `at`, an offset of the box reading's text, where
- *  `form` keeps that box's line with every byte from the box on: the line whose source is the
- *  box's, `form`'s new item's line aside. */
+ *  `form` keeps that box's line with every byte from the box on: a line whose source is the box's
+ *  and that ends with those bytes, `form`'s new item's line aside, as where a split above a kept
+ *  box writes the new item on a line of the same source. */
 function boxInForm(reading: BoxReading, form: NewlineForm, at: number): number | undefined {
   const starts = lineStarts(reading.text);
   const line = lineOf(starts, at);
   const rest = reading.text.split("\n")[line].slice(at - starts[line]);
-  const formLine = form.sources.indexOf(reading.sourceLines[line]);
-  const written = form.text.split("\n")[formLine];
-  if (formLine === -1 || formLine === form.madeLine || !written.endsWith(rest)) return undefined;
-  return lineStarts(form.text)[formLine] + written.length - rest.length;
+  const lines = form.text.split("\n");
+  const formLine = lines.findIndex((written, index) => form.sources[index] === reading.sourceLines[line] && index !== form.madeLine && written.endsWith(rest));
+  return formLine === -1 ? undefined : lineStarts(form.text)[formLine] + lines[formLine].length - rest.length;
 }
 
 /** `form` with a backslash before each `[\t]` box that opened an item's words as words before the
- *  key, on a line `form` moves to a column where GFM reads the box as a task's (the architect's
- *  ruling on PL5): the box keeps its bytes, R2's, and stays words, as the editor escapes it. */
+ *  key, and would not have opened a task there with words after it, on a line `form` moves to a
+ *  column where GFM reads the box as a task's, words after it or not (`opensTask`): the box keeps
+ *  its bytes and stays words, as the editor escapes it. */
 function movedTabBoxesKept(model: KeyModel, form: NewlineForm, parse: (text: string) => MdNode): NewlineForm {
   const { reading } = model;
-  const tasks = tabBoxTasks(form.text, parse(form.text));
   const escaped = reading.items
     .flatMap((item) => {
       const first = item.node.children?.[0];
       const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
-      if (typeof item.node.checked === "boolean" || at === undefined || !reading.text.startsWith("[\t]", at)) return [];
+      if (typeof item.node.checked === "boolean" || at === undefined || !reading.text.startsWith("[\t]", at) || opensTask(reading.text, at, parse)) return [];
       const moved = boxInForm(reading, form, at);
-      return moved !== undefined && tasks.has(moved) ? [moved] : [];
+      return moved !== undefined && opensTask(form.text, moved, parse) ? [moved] : [];
     })
     .sort((a, b) => b - a);
   if (escaped.length === 0) return form;
@@ -4126,8 +4221,8 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
     sources: sources.map((each, line) => each ?? (line === madeLine ? reading.sourceLines[model.wordless ?? item.startLine] : undefined)),
   };
   const base = newlineKeyForm(model, structural);
-  // The architect's ruling L2: a change on an empty item right after an HTML block of kinds 1 to
-  // 5 that stays open there changes nothing (X1), whatever its forms read, since no blank line
+  // A change on an empty item right after an HTML block of kinds 1 to 5 that stays open there
+  // changes nothing, under the later-block refusal, whatever its forms read, since no blank line
   // ends that block and the line the change leaves can go on with it. A new item without words
   // stands right after its own words, never after such a block. Where the plain move changes no
   // block, as a lift out of the block's holder does not, the open block itself is the witness: the

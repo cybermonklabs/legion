@@ -1977,13 +1977,17 @@ export const BOX_THREW = "box-threw";
 /** The box changed its text otherwise than by exactly one native command that gives the change,
  *  or issued one where its text did not change (`BoxConduct.breaches`, `nativeEditBreach`). */
 export const NATIVE_EDIT_BREACH = "native-edit-breach";
+/** The independent model threw on the text the key met, as on a newline intent it has no form or
+ *  named refusal for: the case is listed with the model's error and judged no further. */
+export const MODEL_THREW = "model-threw";
 /** The classes that fail the gate: `differs` (the items or blocks differ), `path-differs` (after
  *  typing, the textarea's paths disagree where the editor's agree: `pathsDiffering`),
  *  `taken-differs` (the items and blocks are the same, and one box took the key and the other did
  *  not), `no-op-changed` (`NO_OP_CHANGED`), `held-editor-moved` and `held-unwitnessed` (a kept box
  *  the editor's document does not hold to), `box-threw` and `native-edit-breach` (what the box's
- *  own code did besides its text) and `render-error` (the writer refused the document). */
-export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGED, HELD_EDITOR_MOVED, HELD_UNWITNESSED, BOX_THREW, NATIVE_EDIT_BREACH, "render-error"];
+ *  own code did besides its text), `render-error` (the writer refused the document) and
+ *  `model-threw` (`MODEL_THREW`). */
+export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGED, HELD_EDITOR_MOVED, HELD_UNWITNESSED, BOX_THREW, NATIVE_EDIT_BREACH, "render-error", MODEL_THREW];
 /** The editor's stored Markdown loses words or list items that the textarea keeps, where no named
  *  difference applies, right after the key or after typing: the textarea's items and blocks read
  *  as the editor's own document's (`editorItems`, `editorBlocks` of its document), and the stored
