@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/principal"
@@ -1107,6 +1108,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
 		}
 	}
+	for i, table := range args.IndexUpkeepTables {
+		if bus.HoldsSeed(table) {
+			return fmt.Sprintf("indexUpkeepTables[%d]", i), true
+		}
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -1221,6 +1227,10 @@ type Dispatch struct {
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
+// databaseGauge is whether the input of that name is true, where the app renders
+// DISPATCH_DATABASE_GAUGE with the connection name the proxy connects to (a Pulumi Input, and so
+// no field here); indexUpkeepTables is what DISPATCH_INDEX_UPKEEP_TABLES renders, empty where
+// nothing renders.
 // callerOwnsNetworkAdmissionAndSeedIam is the input of that name, where the network half registers
 // no Router, RouterNat or Connection. natsSeedGrantsByName and natsSeedGrantsByUID decide the NATS
 // seed's grants, once, for the database half and the pods' credential alike: by name where the
@@ -1244,6 +1254,8 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	issueCreateScope                            bool
+	databaseGauge                               bool
+	indexUpkeepTables                           []string
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
 	legionStateTokens                           []string
@@ -1620,6 +1632,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"databaseGauge", args.DatabaseGauge != nil},
+		{"indexUpkeepTables", len(args.IndexUpkeepTables) > 0},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1990,6 +2004,24 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q must be written as the network it names, %s", i, cidr, prefix.Masked())
 		case errors.Is(err, netaddr.ErrRangeEveryPeer):
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges, such as 130.211.0.0/22", i, cidr)
+		}
+	}
+	return nil
+}
+
+// refuseDispatchIndexUpkeepTables holds each indexUpkeepTables entry to Dispatch's own reader of
+// DISPATCH_INDEX_UPKEEP_TABLES (namedtables.Parse), which refuses the boot on an entry it cannot
+// read, so no pod is rendered with a list its boot refuses. That reader takes an empty setting as
+// naming no table, so an empty or blank entry is refused here by a rule of its own: joined with
+// the others it would be an empty entry of the setting, which the reader refuses. A seed in an
+// entry is refused already, so a refusal may quote one.
+func refuseDispatchIndexUpkeepTables(tables []string) error {
+	for i, table := range tables {
+		if strings.TrimSpace(table) == "" {
+			return core.InputErrorf("indexUpkeepTables", "indexUpkeepTables[%d] %q names no table: write <schema>.<table> or <schema>.<prefix>*", i, table)
+		}
+		if _, err := namedtables.Parse(table); err != nil {
+			return core.InputErrorf("indexUpkeepTables", "indexUpkeepTables[%d] %q: %v", i, table, err)
 		}
 	}
 	return nil
@@ -2558,6 +2590,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchIndexUpkeepTables(args.IndexUpkeepTables); err != nil {
+		return dispatchSettings{}, err
+	}
 	// The app's two images, which the app's pod runs in either mode: they belong to no group, so
 	// every consumer sets both and neither refusal trails a clause. The front door's two are the
 	// tailnet group's, held to this same digest rule by that group's own function.
@@ -2755,6 +2790,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.issueCreateScope = args.IssueCreateScope
+	s.databaseGauge = args.DatabaseGauge != nil && *args.DatabaseGauge
+	s.indexUpkeepTables = slices.Clone(args.IndexUpkeepTables)
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
