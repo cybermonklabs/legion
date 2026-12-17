@@ -7,6 +7,7 @@ Code did; it decides no recovery itself. scripts/e2e/docs/claude-crash-recovery.
 row and control claims."""
 import argparse
 import base64
+import codecs
 import ctypes
 import datetime
 import errno
@@ -347,7 +348,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if main and c.slow and c.slow[0] in last and not tool_result:
             c.event('provider_slow', number=number, seconds=c.slow[1])
             time.sleep(c.slow[1])
-        blocks = [{'type': 'text', 'text': 'CRASH_FIXTURE_ACK'}]
+        # With answer_words each main answer's text names its request, so a later model request
+        # shows which answer it carries and how often.
+        blocks = [{'type': 'text', 'text': f'CF_ANSWER_{number}' if main and c.answer_words else 'CRASH_FIXTURE_ACK'}]
         reason = 'end_turn'
         kind = 'text' if main else ('title' if b'"output_config"' in raw else 'side')
         tools = [t.get('name') for t in body.get('tools') or []]
@@ -392,7 +395,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': command, 'description': 'Append the crash fixture effect witness'}}]
             reason, kind = 'tool_use', 'effect'
-        mid = 'msg_fixture_' + str(number)
+        # A main answer to a turn of the words unnamed names no message id, so Claude Code's line of
+        # it names none either.
+        mid = '' if main and c.unnamed and c.unnamed in last and not tool_result else 'msg_fixture_' + str(number)
         model = body.get('model', 'claude-sonnet-4-5')
         start = dict(id=mid, type='message', role='assistant', model=model, content=[],
                      stop_reason=None, stop_sequence=None, usage=dict(input_tokens=100, output_tokens=0))
@@ -478,6 +483,8 @@ class Case:
         self.slow = None
         # Holds the model request of the turn Claude Code runs for its own finished background task.
         self.own_gate = None
+        self.answer_words = False
+        self.unnamed = None
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
         # leaving that variable out; capture is whether its capture must start.
         self.env = {}
@@ -669,12 +676,14 @@ class Case:
         generation['envoy'] = dict(server=None, why='the native ended before it started the claude-envoy server' if not same_process(native)
                                    else 'no claude-envoy server under the native in 60 s')
 
-    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True, mode=None, trace=False):
+    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True, mode=None, trace=False, held=None):
         """Starts a generation: in a fresh workspace, or with relaunch in the kept one, after the
         launcher's restore. With envoy it returns once the claude-envoy server runs under Claude Code;
         a row that stops the native at once starts it without. mode names the bridge, where it is not
         the row's: seam for the test binary with the helper. With trace the bridge runs under strace -f,
-        which records Claude Code's calls on the transcript's path and on what lose_writes points it at."""
+        which records Claude Code's calls on the transcript's path and on what lose_writes points it at.
+        held names a seam event of the helper that holds the start before Claude Code starts: the start
+        returns that event once the helper logs it, and kill_held ends the generation."""
         if self.native is not None:
             require(not same_process(self.native), 'an earlier native process still lives at the replacement start')
         self.gen += 1
@@ -730,7 +739,9 @@ class Case:
             setup(self.args.strace, 'a traced generation needs --strace')
             self.trace_file = self.d / f'g{self.gen}.strace'
             paths = [transcript_at(self), Path('/dev/full'), shm_copy(self)]
-            command = [str(self.args.strace), '-f', '-qq', '-yy', '-ttt', '-s', '65536', '--seccomp-bpf', '-o', str(self.trace_file),
+            # A batch Claude Code writes can pass 64 KiB (its api-request-shape row holds the system
+            # prompt), and the rows after that row are the failed write's witness of the turn.
+            command = [str(self.args.strace), '-f', '-qq', '-yy', '-ttt', '-s', '4194304', '--seccomp-bpf', '-o', str(self.trace_file),
                        '-e', 'trace=' + TRACED_CALLS, '-e', 'signal=none'] + [a for p in paths for a in ('-P', str(p))] + ['--'] + command
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
@@ -740,6 +751,14 @@ class Case:
         self.event('bridge_spawned', identity=bridge, argv=args, env=environ, control=control, binary_sha256=digest, traced=trace)
         if self.gen_mode == 'seam':
             wait_for(lambda: (self.g / 'control.sock').exists(), 'helper control socket')
+        if held:
+            event = wait_for(lambda: next((e for e in records(self.g / 'seams.jsonl') if e.get('event') == held), None),
+                             f'the start held at {held}', 60)
+            self.result['generations'].append(dict(generation=self.gen, mode=self.gen_mode, binary=control or 'bridge.test', binary_sha256=digest,
+                                                   bridge=bridge, native=None, held=event, envoy=None,
+                                                   launcher_restore=dict(resumed=not seed, workspace='kept' if relaunch else 'fresh',
+                                                                         files=restored, after_restore=acts)))
+            return event
         self.inbox = wait_for(lambda: next(self.inboxtmp.glob('legion-claude-*/inbox.sock'), None), 'bridge inbox socket')
 
         def native():
@@ -1018,6 +1037,24 @@ class Case:
                         ignore=lambda _, names: [n for n in names if n.endswith('.sock')])
         foreign = [r for r in handovers if r.get('id') not in self.sent]
         setup(not foreign, 'the bridge handed over a frame the fixture did not send: ' + json.dumps(foreign))
+        return durable
+
+    def kill_held(self):
+        """Kills a generation start(held=…) holds before Claude Code starts, the keeper with it, at
+        once, as a kill during the start's repair; answers the journal's row then."""
+        self.keeper.kill()
+        self.keeper.wait(timeout=10)
+        os.killpg(self.p.pid, signal.SIGKILL)
+        self.p.wait(timeout=10)
+        self.event('held_start_killed', returncode=self.p.returncode)
+        self.outfile.close()
+        self.errfile.close()
+        self.p = None
+        durable = self.row(self.journal) or b''
+        physical = self.journal.read_bytes() if self.journal.exists() else b''
+        self.result['generations'][-1]['journal_restore'] = dict(physical_sha256=sha(physical), physical_bytes=len(physical),
+                                                                 store_sha256=sha(durable), store_bytes=len(durable))
+        shutil.copytree(self.g, self.d / f'g{self.gen}.seams', ignore=lambda _, names: [n for n in names if n.endswith('.sock')])
         return durable
 
     def prepare(self, trace=False):
@@ -3827,6 +3864,398 @@ def lost_write_probe(c):
     require(taken(later) and same_process(c.native), "Claude Code did not go on after the lost write: " + repr(later))
 
 
+# The rows of a Legion-owned recovery record: each loses a write of Claude Code's while it lives
+# (lose_writes, in a traced generation of the released bridge), lets the session go on, restarts it
+# as a new pod would (a kill, then the launcher's restore from the session table), and judges the
+# repair that start makes through each consumer the rig reaches. A variant repeats the recovery
+# after a kill during the repair (interrupted) or after the session table kept the repair's record
+# and answered it with an error (unanswered); each runs that start on the helper with the seam
+# OWNED_SEAMS names.
+OWNED_SEAMS = {
+    'interrupted': ('hold_repair', "a start writes the repair's record within microseconds of its rows, before Claude Code starts, so "
+                    'no outside kill lands between the rows and the record'),
+    'unanswered': ('fail_repair_store', "no outside act makes the session table keep the repair's record and answer it with an error"),
+}
+# The consumers the rig cannot reach, and what each needs.
+OWNED_UNREACHED = {
+    'live view and its reload': "Dispatch's served live view and a browser; the rig runs no Dispatch. The view reads the agent stream the "
+                                "claude-envoy server publishes from the transcript (claude-transcript.ts, which reads legion.repair and "
+                                'legion.display_id); its unit carrier there is no real consumer',
+    'earlier history': "the same served view's history read, from the same reader",
+    "Dispatch's transcript read": "a served Dispatch that asks the session's claude-envoy server for its transcript",
+}
+
+
+def strace_buffer(args):
+    """The bytes of the buffer an strace write call shows (-s bounds them), and whether strace cut
+    it short."""
+    found = re.match(r'\d+<(?:[^<>]|<[^<>]*>)*>, "(.*)"(\.\.\.)?, \d+$', args, re.S)
+    if not found:
+        return b'', True
+    return codecs.escape_decode(found.group(1).encode())[0], bool(found.group(2))
+
+
+def failed_rows(c, lost):
+    """The rows of each failed write Claude Code's own threads made while lose_writes held the
+    path, once each, in order: its own record of each row, with the parent and branch it gave it,
+    an independent source of what the repair writes back."""
+    tasks, target = set(lost['tasks']), re.escape(lost['target'])
+    rows, seen = [], set()
+    for call in strace_calls(c.trace_file):
+        if not (lost['began'] <= call['time'] <= lost['ended'] and call['tid'] in tasks and call['name'] in WRITE_CALLS
+                and re.match(r'\d+<' + target + r'[<>]', call['args']) and call['result'].startswith('-1 ')):
+            continue
+        data, cut = strace_buffer(call['args'])
+        lines = data.split(b'\n')
+        for i, line in enumerate(lines):
+            if cut and i == len(lines) - 1:
+                break
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            key = row.get('uuid') or json.dumps(row, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+    return rows
+
+
+def turn_ends(c, words, seconds=90):
+    """Waits for the turn of a frame of words: its model request, a closing text answer after it,
+    the bridge's word that no turn runs, and Claude Code's flush of the turn's last rows; answers
+    the turn's first model request's number."""
+    first = wait_for(lambda: next((r['number'] for r in c.requests if words in json.dumps(r['body'])), None),
+                     "the turn's model request", 60)
+    wait_for(lambda: any(x['number'] >= first and x['kind'] == 'text' for x in c.responses), "the turn's closing answer", seconds)
+    wait_for(c.idle, 'the end of the turn', seconds)
+    time.sleep(3)
+    return first
+
+
+def frame_of(words):
+    """A person's Send of words, marked for receipts."""
+    attempt = str(uuid.uuid4())
+    return dict(id='delivery-' + attempt, uuid=attempt, message=str(uuid.uuid4()), content=words, take_receipts=True)
+
+
+def lost_turn_start(c):
+    """A person's Send that starts a turn whose answer calls a tool: the Send's row, the call, the
+    tool's result and the closing answer, which names a message id, go in the lost write."""
+    c.tool = True
+    c.new_attempt()
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.tool = False
+    return dict(frames=[c.frame], lost=lost, answers=[answer])
+
+
+def lost_unnamed(c):
+    """A person's Send whose closing answer names no message id, as Claude Code shows an answer the
+    provider gave none: the Send's row and that answer go in the lost write."""
+    c.new_attempt()
+    c.unnamed = c.token
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.unnamed = None
+    return dict(frames=[c.frame], lost=lost, answers=[answer])
+
+
+OWNED_FIXTURES = {
+    'turn-start': lost_turn_start,
+    'unnamed-answer': lost_unnamed,
+}
+
+
+def conversation(body):
+    """The model request's conversation as (role, block type, words) per block: a text block's
+    text, a tool call's id, a tool result's call id."""
+    out = []
+    for message in body.get('messages', []):
+        content = message.get('content')
+        for block in [dict(type='text', text=content)] if isinstance(content, str) else content or []:
+            kind = block.get('type')
+            words = block.get('text') if kind == 'text' else block.get('id') if kind == 'tool_use' else block.get('tool_use_id')
+            out.append((message.get('role'), kind, words or ''))
+    return out
+
+
+def chain_to_leaf(rows):
+    """The rows a resume follows: from the newest conversation row no row rests on, back by parent."""
+    by_uuid = {r['uuid']: r for r in rows if r.get('uuid')}
+    parents = {r.get('parentUuid') for r in rows}
+    leaves = [r for r in rows if r.get('uuid') and r['uuid'] not in parents and r.get('type') in ('user', 'assistant')
+              and not r.get('isSidechain')]
+    if not leaves:
+        return []
+    leaf = max(leaves, key=lambda r: instant(r['timestamp']) if r.get('timestamp') else 0)
+    chain, seen, at = [], set(), leaf
+    while at is not None and at['uuid'] not in seen:
+        chain.append(at)
+        seen.add(at['uuid'])
+        at = by_uuid.get(at.get('parentUuid'))
+    return list(reversed(chain))
+
+
+def owned_rows(frames, failed):
+    """Each conversation row of the lost write the repair must bring back, as Claude Code's own
+    failed write held it: the user rows of frames, and every assistant and tool-result row."""
+    targets = {f['uuid'] for f in frames}
+    wanted = []
+    for row in failed:
+        if row.get('isSidechain') or row.get('type') not in ('user', 'assistant'):
+            continue
+        content = (row.get('message') or {}).get('content')
+        result = isinstance(content, list) and any(b.get('type') == 'tool_result' for b in content)
+        if row.get('uuid') in targets or row.get('type') == 'assistant' or result:
+            wanted.append(row)
+    return wanted
+
+
+def store_records(c):
+    return [json.loads(line) for line in (c.row(c.journal) or b'').splitlines() if line.strip()]
+
+
+def owned_live(c, frames, answers):
+    """The live session after the lost write: a later Send goes on, its row reaches the transcript
+    on a parent the transcript lacks, its model request carries the lost turn from Claude Code's
+    memory, and the lost Send gets no settled line, its row in no synced transcript."""
+    later = frame_of('CF_LATER_' + uuid.uuid4().hex)
+    receipts = Wire(c.inbox, dict(kind='receipts', id='fixture-live'))
+    c.wires.append(receipts)
+    answer = c.answer(c.send(later))
+    number = turn_ends(c, later['content'])
+    request = next(r for r in c.requests if r['number'] == number)
+    texts = user_texts(request['body'])
+    lines = []
+    while True:
+        try:
+            lines.append(receipts.read(3))
+        except (socket.timeout, OSError, AssertionError):
+            break
+    rows = [row for _, row in c.native_rows()]
+    later_row = next((r for r in rows if r.get('uuid') == later['uuid']), None)
+    c.fact(live_session=dict(
+        later=later, later_answer=answer, lost_sends_in_later_request={f['uuid']: texts.count(f['content']) for f in frames},
+        lost_send_answers=answers, receipt_lines=lines, later_row_parent=later_row and later_row.get('parentUuid'),
+        later_row_parent_in_transcript=bool(later_row) and any(r.get('uuid') == later_row.get('parentUuid') for r in rows),
+        gated='live-session part: no repair while Claude Code lives (decision 10(a)); fails until the root accepts the R2 reduction'))
+    setup(later_row, "the later Send's row did not reach the transcript")
+    return later
+
+
+def owned_repaired(c, wanted, later):
+    """The claim of the transcript once a start repaired the lost write: each lost row back once,
+    under the uuid and with the content Claude Code's own failed write gave it, labelled as Legion's,
+    an answer with Claude Code's message id where its line named one and a display identity and no
+    made-up id where it named none; every lost row and the later Send's row on the chain a resume
+    follows, in their order, the later Send's row after them."""
+    rows = [row for _, row in c.native_rows()]
+    problems, by_uuid = [], {}
+    for row in rows:
+        by_uuid.setdefault(row.get('uuid'), []).append(row)
+    for want in wanted:
+        got = by_uuid.get(want['uuid'], [])
+        if len(got) != 1:
+            problems.append(f"lost row {want['uuid']} ({want['type']}) is in the transcript {len(got)} times")
+            continue
+        row, native = got[0], want.get('message') or {}
+        label, message = row.get('legion') or {}, row.get('message') or {}
+        if label.get('repair') != 'lost_row':
+            problems.append(f"row {want['uuid']} is not labelled as Legion's lost row: {label}")
+        if message.get('content') != native.get('content'):
+            problems.append(f"row {want['uuid']} holds {json.dumps(message.get('content'))[:300]}, Claude Code wrote "
+                            f"{json.dumps(native.get('content'))[:300]}")
+        if want['type'] == 'assistant' and native.get('id') and message.get('id') != native.get('id'):
+            problems.append(f"answer {want['uuid']} names message id {message.get('id')!r}, Claude Code's line named {native.get('id')!r}")
+        if want['type'] == 'assistant' and not native.get('id') and (message.get('id') or not label.get('display_id')):
+            problems.append(f"answer {want['uuid']} with no message id has id {message.get('id')!r} and display identity "
+                            f"{label.get('display_id')!r}")
+    chain = [r['uuid'] for r in chain_to_leaf(rows)]
+    for want in wanted + [dict(uuid=later['uuid'], type='user')]:
+        if want['uuid'] not in chain:
+            problems.append(f"row {want['uuid']} ({want['type']}) is off the chain a resume follows")
+    positions = [chain.index(w['uuid']) for w in wanted if w['uuid'] in chain]
+    if positions != sorted(positions):
+        problems.append('the lost rows are out of their order on the chain a resume follows')
+    if later['uuid'] in chain and positions and chain.index(later['uuid']) < max(positions):
+        problems.append("the later Send's row comes before a lost row on the chain a resume follows")
+    return dict(repair_log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l],
+                rows=[dict(uuid=w['uuid'], type=w['type'], native_parent=w.get('parentUuid'),
+                           written_parent=(by_uuid.get(w['uuid']) or [{}])[0].get('parentUuid'),
+                           label=(by_uuid.get(w['uuid']) or [{}])[0].get('legion')) for w in wanted],
+                chain_tail=chain[-12:], problems=problems)
+
+
+def owned_resume(c, frames, wanted, later, label):
+    """Native resume and its next model request: a probe Send's request carries each lost Send's
+    words once and exactly, each lost answer, tool call and tool result once and in order, the
+    later Send after them, and nothing a repair made up: no interrupt or task-stopped notice and no
+    tool call twice."""
+    probe = frame_of('CF_PROBE_' + uuid.uuid4().hex)
+    answer = c.answer(c.send(probe))
+    number = turn_ends(c, probe['content'])
+    request = next(r for r in c.requests if r['number'] == number)
+    blocks = conversation(request['body'])
+    problems, order = [], []
+
+    def at(role, kind, words):
+        return [i for i, b in enumerate(blocks) if b == (role, kind, words)]
+    for want in wanted:
+        role = 'assistant' if want['type'] == 'assistant' else 'user'
+        for block in (want.get('message') or {}).get('content') or []:
+            kind = block.get('type') if isinstance(block, dict) else None
+            if kind not in ('text', 'tool_use', 'tool_result'):
+                continue
+            words = block.get('text') if kind == 'text' else block.get('id') if kind == 'tool_use' else block.get('tool_use_id')
+            found = at(role, kind, words)
+            if len(found) != 1:
+                problems.append(f'{role} {kind} {words[:60]!r} is in the next model request {len(found)} times')
+            else:
+                order.append(found[0])
+    for frame in frames:
+        near = [b for b in blocks if b[0] == 'user' and frame['content'] in b[2] and b[2] != frame['content']]
+        if near:
+            problems.append(f"the lost Send {frame['uuid']} reaches the model with words around it: {near[0][2][:200]!r}")
+        if len(at('user', 'text', frame['content'])) != 1:
+            problems.append(f"the lost Send {frame['uuid']} is in the next model request {len(at('user', 'text', frame['content']))} times")
+    later_at = at('user', 'text', later['content'])
+    if order != sorted(order):
+        problems.append('the lost turn reaches the model out of its order')
+    if len(later_at) != 1 or (order and later_at[0] < max(order)):
+        problems.append(f"the later Send is in the next model request at {later_at}, after the lost turn's blocks at {order}")
+    for _, _, words in blocks:
+        if 'interrupted' in words.lower() or 'task stopped' in words.lower():
+            problems.append(f'the next model request holds a notice the repair made up: {words[:200]!r}')
+    calls = [b[2] for b in blocks if b[1] == 'tool_use']
+    if len(calls) != len(set(calls)):
+        problems.append(f'a tool call reaches the model twice: {calls}')
+    c.fact(**{label: dict(probe=probe, answer=answer, request=number, blocks=len(blocks), problems=problems)})
+    return problems
+
+
+def settled_once(c, frames, label):
+    """Each lost Send gets one settled line and, once acknowledged, none again."""
+    wanted = {f['uuid'] for f in frames}
+    got, problems = {}, []
+    wire = Wire(c.inbox, dict(kind='receipts', id=label))
+    try:
+        end = time.monotonic() + 60
+        while time.monotonic() < end and len(got) < len(wanted):
+            try:
+                line = wire.read(max(1, end - time.monotonic()))
+            except (socket.timeout, OSError):
+                break
+            c.event('receipt', line=line)
+            if line.get('kind') == 'settled' and line.get('uuid') in wanted:
+                got[line['uuid']] = got.get(line['uuid'], 0) + 1
+                wire.send(dict(kind='ack', id=line['id'], uuid=line['uuid'], of='settled'))
+        time.sleep(1)
+    finally:
+        wire.close()
+    for attempt in sorted(wanted):
+        if got.get(attempt) != 1:
+            problems.append(f'the lost Send {attempt} got {got.get(attempt, 0)} settled lines')
+    again = Wire(c.inbox, dict(kind='receipts', id=label + '-again'))
+    try:
+        try:
+            extra = again.read(2)
+        except (socket.timeout, OSError):
+            extra = None
+        if extra and extra.get('uuid') in wanted:
+            problems.append('a settled line came again after its ack: ' + repr(extra))
+    finally:
+        again.close()
+    c.fact(**{label: dict(settled=got, problems=problems)})
+    return problems
+
+
+def owned_restart(c, variant):
+    """The restart that repairs: a fresh workspace from the session table; for a variant, first the
+    start its seam cuts, then a start on the released bridge that finishes the repair."""
+    if variant is not None:
+        seam, why = OWNED_SEAMS[variant]
+        held = 'sync_held' if variant == 'interrupted' else None
+        c.start(mode='seam', env={'CF_FAULT': seam}, held=held)
+        c.seam(seam)
+        c.result.setdefault('seam_generations', []).append(dict(generation=c.gen, seam=seam, why_no_release_path=why))
+        if held:
+            events = [e for e in records(c.g / 'seams.jsonl') if e.get('event') == held]
+            setup(any(r.get('kind') == 'repair_done' for r in events[-1].get('added') or []), "the start was not held at its repair's record")
+            c.fact(interrupted_start=dict(held=events[-1], log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l]))
+            c.kill_held()
+        else:
+            wait_for(lambda: 'is not durable, so the next start records it' in c.stderr(), "the start's word that its repair's record is not durable", 60)
+            unanswered = [e for e in records(c.g / 'seams.jsonl') if e.get('event') == 'append_unanswered']
+            setup(unanswered, "the session table did not keep the repair's record unanswered")
+            c.fact(unanswered_start=dict(appended=unanswered[-1], store_holds_repair_done=any(r.get('kind') == 'repair_done' for r in store_records(c)),
+                                         log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l]))
+            c.crash(stored=False)
+    c.start()
+
+
+def owned(c, fixture, variant=None):
+    """R, the named test `a Legion-owned recovery record preserves a lost write through every
+    consumer`, for one fixture: the lost write while Claude Code lives, the session going on, a
+    restart, the repair at that start, then each consumer: native resume and its next model request,
+    the launcher's save and restore, and another recovery after a later restart."""
+    c.answer_words = True
+    c.result['unreached_consumers'] = OWNED_UNREACHED
+    c.prepare(trace=True)
+    turn = OWNED_FIXTURES[fixture](c)
+    frames, lost = turn['frames'], turn['lost']
+    seen = witnessed(c, lost, frames[0]['content'])
+    setup(seen['native_failed'], "Claude Code's own write of the turn did not fail: " +
+          json.dumps(dict(failed=len(seen['failed']), opens=len(seen['opens_reaching_target']))))
+    failed = failed_rows(c, lost)
+    targets = {f['uuid'] for f in frames}
+    setup(not any(r.get('uuid') in targets for _, r in c.native_rows()), 'a row of a lost Send reached the transcript')
+    wanted = owned_rows(frames, failed)
+    setup(all(any(w['uuid'] == f['uuid'] for w in wanted) for f in frames), "a lost Send's row is in no failed write Claude Code made")
+    durable = store_records(c)
+    c.fact(lost_write=dict(method=lost['method'], target=lost['target'], native_failed=seen['native_failed'],
+                           failed_rows=[dict(uuid=r.get('uuid'), type=r.get('type'), parent=r.get('parentUuid'), branch=r.get('gitBranch'),
+                                             message_id=(r.get('message') or {}).get('id'), origin=r.get('origin')) for r in failed]),
+           delivered=[dict(frame=f, handover=[r for r in durable if r.get('kind') == 'handover' and r.get('uuid') == f['uuid']],
+                           take=[r for r in durable if r.get('kind') == 'take' and r.get('uuid') == f['uuid']]) for f in frames],
+           recovery_record=[dict(seq=r.get('seq'), row_uuid=r.get('row_uuid'), row=r.get('row'), shown=r.get('shown'))
+                            for r in durable if r.get('kind') == 'observed_row'],
+           sources=["the failed writes strace saw: Claude Code's own rows, their parents and branch", "the provider's answers and message ids",
+                    'the frames the fixture sent', "the journal's observed rows in the session table: the Legion-owned record"])
+    setup(any(r.get('kind') == 'observed_row' for r in durable), 'the session table holds no observed row of the lost turn')
+    later = owned_live(c, frames, turn['answers'])
+    c.crash()
+    owned_restart(c, variant)
+    repair = owned_repaired(c, wanted, later)
+    c.fact(repair=repair)
+    problems = list(repair['problems'])
+    problems += settled_once(c, frames, 'repaired_settled')
+    problems += owned_resume(c, frames, wanted, later, 'resume')
+    c.crash()
+    saved = c.row(c.transcript) or b''
+    c.fact(launcher_save=dict(transcript_bytes=len(saved), holds_each_lost_row=all(w['uuid'].encode() in saved for w in wanted)))
+    if not all(w['uuid'].encode() in saved for w in wanted):
+        problems.append("the launcher's save of the transcript lacks a repaired row")
+    c.start()
+    log = c.stderr()
+    if 'lost rows into' in log:
+        problems.append('a later start wrote lost rows again: ' + next(l for l in log.splitlines() if 'lost rows into' in l))
+    if any(r.get('uuid') in targets for _, r in c.committed('handover')):
+        problems.append('a later start handed a lost Send over again')
+    later_repair = owned_repaired(c, wanted, later)
+    c.fact(later_recovery=later_repair)
+    problems += later_repair['problems']
+    problems += owned_resume(c, frames, wanted, later, 'later_resume')
+    require(not problems, 'the repaired lost write fails its consumers: ' + ' | '.join(problems))
+
 
 ROWS = {
     'healthy-replay': healthy,
@@ -3870,9 +4299,12 @@ ROWS = {
     'steady-traffic': traffic,
     'lost-write-probe': lost_write_probe,
 }
+for _fixture in OWNED_FIXTURES:
+    for _variant in (None, 'interrupted', 'unanswered'):
+        ROWS['owned-' + _fixture + ('-' + _variant if _variant else '')] = lambda c, f=_fixture, v=_variant: owned(c, f, v)
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
 # lose_writes fails.
-TRACED_ROWS = {'lost-write-probe'}
+TRACED_ROWS = {'lost-write-probe'} | {name for name in ROWS if name.startswith('owned-')}
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
 CONTROLS = {
