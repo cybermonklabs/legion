@@ -315,8 +315,11 @@ export async function clock(ctx: RowContext): Promise<void> {
     await ctx.answeredAndDrawn(view, anchor);
     // The capture starts whatever the settings say; a project setting that names
     // ANTHROPIC_BASE_URL sends Claude Code's model calls past it, so the capture is on where the
-    // journal holds a response record of a model answer.
-    const captured = session.journalFile().some((record) => record.kind === "response");
+    // journal holds a response record with a model answer's bytes (a bodiless one, such as the
+    // answer to Claude Code's first call at its start, records no answer).
+    const captured = session
+      .journalFile()
+      .some((record) => record.kind === "response" && Number(record.bytes ?? 0) > 0);
     const samples: { token: string; displayMs?: number; toClaudeMs?: number }[] = [];
     for (let i = 1; i <= 20; i++) {
       const t = token(`clock${i}`);

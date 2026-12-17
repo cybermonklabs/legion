@@ -196,6 +196,7 @@ const CONTROLS: Record<string, string[]> = {
   "capture-holds-later": ["holds"],
   "sync-error-ignored": ["transcript-sync-display"],
   "stop-names-before-durable": ["unrecorded-local-stop"],
+  "rewrite-keeps-all": ["load-stream"],
 };
 
 function flag(args: string[], name: string): string | undefined {
