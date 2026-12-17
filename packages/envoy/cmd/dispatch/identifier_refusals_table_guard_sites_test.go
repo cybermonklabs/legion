@@ -2148,7 +2148,9 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 		}
 	}
 	identifierActedAs(&facts, delta)
-	for i, own := range identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore) {
+	ownFlags := identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore)
+	diagRaw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	for i, own := range ownFlags {
 		switch {
 		case own:
 		case rows[i].table == identifierDeliveryChangesTable:
@@ -2162,9 +2164,20 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 		default:
 			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
 		}
+		if !own {
+			problems[len(problems)-1] += fmt.Sprintf(" [diag table=%s key=%q before=%s after=%s identifiers=%s logins=%s]", rows[i].table, rows[i].key,
+				diagRaw(rows[i].before), diagRaw(rows[i].after), diagRaw(slices.Sorted(maps.Keys(facts.identifiers))), diagRaw(slices.Sorted(maps.Keys(facts.logins))))
+		}
 		if each != nil {
 			each(rows[i].table, rows[i].name, rows[i].before, rows[i].after)
 		}
+	}
+	if len(problems) > 0 {
+		var all []string
+		for i, own := range ownFlags {
+			all = append(all, fmt.Sprintf("%s %s own=%v after=%s", rows[i].table, rows[i].key, own, diagRaw(rows[i].after)))
+		}
+		problems = append(problems, "diag window rows: "+strings.Join(all, " | "))
 	}
 	return problems
 }
