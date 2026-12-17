@@ -478,7 +478,7 @@ func setup(args []string) error {
 		durables = append(durables, struct {
 			stream string
 			cfg    *nats.ConsumerConfig
-		}{bus.Stream, durableConfig("rp-reader", bus.ClickHouseFilters())})
+		}{bus.Stream, durableConfig("rp-reader", []string{bus.DispatchTopicPrefix + ">"})})
 	} else {
 		streams = append(streams, nats.StreamConfig{Name: natsgrant.CIEventsStream, Subjects: []string{"notifications.ci.>"}, Storage: nats.FileStorage, Replicas: *replicas, MaxAge: 72 * time.Hour, Discard: nats.DiscardOld, Duplicates: 2 * time.Minute})
 		durables = append(durables,

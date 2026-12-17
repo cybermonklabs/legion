@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The secrets broker's NATS auth service admits ClickHouse's NATS reader by a NATS user JWT signed by
+  the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names, presented with its user key's signature over
+  the server's nonce, as a client given a credentials file sends it. The JWT must name an expiry at
+  most 30 days after its issue. The reader is placed in the account `CLICKHOUSE`, which a hub declares
+  before the broker sets the issuer, with a grant of the info, pull and acknowledgements of its two
+  durables, `clickhouse-notifications` on `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on
+  `ENVOY_CI_EVENTS`, and its own replies. A value of the setting that is not an account public key
+  refuses the start, naming the setting and never the value. `BROKER_NATS_SERVICES` takes the kind
+  `consumer-age`, a job that reads the two streams' infos and stored messages and ClickHouse's
+  durables' infos. A listener that owns `ENVOY_NOTIFICATIONS` creates `clickhouse-notifications` at
+  start when the stream has none, and leaves one that exists as it is, logging each setting that
+  differs from its declaration.
+time: 2026-12-17T08:07:33Z
+custom:
+    Issue: pr10056
