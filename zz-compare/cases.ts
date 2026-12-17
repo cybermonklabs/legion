@@ -1506,6 +1506,216 @@ export function markSplitTexts(): TextSpec[] {
   );
 }
 
+/** The levels of `markFamilyTexts`' nestings, each an opener and a closer around its child: the
+ *  emphasis, strong and strikethrough runs of one, two and three delimiters, an inline link and a
+ *  full reference. A code span (`MARK_CODE`) can only be the innermost level. */
+export const MARK_LEVELS: Readonly<Record<string, readonly [string, string]>> = {
+  star: ["*", "*"],
+  under: ["_", "_"],
+  star2: ["**", "**"],
+  under2: ["__", "__"],
+  star3: ["***", "***"],
+  under3: ["___", "___"],
+  tilde: ["~", "~"],
+  tilde2: ["~~", "~~"],
+  link: ["[", "](u)"],
+  ref: ["[", "][1]"],
+};
+const MARK_CODE: readonly [string, string] = ["`", "`"];
+const MARK_OUTER = Object.keys(MARK_LEVELS);
+const MARK_INNER = [...MARK_OUTER, "code"];
+
+/** How a level stands in its parent (the paragraph, for the outermost): words on each side of it
+ *  (`w`), glued to the parent's opener (`l`) or closer (`r`), or to both (`b`). */
+const MARK_GLUES = ["w", "l", "r", "b"] as const;
+type MarkGlue = (typeof MARK_GLUES)[number];
+
+/** The literal runs of `markFamilyTexts`, by name, and where one stands: right before the
+ *  innermost opener or right after its closer, between the innermost words, or at the start or
+ *  the end of the item's words. */
+const MARK_RUNS: Readonly<Record<string, string>> = {
+  star1: "*", star2: "**", star3: "***", under1: "_", under2: "__", under3: "___",
+  tilde1: "~", tilde2: "~~", tilde3: "~~~", tick1: "`", tick2: "``", tick3: "```",
+};
+const MARK_RUN_PLACES = ["opener", "closer", "between", "start", "end"] as const;
+
+/** The reference forms and footnote call of `markFamilyTexts`, each after the item's words or
+ *  inside the innermost words, with every label defined after the item (`MARK_DEFINITIONS`). */
+const MARK_CALLS: Readonly<Record<string, string>> = {
+  full: " [r][1]", shortcut: " [r]", collapsed: " [r][]", footnote: " [^1]", image: " ![i][1]",
+};
+const MARK_DEFINITIONS = "\n\n[1]: /u\n[r]: /v\n[^1]: n";
+
+/** The holders of `markFamilyTexts`: the kind, the holder's name, the item's lead up to its words,
+ *  and the lead of a later line of its words, at the item's content column. */
+const MARK_HOLDERS: readonly (readonly [Kind, string, string, string])[] = [
+  ["bullet", "top", "- ", "  "],
+  ["numbered", "numbered", "1. ", "   "],
+  ["task", "task", "- [ ] ", "  "],
+  ["bullet", "quote", "> - ", ">   "],
+  ["bullet", "footnote", "[^9]: - ", "      "],
+];
+
+/** A nesting of `markFamilyTexts`: its levels from the outermost in, each level's glue, and what
+ *  stands around or inside its innermost words. */
+interface MarkNesting {
+  readonly levels: readonly string[];
+  readonly glues: readonly MarkGlue[];
+  readonly beforeInner?: string;
+  readonly afterInner?: string;
+  readonly between?: string;
+}
+
+/** The item's words for `nesting`: the innermost words `x y`, and around each level the words of
+ *  its parent, `p` and `q` in the paragraph and then `a`, `b`, … one letter per depth. */
+function markWords({ levels, glues, beforeInner = "", afterInner = "", between = " " }: MarkNesting): string {
+  let words = `x${between}y`;
+  for (let depth = levels.length - 1; depth >= 0; depth--) {
+    const [open, close] = levels[depth] === "code" ? MARK_CODE : MARK_LEVELS[levels[depth]];
+    const level = depth === levels.length - 1 ? `${beforeInner}${open}${words}${close}${afterInner}` : `${open}${words}${close}`;
+    const [left, right] = depth === 0 ? ["p", "q"] : ["abcdef"[depth - 1], "abcdef"[depth - 1]];
+    const glue = glues[depth];
+    words = `${glue === "l" || glue === "b" ? "" : `${left} `}${level}${glue === "r" || glue === "b" ? "" : ` ${right}`}`;
+  }
+  return words;
+}
+
+/** The name of a nesting in an id: its levels joined by `.`, then its glues. */
+function markName({ levels, glues }: MarkNesting): string {
+  return `${levels.join(".")}-${glues.join("")}`;
+}
+
+/** A generator of numbers in [0, 1) from `seed` (mulberry32), so the sampled texts are the same on
+ *  every run. */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The mark family, the generated texts of splits inside nested marks (README.md, The mark
+ *  family): nestings of depth 1 to 6, literal delimiter runs, reference forms and footnote calls
+ *  with their definitions, and the same nestings with a line break, or a no-break space and a
+ *  line break, after each word inside the marks, in a bullet, a numbered item, a task, a quote's
+ *  item and a footnote definition's item. Every combination would outgrow the comparison's Job,
+ *  so all but depth 1 and the levels of depth 2 are sampled with a fixed seed. Each text has Enter
+ *  at every caret of its words (`exactCarets`); on a later line of the words, its start and end
+ *  are already the places of a line that continues them (`contCasesFor`). */
+export function markFamilyTexts(): TextSpec[] {
+  const random = seededRandom(0x6d61726b);
+  const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)];
+  const glues = (depth: number): MarkGlue[] => Array.from({ length: depth }, () => pick(MARK_GLUES));
+  const texts: TextSpec[] = [];
+  const seen = new Set<string>();
+  let rotation = 0;
+  const add = (holderAt: number, name: string, words: string, definitions = false, lineBreak?: string) => {
+    const [kind, holder, lead, later] = MARK_HOLDERS[holderAt % MARK_HOLDERS.length];
+    const body = lineBreak === undefined ? words : markLines(words, `${lineBreak}\n${later}`);
+    const text = `${lead}${body}${definitions ? MARK_DEFINITIONS : ""}`;
+    // Three backticks or tildes at the words' start open fenced code, an item with no words and
+    // so no place for Tab and Shift+Tab, which every text of the set must have.
+    if (seen.has(text) || /^(?:```|~~~)/.test(body)) return;
+    seen.add(text);
+    const end = lead.length + body.length;
+    const firstEnd = text.indexOf("\n", lead.length);
+    const lineEnd = firstEnd === -1 || firstEnd > end ? end : firstEnd;
+    const carets = Array.from({ length: lineEnd - lead.length + 1 }, (_, index) => lead.length + index);
+    for (let start = lineEnd + 1; start < end; ) {
+      const next = text.indexOf("\n", start);
+      const stop = next === -1 || next > end ? end : next;
+      for (let at = start + later.length + 1; at < stop; at++) carets.push(at);
+      start = stop + 1;
+    }
+    texts.push({ exactCarets: carets, id: `${kind}/mark-family/${holder}-${name}`, kind, shape: "mark-family", text });
+  };
+  const usesReference = (levels: readonly string[]) => levels.includes("ref");
+  // Depth 1: every level, in every glue, at the top level and, with words on each side, in each
+  // other holder.
+  for (const level of MARK_INNER) {
+    for (const glue of MARK_GLUES) {
+      const nesting = { glues: [glue], levels: [level] };
+      add(0, `nest-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels));
+    }
+    for (let holder = 1; holder < MARK_HOLDERS.length; holder++) {
+      const nesting = { glues: ["w" as const], levels: [level] };
+      add(holder, `nest-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels));
+    }
+  }
+  // Depth 2: every pair of levels, each in a sampled glue, the holders taken in turn.
+  for (const outer of MARK_OUTER) {
+    for (const inner of MARK_INNER) {
+      const nesting = { glues: glues(2), levels: [outer, inner] };
+      add(rotation++, `nest-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels));
+    }
+  }
+  const sampled = (depth: number): MarkNesting => ({
+    glues: glues(depth),
+    levels: [...Array.from({ length: depth - 1 }, () => pick(MARK_OUTER)), pick(MARK_INNER)],
+  });
+  // Depth 3: a sample of the 1,100 orders of levels, each in a sampled glue.
+  for (let count = 0; count < 60; count++) {
+    const nesting = sampled(3);
+    add(rotation++, `nest-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels));
+  }
+  // Depth 4 to 6: emphasis alternating `*` and `_`, from either one, with words on each side of
+  // each level, and a sample of other nestings.
+  for (let depth = 4; depth <= 6; depth++) {
+    for (const first of ["star", "under"]) {
+      const second = first === "star" ? "under" : "star";
+      const nesting = { glues: Array.from({ length: depth }, () => "w" as const), levels: Array.from({ length: depth }, (_, at) => (at % 2 === 0 ? first : second)) };
+      add(rotation++, `nest-${markName(nesting)}`, markWords(nesting));
+    }
+    for (let count = 0; count < 4; count++) {
+      const nesting = sampled(depth);
+      add(rotation++, `nest-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels));
+    }
+  }
+  // Literal runs, each at each of its places, inside a nesting of depth 2 with words on each side.
+  const bases: readonly (readonly string[])[] = [["star", "under"], ["star2", "star"], ["under2", "tilde2"], ["link", "star2"], ["ref", "under"], ["tilde2", "code"]];
+  for (const [runName, run] of Object.entries(MARK_RUNS)) {
+    for (const place of MARK_RUN_PLACES) {
+      const levels = bases[rotation % bases.length];
+      const nesting: MarkNesting = {
+        glues: ["w", "w"],
+        levels,
+        ...(place === "opener" ? { beforeInner: run } : place === "closer" ? { afterInner: run } : place === "between" ? { between: ` ${run} ` } : {}),
+      };
+      const words = markWords(nesting);
+      add(rotation++, `lit-${runName}-${place}-${levels.join(".")}`, place === "start" ? `${run}${words}` : place === "end" ? `${words}${run}` : words, usesReference(levels));
+    }
+  }
+  // Reference forms and the footnote call, after the item's words and inside its innermost words.
+  for (const levels of [["star", "under"], ["star2", "link"], ["under3", "code"]]) {
+    for (const [callName, call] of Object.entries(MARK_CALLS)) {
+      const nesting = { glues: ["w" as const, "w" as const], levels };
+      add(rotation++, `call-${callName}-after-${levels.join(".")}`, `${markWords(nesting)}${call}`, true);
+      // The editor holds no mark or link over a footnote call, so one inside marks would load
+      // otherwise than GFM reads it, and the comparison could not judge its cases.
+      if (callName !== "footnote" || levels.at(-1) === "code") add(rotation++, `call-${callName}-inside-${levels.join(".")}`, markWords({ ...nesting, between: `${call} ` }), true);
+    }
+  }
+  // Line-end splits: a line break after each word inside the marks, and a no-break space before
+  // each such line end.
+  for (let count = 0; count < 10; count++) {
+    const nesting = count < 2 ? { glues: ["w" as const, "w" as const], levels: count === 0 ? ["star2", "star"] : ["tilde2", "tilde2"] } : sampled(2 + (count % 2));
+    add(rotation, `break-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels), "");
+    add(rotation++, `nbsp-${markName(nesting)}`, markWords(nesting), usesReference(nesting.levels), "\u00a0");
+  }
+  return texts;
+}
+
+/** `words` with each space inside its outermost mark replaced by `lineEnd`: from the first opener
+ *  after the paragraph's `p `, to the last closer before its ` q`. */
+function markLines(words: string, lineEnd: string): string {
+  const start = words.startsWith("p ") ? 2 : 0;
+  const end = words.endsWith(" q") ? words.length - 2 : words.length;
+  return words.slice(0, start) + words.slice(start, end).replaceAll(" ", lineEnd) + words.slice(end);
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -2117,6 +2327,7 @@ export function generateTexts(): TextSpec[] {
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
   texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts(), ...tabBoxTexts(), ...closedHtmlTexts());
   texts.push(...boxBelowSweepTexts(), ...tabBoxBelowTexts(), ...movedTabBoxesTexts(), ...definitionTaskBelowTexts(), ...linkBreakRunTexts(), ...markSplitTexts());
+  texts.push(...markFamilyTexts());
   return texts;
 }
 
@@ -2623,7 +2834,8 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const definitionTaskBelow = plans.findIndex(({ spec }) => spec.id.includes("/definition-task-below/"));
   const linkBreakRun = plans.findIndex(({ spec }) => spec.id.includes("/link-break-run/"));
   const markSplit = plans.findIndex(({ spec }) => spec.id.includes("/mark-split/"));
-  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit];
+  const markFamily = plans.findIndex(({ spec }) => spec.id.includes("/mark-family/"));
+  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit, markFamily];
   if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended].includes(-1)) throw new Error("the first text of an appended group is missing");
   const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {

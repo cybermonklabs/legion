@@ -974,7 +974,7 @@ export interface MdNode {
   readonly url?: string;
   readonly alt?: string | null;
   readonly identifier?: string;
-  /** A footnote definition's label, as written. */
+  /** A footnote definition's or footnote call's label, as written. */
   readonly label?: string;
   /** A heading's level. */
   readonly depth?: number;
@@ -1087,6 +1087,10 @@ export function markdownLeaves(
         break;
       case "break":
         push(node, "atom", HARD_BREAK, marks);
+        break;
+      // The editor holds a footnote call as an atom of its label (`editorLeaves`).
+      case "footnoteReference":
+        push(node, "atom", `[^${node.label ?? node.identifier ?? ""}]`, marks);
         break;
       default:
         if (node.children !== undefined) leaves.push(...markdownLeaves(text, node.children, definitions, marks));

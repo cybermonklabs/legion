@@ -29,7 +29,7 @@ export interface PmNode {
 
 /** A paragraph's inline content as leaves, with the marks and atoms `markdownLeaves` reads from
  *  Markdown: strong, emphasis, strikethrough (`delete`), inline code (`code`), a link with its
- *  address; a picture, an HTML node and a hard break as atoms. */
+ *  address; a picture, an HTML node, a hard break and a footnote call (its label) as atoms. */
 function editorLeaves(paragraph: PmNode): Leaf[] {
   const mark = ({ type, attrs }: PmMark) =>
     ({ emphasis: "emphasis", inlineCode: "code", strike_through: "delete", strong: "strong" })[type.name] ??
@@ -42,6 +42,7 @@ function editorLeaves(paragraph: PmNode): Leaf[] {
       leaves.push({ kind: "atom", marks, value: `![${String(child.attrs.alt ?? "")}](${String(child.attrs.src ?? "")})` });
     else if (child.type.name === "html") leaves.push({ kind: "atom", marks, value: String(child.attrs.value ?? "") });
     else if (child.type.name === "hardbreak") leaves.push({ kind: "atom", marks, value: HARD_BREAK });
+    else if (child.type.name === "footnote_reference") leaves.push({ kind: "atom", marks, value: `[^${String(child.attrs.label ?? "")}]` });
     else leaves.push({ kind: "atom", marks, value: `{${child.type.name}}` });
   });
   return leaves;

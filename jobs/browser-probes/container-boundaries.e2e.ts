@@ -1,6 +1,7 @@
 /** @stack real */
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { blockValues, gfmItems, gfmTree, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
+import { listNewlineEdit } from "../web/src/features/conversation/textarea-list-newline";
 import { expect, test, type Locator } from "./test";
 import { caret, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
@@ -1424,23 +1425,8 @@ async function warmOutline(field: Locator, workload: OutlineWorkload, afterKey: 
   }
 }
 
-async function measureOutlineKey(
-  field: Locator,
-  workload: OutlineWorkload,
-  count: number,
-  key: OutlineKey,
-  salt = key === "Enter" ? "a" : "b",
-  afterKey: AfterKey = outlineAfter,
-) {
-  const before = workload.text(count, salt);
-  const lines = before.split("\n").length;
-  expect(lines).toBe(workload.lines(count));
-  const after = afterKey(before, key);
-  await field.fill(before);
-  await caret(field, before.length);
-  await expect(field).toHaveValue(before);
-  await expect(field).toBeFocused();
-  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([before.length, before.length]);
+/** `key` pressed in `field`, timed in the page from its keydown to the frame after its effect. */
+async function timedPress(field: Locator, key: OutlineKey) {
   const measurement = await field.evaluateHandle((element: HTMLTextAreaElement, key) => {
     const { promise, resolve } = Promise.withResolvers<{
       effect: "input" | "focusout";
@@ -1488,6 +1474,27 @@ async function measureOutlineKey(
   await field.press(key);
   const reading = await measurement.evaluate(({ result }) => result);
   await measurement.dispose();
+  return reading;
+}
+
+async function measureOutlineKey(
+  field: Locator,
+  workload: OutlineWorkload,
+  count: number,
+  key: OutlineKey,
+  salt = key === "Enter" ? "a" : "b",
+  afterKey: AfterKey = outlineAfter,
+) {
+  const before = workload.text(count, salt);
+  const lines = before.split("\n").length;
+  expect(lines).toBe(workload.lines(count));
+  const after = afterKey(before, key);
+  await field.fill(before);
+  await caret(field, before.length);
+  await expect(field).toHaveValue(before);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([before.length, before.length]);
+  const reading = await timedPress(field, key);
   console.log("OUTLINE_KEY_TIMING " + JSON.stringify({ workload: workload.name, count, lines, key, ...reading }));
   expect(reading.trusted).toBe(true);
   // Each client this spec times takes both keys as an edit of the text.
@@ -1602,5 +1609,111 @@ for (const inner of ["- -", "1. 1."] as const) {
         await expect(field).toBeFocused();
       });
     }
+  }
+}
+
+type ParagraphSplit = "plain" | "marks";
+
+/** The two paragraph workloads: words split right after `x`, and the same inside four nested
+ *  emphases with a full reference after them, `marks`. Each is a head and a tail of the paragraph,
+ *  words filling the rest. */
+const PARAGRAPH_SPLITS: Readonly<Record<ParagraphSplit, { readonly workload: string; readonly head: string; readonly tail: string }>> = {
+  plain: { workload: "paragraph", head: "- ", tail: " x y" },
+  marks: { workload: "marked paragraph", head: "- *a _b *c _d ", tail: " x y_ c* b_ a* [r][1]\n\n[1]: /u" },
+};
+
+/** A text of exactly `characters` characters: `split`'s head, `salt`, words up to the tail, and
+ *  the tail, with the caret right after its `x`. */
+function paragraphText(split: ParagraphSplit, characters: number, salt: string): { readonly text: string; readonly caret: number } {
+  const { head, tail } = PARAGRAPH_SPLITS[split];
+  let words = `${head}${salt}`;
+  while (words.length < characters - tail.length) words += " words";
+  const body = words.slice(0, characters - tail.length);
+  // A body cut right after a space would leave two spaces before `x`.
+  const text = (body.endsWith(" ") ? `${body.slice(0, -1)}w` : body) + tail;
+  return { caret: text.lastIndexOf(" x y") + 2, text };
+}
+
+interface Written {
+  readonly text: string;
+  readonly caret: number;
+}
+
+type ParagraphAfter = (before: string, caret: number) => Written;
+
+/** The text and caret `main`'s client leaves for Enter at `caret`: the browser's own newline. */
+function mainParagraphAfter(before: string, caret: number): Written {
+  return { caret: caret + 1, text: `${before.slice(0, caret)}\n${before.slice(caret)}` };
+}
+
+/** The text and caret the tested client's newline key leaves for Enter at `caret`: the
+ *  checkout's own edit (`listNewlineEdit`), or the browser's newline where it takes none. */
+function paragraphAfter(before: string, caret: number): Written {
+  const edit = listNewlineEdit(before, caret);
+  return edit === undefined ? mainParagraphAfter(before, caret) : { caret: edit.caret, text: before.slice(0, edit.start) + edit.text + before.slice(edit.end) };
+}
+
+async function warmParagraph(field: Locator, split: ParagraphSplit, afterKey: ParagraphAfter) {
+  const { text: before, caret: at } = paragraphText(split, 400, "warm");
+  await field.fill(before);
+  await caret(field, at);
+  await field.press("Enter");
+  expect(await field.inputValue()).toBe(afterKey(before, at).text);
+  await expect(field).toBeFocused();
+}
+
+async function measureParagraphKey(field: Locator, split: ParagraphSplit, characters: number, salt: string, afterKey: ParagraphAfter) {
+  const { text: before, caret: at } = paragraphText(split, characters, salt);
+  expect(before.length).toBe(characters);
+  const after = afterKey(before, at);
+  await field.fill(before);
+  await caret(field, at);
+  await expect(field).toHaveValue(before);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([at, at]);
+  const reading = await timedPress(field, "Enter");
+  const { actual, ...timing } = reading;
+  console.log("OUTLINE_KEY_TIMING " + JSON.stringify({ workload: PARAGRAPH_SPLITS[split].workload, count: characters, key: "Enter", actualLength: actual.length, ...timing }));
+  expect(reading.trusted).toBe(true);
+  expect(reading.effect).toBe("input");
+  expect(actual).toBe(after.text);
+  expect(reading.selection).toEqual([after.caret, after.caret]);
+  expect(reading.focused).toBe(true);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+  return reading;
+}
+
+/** Enter's answer at the 90th percentile on `split`'s paragraph of `characters` characters: ten
+ *  presses, each on a fresh text, and the ninth time in order, logged with all ten. */
+async function measureParagraphKeyTen(field: Locator, split: ParagraphSplit, characters: number, afterKey: ParagraphAfter) {
+  const times: number[] = [];
+  for (let press = 0; press < 10; press++) times.push((await measureParagraphKey(field, split, characters, crypto.randomUUID(), afterKey)).elapsedMs);
+  const ninth = [...times].sort((a, b) => a - b)[8];
+  console.log("OUTLINE_KEY_P90 " + JSON.stringify({ workload: PARAGRAPH_SPLITS[split].workload, count: characters, key: "Enter", times, ninth }));
+  return ninth;
+}
+
+// 32,000 characters is the box's limit (`DISPATCH_EVENT_BODY_MAX`).
+for (const characters of [20000, 32000]) {
+  for (const split of ["plain", "marks"] as const) {
+    const shape = split === "plain" ? "plain split" : "split inside marks";
+    // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+    test(`paragraph key response within 200 ms: ${characters} characters, ${shape}`, async ({ page }) => {
+      test.slow();
+      const world = await seedWritingBoxes();
+      const { field } = await openBox(page, world, "comment");
+      await warmParagraph(field, split, paragraphAfter);
+      expect(await measureParagraphKeyTen(field, split, characters, paragraphAfter)).toBeLessThanOrEqual(200);
+    });
+
+    // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+    test(`paragraph key response on main's client: ${characters} characters, ${shape}`, async ({ page }) => {
+      test.slow();
+      const world = await seedWritingBoxes();
+      const { field } = await openBox(page, world, "comment");
+      await warmParagraph(field, split, mainParagraphAfter);
+      await measureParagraphKeyTen(field, split, characters, mainParagraphAfter);
+    });
   }
 }

@@ -24,15 +24,16 @@ manifests>, "labels": [...]}`, the label of each row it selected. At the checkou
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json in the shard (the tester's
    kept-task cases, marker-padding cases, new-item-marker cases, container-boundary cases, the
-   key-response rows at 20, 40 and 80 topics and on the 40-copy alternating outline, each head
-   row at 40 followed by its row on main's client, the quoted-chain observation rows and the four
-   parts of the headless editor's browser sample) against the checkout's own client, or main's
-   where the group names dist-main: each must pass;
+   key-response rows at 20, 40 and 80 topics, on the 40-copy alternating outline and on paragraphs
+   of 20,000 and 32,000 characters, each head row at 40 topics, 40 copies or a paragraph followed
+   by its row on main's client, the quoted-chain observation rows and the four parts of the
+   headless editor's browser sample) against the checkout's own client, or main's where the group
+   names dist-main: each must pass;
 6. each control row of browser-controls.json in the shard against its control client: `expect` 0
    must pass and 1 must fail, including the three timing observations with no latency limit;
 7. where the shard holds a row on main's client, the key-response verdict of each head reading at
-   40 against main's reading of the same Job (`key_response`), and of each slow-key reading, which
-   must be `fail`.
+   40 and on each paragraph against main's reading of the same Job (`key_response`), and of each
+   slow-key reading, which must be `fail`.
 
 Each group and control row is one spec file run by Playwright alone (--workers=1, --retries=0), on
 a database of its own, with the line and JSON reporters. The application's own browser-rows
@@ -79,13 +80,19 @@ SAME_RUNNER = {
                             'alternating-key-response-enter', 'main-alternating-key-response-enter',
                             'alternating-key-response-tab', 'main-alternating-key-response-tab',
                             'quoted-key-response',
+                            'paragraph-key-response-20000-plain', 'main-paragraph-key-response-20000-plain',
+                            'paragraph-key-response-20000-marks', 'main-paragraph-key-response-20000-marks',
+                            'paragraph-key-response-32000-plain', 'main-paragraph-key-response-32000-plain',
+                            'paragraph-key-response-32000-marks', 'main-paragraph-key-response-32000-marks',
                             'observe-outline-key-response-85c61a7c', 'observe-outline-key-response-e8f39140',
                             'observe-alternating-key-response-3b38c073',
                             'control-slow-key-outline-40-enter', 'control-slow-key-outline-40-tab'],
 }
 # The workloads and keys whose head reading is judged against main's client, and those the
 # slow-key control client's rows read.
-KEY_RESPONSE_PAIRS = [('topic', 40, 'Enter'), ('topic', 40, 'Tab'), ('alternating', 40, 'Enter'), ('alternating', 40, 'Tab')]
+KEY_RESPONSE_PAIRS = [('topic', 40, 'Enter'), ('topic', 40, 'Tab'), ('alternating', 40, 'Enter'), ('alternating', 40, 'Tab'),
+                      ('paragraph', 20000, 'Enter'), ('marked paragraph', 20000, 'Enter'),
+                      ('paragraph', 32000, 'Enter'), ('marked paragraph', 32000, 'Enter')]
 SLOW_KEY_PAIRS = [('topic', 40, 'Enter'), ('topic', 40, 'Tab')]
 KEY_RESPONSE_LIMIT_MS = 200
 KEY_RESPONSE_VOID_RATIO = 1.25
