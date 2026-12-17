@@ -656,8 +656,11 @@ func TestAppOperationsSendNothingAgainThatGitHubRefused(t *testing.T) {
 }
 
 // TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal: an answer GitHub cut off, one past
-// wire.AppOperationAnswerLimit and a request GitHub gave no answer to are each the broker's own 502,
-// never a part of GitHub's answer; the redelivery GitHub gave no answer to was sent once.
+// wire.AppOperationAnswerLimit, a request GitHub gave no answer to and a new binding's check that
+// GitHub gave no answer to are each the broker's own 502, never a part of GitHub's answer; the
+// redelivery GitHub gave no answer to was sent once, and the operation whose check went unanswered
+// was not sent. Named revert: answer that check's failure as Cloud KMS's (503 KMS_UNAVAILABLE), and
+// its row fails.
 func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -692,6 +695,19 @@ func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) 
 	if posts != 1 {
 		t.Fatalf("the redelivery GitHub gave no answer to was sent %d times, want once", posts)
 	}
+
+	unchecked := newAppOpsRig(t, appOpsSetup{unchecked: true})
+	unchecked.github.answerOnce("GET /app", func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	})
+	_, err = unchecked.client(t, dispatchAccount).GetInstallation(testContext(), 7)
+	refusedAs(t, "an operation whose new binding's check GitHub gave no answer to", err, http.StatusBadGateway, "APP_JWT_UNSIGNED")
+	if sent := unchecked.github.requests(); len(sent) != 1 || sent[0].method != http.MethodGet || sent[0].path != "/app" {
+		t.Fatalf("an operation whose new binding's check GitHub gave no answer to sent GitHub %v, want the check's GET /app alone", sent)
+	}
 }
 
 // TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub: a caller BROKER_GITHUB_APP_OPERATIONS
@@ -714,7 +730,7 @@ func TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub(t *testing.T) {
 		{"another App", map[string]appops.Binding{"dispatch": {Source: appSource, AppID: "654321"}}, "", false, http.StatusServiceUnavailable, "APP_BINDING_MISMATCH"},
 		{"an unserved source", map[string]appops.Binding{"dispatch": {Source: "OTHER_APP", AppID: appID}}, "", false, http.StatusServiceUnavailable, "APP_SOURCE_UNSERVED"},
 		{"another key version", nil, policytest.FixtureKMSKeyVersion + "0", false, http.StatusServiceUnavailable, "APP_BINDING_MISMATCH"},
-		{"Cloud KMS refusing", nil, "", true, http.StatusBadGateway, "APP_JWT_UNSIGNED"},
+		{"Cloud KMS refusing", nil, "", true, http.StatusServiceUnavailable, "KMS_UNAVAILABLE"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

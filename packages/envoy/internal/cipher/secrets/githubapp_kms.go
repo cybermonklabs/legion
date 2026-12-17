@@ -23,6 +23,13 @@ type KMSSigners interface {
 	Fingerprint(ctx context.Context, version string) (string, error)
 }
 
+// ErrKMSUnsigned is a github-app-kms value's App JSON Web Token that Cloud KMS did not sign: it
+// refused, failed or did not answer in time (signKMSJWT), or, for an App operation, this broker
+// signs with no Cloud KMS (operationJWT). No other key signs in its place. A release's error wraps
+// it beside its class, ErrMintUpstream; an App operation's error wraps it in place of
+// ErrAppUnsigned, so the operation's caller can tell Cloud KMS's failure from GitHub's.
+var ErrKMSUnsigned = errors.New("no App JSON Web Token from Cloud KMS")
+
 // KMS is the github-app-kms minter's Cloud KMS: the signer of each key version (Signers), and, for
 // each App, the key version of the last binding a release or check presented, the App JSON Web Token
 // signed with it, when, and whether GitHub's GET /app has answered that binding's App. A value
@@ -136,7 +143,7 @@ func (m GitHubApp) signKMSJWT(ctx context.Context, mint *mintRetry, source strin
 	signedAt := m.now()
 	token, err := githubappjwt.SignWith(ctx, secret.AppID, k.Signers.Signer(secret.KeyVersion), signedAt)
 	if err != nil {
-		return "", fmt.Errorf("%w: github app %s: sign the App's JSON Web Token with Cloud KMS key version %s: %w", ErrMintUpstream, secret.AppID, secret.KeyVersion, err)
+		return "", fmt.Errorf("%w: %w: github app %s: sign the App's JSON Web Token with Cloud KMS key version %s: %w", ErrMintUpstream, ErrKMSUnsigned, secret.AppID, secret.KeyVersion, err)
 	}
 	if !checked {
 		if err := m.checkApp(ctx, mint, token, secret); err != nil {

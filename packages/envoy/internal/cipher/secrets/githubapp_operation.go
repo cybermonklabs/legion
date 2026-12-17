@@ -40,10 +40,9 @@ var (
 	// no github-app or github-app-kms value, or whose Cloud KMS key version the deployment does
 	// not bind to its secret: the operation's token is not signed, and nothing is sent.
 	ErrAppNotBound = errors.New("the stored source is not the App the binding names")
-	// ErrAppUnsigned is an operation with no JSON Web Token to send: the key did not sign, Cloud
-	// KMS refused, failed or did not answer in time, this broker signs with no Cloud KMS, or
-	// GitHub's GET /app did not answer the check of a binding the broker had not checked
-	// (signKMSJWT). The operation itself is not sent.
+	// ErrAppUnsigned is an operation with no JSON Web Token to send for a cause other than Cloud
+	// KMS's (ErrKMSUnsigned): the key did not sign, or GitHub's GET /app did not answer the check of
+	// a binding the broker had not checked (signKMSJWT). The operation itself is not sent.
 	ErrAppUnsigned = errors.New("no App JSON Web Token could be signed and checked")
 	// ErrAppUnanswered is a request GitHub gave no answer to: it failed before or after it was
 	// sent, so GitHub may or may not have acted on it.
@@ -121,12 +120,14 @@ func (m GitHubApp) operationJWT(ctx context.Context, source, secretType string, 
 		return nil, fmt.Errorf("%w: %w", ErrAppNotBound, err)
 	}
 	if m.KMS == nil {
-		return nil, fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrAppUnsigned, secret.AppID)
+		return nil, fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrKMSUnsigned, secret.AppID)
 	}
 	token, err := m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), source, secret)
 	switch {
 	case errors.Is(err, ErrMintStoredValue):
 		return nil, fmt.Errorf("%w: %w", ErrAppNotBound, err)
+	case errors.Is(err, ErrKMSUnsigned):
+		return nil, err
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", ErrAppUnsigned, err)
 	}

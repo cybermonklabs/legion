@@ -261,8 +261,9 @@ type Answer struct {
 const OperationMessage = "broker: GitHub answered a GitHub App operation"
 
 // The failures of an operation before or after GitHub's answer that are the broker's own, each
-// wrapping its cause where it has one. GitHub's own failures to answer are secrets.ErrAppNotBound,
-// secrets.ErrAppUnsigned and secrets.ErrAppUnanswered.
+// wrapping its cause where it has one. Cloud KMS's failure to sign is secrets.ErrKMSUnsigned, and
+// GitHub's own failures to answer are secrets.ErrAppNotBound, secrets.ErrAppUnsigned and
+// secrets.ErrAppUnanswered.
 var (
 	// ErrUnbound is a caller BROKER_GITHUB_APP_OPERATIONS binds to no App.
 	ErrUnbound = errors.New("no App is bound to this caller's operations")
