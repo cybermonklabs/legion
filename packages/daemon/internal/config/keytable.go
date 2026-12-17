@@ -623,11 +623,11 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "github_apps", Members: []member{
 		{Name: "implement", Default: "none: a file that names no implement App is refused", RequiredBy: "yes",
-			Description: "The App the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation work as, whose token clones every pod's workspace and pushes and lands the change; no review of Legion's reviewer comes from it."},
-		{Name: "review", Default: "none: a file that names no review App is refused", RequiredBy: "yes",
+			Description: "The App the implement role works as — the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
+		{Name: "review", Default: "none: a file that names no review App is refused, unless `one_app_for_both_roles` is true, which gives the review role the implement App", RequiredBy: "when `one_app_for_both_roles` is not true",
 			Description: "The App every other role works as — architect, planner, tester, reviewer, each role of `roles` whose `github_app` is `review` or unset and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
-		{Name: "one_app_for_both_roles", Default: "false: the boot refuses one App for both roles", RequiredBy: "no",
-			Description: "For a test deployment alone, which runs every role as one App: the Claude Code test deployment (`scripts/e2e/claude-backend-tmux.sh`) in a Legion pod, whose secrets broker serves no review App. Set true, the loader refuses two different `app_id`s, the boot takes one bot login for both roles, and the engine reads that App's pushes and reviews as the review App's (`byReviewApp`), which a deployment with a reviewer step must not do."},
+		{Name: "one_app_for_both_roles", Default: "false: the review role works as the review App, and the boot refuses one App for both roles", RequiredBy: "no",
+			Description: "A project's switch to one App: set true, every role works as the implement App, so `review` may be left out and a `review` that names another `app_id`, credential or `installations` than `implement` is refused. With a key, each role's token holds its own role's permissions; an App on `token_command` gives every role what its command's profile releases, and the daemon does not narrow it to the role's set. The boot reads that App's login and installations once for both roles and takes its login as the reviewer's, and a review from another account decides a round only where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull request the App opened, so switch a project only once no repository and base branch it merges into requires an approval that the review App can give."},
 	}},
 	{Path: "github_apps.<APP>", Members: []member{
 		{Name: "app_id", Default: "none: an App that names no id is refused", RequiredBy: "yes",

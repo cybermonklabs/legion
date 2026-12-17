@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -270,8 +271,7 @@ func WakeTask(kind, detail string, stop WakeStop) string {
 	preamble, away, backstop := wakeWords(stop)
 	switch kind {
 	case pods.WakeChecks:
-		return preamble + "The wake is a CI settlement on " + settledOn(detail) +
-			". Read the checks before you decide anything."
+		return preamble + "The wake is a CI settlement on " + settledOn(detail) + "."
 	case pods.WakeRoleMessage:
 		return preamble + "The wake is a message somebody published to your role topic (" + detail +
 			") " + away + ". A message that Envoy kept for your role reaches this session, " +
@@ -618,24 +618,20 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if len(roles) == 0 {
 		return nil, nil
 	}
-	// A list of commit statuses the decoder could not read names none, and the pull request keeps
-	// the statuses it holds for the head when the settlement is applied, since a context a
-	// settlement leaves out stays as it is kept (classify.ApplySettlement), so the task names the
-	// failed ones of those, as the CI message does.
-	if fact.StatusesUnread {
-		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
-	}
-	// The task names the checks failing and cancelled as the record reads them once the settlement
-	// applies (classify.ApplySettlement), which is what the CI message names too (settledChecks),
-	// rather than the settlement's own lists. The two differ where the settlement is a part of the
-	// head's CI: a check whose latest run GitHub skipped, beside an older run of it that failed -
-	// a pull_request run that skips a job a dispatched run of the same head ran - is failing in the
-	// record and in no list of the settlement, which names it skipped; a failure the settlement
-	// does not report at all stands in the record; and a newer run an earlier settlement reported
-	// decides its name whatever list this one gives it. A worker woken by the settlement reads the
-	// task and not the CI message (tellChecks leaves it out), so the task must not say a check
-	// the head still fails passed or was skipped.
-	fact.Failing, fact.Cancelled = settled.Failing, settled.Cancelled
+	// The task names the checks failing and cancelled, and the failed commit statuses, as the
+	// record reads them once the settlement applies (classify.ApplySettlement), which is what its
+	// list and the CI message name too (ciListed), rather than the settlement's own lists. The two
+	// differ where the settlement is a part of the head's CI: a check whose latest run GitHub
+	// skipped, beside an older run of it that failed - a pull_request run that skips a job a
+	// dispatched run of the same head ran - is failing in the record and in no list of the
+	// settlement, which names it skipped; a failure the settlement does not report at all stands in
+	// the record; a newer run an earlier settlement reported decides its name whatever list this one
+	// gives it; a status the settlement carries older than the one kept for its context does not
+	// replace it; and a settlement whose statuses the decoder could not read names none, while the
+	// record keeps those it held. A worker woken by the settlement reads the task and not the CI
+	// message (tellChecks leaves it out), so the task must not say a check the head still fails
+	// passed or was skipped, nor name a status state beside another for the same context.
+	fact.Failing, fact.Cancelled, fact.Statuses = settled.Failing, settled.Cancelled, keptStatuses(settled, fact.HeadSHA)
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
@@ -648,6 +644,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
+	var listed string
 	var woke, asked []claim.Token
 	for _, role := range roles {
 		for _, task := range tasksOfRole(steps, role) {
@@ -675,9 +672,12 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 			if !found || !released.Released() || role != claim.RoleArchitect && released.ServingGeneration != issue.Generation {
 				continue
 			}
-			detail := settlementDetail(fact)
+			if listed == "" {
+				listed = checksListed(settled, fact.StatusesUnread)
+			}
+			detail := settlementDetail(fact) + listed
 			if role == claim.RoleArchitect {
-				detail = acceptanceSettled(fact, pr.Number, issue.Key)
+				detail = acceptanceSettled(fact, pr.Number, issue.Key) + listed
 			}
 			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail, "")
 			if err != nil {
@@ -768,9 +768,9 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // check` when it names neither. A woken role's fact names them as the record reads them once the
 // settlement applied (wakeOnSettlement), so a check whose latest run GitHub skipped and whose
 // older run failed is named failed, not skipped. After either of the first two it names each failed
-// commit status of fact.Statuses (record.CommitStatus.Failed), in context order: the
-// settlement's own, or, where the decoder could not read its list, the ones the pull request keeps
-// for the head (wakeOnSettlement). A settlement that names a failed status and neither a failed
+// commit status of fact.Statuses (record.CommitStatus.Failed), in context order: for a woken role,
+// the ones the record keeps for the head once the settlement applied (wakeOnSettlement), which are
+// the ones the task's list names. A settlement that names a failed status and neither a failed
 // nor a cancelled check run says the head passed every check run and then names the statuses,
 // since the head did not pass every check. With no failed status the text is the one it was before
 // the daemon read statuses.
@@ -807,16 +807,36 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 	return describeSettlement(fact, func(name string) string { return name })
 }
 
+// summaryLeftOut is what a summary (describeSettlement) writes after the names of a list its bound
+// took, with the count of names it left out.
+const summaryLeftOut = " and %d more"
+
 // describeSettlement is settlementDetail's text, with each failed or cancelled check name and
 // each failed commit status context written as name writes it; a skipped or neutral name is
-// always quoted.
+// always quoted. A settlement can name thousands of checks, and the text is read into the woken
+// agent's prompt, so its names share one bound of wakeChecksBytes, in the order the text names
+// them, and a list the bound cut says how many names it left out (summaryLeftOut).
 func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
-	named := func(list []string) string {
-		written := make([]string, len(list))
-		for i, one := range list {
-			written[i] = name(one)
+	budget := wakeChecksBytes
+	bounded := func(list []string, write func(string) string) string {
+		written := make([]string, 0, len(list))
+		for _, one := range list {
+			named := write(one)
+			if len(named)+len(", ") > budget {
+				budget = 0
+				break
+			}
+			budget -= len(named) + len(", ")
+			written = append(written, named)
 		}
-		return strings.Join(written, ", ")
+		text := strings.Join(written, ", ")
+		if left := len(list) - len(written); left > 0 {
+			text += fmt.Sprintf(summaryLeftOut, left)
+		}
+		return text
+	}
+	named := func(list []string) string {
+		return bounded(list, name)
 	}
 	head := fact.HeadSHA
 	if len(head) > 12 {
@@ -843,10 +863,7 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	}
 	quoted := func(names []string) string {
 		slices.Sort(names)
-		for i, name := range names {
-			names[i] = strconv.Quote(name)
-		}
-		return strings.Join(names, ", ")
+		return bounded(names, strconv.Quote)
 	}
 	var detail string
 	switch {
@@ -871,10 +888,163 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	case 0:
 		return detail
 	case 1:
-		return detail + "; failed commit status " + name(failed[0])
+		return detail + "; failed commit status " + named(failed)
 	default:
 		return detail + "; failed commit statuses " + named(failed)
 	}
+}
+
+// wakeChecksBytes bounds the entries of a settlement wake's list of check runs and commit statuses
+// (checksListed). A settlement can name thousands of checks, up to the listener's bound on its
+// bytes, near a megabyte, and the task is read into the woken agent's prompt.
+const wakeChecksBytes = 8 << 10
+
+// The fixed words of the list of a head's CI that ciListed writes, each named so a test builds or
+// reads a list back from them and from its own data rather than from the words: the lead of the
+// check runs, the text for none, the count of entries the bound left out, the parts of a check's
+// parenthesis (its red run, its App, no App), the lead of the commit statuses, the sentence for a
+// settlement whose statuses the decoder could not read, and the sentence that ends the list.
+const (
+	listedChecksLead     = ". Check runs, the newest of each name: "
+	listedNoChecks       = ". Check runs: none listed"
+	listedLeftOut        = "; %d more not listed"
+	listedRun            = "run "
+	listedApp            = "App "
+	listedNoApp          = "no App named"
+	listedStatusesLead   = ". Commit statuses, each context's last state that reached an end (no pending state is recorded): "
+	listedStatusesUnread = ". This settlement's commit statuses were unread"
+	listedStatusesEnd    = ". A commit status's current state is on GitHub"
+)
+
+// checksListed is what the task of a role a settlement wakes says after what the settlement came
+// to (settlementDetail, acceptanceSettled): the two parts of ciListed, in order.
+func checksListed(pr record.PullRequest, statusesUnread bool) string {
+	checks, statuses := ciListed(pr, statusesUnread)
+	return checks + statuses
+}
+
+// ciListed is the head's CI as a role reads it from a settlement wake's task (checksListed) and
+// from the CI message a live role is told (tellChecks), in two parts. checks is each check of pr's
+// settlement as settledChecks names it, quoted, with the word it is named by, the id of the run
+// whose log tells why the check failed or was cancelled (its own run, or the older run that
+// decides it beside a newer one GitHub skipped), and the App that posted the run, or that no
+// settlement named one. statuses is each commit status pr keeps for the checked head, with its
+// state, which is the context's last state that reached an end: the listener records no pending
+// status (cistore's RecordStatus), and a context run again keeps its older state until another
+// ends. So statuses says that a status's current state is on GitHub, and, where statusesUnread
+// says the decoder could not read this settlement's statuses (intake.PullRequestChecks
+// .StatusesUnread), that they were unread. The checks that failed or were cancelled come first,
+// then the rest, each in name order. wakeChecksBytes bounds the entries, taken in this order: the
+// failed and cancelled checks, then the statuses, then the checks that passed, so a cut takes the
+// passed checks first and never a failed check's run id for a status. Each list says how many
+// entries the bound left out of it, the statuses keep their lead whenever pr keeps any, and the
+// sentence on where a status's state is always ends statuses. pr is the record once the settlement
+// applied, whose checked head is the settlement's (wakeOnSettlement, Engine.checks).
+func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
+	view := settledViewOf(pr)
+	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
+	for _, run := range pr.CheckRuns {
+		runs[run.Name] = run
+	}
+	redNames := make(map[string]struct{}, len(pr.Failing)+len(pr.Cancelled))
+	for _, name := range slices.Concat(pr.Failing, pr.Cancelled) {
+		redNames[name] = struct{}{}
+	}
+	red := func(name string) bool {
+		_, isRed := redNames[name]
+		return isRed
+	}
+	names := slices.Sorted(maps.Keys(view.shown))
+	slices.SortStableFunc(names, func(a, b string) int {
+		switch redA, redB := red(a), red(b); {
+		case redA && !redB:
+			return -1
+		case redB && !redA:
+			return 1
+		}
+		return 0
+	})
+	budget := wakeChecksBytes
+	fits := func(entry string) bool {
+		if len(entry)+len(", ") > budget {
+			budget = 0
+			return false
+		}
+		budget -= len(entry) + len(", ")
+		return true
+	}
+	entry := func(name string) string {
+		run := runs[name]
+		var about []string
+		// A red check whose newest run GitHub skipped is red by an older run of it (its verdict,
+		// record.AttemptRun.Verdict), and that run's log holds the failure: the skipped one ran
+		// nothing.
+		logRunID := run.ID
+		if run.RanNothing() && run.Verdict.ID != 0 {
+			logRunID = run.Verdict.ID
+		}
+		if logRunID > 0 && red(name) {
+			about = append(about, listedRun+strconv.FormatInt(logRunID, 10))
+		}
+		if run.AppID > 0 {
+			about = append(about, listedApp+strconv.FormatInt(run.AppID, 10))
+		} else {
+			about = append(about, listedNoApp)
+		}
+		return strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"
+	}
+	reds := 0
+	for reds < len(names) && red(names[reds]) {
+		reds++
+	}
+	// Once an entry does not fit, fits has spent the budget and no later entry fits, so each loop
+	// stops there rather than write entries the bound would drop.
+	var listedChecks, listedStatuses []string
+	for _, name := range names[:reds] {
+		listed := entry(name)
+		if !fits(listed) {
+			break
+		}
+		listedChecks = append(listedChecks, listed)
+	}
+	kept := keptStatuses(pr, pr.CheckedHead)
+	for _, status := range kept {
+		if budget == 0 {
+			break
+		}
+		listed := strconv.Quote(status.Context) + " " + string(status.State)
+		if !fits(listed) {
+			break
+		}
+		listedStatuses = append(listedStatuses, listed)
+	}
+	for _, name := range names[reds:] {
+		if budget == 0 {
+			break
+		}
+		listed := entry(name)
+		if !fits(listed) {
+			break
+		}
+		listedChecks = append(listedChecks, listed)
+	}
+	checks = listedChecksLead + strings.Join(listedChecks, ", ")
+	if len(listedChecks) == 0 {
+		checks = listedNoChecks
+	}
+	if left := len(names) - len(listedChecks); left > 0 {
+		checks += fmt.Sprintf(listedLeftOut, left)
+	}
+	if len(kept) > 0 {
+		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
+	}
+	if left := len(kept) - len(listedStatuses); left > 0 {
+		statuses += fmt.Sprintf(listedLeftOut, left)
+	}
+	if statusesUnread {
+		statuses += listedStatusesUnread
+	}
+	return checks, statuses + listedStatusesEnd
 }
 
 // podBackstopDue wakes a released pod on its backstop, which is R5: backstop_minutes after the

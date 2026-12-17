@@ -727,6 +727,10 @@ type Client struct {
 	// consumerAnswered records that consumerRequest received a reply from requestGated with no
 	// error. It stays true for this client's lifetime (SessionConsumers.ConsumerCallAnswered).
 	consumerAnswered atomic.Bool
+	// sessionReaderHandle is the SessionConsumers handle this client's own consumer reads are
+	// made through (SessionReadFloor), built once under sessionReaderOnce (sessionReader).
+	sessionReaderHandle *SessionConsumers
+	sessionReaderOnce   sync.Once
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
 	// is about to sleep, with the channel whose close is the loss the wait answers: the end of the
 	// life its window pinned (window.request). It is nil outside tests: a test sets it

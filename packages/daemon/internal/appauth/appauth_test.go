@@ -1640,6 +1640,7 @@ type keyModeGitHub struct {
 	bodies    []accessTokensBody
 	raw       []string
 	reads     []string
+	listings  int
 	answer    func(exchange int, body accessTokensBody) (int, string)
 	granted   func(installation string, read int) (int, string)
 	refuses   func(owner string) bool
@@ -1672,6 +1673,7 @@ func (g *keyModeGitHub) serve(t *testing.T) *httptest.Server {
 		switch {
 		case r.URL.Path == "/app/installations":
 			g.mu.Lock()
+			g.listings++
 			owners, suspended := slices.Clone(g.owners), g.suspended
 			g.mu.Unlock()
 			listed := make([]string, 0, len(owners))
@@ -1766,6 +1768,13 @@ func (g *keyModeGitHub) permissionReads() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.reads)
+}
+
+// listed is how many times GitHub was asked to list the App's installations.
+func (g *keyModeGitHub) listed() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.listings
 }
 
 // keyModeManager is a Manager holding a key for each App, minting against github, with its
@@ -2483,55 +2492,118 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 }
 
 // A fresh installation list supersedes leases of an older installation on the same account,
-// for both roles of a shared App and both permission scopes. An unchanged account keeps its lease.
+// for both roles of a shared App and both permission scopes, with github_apps.one_app_for_both_roles
+// off and on, and so it does the narrowing refusals the older installation answered: each role's
+// next mint on that account asks the new installation, though the refusal's window still holds.
+// Under the setting both roles' state is one entry, so each role's refusals must be judged against
+// the installations held before the list replaced that entry. An unchanged account keeps its
+// lease.
 func TestListInstallationsDropsLeasesOfAReplacedInstallation(t *testing.T) {
-	now := time.Now()
-	_, key := testAppKey(t)
-	github := &keyModeGitHub{owners: []string{"acme", "globex"}, slug: "example-app"}
-	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
-	}
-	server := github.serve(t)
-	app := config.GitHubApp{AppID: "12345", PrivateKey: key}
-	tokens := New(config.GitHubApps{Implement: app, Review: app}, Options{BaseURL: server.URL, HTTPClient: server.Client()})
-	defer tokens.Close()
-	ctx := context.Background()
-	read := func(role AppRole, owner string, narrow bool) Lease {
-		t.Helper()
-		mint := tokens.Token
-		if narrow {
-			mint = tokens.ReadToken
-		}
-		lease, err := mint(ctx, role, owner)
-		if err != nil {
-			t.Fatalf("mint %s's token on %s: %v", role, owner, err)
-		}
-		return lease
-	}
-	for _, role := range Roles {
-		for _, narrow := range []bool{false, true} {
-			if lease := read(role, "acme", narrow); lease.Installation != "101" {
-				t.Fatalf("the original lease names installation %q, want 101", lease.Installation)
+	for _, oneApp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("one_app_for_both_roles %t", oneApp), func(t *testing.T) {
+			now := time.Now()
+			_, key := testAppKey(t)
+			var refusing atomic.Bool
+			refusing.Store(true)
+			github := &keyModeGitHub{owners: []string{"acme", "globex", "initech"}, slug: "example-app"}
+			github.answer = func(exchange int, body accessTokensBody) (int, string) {
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
 			}
-		}
-	}
-	unchanged := read(Implement, "globex", true)
-	github.mu.Lock()
-	github.owners = []string{"newlabs", "globex", "acme"}
-	github.mu.Unlock()
-	listed, err := tokens.ListInstallations(ctx, Implement)
-	if err != nil || len(listed.Installations) != 3 {
-		t.Fatalf("the fresh installation list = %+v, %v, want three installations", listed, err)
-	}
-	for _, role := range Roles {
-		for _, narrow := range []bool{false, true} {
-			if lease := read(role, "acme", narrow); lease.Installation != "103" {
-				t.Errorf("the %s lease after reinstall names installation %q, want 103", role, lease.Installation)
+			github.refuses = func(owner string) bool { return owner == "initech" && refusing.Load() }
+			server := github.serve(t)
+			app := config.GitHubApp{AppID: "12345", PrivateKey: key}
+			tokens := New(config.GitHubApps{Implement: app, Review: app, OneAppForBothRoles: oneApp}, Options{BaseURL: server.URL, HTTPClient: server.Client()})
+			defer tokens.Close()
+			ctx := context.Background()
+			mint := func(role AppRole, owner string, narrow bool) (Lease, error) {
+				if narrow {
+					return tokens.ReadToken(ctx, role, owner)
+				}
+				return tokens.Token(ctx, role, owner)
 			}
-		}
+			read := func(role AppRole, owner string, narrow bool) Lease {
+				t.Helper()
+				lease, err := mint(role, owner, narrow)
+				if err != nil {
+					t.Fatalf("mint %s's token on %s: %v", role, owner, err)
+				}
+				return lease
+			}
+			for _, role := range Roles {
+				for _, narrow := range []bool{false, true} {
+					if lease := read(role, "acme", narrow); lease.Installation != "101" {
+						t.Fatalf("the original lease names installation %q, want 101", lease.Installation)
+					}
+					if _, err := mint(role, "initech", narrow); !errors.Is(err, ErrNarrowingRefused) {
+						t.Fatalf("the %s mint on initech's first installation = %v, want ErrNarrowingRefused", role, err)
+					}
+				}
+			}
+			unchanged := read(Implement, "globex", true)
+			github.mu.Lock()
+			github.owners = []string{"newlabs", "globex", "acme", "initech"}
+			github.mu.Unlock()
+			refusing.Store(false)
+			listed, err := tokens.ListInstallations(ctx, Implement)
+			if err != nil || len(listed.Installations) != 4 {
+				t.Fatalf("the fresh installation list = %+v, %v, want four installations", listed, err)
+			}
+			for _, role := range Roles {
+				for _, narrow := range []bool{false, true} {
+					if lease := read(role, "acme", narrow); lease.Installation != "103" {
+						t.Errorf("the %s lease after reinstall names installation %q, want 103", role, lease.Installation)
+					}
+					if lease, err := mint(role, "initech", narrow); err != nil || lease.Installation != "104" {
+						t.Errorf("the %s mint on initech after reinstall = installation %q, %v; want installation 104, the refusal of the replaced one dropped", role, lease.Installation, err)
+					}
+				}
+			}
+			if lease := read(Implement, "globex", true); lease.Token != unchanged.Token {
+				t.Error("the list discarded the unchanged account's lease")
+			}
+		})
 	}
-	if lease := read(Implement, "globex", true); lease.Token != unchanged.Token {
-		t.Error("the list discarded the unchanged account's lease")
+}
+
+// Under github_apps.one_app_for_both_roles the review role works as the implement App: each role's
+// lease is that App's installation token holding the role's own set, and the two roles find the
+// App's installation on an owner with one read between them, since the App has one installation
+// there whichever role mints on it. Without the setting, two roles that name one App each read it
+// for itself, as two Apps would.
+func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		oneApp   bool
+		listings int
+	}{
+		{name: "one App for both roles", oneApp: true, listings: 1},
+		{name: "two roles naming one App, the setting off", listings: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
+			github.answer = func(exchange int, body accessTokensBody) (int, string) {
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
+			}
+			server := github.serve(t)
+			_, key := testAppKey(t)
+			app := config.GitHubApp{AppID: "5341240", PrivateKey: key}
+			tokens := New(config.GitHubApps{Implement: app, Review: app, OneAppForBothRoles: tc.oneApp},
+				Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+			defer tokens.Close()
+			for _, role := range []AppRole{Review, Implement} {
+				if lease, err := tokens.Token(context.Background(), role, "acme"); err != nil || lease.Installation != "101" {
+					t.Fatalf("the %s lease on acme = installation %q, %v; want installation 101", role, lease.Installation, err)
+				}
+			}
+			if got := github.listed(); got != tc.listings {
+				t.Errorf("GitHub listed the App's installations %d times, want %d", got, tc.listings)
+			}
+			exchanges := github.exchanges()
+			if len(exchanges) != 2 || !maps.Equal(exchanges[0].Permissions, writePermissions[Review]) || !maps.Equal(exchanges[1].Permissions, writePermissions[Implement]) {
+				t.Errorf("the exchanges asked for %+v, want the review role's set and then the implement role's", exchanges)
+			}
+		})
 	}
 }
 
