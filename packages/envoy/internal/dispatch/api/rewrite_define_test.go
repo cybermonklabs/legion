@@ -1141,8 +1141,9 @@ func TestARewriteCallsTheModelWhileItsListenerLookupIsOut(t *testing.T) {
 }
 
 // Each run logs one record when it ends, and only then: a rewrite that was refined names when its
-// words and its refine were stored, as its row holds them; a rewrite Dispatch does not apply ends
-// not_applied, and one whose model call fails ends failed, neither with any words' time.
+// first words, its whole rewrite and its refine were stored, as its row holds them (its first
+// draft's first_text_at, its finished_at and its refined_at); a rewrite Dispatch does not apply
+// ends not_applied, and one whose model call fails ends failed, neither with any words' time.
 func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1164,9 +1165,10 @@ func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 	record := awaitRunRecord(t, logged, row.run)
 	row = rig.runRow(refinedAsk)
 	ms := func(at *time.Time) string { return strconv.FormatInt(at.Sub(row.startedAt).Milliseconds(), 10) }
-	if row.firstTextAt == nil || row.refinedAt == nil || record["outcome"] != "rewritten" || record["build"] != "3482759d" ||
-		record["started"] != row.startedAt.UTC().Format(time.RFC3339Nano) || record["first_text_ms"] != ms(row.firstTextAt) ||
-		record["whole_ms"] != ms(row.firstTextAt) || record["refined_ms"] != ms(row.refinedAt) || record["input_tokens"] == "0" {
+	if row.firstTextAt == nil || row.finishedAt == nil || row.refinedAt == nil || record["outcome"] != "rewritten" ||
+		record["build"] != "3482759d" || record["started"] != row.startedAt.UTC().Format(time.RFC3339Nano) ||
+		record["first_text_ms"] != ms(row.firstTextAt) || record["whole_ms"] != ms(row.finishedAt) ||
+		record["refined_ms"] != ms(row.refinedAt) || record["input_tokens"] == "0" {
 		t.Fatalf("the refined run's record is %v and its row %+v, want the row's times and the calls' tokens", record, row)
 	}
 
@@ -1295,48 +1297,6 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	}
 	if requests := len(rig.stand.Requests()); requests != 2 {
 		t.Fatalf("the stand-in got %d requests, want the rewrite's and the Define's", requests)
-	}
-}
-
-// A run a stopped process left reads as failed once it is older than askRewriteBound, with the
-// reason "the rewrite did not finish", and the next press starts a new run in its place.
-func TestARewriteThatNeverEndedReadsAsFailedAndANewPressReplacesIt(t *testing.T) {
-	t.Parallel()
-	// The first run's model call never answers before the test ends; the second's answers at once.
-	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
-		Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: testwait.PastTheRun},
-	})
-	id := rig.ask(rewriteQuestion)
-	first := rig.rewrite(id)
-	if !first.Started {
-		t.Fatalf("the first press answered %+v, want a run started", first)
-	}
-	// The first run's call holds the stand-in's one slow reply before the second press can.
-	pollUntil(t, 20*time.Second, "the first run's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
-	var stopped string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid returning run::text`,
-		id, intervalOf(askRewriteBound()+time.Minute)).Scan(&stopped); err != nil {
-		t.Fatalf("date the run back: %v", err)
-	}
-	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
-		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
-		t.Fatalf("the ask's read of a run past its bound carries %+v, want failed with %q", rewrite, askRewriteStopped)
-	}
-	again := rig.rewrite(id)
-	if !again.Started || again.Rewrite.State != model.RewriteRewriting {
-		t.Fatalf("the press after the run stopped answered %+v, want a new run started", again)
-	}
-	rig.waitRewrite(id, model.RewriteRewritten)
-	var run string
-	if err := rig.database.Pool.QueryRow(context.Background(), `select run::text from ask_rewrites where ask_id = $1::uuid`, id).Scan(&run); err != nil {
-		t.Fatal(err)
-	}
-	if run == stopped {
-		t.Fatalf("the ask's run is still %s, want the new press's", stopped)
-	}
-	if got := rig.question(id); got != rewriteBody {
-		t.Fatalf("the ask asks %q, want the new run's rewrite", got)
 	}
 }
 
@@ -1970,40 +1930,38 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	}
 }
 
-// A run that ends before its model call answers keeps none of the calls of the run before it: the
-// row a new run takes reads calls [] from the run's start. The first run calls the model and keeps
-// that call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
-// between the two runs; the second's model call never answers, and the run is stopped there, as a
-// process that stopped leaves it (dated back past askRewriteBound), which a read gives as failed.
+// A run that ends before its model call keeps none of the calls of the run before it: the row a
+// new run takes reads calls [] from the run's start. The first run calls the model and keeps that
+// call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
+// between the two runs; the process then stops right after the second press commits, so the
+// second run makes no model call, and once its heartbeat lapsed a read gives it as failed.
 func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"},
-		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))}},
-		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: testwait.PastTheRun}})
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))}})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteFailed)
 	if kept := rig.runRow(id).calls; kept == "[]" {
 		t.Fatal("the first run kept no model call")
 	}
+	rig.served.detached.Stop()
 	if again := rig.rewrite(id); !again.Started {
 		t.Fatalf("the second press answered %+v, want a new run started", again)
 	}
-	pollUntil(t, 20*time.Second, "the second run's model call", func() bool { return len(rig.rewriteRequests()) == 2 })
 	if kept := rig.runRow(id).calls; kept != "[]" {
-		t.Fatalf("the second run, waiting for its model call, reads calls %s, want [] and not the first run's", kept)
+		t.Fatalf("the second run, before its model call, reads calls %s, want [] and not the first run's", kept)
 	}
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid`,
-		id, intervalOf(askRewriteBound()+time.Minute)); err != nil {
-		t.Fatalf("date the run back: %v", err)
-	}
+	rig.ageHeartbeat(id, runHeartbeatLapse+time.Second)
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
 		t.Fatalf("the ask's read of the stopped run carries %+v, want failed with %q", rewrite, askRewriteStopped)
 	}
 	if kept := rig.runRow(id).calls; kept != "[]" {
 		t.Fatalf("the stopped run reads calls %s, want []", kept)
+	}
+	if calls := len(rig.rewriteRequests()); calls != 1 {
+		t.Fatalf("the stand-in got %d rewrite calls, want the first run's alone", calls)
 	}
 }
 

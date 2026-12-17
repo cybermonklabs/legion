@@ -26,8 +26,10 @@ type Options struct {
 
 // Serve answers r with the event stream of read's draft: a draft frame each time the draft
 // differs from the last one sent (a run's first null is none), and an end frame once read says
-// the run is done or Bound has passed. It returns when the reader goes, and, where read fails,
-// with no end frame, so the reader reads the run's row itself.
+// the run is done or Bound has passed. A read that says the run is done sends no draft: the
+// run's draft ends with it, and the reader keeps the last one until it reads the run's final
+// state, rather than a cleared draft for a moment first. It returns when the reader goes, and,
+// where read fails, with no end frame, so the reader reads the run's row itself.
 func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -57,7 +59,7 @@ func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 			compact.Reset()
 			compact.WriteString("null")
 		}
-		if !bytes.Equal(compact.Bytes(), sent) {
+		if !done && !bytes.Equal(compact.Bytes(), sent) {
 			sent = bytes.Clone(compact.Bytes())
 			if !send("draft", sent) {
 				return

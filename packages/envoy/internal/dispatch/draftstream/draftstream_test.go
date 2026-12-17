@@ -84,14 +84,14 @@ func TestServeSendsTheWholeDraftEachTimeItChanges(t *testing.T) {
 	t.Parallel()
 	got, _ := served(t, time.Minute,
 		read{draft: `null`}, read{draft: `{"body":"Ship"}`}, read{draft: `{"body":"Ship"}`},
-		read{draft: `{"body":"Ship it"}`}, read{draft: `null`}, read{draft: `{"body":"Hold"}`, done: true})
+		read{draft: `{"body":"Ship it"}`}, read{draft: `null`}, read{draft: `{"body":"Hold"}`}, read{draft: `null`, done: true})
 	want := []string{`draft {"body":"Ship"}`, `draft {"body":"Ship it"}`, `draft null`, `draft {"body":"Hold"}`, `end {}`}
 	if !slices.Equal(got, want) {
 		t.Errorf("the frames = %q, want %q", got, want)
 	}
 }
 
-// A run that is already done answers its draft and one end frame, and nothing after it.
+// A run that is already done answers one end frame, and nothing after it.
 func TestServeEndsWithOneEndFrame(t *testing.T) {
 	t.Parallel()
 	got, returned := served(t, time.Minute, read{draft: `null`, done: true})
@@ -99,6 +99,18 @@ func TestServeEndsWithOneEndFrame(t *testing.T) {
 		t.Errorf("the frames = %q, want %q", got, want)
 	}
 	testwait.Receive(t, "Serve's return", returned)
+}
+
+// A run that ends with its draft cleared, or with any draft, sends no draft frame as it ends: the
+// reader keeps the last draft it got until it reads the run's final state.
+func TestServeSendsNoDraftOnceTheRunIsDone(t *testing.T) {
+	t.Parallel()
+	for _, last := range []string{`null`, `{"body":"Hold"}`} {
+		got, _ := served(t, time.Minute, read{draft: `{"body":"Ship"}`}, read{draft: last, done: true})
+		if want := []string{`draft {"body":"Ship"}`, `end {}`}; !slices.Equal(got, want) {
+			t.Errorf("a run done with draft %s: the frames = %q, want %q", last, got, want)
+		}
+	}
 }
 
 // A run that never ends ends its stream at the stream's bound, with one end frame.
