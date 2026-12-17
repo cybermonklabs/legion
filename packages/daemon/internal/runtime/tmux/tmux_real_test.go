@@ -51,14 +51,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var (
 	standinOnce sync.Once
-	standinDir  string
-	standinErr  error
+	// standinDir is the directory a go test run builds the stand-ins into, which TestMain removes;
+	// a Bazel run names its built binaries and makes none.
+	standinDir    string
+	standinLegion string
+	standinOMP    string
+	standinErr    error
 )
 
 func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
@@ -95,16 +100,23 @@ func requireTmux(t *testing.T) string {
 // `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
 // (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
 // bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle.
+// a token of the rig's bundle. Under Bazel both are the binaries the target names
+// (testbin.Built: LEGION_TEST_BUILD_LEGION, linked with that curl by its x_defs, which the binary's
+// bytes must hold, and LEGION_TEST_BUILD_OMP_STANDIN); under go test this binary builds them in the
+// checkout.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {
+		if standinLegion, standinOMP, standinErr = builtStandins(); standinErr != nil || standinLegion != "" {
+			return
+		}
 		if standinDir, standinErr = os.MkdirTemp("", "lgt-bin"); standinErr != nil {
 			return
 		}
-		for name, source := range map[string]string{"legion": "github.com/sjawhar/legion/daemon/cmd/legion", "omp": "testdata/omp-standin.go"} {
-			args := []string{"build", "-o", filepath.Join(standinDir, name)}
-			if name == "legion" {
+		standinLegion, standinOMP = filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
+		for output, source := range map[string]string{standinLegion: "github.com/sjawhar/legion/daemon/cmd/legion", standinOMP: "testdata/omp-standin.go"} {
+			args := []string{"build", "-o", output}
+			if output == standinLegion {
 				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
 			}
 			build := exec.Command("go", append(args, source)...)
@@ -120,7 +132,36 @@ func standins(t *testing.T) (legion, omp string) {
 	if standinErr != nil {
 		t.Fatal(standinErr)
 	}
-	return filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
+	return standinLegion, standinOMP
+}
+
+// builtStandins is the `legion` and the stand-in OMP Bazel built for this test, or two empty paths
+// where its target names neither (go test). A target that names one names both, and its `legion`
+// links leakguardtest.NoCurl: a binary whose bytes do not hold that path was linked with another
+// curl, or none, and is refused.
+func builtStandins() (legion, omp string, err error) {
+	legion, builtLegion, err := testbin.Built("LEGION_TEST_BUILD_LEGION")
+	if err != nil {
+		return "", "", err
+	}
+	omp, builtOMP, err := testbin.Built("LEGION_TEST_BUILD_OMP_STANDIN")
+	if err != nil {
+		return "", "", err
+	}
+	if builtLegion != builtOMP {
+		return "", "", errors.New("the target names one of LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_OMP_STANDIN: name both, or neither")
+	}
+	if !builtLegion {
+		return "", "", nil
+	}
+	bytes, err := os.ReadFile(legion)
+	if err != nil {
+		return "", "", err
+	}
+	if !strings.Contains(string(bytes), leakguardtest.NoCurl) {
+		return "", "", fmt.Errorf("the legion LEGION_TEST_BUILD_LEGION names (%s) does not hold %s, the curl leakguardtest.NoCurlLinked links: link it with x_defs main.leakguardCurl = that path", legion, leakguardtest.NoCurl)
+	}
+	return legion, omp, nil
 }
 
 func randomHex(t *testing.T, n int) string {
@@ -1623,13 +1664,17 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 	})
 	// The server is forked here rather than by a launch, under an environment of its own: an
 	// earlier daemon's, which held a stale value, a name this one does not carry, a
-	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER.
+	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER. Its
+	// session's command is argv words, which tmux runs with no shell between: that environment
+	// names no SHELL, and tmux would take the passwd shell of the test's uid instead, which can be
+	// nobody's /usr/sbin/nologin, under which the session's one pane, and so the server, ends at
+	// once.
 	forked := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()
-	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
+	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep", "300")
 	fork.Env = forked
 	if out, err := fork.CombinedOutput(); err != nil {
 		t.Fatalf("fork a server under an older environment: %v: %s", err, out)

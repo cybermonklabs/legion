@@ -190,19 +190,8 @@ def service_test_tags(tags, job_services):
     no job's server runs under block-network, so its tests reach nothing but the servers it
     starts. One that also reads a job's server (job_services) needs requires-network to reach it,
     and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a JOB_SERVICE_TAG tag for each.
-
-    One exception: an owner tagged no-sandbox keeps it, and stays external whatever cacheable
-    says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
-    assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
-    servers on the host's loopback collide with no other test's. It is for a test whose servers
-    are its own while it still builds or runs host programs from the checkout (a chain that builds
-    a binary with the host's go, or runs the host's Claude Code under the runner's HOME): once
-    those reads are declared inputs, the test drops no-sandbox and runs in the sandbox."""
+    it. Such an owner also carries a JOB_SERVICE_TAG tag for each."""
     kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
-    if "no-sandbox" in tags:
-        kept = kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
-        return kept + ((["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]) if job_services else [])
     if job_services:
         return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]
     return kept + ["block-network"]
