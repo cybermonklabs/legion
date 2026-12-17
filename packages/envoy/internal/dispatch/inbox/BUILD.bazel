@@ -41,6 +41,7 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
@@ -51,5 +52,6 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testcleanup",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
