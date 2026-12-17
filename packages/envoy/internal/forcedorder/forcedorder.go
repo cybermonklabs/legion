@@ -25,6 +25,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Topology is where a row's stream lives: Members servers, the stream at Replicas copies.
@@ -428,17 +429,15 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	}
 	conn := testnats.Connect(t, s.URL)
 	t.Cleanup(conn.Close)
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	// The restart is a row's setup, not what it asserts, so the wait for the streams and their
+	// consumers is the shared wait, which gives up 30 s before the test binary's deadline and
+	// names the state it last read: a loaded machine can take a restart past any span of this
+	// helper's own with nothing wrong.
+	testwait.Until(t, "every stream of the account and its consumers to be ready after the restart", func() (string, bool) {
 		ready, why := s.consumersReady(conn, stream)
-		if ready {
-			return conn
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s and the account's streams were not all ready within 60 s of the restart: %s", stream, why)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return why, ready
+	})
+	return conn
 }
 
 // campaign has the cluster's Raft groups that know no leader vote now (testnats.Cluster.Campaign),

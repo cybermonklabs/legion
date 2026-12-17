@@ -123,8 +123,7 @@ postgres_server(
 )
 
 # The server of the pg_stat tests, with pg_stat_statements and pg_textsearch preloaded and 200
-# connections, as ci-job-envoy-go.yaml's pg_stat job service starts. An explicit preload replaces
-# pg_server.sh's own, so it names both.
+# connections. An explicit preload replaces pg_server.sh's own, so it names both.
 postgres_server(
     name = "server_pg_stat",
     args = [
@@ -133,6 +132,15 @@ postgres_server(
         "-c",
         "max_connections=200",
     ],
+    visibility = ["//visibility:public"],
+)
+
+# The server of a Bun target's services (bazel/go/services.bzl's postgres_bun): the postgres
+# service's settings, with postgres's password verifier stored at 4,096 SCRAM iterations, since Bun
+# 1.4.4's SQL client refuses fewer. Every other target keeps the one-iteration server.
+postgres_server(
+    name = "server_bun",
+    scram_iterations = 4096,
     visibility = ["//visibility:public"],
 )
 
