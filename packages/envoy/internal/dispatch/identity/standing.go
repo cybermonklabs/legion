@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 const (
@@ -108,12 +108,13 @@ func DecideFromRow(holds bool, f RowFacts) (answer Standing, decided bool) {
 // and waits for it at most standingWait from its own call, leaving the refresh to run on to its own
 // bound. A refresh that confirmed the person or ended their sign-in answers the recorded hold of
 // the row read again, since another process can record a hold while this refresh's guarded write
-// misses. Google not reached and the wait running out answer the 24-hour rule. Any other failure
-// is returned while the last confirmation is younger than graceAge, and answers the 24-hour rule
-// after.
+// misses. Google not reached and the wait running out answer the 24-hour rule, except on a row
+// that records no Google account, whose refresh only forgets its token: that row answers its
+// recorded hold, since it holds nobody however its forget goes. Any other failure is returned
+// while the last confirmation is younger than graceAge, and answers the same way after.
 func (m *Membership) Standing(ctx context.Context, email string) (Standing, error) {
 	called := time.Now()
-	email = model.CanonicalLogin(email)
+	email = fold.Login(email)
 	membership, _, err := m.People.Membership(ctx, email)
 	if err != nil {
 		return Standing{}, err
@@ -122,11 +123,17 @@ func (m *Membership) Standing(ctx context.Context, email string) (Standing, erro
 	if answer, decided := DecideFromRow(m.Rule.Holds(), facts); decided {
 		return answer, nil
 	}
+	lapsed := func() Standing {
+		if !m.Rule.CanRefresh(membership.Subject) {
+			return recordedHold(facts)
+		}
+		return graceRule(facts, RuleGrace)
+	}
 	if at, paused := m.paused.Load(email); paused && time.Since(at.(time.Time)) < standingPause {
-		return graceRule(facts, RuleGrace), nil
+		return lapsed(), nil
 	}
 	if at, running := m.started.Load(email); running && time.Since(at.(time.Time)) > standingWait {
-		return graceRule(facts, RuleGrace), nil
+		return lapsed(), nil
 	}
 	flight := m.flight(ctx, email)
 	wait := time.NewTimer(standingWait - time.Since(called))
@@ -141,12 +148,12 @@ func (m *Membership) Standing(ctx context.Context, email string) (Standing, erro
 			}
 			return recordedHold(rowFacts(reread, m.Rule)), nil
 		case errors.Is(result.Err, ErrSignInUnavailable), facts.ConfirmedAge >= graceAge:
-			return graceRule(facts, RuleGrace), nil
+			return lapsed(), nil
 		default:
 			return Standing{}, result.Err
 		}
 	case <-wait.C:
-		return graceRule(facts, RuleGrace), nil
+		return lapsed(), nil
 	case <-ctx.Done():
 		return Standing{}, context.Cause(ctx)
 	}

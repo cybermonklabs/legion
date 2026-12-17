@@ -321,7 +321,7 @@ func TestHoldTriggerRefusals(t *testing.T) {
 // the refresh token or forgets it, leaves held_since null. The boot's retirement of a refresh token
 // stored in plain text ends the unopenable rule's hold of its person and records none. A row with
 // no recorded Google account is not held by the 24-hour rule: its refresh forgets the token, and
-// nothing is recorded.
+// nothing is recorded; and it is not held while that forget takes 3 seconds, or when it fails.
 func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 	t.Parallel()
 	domain := DomainRule{Domain: holdDomain}
@@ -461,12 +461,94 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 			t.Errorf("refreshes = %d, want none: the row records no account to check", calls)
 		}
 	})
+	for _, tc := range []struct {
+		name   string
+		people func(r *holdRig) failingPeople
+	}{
+		{"a row with no recorded Google account whose forget takes 3 seconds", func(r *holdRig) failingPeople {
+			return failingPeople{PgPeopleStore: r.people, endWait: 3 * time.Second}
+		}},
+		{"a row with no recorded Google account whose forget fails", func(r *holdRig) failingPeople {
+			return failingPeople{PgPeopleStore: r.people, endErr: errors.New("the database is down")}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHoldRig(t, domain)
+			ada := r.signInWithNoAccount()
+			r.membership.People = tc.people(r)
+			r.confirmedAgo(ada, 25*time.Hour)
+			for _, call := range []string{"the first call", "a second call while the forget runs or after it failed"} {
+				if standing := r.standing(ada); standing.Held {
+					t.Errorf("%s at 25 hours: Standing = %+v, want not held", call, standing)
+				}
+			}
+			if row := r.row(ada); row.HeldSince != nil {
+				t.Errorf("ada's row = %+v, want no hold", row)
+			}
+			if calls := r.refresher.calls.Load(); calls != 0 {
+				t.Errorf("refreshes = %d, want none: the row records no account to check", calls)
+			}
+			testwait.Until(t, "the refresh that forgets ada's token to end", func() (bool, bool) {
+				_, running := r.membership.started.Load(ada)
+				return running, !running
+			})
+		})
+	}
 }
 
 // revokesEveryToken is a sign-in pool that revokes every refresh token it is sent.
 type revokesEveryToken struct{}
 
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
+
+// failingPeople is the real people store whose EndSubject waits endWait before it writes, and
+// whose EndSubject and ConfirmSubject answer endErr and confirmErr, when set, writing nothing.
+type failingPeople struct {
+	*store.PgPeopleStore
+	endWait            time.Duration
+	endErr, confirmErr error
+}
+
+func (p failingPeople) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
+	time.Sleep(p.endWait)
+	if p.endErr != nil {
+		return false, p.endErr
+	}
+	return p.PgPeopleStore.EndSubject(ctx, email, subject, tokenRead, mode)
+}
+
+func (p failingPeople) ConfirmSubject(ctx context.Context, email, subject, tokenRead, refreshToken, hostedDomain string) (bool, error) {
+	if p.confirmErr != nil {
+		return false, p.confirmErr
+	}
+	return p.PgPeopleStore.ConfirmSubject(ctx, email, subject, tokenRead, refreshToken, hostedDomain)
+}
+
+// Any refresh failure but Google not reached is a failure, not an answer, while the last
+// confirmation is younger than 24 hours, and the 24-hour rule after: Google confirms ada, and the
+// write of that confirmation fails. At 2 hours Standing returns the failure, which a personal
+// token's check answers 503; at 25 hours it answers held by the 24-hour rule.
+//
+// Control: answer the 24-hour rule for that failure at every age. The 2-hour call answers not held.
+func TestStandingFailsWhileAFailedRefreshIsYoungerThanTwentyFourHours(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, DomainRule{Domain: holdDomain})
+	ada := r.signIn(googleClaims(adaEmail, adaSubject))
+	failure := errors.New("the database refused the confirmation's write")
+	r.membership.People = failingPeople{PgPeopleStore: r.people, confirmErr: failure}
+	r.confirmedAgo(ada, 2*time.Hour)
+	if standing, err := r.membership.Standing(context.Background(), ada); !errors.Is(err, failure) {
+		t.Fatalf("Standing at 2 hours when the confirmation's write fails = %+v, %v; want the write's failure", standing, err)
+	}
+	r.confirmedAgo(ada, 25*time.Hour)
+	if standing := r.standing(ada); !standing.Held || standing.Rule != RuleGrace {
+		t.Fatalf("Standing at 25 hours when the confirmation's write fails = %+v, want held by the 24-hour rule", standing)
+	}
+	if calls := r.refresher.calls.Load(); calls != 2 {
+		t.Fatalf("refreshes = %d, want 2: a failed write starts no pause", calls)
+	}
+}
 
 // With Google answering 503, Standing answers not held at 2 hours after the last confirmation and
 // held by the 24-hour rule at 25 hours, and writes nothing. Within 60 seconds after that refresh,
