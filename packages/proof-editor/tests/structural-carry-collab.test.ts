@@ -2564,6 +2564,12 @@ interface BobsEdits {
    * than the ones his offset named, and undone deletes too.
    */
   readonly took: ReadonlyMap<number, readonly string[]>;
+  /** Every item his edits deleted, a letter they wrote again included, by id. */
+  readonly goneIds: ReadonlySet<string>;
+  /** Each item his edits wrote again, to the item it replaced, by id. */
+  readonly rewriteOf: ReadonlyMap<string, string>;
+  /** The look each item his edits wrote again was written with, by id. */
+  readonly rewriteLooks: ReadonlyMap<string, string>;
 }
 
 /**
@@ -2586,6 +2592,9 @@ function writeBobsEdits(
   const restoredBefore = new Set<string>();
   const breaks: { readonly id: string; readonly lo: number; readonly hi: number }[] = [];
   const took = new Map<number, string[]>();
+  const goneIds = new Set<string>();
+  const rewriteOf = new Map<string, string>();
+  const rewriteLooks = new Map<string, string>();
   const original = [...sources].find(([, source]) => source === "break")?.[0];
   const length = [...sources.values()].filter((source) => source.startsWith("o")).length;
   const indexOf = ({ id, letter }: Token) =>
@@ -2625,6 +2634,7 @@ function writeBobsEdits(
     const after = liveTokens(doc, unitId);
     const was = new Set(before.map(({ id }) => id));
     const now = new Set(after.map(({ id }) => id));
+    for (const { id } of before) if (!now.has(id)) goneIds.add(id);
     const gone = before.filter(({ id, letter }) => letter !== undefined && !now.has(id));
     const added = after.filter(({ id, letter }) => letter !== undefined && !was.has(id));
     if (edit.kind === "undo") {
@@ -2657,6 +2667,8 @@ function writeBobsEdits(
       edit.kind === "break" ||
       before.slice(edit.at, edit.at + edit.length).some(({ letter }) => letter === undefined);
     for (const [old, token] of rewrites) {
+      rewriteOf.set(token.id, old.id);
+      rewriteLooks.set(token.id, token.look);
       const source = sources.get(old.id) ?? old.id;
       sources.set(token.id, source);
       if (edit.kind === "break") rewritten.add(source);
@@ -2727,7 +2739,17 @@ function writeBobsEdits(
       if (between) betweenBreaks.add(source);
     }
   }
-  return { betweenBreaks, breakWritten, deleted, restoredBefore, rewritten, took };
+  return {
+    betweenBreaks,
+    breakWritten,
+    deleted,
+    goneIds,
+    restoredBefore,
+    rewriteLooks,
+    rewriteOf,
+    rewritten,
+    took,
+  };
 }
 
 describe("generated: Bob deletes letters and inserts or deletes hard breaks beside a stale Tab", () => {
@@ -2843,6 +2865,151 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   }
 });
 
+describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then replaces the item", () => {
+  const LETTERS = "bcdfghjkmnp";
+  // Every page and the server read Alice's view as she replaced the item, with Bob's later edits
+  // she never saw: each letter of the word once, in order; his later Y once, where he typed one;
+  // each of his breaks she kept once, and none she deleted; and a break he put and undid nowhere.
+  for (let run = 1; run <= 120; run++) {
+    test(`seed ${run}`, async () => {
+      const pick = seeded(run);
+      const word = LETTERS.slice(0, 3 + pick(5));
+      const relay: Relay = pick(2) === 0 ? "sender" : "room";
+      const via = VIAS[pick(VIAS.length)];
+      const order = ORDERS[pick(ORDERS.length)];
+      const clients = CLIENT_ORDERS[pick(CLIENT_ORDERS.length)];
+      const breakAts = Array.from({ length: 1 + pick(2) }, () => 1 + pick(word.length - 1));
+      const deletes = breakAts.map(() => pick(2) === 0);
+      const replaces = (["Tab", "Tab, then Shift-Tab", "a move"] as const)[pick(3)];
+      const later = (
+        ["types Y", "puts a break and undoes it", "types Y and puts a break and undoes it"] as const
+      )[pick(3)];
+      const yAt = pick(word.length + 1);
+      const undoneAt = pick(word.length + 1);
+      const markdown = `- first\n- ${word}\n`;
+      await withRoom(markdown, { clients, relay, undo: "local" }, async (room) => {
+        const { alice, bob } = room;
+        const unitId = textblockId(bob.view.state.doc, word);
+        // Bob's breaks, which every page has.
+        for (const at of [...breakAts].sort((a, b) => b - a)) {
+          const { schema, tr } = bob.view.state;
+          bob.view.dispatch(
+            tr.insert(positionIn(bob.view.state.doc, unitId, at), schema.nodes.hardbreak.create())
+          );
+          bob.view.dispatch(closeHistory(bob.view.state.tr));
+        }
+        room.sync();
+        await room.settle();
+        const breakIds = liveTokens(alice.doc, unitId)
+          .filter(({ letter }) => letter === undefined)
+          .map(({ id }) => id);
+        const deleted = new Set(breakIds.filter((_, k) => deletes[k] ?? false));
+        const aliceDeletes: Replace = (each) => {
+          for (const id of [...deleted].reverse()) {
+            const at = liveTokens(each.alice.doc, unitId).findIndex((token) => token.id === id);
+            if (at >= 0) deletesAt(each.alice.view, unitId, at);
+          }
+        };
+        const structural: readonly Replace[] =
+          replaces === "Tab"
+            ? [alicePresses("Tab")]
+            : replaces === "a move"
+              ? aliceMovesUpInTwo()
+              : [alicePresses("Tab"), alicePresses("Shift-Tab")];
+        const delivery = deliveryOf(relay, via);
+        if (delivery === "a reconnect") room.disconnect(bob);
+        const bobsLater = () => {
+          if (later !== "puts a break and undoes it")
+            typesAs(
+              bob.view,
+              unitId,
+              Math.min(yAt, liveTokens(bob.doc, unitId).length),
+              "Y",
+              "human:bob"
+            );
+          if (later !== "types Y") {
+            bob.view.dispatch(closeHistory(bob.view.state.tr));
+            const { schema, tr } = bob.view.state;
+            const at = Math.min(undoneAt, liveTokens(bob.doc, unitId).length);
+            bob.view.dispatch(
+              tr.insert(positionIn(bob.view.state.doc, unitId, at), schema.nodes.hardbreak.create())
+            );
+            expect(pressKey(bob.view, "Mod-z").defaultPrevented).toBe(true);
+          }
+        };
+        const alicesWrites = () => {
+          aliceDeletes(room, unitId);
+          for (const each of structural) each(room, unitId);
+        };
+        if (order === "the edit first") alicesWrites();
+        bobsLater();
+        if (order === "the typing first") alicesWrites();
+        if (delivery === "a reconnect") {
+          room.sync();
+          room.reconnect(bob);
+        } else if (order === "the typing first") {
+          room.send(bob);
+          room.send(alice, via === "one merged frame");
+        } else {
+          room.send(alice, via === "one merged frame");
+          room.send(bob);
+        }
+        await room.settle();
+        expectConverged(room);
+        const kept = breakIds.length - deleted.size;
+        const typedY = later !== "puts a break and undoes it";
+        const failures: string[] = [];
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          const text = textOf(elementById(doc, unitId));
+          const breaks = text.split("<hardbreak>").length - 1;
+          const letters = [...text.replaceAll("<hardbreak>", "")];
+          for (const letter of word) {
+            const reads = letters.filter((each) => each === letter).length;
+            if (reads !== 1) failures.push(`${text}: ${letter} reads ${reads}`);
+          }
+          const ys = letters.filter((each) => each === "Y").length;
+          if (ys !== (typedY ? 1 : 0)) failures.push(`${text}: Y reads ${ys}`);
+          if (breaks !== kept)
+            failures.push(`${text}: ${breaks} breaks, not the ${kept} Alice kept`);
+          const order = letters.filter((each) => each !== "Y").join("");
+          if (order !== word) failures.push(`${text}: the word reads ${order}`);
+        }
+        const scenario = `${JSON.stringify(word)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}; Bob puts breaks at ${breakAts.join(", ")}, which every page has; Alice deletes ${deleted.size} of them, keeps ${kept}, and replaces the item by ${replaces}; Bob, unseen, ${later}`;
+        expect(failures, scenario).toEqual([]);
+      });
+    });
+  }
+});
+
+describe("a letter Bob deleted and an equal one Carol's edit wrote again are told apart by item", () => {
+  for (const relay of ["sender", "room"] as const) {
+    test(`in bx, a break, b, Bob deletes the first b, Carol deletes the break, which writes the second b again, and Alice Tabs, none seeing another, through the ${relay} relay: the second b stands`, async () => {
+      await withRoom("- first\n- bx\\\n  b\n- last\n", { carol: true, relay }, async (room) => {
+        const { bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no third page");
+        const unitId = textblockId(bob.view.state.doc, "bx\nb");
+        deletesAt(bob.view, unitId, 0);
+        const before = liveTokens(carol.doc, unitId);
+        deletesAt(carol.view, unitId, 2);
+        const written = liveTokens(carol.doc, unitId).filter(
+          ({ id }) => !before.some((token) => token.id === id)
+        );
+        // Carol's delete of the break merged the two texts, so the editor wrote the second b
+        // again with a new item.
+        expect(written.map(({ letter }) => letter)).toEqual(["b"]);
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        await room.settle();
+        expectConverged(room);
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          const letters = textOf(elementById(doc, unitId)).replaceAll("<hardbreak>", "");
+          expect(letters).toBe("xb");
+        }
+      });
+    });
+  }
+});
+
 /** A letter Alice typed after her structural edit, and the sources visible beside it then. */
 interface AlicesLetter {
   readonly source: string;
@@ -2898,7 +3065,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
    * a letter Bob deleted beside the look y-prosemirror's diff wrote on its item, and 1088 for a
    * letter Bob deleted and typed again at its place.
    */
-  const STATED = [66, 96, 174, 332, 649, 911, 1088, 1105, 1261];
+  const STATED = [28, 66, 96, 174, 246, 332, 649, 911, 1088, 1105, 1261];
   /** Who has Carol's edit before Alice's writes reach Bob; undefined where Carol makes none. */
   const CAROL = [undefined, "Alice", "Bob", "neither"] as const;
   const CAROL_EDITS = ["types over", "pastes over", "retypes"] as const;
@@ -2941,6 +3108,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     | "fifth"
     | "sixth"
     | "retyped"
+    | "rewritten over"
     | "seventh"
     | "eighth"
     | "twelfth"
@@ -3069,11 +3237,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly most: ReadonlyMap<string, number>;
     /** Whether only Bob and Alice write, and Bob undoes nothing. */
     readonly twoWriters: boolean;
-    /**
-     * By look, the copies v34's thirteenth case lets read once more where Carol typed or pasted
-     * over a letter Bob's break wrote again, from a view without his rewrite.
-     */
-    readonly outlived: ReadonlyMap<string, number>;
     /**
      * Each letter the carry left out as one Alice's copy holds a spare of, by its authorship,
      * that Alice's copy does not hold and the fourth case does not name.
@@ -3327,6 +3490,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const markOf = () => ([undefined, undefined, "strong", "emphasis"] as const)[pick(4)];
 
       const carolGone = new Set<string>();
+      // Every item Carol's edit deleted, by id.
+      const carolGoneIds = new Set<string>();
+      // Each item Carol's edit wrote again, to the item it replaced, and the look it wrote.
+      const carolRewriteOf = new Map<string, { readonly id: string; readonly look: string }>();
       // Carol's item of each letter she typed, by source.
       const carolItems = new Map<string, string>();
       // The letter Carol deleted and then typed again at its place, and the one she typed.
@@ -3335,7 +3502,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const carolAround = { after: [] as string[], before: [] as string[] };
       let carolView: string[] = [];
       let carolTyped = 0;
-      let carolKind: (typeof CAROL_EDITS)[number] | undefined;
       // The letters y-prosemirror wrote again with new ids in Carol's edit, where it merged two
       // texts across a break she typed or pasted over, read from her page's own update.
       const carolRewritten = new Set<string>();
@@ -3364,7 +3530,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         const target = tokens[k];
         const picked = CAROL_EDITS[pick(CAROL_EDITS.length)];
         const kind = picked === "retypes" && target.letter === undefined ? "types over" : picked;
-        carolKind = kind;
         const mark = markOf();
         const { state } = view;
         let text: string;
@@ -3409,32 +3574,71 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           }
         }
         const typedSources = [...text].map(() => `c${carolTyped++}`);
-        const removed = carolView.splice(k, span, ...typedSources);
+        const viewBefore = [...carolView];
         const after = liveTokens(page.doc, unitId);
         if (diffMoved(tokens, after, k, span, text.length)) {
           for (const source of typedSources) movedLetters.add(source);
         }
-        expect(after.length).toBe(carolView.length);
-        // Each letter outside what she typed that the edit wrote again pairs with the last gone
-        // letter equal to it, from the end, as Bob's rewrites do.
+        // Her view right after the edit, by item, read from her own update: each item that was
+        // there keeps its name; the run of new letters that reads what she typed, nearest her
+        // offset, holds her letters; and each other new letter is one the edit wrote again, where
+        // a break it took merged two texts, which pairs with the last gone letter equal to it,
+        // from the end, as Bob's rewrites do, and takes its name.
+        const nameOf = new Map(tokens.map(({ id }, at) => [id, viewBefore[at]]));
         const was = new Set(tokens.map(({ id }) => id));
         const now = new Set(after.map(({ id }) => id));
         const gone = tokens.filter(({ id, letter }) => letter !== undefined && !now.has(id));
+        const fresh = after.flatMap((token, at) =>
+          was.has(token.id) || token.letter === undefined ? [] : [{ at, token }]
+        );
+        const named = new Map<string, string>();
+        // An edit that took no break wrote nothing again: each new letter is one she typed, in
+        // her text's order, and a letter of her text the diff left on an item that was there has
+        // no item of its own.
+        const tookBreak = tokens.slice(k, k + span).some(({ letter }) => letter === undefined);
+        if (!tookBreak) {
+          let j = 0;
+          for (const { token } of fresh) {
+            while (j < text.length && text[j] !== token.letter) j++;
+            if (j === text.length) break;
+            named.set(token.id, typedSources[j]);
+            j++;
+          }
+        } else {
+          let start = -1;
+          for (let i = 0; i + text.length <= fresh.length; i++) {
+            const reads = fresh.slice(i, i + text.length).map(({ token }) => token.letter);
+            if (reads.join("") !== text) continue;
+            if (start < 0 || Math.abs(fresh[i].at - k) < Math.abs(fresh[start].at - k)) start = i;
+          }
+          if (start >= 0) {
+            for (const [j, { token }] of fresh.slice(start, start + text.length).entries()) {
+              named.set(token.id, typedSources[j]);
+            }
+          }
+        }
         let paired = gone.length - 1;
-        for (let at = after.length - 1; at >= 0; at--) {
-          const token = after[at];
-          if ((at >= k && at < k + text.length) || token.letter === undefined || was.has(token.id))
-            continue;
+        for (const { token } of [...fresh].reverse()) {
+          if (named.has(token.id)) continue;
           while (paired >= 0 && gone[paired].letter !== token.letter) paired--;
           if (paired < 0) break;
-          carolRewritten.add(carolView[at]);
-          carolRewriteIds.set(token.id, carolView[at]);
+          const source = nameOf.get(gone[paired].id) ?? gone[paired].id;
+          named.set(token.id, source);
+          carolRewritten.add(source);
+          carolRewriteIds.set(token.id, source);
+          carolRewriteOf.set(token.id, { id: gone[paired].id, look: token.look });
           paired--;
         }
+        carolView = after.map(({ id }) => nameOf.get(id) ?? named.get(id) ?? id);
+        const removed = viewBefore.filter((name) => !carolView.includes(name));
+        for (const { id } of tokens)
+          if (!after.some((token) => token.id === id)) carolGoneIds.add(id);
         for (const [j, source] of typedSources.entries()) {
           letters.set(source, text[j]);
-          looks.set(source, after[k + j].look);
-          carolItems.set(source, after[k + j].id);
+          const at = carolView.indexOf(source);
+          if (at < 0) continue;
+          looks.set(source, after[at].look);
+          carolItems.set(source, after[at].id);
         }
         for (const source of removed) if (letters.has(source)) carolGone.add(source);
         if (kind === "retypes") carolRetyped = [removed[0], typedSources[0]];
@@ -3596,6 +3800,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         fifth: 0,
         sixth: 0,
         retyped: 0,
+        "rewritten over": 0,
         seventh: 0,
         eighth: 0,
         twelfth: 0,
@@ -3607,7 +3812,61 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         for (const each of entries) counts.set(each, (counts.get(each) ?? 0) + 1);
         return counts;
       };
-      const gone = (source: string) => bobGone.has(source) || carolGone.has(source);
+      // Each name's items: the seed's, Bob's rewrites and restores, and Carol's rewrites and
+      // letters. A name is gone only where every item of it is in some writer's delete set: a
+      // writer's delete does not reach an item another writer wrote again for it.
+      const itemsOf = new Map<string, Set<string>>();
+      for (const [id, name] of [
+        ...sources,
+        ...carolRewriteIds,
+        ...[...carolItems].map(([name, id]) => [id, name] as const),
+      ]) {
+        const ids = itemsOf.get(name) ?? new Set<string>();
+        ids.add(id);
+        itemsOf.set(name, ids);
+      }
+      const deletedIds = new Set([...bobs.goneIds, ...carolGoneIds]);
+      const allGone = (source: string) => {
+        const ids = itemsOf.get(source);
+        return ids === undefined || [...ids].every((id) => deletedIds.has(id));
+      };
+      const gone = (source: string) =>
+        (bobGone.has(source) || carolGone.has(source)) && allGone(source);
+      // A letter Bob deleted whose every live item is one Carol's edit wrote again, from her own
+      // update, for an item his delete took and his Undo did not restore: the merge keeps her
+      // rewrite, which meant nothing about his delete, so the letter may stand or be gone, in its
+      // place and in the look she wrote it with; one such letter for each item he took.
+      const rootOf = (id: string): string => {
+        let each = id;
+        for (;;) {
+          const next = carolRewriteOf.get(each)?.id ?? bobs.rewriteOf.get(each);
+          if (next === undefined) return each;
+          each = next;
+        }
+      };
+      const tookRoots = new Set([...bobs.deleted.values()].map(({ id }) => rootOf(id)));
+      const carolTookRoots = new Set([...carolGoneIds].map(rootOf));
+      const usedRoots = new Set<string>();
+      const rewrittenOver = (source: string): string | undefined => {
+        if (allGone(source)) return undefined;
+        const live = [...(itemsOf.get(source) ?? [])].filter((id) => !deletedIds.has(id));
+        if (live.length !== 1) return undefined;
+        const [id] = live;
+        const root = rootOf(id);
+        if (usedRoots.has(root)) return undefined;
+        // Bob deleted it, and Carol's edit wrote it again; or Carol, who never saw his edits,
+        // deleted it, and his edit wrote it again.
+        const carols = carolRewriteOf.get(id);
+        const bobsRewrite = bobs.rewriteOf.has(id);
+        const look =
+          bobGone.has(source) && carols !== undefined && tookRoots.has(root)
+            ? carols.look
+            : carolGone.has(source) && bobsRewrite && !carolSawBob && carolTookRoots.has(root)
+              ? (bobs.rewriteLooks.get(id) ?? looks.get(source))
+              : undefined;
+        if (look !== undefined) usedRoots.add(root);
+        return look;
+      };
       const typedAfterOf = (source: string) => typedAfter.find((each) => each.source === source);
       // v33's seventh case: Alice's copy kept a letter equal to it beside its copy, or beside
       // its place, a visible neighbour (`around`) when its writer deleted it; that letter stays,
@@ -3877,6 +4136,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const slots = aliceView.map(({ letter, look }, index): Slot | undefined => {
         const source = aliceModel[index];
         const pair = pairOf.get(index);
+        const over = letter === undefined ? undefined : rewrittenOver(source);
+        if (over !== undefined) return { look: over, named: "rewritten over", needed: false };
         if (letter === undefined || !gone(source)) {
           const eighth = eighths.has(index);
           return { look, named: eighth ? "eighth" : undefined, needed: !eighth, pair };
@@ -3960,14 +4221,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         ...[...bobRestored].map((source) => [source, bobView] as const),
         ...[...carolItems.keys()].map((source) => [source, aliceModel] as const),
       ];
-      // v34's thirteenth case also lets a letter Bob's break wrote again read once more where Carol
-      // typed or pasted over it from a view without his rewrite: his page still holds it.
-      const outlived = (source: string) =>
-        bobs.breakWritten.has(source) &&
-        carolGone.has(source) &&
-        !bobGone.has(source) &&
-        !carolSawBob &&
-        (carolKind === "types over" || carolKind === "pastes over");
       const twoWriters = carolSees === undefined && !edits.some(({ kind }) => kind === "undo");
       // v34's family of a break beside a run of equal letters, for Bob and Alice alone: Bob's break
       // may stand among the maximal run of letters equal in content next to its place in his view,
@@ -4021,7 +4274,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         }),
         ...[
           ...[...bobs.breakWritten]
-            .filter((source) => !gone(source) || outlived(source))
+            .filter((source) => !gone(source))
             .map((source) => [source, bobView] as const),
           ...[...carolRewritten]
             .filter((source) => !gone(source))
@@ -4343,11 +4596,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         spareFaults,
         refusalFaults,
         backDisagree,
-        outlived: tally(
-          [...bobs.breakWritten]
-            .filter((source) => gone(source) && outlived(source) && bobView.includes(source))
-            .map((source) => looks.get(source) ?? "")
-        ),
         movedLooks: new Set([...movedLetters].map((source) => looks.get(source) ?? "")),
         movedByLetter: tally([...movedLetters].map(letterOf)),
         fitsRead: (read) => fits(read) !== undefined,
@@ -4686,34 +4934,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return excused;
   }
 
-  /**
-   * Where a look reads past the trace and main but for the thirteenth case's copies of letters
-   * Carol deleted over Bob's rewrite: each surface whose letter reads more often than in the run
-   * with nothing replaced and those copies.
-   */
-  function pastOutlived(head: Played, bare: Played, main: Played): string[] {
-    const capped: string[] = [];
-    for (const [surface, read] of head.reads) {
-      const base = bare.reads.get(surface) ?? [];
-      const counts = lookCounts(read);
-      const atMain = lookCounts(main.reads.get(surface) ?? []);
-      for (const [look, copies] of head.outlived) {
-        const reads = counts.get(look) ?? 0;
-        const without = (head.most.get(look) ?? 0) - copies;
-        if (reads <= without || reads <= (atMain.get(look) ?? 0)) continue;
-        const letter = bareLook(look);
-        const count = (tokens: readonly Token[]) =>
-          tokens.filter((token) => bareLook(token.look) === letter).length;
-        if (count(read) > count(base) + copies) {
-          capped.push(
-            `(1) past the run with nothing replaced, and ${letter} reads more often than that run and the thirteenth case's ${copies} more allow: ${count(read)}, there ${count(base)}, on ${surface}`
-          );
-        }
-      }
-    }
-    return capped;
-  }
-
   const runs = Array.from({ length: SEEDS }, (_, index) => index + 1);
   for (const run of [...runs, ...STATED.filter((each) => each > SEEDS)]) {
     test(`seed ${run}`, async () => {
@@ -4724,7 +4944,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       let familyRuns = 0;
       let familyLetters = 0;
       let damaged: string[] = [];
-      if (head.failures.length > 0 || head.outlived.size > 0) {
+      if (head.failures.length > 0) {
         const bare = await play(run, "no structural edit");
         const main = await play(run, "main");
         atMain = asAtMain(head, main);
@@ -4801,9 +5021,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             letters += borrowed;
           }
         }
-        const capped = pastOutlived(head, bare, main);
         const excused =
-          capped.length === 0 &&
           blocking.length > 0 &&
           damaged.length === 0 &&
           orders.length + overs.length === blocking.length &&
@@ -4814,7 +5032,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           familyRuns = runs;
           familyLetters = letters ?? 0;
         }
-        worse.push(...capped);
         verdict =
           worse.length === 0 && head.failures.length === 0
             ? "pass"
@@ -4860,27 +5077,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     });
   }
 
-  test("the thirteenth case's copies never let a letter read above the run with nothing replaced and them", async () => {
+  test("seed 332 reads as the run with nothing replaced but for its stated cases: Carol's d and b lost under the fourth case, one more copy of a b Bob's break wrote again under the thirteenth case, and the seventh case's copy", async () => {
     const head = await play(332, "the carry");
-    const bare = await play(332, "no structural edit");
-    const main = await play(332, "main");
-    expect(head.outlived.size).toBeGreaterThan(0);
-    expect(pastOutlived(head, bare, main)).toEqual([]);
-    // On every surface, copies of the letter beside one of its look, up to one more than the run
-    // with nothing replaced and the case's copies allow.
-    const [[look, copies]] = head.outlived;
-    const count = (read: readonly Token[]) =>
-      read.filter((token) => bareLook(token.look) === bareLook(look)).length;
-    const reads = new Map(
-      [...head.reads].map(([surface, read]) => {
-        const at = read.findIndex((token) => token.look === look);
-        expect(at).toBeGreaterThanOrEqual(0);
-        const more = count(bare.reads.get(surface) ?? []) + copies - count(read) + 1;
-        const added = Array.from({ length: Math.max(1, more) }, () => read[at]);
-        return [surface, [...read.slice(0, at + 1), ...added, ...read.slice(at + 1)]] as const;
-      })
-    );
-    expect(pastOutlived({ ...head, reads }, bare, main)).toHaveLength(head.reads.size);
+    expect(head.failures).toEqual([]);
+    expect(Object.entries(head.cases).filter(([, count]) => count > 0)).toEqual([
+      ["c", 1],
+      ["fourth", 2],
+      ["seventh", 1],
+    ]);
   });
 });
 
