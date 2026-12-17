@@ -159,7 +159,7 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 		return nil, FactPendingFinals{key: true}
 	}
 	fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
-	if _, err := intake.ApplyFact(t.Context(), pool, "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent}); err != nil {
 		t.Fatalf("apply the end fact: %v", err)
 	}
 	if !called {

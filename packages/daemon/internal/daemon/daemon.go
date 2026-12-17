@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -60,7 +61,7 @@ const (
 	// route asked for runs on until the drain ends, so an operator's suspension whose process is
 	// already exiting is recorded rather than undone at the next boot. The last fifth leaves room
 	// for the work the drain's end cuts short to return before the budget runs out. A commit whose
-	// caller's context the stop or the drain's end cancels waits at most store.CommitSettleBound
+	// caller's context the stop or the drain's end cancels waits at most pg.CommitSettleBound
 	// more for its outcome, counted from that cancel (store.Transact), which fits the budget's last
 	// fifth (TestTheCommitSettleFitsTheStopsLastFifth). Work still running at the budget's end, a
 	// call into a process that does not answer, is logged with each claim still deciding and not
@@ -230,12 +231,12 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 
 // bootBudget is a budget of bootTimeout for a step of the boot, on ctx's values but not its
 // cancellation: a step run on it ends at that bound and not on the signal. It carries the boot's
-// hold mark (store.WithTransactionTracking), since the boot's steps run one after another on it: a
+// hold mark (poolguard.WithTransactionTracking), since the boot's steps run one after another on it: a
 // step that asks the pool for a connection while one of its own transactions holds one is refused
-// at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
+// at that call (poolguard.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
 // Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), programbound.Of(&bootTimeout))
+	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), programbound.Of(&bootTimeout))
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
@@ -318,7 +319,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
 	var st *store.Store
 	var openFault *fault.Error
-	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
+	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
@@ -359,7 +360,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer hold.release(ctx)
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
-	// own, since they run beside each other (store.ForConcurrentWorker).
+	// own, since they run beside each other (pg.Worker).
 	boot, cancelBoot := bootBudget(ctx)
 	defer cancelBoot()
 	if plan.claimsCheck != nil {
@@ -375,7 +376,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
 	}
-	migrationCtx, cancelMigration := context.WithTimeout(store.WithTransactionTracking(ctx), migrationTimeout)
+	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
 	applied, err := st.Migrate(migrationCtx)
 	cancelMigration()
 	if err != nil {
@@ -386,7 +387,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
-	boot, cancelAfterMigration := context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), remaining)
+	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
@@ -702,7 +703,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// record while the pass writes it. Each write is bounded by its own budget, and nothing the
 		// pass meets stops the boot. It runs on ctx: a stop ends the pass, and the boot stops at its
 		// next step.
-		workflow.renameAtBoot(store.WithTransactionTracking(ctx), s.runtime)
+		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		// The durable consumers exist before the listing is read: a consumer created now delivers
 		// only what is published after it, so everything earlier is the listing's, and what the
 		// listing misses (a move published while it is read) the consumer delivers. Both wait out
@@ -726,7 +727,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// probes and the cutover repair after them run one after another on this goroutine, so they
 		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
 		// ctx.
-		probing := store.WithTransactionTracking(ctx)
+		probing := pg.Track(ctx, pg.ClassBoot)
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
 		// admission pass, and before any fact, so the settle of each fact ends such a run as an
@@ -871,7 +872,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// steps of supervision's start before them can spend the whole of starting's budget. The
 	// restore, replayLaunches and replayTerminal are bounded as each read and fact of a replay is:
 	// each waits at most replayAcquire for a connection of the pool, and each transaction it opens
-	// runs at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay
+	// runs at most bootTimeout from the moment it holds one (pg.BoundAfterAcquire). Each replay
 	// takes that bound per read and per fact, since one budget would end it on the number of facts
 	// no daemon applied. recoverLateCounts runs one transaction on context.WithTimeout(ctx,
 	// bootTimeout), which counts its budget from before the wait for a connection. All four are boot
@@ -880,8 +881,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
-			settling := store.WithTransactionTracking(ctx)
-			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, programbound.Of(&bootTimeout))
+			settling := pg.Track(ctx, pg.ClassBoot)
+			restoring, cancelRestoring := pg.BoundAfterAcquire(settling, replayAcquire, programbound.Of(&bootTimeout))
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
