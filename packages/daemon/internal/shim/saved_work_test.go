@@ -431,14 +431,14 @@ func TestALaunchOfTheReleaseBeforeChecksTheIssuesWorkspaceOutWhole(t *testing.T)
 	})
 }
 
-// A launch of the release before that asks for the restore puts back the saves that release made,
-// as its own launch did, before its agent starts: the issue's workspace, checked out whole first,
-// and each shared copy of a task's branch, <key>.<part>, made again beside it. The save of a
-// session's copy, which this release made before the rollback, waits on origin for a launch of
-// that session.
-func TestARestoringLaunchOfTheReleaseBeforePutsTheSharedCopiesBack(t *testing.T) {
-	testbin.RequireJJFilters(t)
-	pod := newTaskPod(t)
+// savedBeforeRollback is the pod's work as a launch of the release before saved it, then lost, as
+// a pod this release provisioned holds it: the issue's workspace held a commit and an edit, a
+// shared copy of task d (as that release made it) an edit, and this release's session copy of task
+// b.2 an edit; each was saved, the two copies are gone, and the issue's workspace stands on a new
+// commit at its branch, which leaves its work beside it, with no file. It answers the shared
+// copy's directory and the session copy's.
+func (pod *taskPod) savedBeforeRollback(t *testing.T) (shared, session string) {
+	t.Helper()
 	saving := pod.shimWith(t, workspace.AgentEnv+"=")
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -449,12 +449,12 @@ func TestARestoringLaunchOfTheReleaseBeforePutsTheSharedCopiesBack(t *testing.T)
 		t.Fatal(err)
 	}
 	run := workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": git, "jj": jj})
-	shared, _, err := workspace.ProvisionShared(context.Background(), context.Background(), run, pod.issue, "legion/INFRA-1.d", func(string) {})
+	made, _, err := workspace.ProvisionShared(context.Background(), context.Background(), run, pod.issue, "legion/INFRA-1.d", func(string) {})
 	if err != nil {
 		t.Fatalf("make the shared copy of task d: %v", err)
 	}
-	session := pod.taskCopy(t, "legion/INFRA-1.b.2")
-	for dir, name := range map[string]string{pod.issue: "committed.txt", shared.Dir: "task.txt", session: "session.txt"} {
+	shared, session = made.Dir, pod.taskCopy(t, "legion/INFRA-1.b.2")
+	for dir, name := range map[string]string{pod.issue: "committed.txt", shared: "task.txt", session: "session.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -466,18 +466,28 @@ func TestARestoringLaunchOfTheReleaseBeforePutsTheSharedCopiesBack(t *testing.T)
 	if got := pod.save(t, saving); !got.OK || len(got.Saved) != 3 {
 		t.Fatalf("the save answered %#v, want the issue's workspace, the shared copy and the session's copy saved", got)
 	}
-	for _, dir := range []string{shared.Dir, session} {
+	for _, dir := range []string{shared, session} {
 		pod.jj(t, pod.issue, "workspace", "forget", "-R", pod.issue, filepath.Base(dir))
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The issue's workspace goes on a new commit at its branch, which leaves its work beside it,
-	// with no file, as a pod this release provisioned holds it.
 	pod.noFile(t)
+	return shared, session
+}
+
+// A launch of the release before that asks for the restore puts back the saves that release made,
+// as its own launch did, before its agent starts: the issue's workspace, checked out whole first,
+// and each shared copy of a task's branch, <key>.<part>, made again beside it. The save of a
+// session's copy, which this release made before the rollback, waits on origin for a launch of
+// that session.
+func TestARestoringLaunchOfTheReleaseBeforePutsTheSharedCopiesBack(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	shared, session := pod.savedBeforeRollback(t)
 
 	pod.shimWith(t, workspace.AgentEnv+"=", shimwire.RestoreSavedWorkEnv+"=1")
-	for _, file := range []string{filepath.Join(pod.issue, "committed.txt"), filepath.Join(pod.issue, "edit.txt"), filepath.Join(shared.Dir, "task.txt")} {
+	for _, file := range []string{filepath.Join(pod.issue, "committed.txt"), filepath.Join(pod.issue, "edit.txt"), filepath.Join(shared, "task.txt")} {
 		if _, err := os.Stat(file); err != nil {
 			t.Fatalf("after the launch of the release before, %s is not back: %v", file, err)
 		}
@@ -487,5 +497,32 @@ func TestARestoringLaunchOfTheReleaseBeforePutsTheSharedCopiesBack(t *testing.T)
 	}
 	if refs := pod.savedRefs(t); refs == "" || strings.Count(refs, "\n") != 0 || !strings.HasPrefix(refs, "refs/heads/legion-saved/INFRA-1/infra-1.b.2.agent.tester ") {
 		t.Fatalf("the remote's saved refs after the launch are %q, want the session copy's alone", refs)
+	}
+}
+
+// A launch of the release before that cannot put the issue's workspace back on its save ends with
+// the restore's failure before its agent starts, as that release's launch did: here the workspace
+// holds a commit of its own, a described one, so the restore refuses rather than move it, and the
+// save stays on origin.
+func TestARestoringLaunchOfTheReleaseBeforeFailsWhereTheIssuesWorkspaceCannotComeBack(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	pod.savedBeforeRollback(t)
+	pod.jj(t, pod.issue, "describe", "-R", pod.issue, "-m", "work of its own")
+
+	sh, _ := pod.launch(t, nil, workspace.AgentEnv+"=", shimwire.RestoreSavedWorkEnv+"=1")
+	// A launch that goes on to its agent runs until the test stops it, so the wait is bounded
+	// well inside the test binary's deadline.
+	if !testwait.Holds(2*time.Minute, testwait.Poll, sh.exited) {
+		t.Fatalf("the launch whose restore of the issue's workspace fails is still running after 2m; want it ended before its agent starts; log:\n%s", sh.log)
+	}
+	if sh.code != 1 || !strings.Contains(sh.err(), "restore the saved work of "+pod.issue) {
+		t.Fatalf("the launch whose restore of the issue's workspace fails ended %d, %q; want exit 1 and the restore's failure", sh.code, sh.err())
+	}
+	if strings.Contains(sh.log.String(), "spawned") {
+		t.Fatalf("the launch whose restore of the issue's workspace fails started its agent; log:\n%s", sh.log)
+	}
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") {
+		t.Fatalf("the remote's saved refs after the failed restore are %q, want the issue workspace's kept", refs)
 	}
 }
