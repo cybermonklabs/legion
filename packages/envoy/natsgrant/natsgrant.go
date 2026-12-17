@@ -1162,11 +1162,11 @@ const ConsumerAgeInbox = "_INBOX_consumer_age"
 // ConsumerAge is the grant of that job, a BROKER_NATS_SERVICES entry of kind consumer-age, which
 // reads each of ClickHouse's durables' info for its acknowledgement floor and the stored message
 // just past it for its time. Publish, for the notification stream and then the CI stream: the
-// stream's info (STREAM.INFO), its stored-message get (STREAM.MSG.GET), and the info of
-// ClickHouse's durable of it (CONSUMER.INFO). A stored-message get reads any one message of the
-// stream, body included, so a holder can read what the stream keeps one message at a time; it can
-// create, change, acknowledge or delete nothing, and pulls from no consumer. As every grant that
-// holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// info of ClickHouse's durable of it (CONSUMER.INFO) and the stream's stored-message get
+// (STREAM.MSG.GET), the two requests the job sends. A stored-message get reads any one message of
+// the stream, body included, so a holder can read what the stream keeps one message at a time; it
+// can create, change, acknowledge or delete nothing, and pulls from no consumer. As every grant
+// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
 // subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
 // inbox prefix alone (ConsumerAgeInbox), never _INBOX.>, where other clients' replies arrive. It
 // has no deny list.
@@ -1174,9 +1174,8 @@ func ConsumerAge() Permissions {
 	var publish []string
 	for _, s := range []struct{ stream, durable string }{{bus.Stream, bus.ClickHouseDurable}, {CIEventsStream, ClickHouseCIDurable}} {
 		publish = append(publish,
-			jsAPI+"STREAM.INFO."+s.stream,
-			jsAPI+"STREAM.MSG.GET."+s.stream,
 			jsAPI+"CONSUMER.INFO."+s.stream+"."+s.durable,
+			jsAPI+"STREAM.MSG.GET."+s.stream,
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}

@@ -9,8 +9,8 @@ body: |-
   `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and every reply inbox under
   `_INBOX.`, since ClickHouse's NATS engine takes no inbox prefix. A value of the setting that is not
   an account public key refuses the start, naming the setting and never the value.
-  `BROKER_NATS_SERVICES` takes the kind `consumer-age`, a job that reads the two streams' infos and
-  stored messages and ClickHouse's durables' infos. A listener that owns `ENVOY_NOTIFICATIONS`
+  `BROKER_NATS_SERVICES` takes the kind `consumer-age`, a job that reads ClickHouse's durables'
+  infos and the two streams' stored messages. A listener that owns `ENVOY_NOTIFICATIONS`
   creates `clickhouse-notifications` at start when the stream has none, and leaves one that exists as
   it is, logging each setting that differs from its declaration.
 time: 2026-12-17T08:07:33Z

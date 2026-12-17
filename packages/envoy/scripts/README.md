@@ -840,6 +840,26 @@ it presents `--service-token-file`, and `--no-credential` presents nothing.
 `CALLOUT_CHECK_GRANT_ALL=1`, a service granting every session's channel, fails line 2, and
 a hub that never drops the killed broker's connection fails line 6.
 
+## clickhouse-identity-rig.sh
+
+Runs check `c-broker-identity`: ClickHouse's NATS table engine reading its own
+durables through the identity the NATS auth service admits it by, the CONNECT user `clickhouse`
+and an issuer-signed NATS user JWT as its password, on a throwaway three-server cluster that keeps
+every client in the global account behind the auth callout (`calloutd`, the broker's decision
+code). It counts in the store, once each, every message published across a restart of each server
+and a credential rotation (the named collection rewritten, `SYSTEM RELOAD CONFIG`, the NATS tables
+detached and attached), with two controls that must fail: a reload that recreates the durable, and
+a JWT left to expire. It also shows that the engine and Redpanda Connect take no inbox prefix, so
+their grant subscribes `_INBOX.>`, that a pull from another identity's durable draws nothing, and
+lists the subjects the engine sent from the servers' trace logs.
+
+It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked into its own
+`config.d` once `$RIG_DIR/clickhouse/ready` exists) and stops at `$RIG_DIR/done`, so it runs as a
+build Job with ClickHouse beside it; `calloutd`, `clickhouserig` (`internal/testnats/cmd/`),
+`nats-server` and, for part B, `redpanda-connect` come from `RIG_*` variables. Each line is PASS,
+FAIL or UNKNOWN, and the last counts them. `clickhouse-identity-rig.test.sh` holds the store judge
+and the arguments to recorded files.
+
 ## backend-count.sh
 
 Counts, for each test it names, the runs that passed on each store the registry holds: the

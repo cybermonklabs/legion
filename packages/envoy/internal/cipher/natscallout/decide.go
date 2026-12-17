@@ -221,8 +221,8 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
-// consumer-age job's is natsgrant.ConsumerAge, which reads the two streams' infos, their stored
-// messages and ClickHouse's durables' infos, and is held to no project the same way. The
+// consumer-age job's is natsgrant.ConsumerAge, which reads ClickHouse's durables' infos and the two
+// streams' stored messages, and is held to no project the same way. The
 // proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
 // proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
 // operator's grant is the hold row's phase's, which decideOperator reads.

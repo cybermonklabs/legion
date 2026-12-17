@@ -27,18 +27,16 @@ func TestClickHouseGrantIsItsDurablesAlone(t *testing.T) {
 	}, natsgrant.ClickHouse())
 }
 
-// The consumer-age job's grant is exactly each stream's info and stored-message get and the info of
-// ClickHouse's durable of it, and its own inbox prefix: it creates, pulls and acknowledges nothing.
+// The consumer-age job's grant is exactly the info of ClickHouse's durable of each stream and that
+// stream's stored-message get, and its own inbox prefix: it creates, pulls and acknowledges nothing.
 func TestConsumerAgeGrantReadsAlone(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
-			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
-			"$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS",
+			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+			"$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS",
 		},
 		Subscribe: []string{"_INBOX_consumer_age.>"},
 	}, natsgrant.ConsumerAge())

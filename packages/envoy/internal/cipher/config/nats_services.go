@@ -72,8 +72,8 @@ const (
 	// refuses -; a deployment may list one for each account of its provisioning Job.
 	NATSTopology NATSServiceKind = "topology"
 	// NATSConsumerAge is the job that measures the age of the oldest message each of ClickHouse's
-	// durables has not acknowledged: its grant reads the two streams' infos, one stored message at
-	// a time of each, and the info of ClickHouse's durable of each, and nothing else
+	// durables has not acknowledged: its grant reads the info of ClickHouse's durable of each
+	// stream and one stored message at a time of each, and nothing else
 	// (natsgrant.ConsumerAge). Its entry takes no machine id and refuses -.
 	NATSConsumerAge NATSServiceKind = "consumer-age"
 )
