@@ -84,18 +84,27 @@
 //     owing no mark, one envelope of each of k1 and k2 at H2 and no other, set form included, the
 //     row of check_state_sets naming the seq of one of the two, and the two serials the two after
 //     ACME-1's serial before. A build that does not publish such a row fails it: k1 and k2 at H2
-//     still name no event 30 s after the lease is let go.
+//     still name no event 30 s after the lease is let go;
+//   - withheld-set: as withheld-row, but the transaction sets event_seq 0 on the row of
+//     check_state_sets at H1 alone, the head #70 left, whose states keep the events that carried
+//     them. With the lease let go: k1 and k2 at H1 stored as before, each naming the event it
+//     named, ACME-1 owing no mark, and exactly one envelope in the window, the set form at H1 (no
+//     check), carrying the checks k1 and k2, [70] and acme/app and the serial after ACME-1's
+//     serial before, whose seq the set's row names. A build that does not publish such a row
+//     fails it: the set at H1 still names no event 30 s after the lease is let go.
 // An envelope, event_seq or serial assertion that fails does not stop its case: the case goes on
 // through the retractions that leave the issue as the next case needs it, and its FAIL line names
 // each such failure. So a build that withholds the event fails every case, on its first envelope
-// assertion or, for withheld-row after the others, on rows that never name an event, and on no
-// state an earlier case left.
+// assertion or, for withheld-row and withheld-set after the others, on rows that never name an
+// event, and on no state an earlier case left.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`. Then the
 // run checks every check.state_changed envelope of ACME-1 it read, the setup's heads included:
-// their serials, in the order of their event ids, run 1, 2, 3 and on with no gap, and the schema
-// reads each payload. It prints `ok envelopes` or `FAIL envelopes: <why>`, and a run that read no
-// such envelope fails it, having nothing to count. A summary follows, and the exit status is 1
+// their serials, in the order of their event ids, run 1, 2, 3 and on with no gap, the schema reads
+// each payload, and each came in the window of a case: an envelope that came between two windows,
+// where no case read the bus, is one no write of the run caused. It prints `ok envelopes` or
+// `FAIL envelopes: <why>`, and a run that read no such envelope fails it, having nothing to count.
+// A summary follows, and the exit status is 1
 // when any case or that check failed. A step outside the cases that fails (the sign-in, the
 // project, the fake GitHub's seed, the delivery intake's bind, the issue's seed) exits 2 naming
 // it.
@@ -138,6 +147,7 @@ const caseNames = [
   "test-handoff",
   "test-handoff-unsettled",
   "withheld-row",
+  "withheld-set",
 ] as const;
 type CaseName = (typeof caseNames)[number];
 
@@ -494,10 +504,20 @@ async function sentinel(what: string): Promise<Seen> {
   return end;
 }
 
+/** The ids of the check.state_changed envelopes some case's window held (statesBefore). The
+ *  summary fails every other one: an envelope that came between two windows, where no case read
+ *  the bus, is one no write of the run caused. */
+const windowed = new Set<number>();
+
 /** The check.state_changed envelopes of ACME-1 that came after the first `after` and before `end`,
- *  the envelope of a later event: the window of a write (the header says why). */
+ *  the envelope of a later event: the window of a write (the header says why). Each one is counted
+ *  as read in a window (windowed). */
 function statesBefore(after: number, end: Seen): Seen[] {
-  return seen.slice(after, end.arrival).filter((event) => event.type === "check.state_changed");
+  const states = seen
+    .slice(after, end.arrival)
+    .filter((event) => event.type === "check.state_changed");
+  for (const event of states) windowed.add(event.id);
+  return states;
 }
 
 /** The end of a window, as a line the driver prints names it. */
@@ -1136,6 +1156,95 @@ await runCase("withheld-row", async () => {
   }
 });
 
+await runCase("withheld-set", async () => {
+  await ensurePushed();
+  // What a settle that withholds the event writes where only a head's set moved: H1, the head #70
+  // left, keeps its states and the events that carried them, and its set names no event.
+  const withholdingSettle = [
+    "begin;",
+    `select check_states_owe('${issue}');`,
+    `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H1}';`,
+    `delete from check_states_owed where issue_key = '${issue}' and due_at <= now();`,
+    "commit;",
+  ].join("\n");
+  const what = "the settler's lease let go over the set at H1 that names no event";
+  const prior: Stored[] = [];
+  let serial = 0;
+  let after = 0;
+  const lease = await holdSettlerLease();
+  try {
+    for (const check of headChecks) {
+      const row = await storedState(check, H1);
+      if (row === undefined) {
+        throw new Error(
+          `nothing is stored of ${check} at H1, the head #70 left, to withhold its set`
+        );
+      }
+      prior.push(row);
+    }
+    serial = await checkStatesSerial();
+    note(
+      `stored before, the lease held: ${headChecks.map((check, index) => storedText(check, H1, prior[index])).join("; ")}; the set at H1 names event_seq ${prior[0]?.set_event_seq}; ${issue}'s check states serial ${serial}`
+    );
+    after = seen.length;
+    await lease.run(withholdingSettle);
+    note(
+      `ran in one transaction on the lease's session: check_states_owe('${issue}'), event_seq 0 on the set at H1, ${issue}'s due marks deleted`
+    );
+  } finally {
+    await lease.release();
+  }
+  const kept = (stored: Stored | undefined, index: number): stored is Stored =>
+    stored !== undefined &&
+    storedKey(stored) === storedKey(prior[index]) &&
+    stored.event_seq === prior[index]?.event_seq &&
+    (stored.set_event_seq ?? 0) !== 0;
+  const stored = await awaitStates(
+    H1,
+    headChecks,
+    kept,
+    `${prior.map(storedKey).join(" and ")} as before, each naming the event it named, at a set that names an event`,
+    what
+  );
+  const end = await sentinel(what);
+  const states = statesBefore(after, end);
+  for (const event of states) note(`envelope: ${stateText(event)}`);
+  const sets = states.filter((event) => event.payload.check == null && event.payload.head === H1);
+  if (states.length !== 1 || sets.length !== 1) {
+    failLater(
+      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, ${sets.length} of them the set form at H1, up to ${windowText(end)}, want exactly one, the set form at H1`
+    );
+    return;
+  }
+  const event = sets[0] as Seen;
+  const p = event.payload;
+  const named = `the set form at H1 (event ${event.id})`;
+  if (event.refused !== undefined) {
+    failLater(`CheckStateChangedEventPayloadSchema refuses ${named}: ${event.refused}`);
+  }
+  const actor = `${event.actor.kind}/${event.actor.id}`;
+  if (actor !== stateActor) failLater(`${named} names the actor ${actor}, want ${stateActor}`);
+  const checks = JSON.stringify(Array.isArray(p.checks) ? [...p.checks].sort() : p.checks);
+  const carried = `${checks}/${JSON.stringify(p.pull_requests)}/${p.repo}`;
+  const want = `${JSON.stringify(headChecks)}/[${pullRequest}]/${repo}`;
+  if (carried !== want) {
+    failLater(`${named} carries ${carried} (checks/pull requests/repository), want ${want}`);
+  }
+  if (Number(p.serial) !== serial + 1) {
+    failLater(
+      `${named} carries the serial ${p.serial}, want ${serial + 1}, the one after ${issue}'s serial ${serial} before`
+    );
+  }
+  const seq = await eventSeq(event.id);
+  if (seq === undefined) {
+    failLater(`${named}: ${issue}'s log holds no event ${event.id}`);
+  } else if (stored[0]?.set_event_seq !== seq) {
+    failLater(
+      `the set at H1 names event_seq ${stored[0]?.set_event_seq}, want ${seq}, the seq of ${named}`
+    );
+  }
+});
+
 // --- summary -------------------------------------------------------------------------------------
 
 const states = seen
@@ -1155,6 +1264,12 @@ if (states.length === 0) {
 } else if (serials.some((serial, index) => serial !== index + 1)) {
   envelopeFailures.push(
     `the serials of ${issue}'s ${states.length} check.state_changed envelopes, in the order of their event ids, run ${serials.join(", ")}, want 1 to ${states.length} with no gap`
+  );
+}
+const outside = states.filter((event) => !windowed.has(event.id));
+if (outside.length > 0) {
+  envelopeFailures.push(
+    `${outside.length} check.state_changed envelope(s) of ${issue} came outside every case's window, where no write of the run caused one: ${outside.map(stateText).join("; ")}`
   );
 }
 console.log(

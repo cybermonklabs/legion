@@ -112,21 +112,28 @@ Each item below names a case and how it is driven, then what must hold for it to
   The settler's pass finds the issue by those rows alone; while the driver holds the issue's lease, the pass skips it and tries again a second later.
   A build that does not publish a row that names no event fails the case: `k1` and `k2` at H2 still name no event 30 s after the lease is let go
 
-Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, then the check of the run's state envelopes prints `ok envelopes (<n>, serials 1 to <n>)` or `FAIL envelopes: <why>`, a summary follows, and any FAIL exits 1.
+- `withheld-set` — as `withheld-row`, but the transaction sets `event_seq = 0` on the row of `check_state_sets` at H1 alone, the head #70 left, whose states keep the events that carried them.
+  Then the lease let go
+
+  within 30 s: `k1` and `k2` at H1 stored as before, each naming the event it named, `ACME-1` owing no mark, and exactly one envelope in the window, the set form at H1 (no check), carrying the checks `k1` and `k2`, `[70]` and `acme/app` and the serial after `ACME-1`'s serial before, whose seq the set's row names.
+  A build that does not publish such a row fails the case: the set at H1 still names no event 30 s after the lease is let go
+
+Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, then the check of the run's state envelopes prints `ok envelopes (<n>, serials 1 to <n>)` or `FAIL envelopes: <why>`: their serials run 1, 2, 3 and on with no gap, and each came in the window of a case, since one that came between two windows is one no write of the run caused. A summary follows, and any FAIL exits 1.
 The work directory, under `TMPDIR`, holds the binaries, the server's port file and the logs of natsd, the two fakes and the server:
 removed when the run passes, kept (without the binaries) and printed when it fails.
 Every process the run started is stopped on any exit.
 
 **Negative control.**
-Built from main at `c508a7cd4444f`, whose server withholds `check.state_changed`, the same run fails: the setup's heads and every case find no state envelope before the sentinel's, `withheld-row` finds `k1` and `k2` at H2 still naming no event 30 s after the lease is let go, and the check of the run's state envelopes finds none to count:
+Built from main at `c508a7cd4444f`, whose server withholds `check.state_changed`, the same run fails: the setup's heads and every case find no state envelope before the sentinel's, `withheld-row` and `withheld-set` find their rows still naming no event 30 s after the lease is let go, and the check of the run's state envelopes finds none to count:
 
 ```sh
 git -C <checkout> worktree add --detach "$TMPDIR/<withholding tree>" c508a7cd4444f
 go -C "$TMPDIR/<withholding tree>/packages/envoy" build -o "$TMPDIR/envoy-dispatch-withholds" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-withholds" bash scripts/e2e/check-states-publish.sh
 # → FAIL open-head, FAIL former-head, FAIL no-change, FAIL test-handoff,
-#   FAIL test-handoff-unsettled and FAIL withheld-row, each on "0 check.state_changed envelope(s)
-#   of ACME-1 came after …" or, for withheld-row, on rows that still name no event;
+#   FAIL test-handoff-unsettled, FAIL withheld-row and FAIL withheld-set, each on "0
+#   check.state_changed envelope(s) of ACME-1 came after …" or, for the last two, on rows that
+#   still name no event;
 #   FAIL envelopes; exit 1
 git -C <checkout> worktree remove --force "$TMPDIR/<withholding tree>"
 ```

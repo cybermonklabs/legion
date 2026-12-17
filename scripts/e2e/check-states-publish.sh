@@ -37,7 +37,9 @@
 # the event writes (ACME-1 marked owed, event_seq 0 on the rows of k1, k2 and the set at H2, and
 # ACME-1's due marks deleted), no envelope while the lease is held, then with the lease let go
 # exactly two envelopes, k1 and k2 at H2, carrying the states stored before, each row naming its
-# event, and their serials the two after the issue's. Every state is read once ACME-1 owes no
+# event, and their serials the two after the issue's; and withheld-set, the same with event_seq 0
+# on the set at H1 alone, the head #70 left, then exactly one envelope, the set form at H1, whose
+# seq the set's row names. Every state is read once ACME-1 owes no
 # mark, and each change of one comes with exactly one check.state_changed envelope before the
 # envelope of a later event of ACME-1, a comment the driver posts once it has read the state
 # stored: its payload carries the state stored, and its event's seq is the row's event_seq. The
