@@ -219,9 +219,9 @@ func readmeDiffers(root string, command commandRunner, from string, to ...string
 // README between commit and the working tree. Unless the run splits a merged
 // range (split), that is one change, unnamed: the working tree against commit.
 // A run that splits lists the entries of commit..HEAD along the first parent,
-// each against the one below it, with whether each edits the README and whether
-// that is all it changes; where commit..HEAD holds at most one entry, it judges
-// the one change too.
+// one entry or many, each against the one below it, with whether each edits the
+// README and whether that is all it changes. A merged range with no entry, where
+// HEAD is commit and the edit is the working tree's alone, is the one change too.
 func changeSteps(root, commit string, command commandRunner, split bool) ([]step, error) {
 	whole := []step{{before: commit, after: "", editsREADME: true}}
 	if !split {
@@ -232,7 +232,7 @@ func changeSteps(root, commit string, command commandRunner, split bool) ([]step
 		return nil, commandError("list the entries of "+commit+"..HEAD", detail, code)
 	}
 	entries := strings.Fields(string(out))
-	if len(entries) <= 1 {
+	if len(entries) == 0 {
 		return whole, nil
 	}
 	steps := make([]step, 0, len(entries))

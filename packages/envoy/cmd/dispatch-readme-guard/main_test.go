@@ -425,6 +425,44 @@ func TestMergeGroupREADMEEntryIsHeldToItsOwnIdentities(t *testing.T) {
 	}
 }
 
+// A merged range of one member is judged as an entry too: one that changes
+// only the README is judged without a build.
+func TestOneMemberGroupREADMEOnlyEntryBuildsNothing(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	commitScratch(t, root, "the one entry: edit the README", map[string]string{readme: "Edited README.\n"})
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	if len(f.built) != 0 {
+		t.Errorf("built %v, want none: the one entry changes nothing but the README", f.built)
+	}
+}
+
+// A merged range of one member that edits the README beside an identity of its
+// own is refused, naming the entry's commit and subject.
+func TestOneMemberGroupRefusalNamesTheEntry(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	f.addSetting("DISPATCH_ADDED_BESIDE_THE_EDIT")
+	entry := commitScratch(t, root, "the one entry: edit the README beside a setting", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+	want := "dispatch-readme-guard: entry " + entry + " (the one entry: edit the README beside a setting): leave " +
+		readme + " unchanged when adding these identities:\n" +
+		"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n"
+	if stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", &stdout, want)
+	}
+	if !slices.Equal(f.built, []string{"base", "head"}) {
+		t.Errorf("built %v, want [base head]", f.built)
+	}
+}
+
 // Only a run of a merged range splits entries, which the test leg marks with
 // REGISTRY_MODE=merged-range. On a branch tip (REGISTRY_MODE=head: a pull
 // request, a named dispatch, a train's dispatch; or none, a local run) the same
