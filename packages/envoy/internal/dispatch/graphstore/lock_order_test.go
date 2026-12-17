@@ -105,7 +105,15 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	t.Run("two writes of one node for one run name it once, ordered by its row", func(t *testing.T) {
 		requireOneChangedByRunBehindTheNodeRow(t, ctx, fixture)
 	})
+	t.Run("WriteState transaction plan", requireStateTransactionPlan)
+	t.Run("AddLensKind transaction plan", requireCatalogueTransactionPlan)
 	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
+	t.Run("prior-lock Retarget and has_kind hold their declared heads before the rows", func(t *testing.T) {
+		priorLensRows(t, false)
+	})
+	t.Run("prior-lock ownerless frame holds one identity in node-run-frame order", func(t *testing.T) {
+		priorRunRows(t, false)
+	})
 }
 
 // --- the fixture ------------------------------------------------------------------------

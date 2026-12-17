@@ -301,6 +301,39 @@ This registers the author nodes of decisions and readings, which lie outside the
 The publisher's outcome and fallback records, and the role and session backfills, each send their arms on a batch inside one pool transaction.
 They retain their existing non-opening behavior until enabled.
 
+Prior-lock writers register their complete plan on the batch that takes their first row lock.
+`Retarget` enables the tracked transaction, preserving an existing writer, and declares the near node and both far ends before `NodeRowLockSQL`.
+For `has_kind`, the near node is also the lens row the pointer check locks; multi-lens writes retain ascending lens-id row order.
+An already-open transaction refuses an undeclared end before taking that row lock.
+Declaring the far ends writes no facts about them.
+
+The answer producer starts only after `recordGoingRequest` commits the interaction node and its run row together.
+Graph nodes are never deleted, so it passes `graphstore.HeldRunPlan` to the existing `appendGoingEvent` and `endGoingRun` writers without another plan read per frame.
+Other callers use `graphstore.ReadRunPlan` without locking before beginning each transaction.
+`RunPlan.Register` reuses the graph writer's registration of nodes and tuple from-ends, including author aliases, and queues no SQL.
+`LockInteraction` registers that plan before the interaction row lock, and `WriteRun` before rereading `going_requests` under `for no key update`.
+A changed author or materialization node set returns `ErrRunPlanChanged` before writing facts.
+The caller rolls back the complete transaction, its identity and heads with it.
+`appendGoingEvent`, which every frame and every run ending without a supplied plan goes through, then begins once more in a new transaction with a newly read plan; a second failure is its answer.
+The backfill passes read a new plan on their next pass.
+No changed-plan retry occurs inside the failed transaction.
+The missing-node `skip locked` frame retry likewise rolls back its first open and starts a new transaction with a new open.
+The order after opening remains interaction node, run row, then frame row.
+`QueueFrameTuple` takes a `store.WriteBatch` and registers its interaction from-end before queueing the append.
+
+The sweep's `goRunGone` and backfill's `writeGoneRun` also call `RunPlan.DeclaringGone` before beginning.
+It uses the existing recursive subtree reader to declare every current non-gone descendant, including hidden nodes and their document gates, that `WriteState` takes gone.
+`WriteState` rereads that subtree under the root lock.
+A newly added descendant outside the opening plan returns its `GraphPlanError` and rolls back the entire attempt, not a subset of the state writes.
+The sweep retains its existing pass failure handling and the backfill returns the failure; the next pass discovers the expanded plan.
+Successful writes still retain graph nodes and frame tuples while removing only the run's projection rows.
+
+The real eight-site opening and materialization proofs execute in the owning API test binary, `TestEveryPriorLockWriterOpensBeforeItsRowLock`.
+`TestARunPlanDeclaresItsAuthorsBeforeTheRequestRow` observes author-alias from-ends there too.
+The root graphstore binary intentionally loads no production author-only registry; its source/inventory rows are supplementary, and its ownerless lock-order fixture starts from an existing project-visible interaction.
+`TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit` remains unchanged.
+`TestGoneRunPlansRefuseNewDescendantsAndReplan` exercises both real gone-run writers, and `TestAGoneRunPlanOmissionIsDetected` rejects the test-only omitted-descendant plan with the same complete-head assertion.
+
 Only `trackedTx`'s commit path seals an opened identity, after every `BeforeCommit` statement and immediately before `COMMIT`.
 Between the `BeforeCommit` step and the seal it flushes the deferred constraint groups the transaction holds pending, so none of its deferred work runs after the seal.
 It reads the groups from the current catalog on the transaction itself: each distinct schema-qualified group of deferrable constraints with a trigger on a relation the transaction holds locked, except the graph close, `public.graph_transactions_close`.
@@ -344,6 +377,15 @@ It replaces only the private driver delegate; the caller keeps the same tracked 
 Its named refusal, `ErrNotInstrumentableForTest`, also rejects cuts, savepoints, foreign transactions and nil.
 Test adapters use it for synchronous statement faults and cancellation immediately after a successful driver commit; no production caller uses it.
 `WriteBatchStatementsForTest` reads queued SQL without running a transaction, for the marking-rule digest.
+
+**Rollback-only transactions execute writes but cannot commit.**
+`WithRollbackOnly(ctx)` marks transactions begun through `Pool.Begin`, `Pool.BeginTx` or `BeginOn`, including `pgx.BeginFunc` over the pool.
+The mark belongs to the transaction, not the context later passed to `Commit`.
+`Commit` and `PrepareTransaction` roll it back and return `ErrRollbackOnly` before `BeforeCommit`, deferred-group discovery or flushing, the graph seal or a commit statement.
+`RollbackOnly(tx)` identifies a top-level store transaction begun this way, not a savepoint.
+The pre-mortem route and command use this contract for dry runs: they execute the real conversion at READ COMMITTED and return its report only after rolling back.
+They use no read-only substitute or graph-writing savepoint.
+The conversion declares its complete multi-batch union once, including the risk from-ends its document retirement retracts, and a changed retirement set abandons the transaction rather than adding a head to its open plan.
 
 **A later migration's matrix row.**
 `TestGraphMigrationExpectationInventory`, and every test that runs the observer, refuses before any migration runs an embedded `.up.sql` that has no row and needs one: a file at or above the foundation, or a pinned legacy writer.
@@ -443,6 +485,30 @@ So PostgreSQL records their dependence on each table and column they read, and r
 A `DROP … CASCADE` of such a table or column drops each function that reads it.
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
+
+**Reasoning, state and run-only writers declare their first graph batch.**
+Reasoning routes enable the store transaction with the request's typed writer.
+The catalogue keeps its per-kind advisory lock and declares its two ownerless nodes in one write.
+Recording a run declares its interaction and every author node its facts write.
+A run-only object restatement declares both the restated node and its run's interaction on the first node batch, after its other row and document work and before its own event.
+
+`graphstore.StateNodes` reads roots and, for a gone state, every current non-gone `part_of` descendant, including nodes hidden from the caller.
+`WriteState` registers that set through the existing `graphstore.RegisterWrite` and queues the same recursive read and decoder on that batch.
+The store takes the declared heads before the queued read runs.
+Both state writes and document removal compare their planned and current node-key sets through `graphstore.CheckStatePlan`.
+A changed set makes `WriteState` return `ErrStatePlanChanged` before any state write; the caller rolls back the whole transaction and a fresh attempt replans it.
+The state route and an untouched document's removal replan on the server for up to three total attempts (`api.statePlanAttempts`).
+Only if every attempt meets a changed subtree do they answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written; read again and retry under a new Idempotency-Key, since the key keeps this 409.
+Background writers keep their existing failure paths and try again on a later pass.
+An already-open transaction whose first plan omitted a hidden descendant is refused by the store's own `GraphPlanError`, without writing it.
+Document removal declares its complete same-transaction lens cascade before writing the document node, then compares the placement and subtree again under the held plan before deleting the row.
+
+`graphstore/integration#TestEveryReasoningStateAndRunWriterHasATransactionPlan` executes `WriteState` and all 14 reasoning, state and run-only call-site rows against real Postgres.
+Its separate binary imports the real API and document service without changing graphstore's closed read-registry and author-only refusal fixtures.
+The identically named root test retains the source registry partition and omitted-key control as supplementary coverage.
+The graphstore, API and census lock drivers trace their real transactions with `lockstep.PlanTrace`, compare the first opening plan with the held and written node sets, and retain their `pg_locks` ordering assertions.
+The hidden-node omission, late-prevention-owner, post-event restatement and omitted-registry-key controls must each be rejected by their corresponding assertion.
+The state and removal race tests require a single request to replan a changed subtree, with one committed state tuple per node, and rollback of every graph identity, state change, event and deletion when every attempt meets a change.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

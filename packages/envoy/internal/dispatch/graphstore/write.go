@@ -76,7 +76,7 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 // WriteState writes each of roots again at state, dated at and signed by who, in one Write in the
 // caller's transaction, and answers the nodes it wrote. A write into gone takes everything beneath
 // each root with it: where state is StateGone, each root is followed by every node that stands
-// beneath it and is not gone yet (withBeneath), at every depth and whatever its kind, whoever may
+// beneath it and is not gone yet (StateNodes), at every depth and whatever its kind, whoever may
 // see it, so no read by its own address answers a node under a gone one live with nothing to stand
 // on (spec requirement r-proposed); at any other state it writes the roots alone. Each node is
 // written as the store holds it but for its state, which the write moves (Restates false), keeping
@@ -85,18 +85,31 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 // by who. It answers the nodes in the order it read them, each root followed by what stands
 // beneath it, so the first is the first root as written. With no node to write it writes nothing
 // and answers none.
+//
+// Before the first graph lock, a gone write reads and declares the complete subtree,
+// hidden descendants included. It repeats that read under the declared heads and refuses
+// a changed set with ErrStatePlanChanged before writing any state. The caller must roll
+// back the whole transaction and make a fresh plan. If an earlier batch already
+// opened the graph transaction, that batch must have declared this subtree too.
 func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {
-	var nodes []Node
+	nodes, err := StateNodes(ctx, tx, roots, state)
+	if err != nil || len(nodes) == 0 {
+		return nil, err
+	}
 	if state == StateGone {
-		var err error
-		if nodes, err = withBeneath(ctx, tx, roots); err != nil {
+		planned := nodes
+		var reread func() []Node
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			RegisterWrite(b, Uncaused{Nodes: nodes})
+			reread = queueStateNodes(b, roots)
+			return nil
+		}); err != nil {
 			return nil, err
 		}
-	} else {
-		nodes = slices.Clone(roots)
-	}
-	if len(nodes) == 0 {
-		return nil, nil
+		nodes = reread()
+		if err := CheckStatePlan(planned, nodes); err != nil {
+			return nil, err
+		}
 	}
 	for index := range nodes {
 		each := &nodes[index]
@@ -107,6 +120,39 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 		return nil, err
 	}
 	return nodes, nil
+}
+
+// StateNodes reads WriteState's complete node set without taking a lock: roots alone,
+// or, for StateGone, roots and every current non-gone part_of descendant, including
+// hidden nodes. A caller whose earlier batch opens the graph transaction registers
+// this set there with RegisterWrite before it later calls WriteState.
+func StateNodes(ctx context.Context, q store.Queryer, roots []Node, state string) ([]Node, error) {
+	if state != StateGone {
+		return slices.Clone(roots), nil
+	}
+	return withBeneath(ctx, q, roots)
+}
+
+// ErrStatePlanChanged refuses a state write whose subtree changed while it took its
+// declared heads. The caller rolls back the whole transaction, not just this batch.
+var ErrStatePlanChanged = errors.New("the nodes a state write planned changed before it held them")
+
+// CheckStatePlan compares the planned and current sets of node keys (kind, id).
+// Each slice must contain at most one node per key. Other fields are ignored.
+func CheckStatePlan(planned, current []Node) error {
+	keys := make(map[store.GraphNode]struct{}, len(planned))
+	for _, node := range planned {
+		keys[store.GraphNode{Kind: node.Kind, ID: node.ID}] = struct{}{}
+	}
+	if len(current) != len(keys) {
+		return ErrStatePlanChanged
+	}
+	for _, node := range current {
+		if _, declared := keys[store.GraphNode{Kind: node.Kind, ID: node.ID}]; !declared {
+			return ErrStatePlanChanged
+		}
+	}
+	return nil
 }
 
 // QueueWrite queues the write of every node and the append of every tuple on b. It appends only:
@@ -299,9 +345,15 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 // RegisterWrite registers on b every node of write and the from-end of each tuple it holds,
 // without queuing any statements. A writer whose graph transaction opens on an earlier batch
 // than the one that writes write calls this on that earlier batch, so the open plans the whole
-// write.
+// write. A run-only restatement also declares its changed nodes and the run's interaction.
 func RegisterWrite(b *store.WriteBatch, write Uncaused) {
 	registerWrite(b, write.Nodes, len(write.Tuples), func(index int) *Tuple { return &write.Tuples[index].Tuple })
+	if b.Run() != "" && len(write.changes) != 0 {
+		b.RegisterGraphNode(KindInteraction, b.Run())
+		for _, change := range write.changes {
+			b.RegisterGraphNode(change.kind, change.id)
+		}
+	}
 }
 
 // registerWrite registers on b each of nodes and the from-end of each of the count tuples tuple
@@ -382,8 +434,8 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // write appends nothing, so a writer whose nodes went in on another batch still names the run its
 // cause is appended for.
 //
-// It registers on b the nodes it moves onto event, the from-end of every tuple it appends and, on
-// a batch made for a run, each node the write names changed by it (registerWrite).
+// It registers the complete held write through RegisterWrite, including the changed
+// nodes and interaction of a run-only restatement.
 func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	if err := checkHeldValues(write.Tuples); err != nil {
 		queueRefusal(b, err)
@@ -414,11 +466,6 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		return
 	}
 	RegisterWrite(b, write)
-	if b.Run() != "" {
-		for _, change := range write.changes {
-			b.RegisterGraphNode(change.kind, change.id)
-		}
-	}
 	check.queue(b)
 	queueLensArtifactIDs(b, tuples)
 	changes := changedByRunMarks(b.Run(), write.Nodes, write.changes, tuples)

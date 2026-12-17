@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The kinds of node that record how a piece of work was reasoned about, as the graph addresses
@@ -478,9 +480,13 @@ func placesUnderAuthorOnly(kind, toKind, toID string) bool {
 // is refused with ErrLensKindKept whatever hangs under it. It touches no part_of tuple, and
 // refuses to move one: a node moves to another parent through cybermonklabs/legion#4180's `/parent`.
 //
-// It reads first (planRetarget), taking the node's row before it reads the pointers the node
-// holds, and then writes the two tuples that read answers in one Write.
+// It enables the caller's tracked transaction, keeping its existing writer if enabled.
+// Its first batch declares the near node and both far ends before locking the near
+// row. For has_kind, that near node is also the lens row pointerCheck locks.
 func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) error {
+	if err := store.EnableGraphTransaction(tx, WriterOf(pointer.Who)); err != nil {
+		return err
+	}
 	moved, err := planRetarget(ctx, tx, pointer, toKind, toID)
 	if err != nil || len(moved) == 0 {
 		return err
@@ -500,7 +506,13 @@ func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID st
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}
-	if _, err := tx.Exec(ctx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.RegisterGraphNode(pointer.FromKind, pointer.FromID)
+		b.RegisterGraphNode(pointer.ToKind, pointer.ToID)
+		b.RegisterGraphNode(toKind, toID)
+		b.Queue("", NodeRowLockSQL, pointer.FromKind, pointer.FromID)
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Kind, err)
 	}
 	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Kind})

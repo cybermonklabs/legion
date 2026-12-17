@@ -6657,13 +6657,19 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 
 `envoy-dispatch lens-kind-add --id <slug> --words <text> --source <text> --reference <text>` adds one lens kind with its source; the usage text is in the command (`lens_kind_add.go`).
 It writes, in one transaction through `graphstore.AddLensKind`, the `lens_kind` node `dispatch://lens_kind/<slug>` with its words, a `constraint` node holding the source and its reference, and the one `constrained_by` tuple between them, the shape the seed of migrations `20261123174710` and `20261123174720` writes.
+The store's transaction declares both nodes before it takes either node's row, while the command keeps the per-kind advisory lock that serializes two adds of the same id.
 An id the catalogue holds is refused, exit 1, and nothing is written; every server answers the new kind on its next `GET /api/v1/schema/blocks` and takes it on a lens's `has_kind`, with no restart and no block schema version moved.
 
 ### Converting a pre-mortem
 
 `envoy-dispatch premortem-convert --issue <KEY> --artifact <slug> --prevented-by <file> [--dry-run]` converts the pre-mortem document `<slug>` of issue `<KEY>` into nodes, against `DATABASE_URL`, in one transaction, as the server's own credential (`api.PremortemConverter`); the usage text, the map file's format among it, is in the command (`premortem_convert.go`).
-It runs `api.ConvertPremortem` (`internal/dispatch/api/premortem_convert.go`), the one conversion, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` runs too, and prints its report as JSON.
-The conversion first takes, in one `events.LockOwnerRows` call, the issue's owner lock, the issue owning the document, and the owner lock of the document of every check its lines name (`lockReasoningOwners`), the lock a retirement and the index pass that marks a block `gone` take first, so neither can commit between its read of a check and its commit.
+It runs `api.ConvertPremortem` (`internal/dispatch/api/premortem_convert.go`), the one conversion, through `api.RunPremortemConversion`, which owns the route's and command's transaction, and prints its report as JSON.
+Before locking, the conversion reads its source, mints every lens and risk id, and discovers every existing risk whose `prevented_by` the retirement retracts.
+It takes, in one `events.LockOwnerRows` call, the issue's owner lock and the owner of every check document its lines name (`lockReasoningOwners`).
+Those are the locks a retirement and an index pass take, so neither can commit between the conversion's locked read of a check and its commit.
+Before its graph-node row writes, one graph open declares the source document's shared gate and artifact node, the lens, every new risk, every author node and alias from-end, and the existing risks the retirement retracts.
+The moved-to, retirement and reasoning batches reuse this identity and held set.
+The conversion reads the source and retirement retractions again under its locks; a changed source or retraction set rolls back the attempt and starts a fresh READ COMMITTED transaction with a new plan, for at most three attempts in all (`premortemConversionAttempts`, including the initial transaction).
 It reads the document's newest version, appends a `moved_to` tuple from the document's address, kind `artifact` at its `ref_key`, to the lens it is about to write, and retires the document through `docs.RetireDocument`, the one retire path, with the reason `converted into the pre-mortem lens <lens address>`: the document leaves its issue's document list, takes no new text (`409 DOCUMENT_RETIRED`), and one `document.retired` event records it, which the route publishes once its transaction commits and which reaches every server's stream from the commit when the command writes it.
 Nobody runs a retired document's checks, so the retirement retracts, in its transaction and under that event, each `prevented_by` tuple the store asserts at a block of the document (`retiredPreventions`), and the store refuses any `prevented_by` to one after it.
 Then it writes through `writeReasoningNodes` at no event one lens of kind `pre-mortem` under the issue, whose verdict is the document's verdict followed by its two closing sections, "What a world-class implementation looks like" and "The smallest first slice that proves the model", word for word, and under it one risk for risk 0 and each numbered risk, each with its heading, its early warning and its prevention and a `prevented_by` tuple to each check its line names, a check of any issue of the issue's project.
@@ -6672,7 +6678,9 @@ Its old address then answers the lens: `GET /api/v1/references?to=<the document'
 A line of any other shape, a number the document does not hold, a number twice, a risk the document holds with no line, and an address that names no `check` block that is not `gone` are refused, exit 1, naming the line, and nothing is written; so is a document that is none, holds no verdict, risk or closing section, or was retired by anything but a conversion.
 The conversion's document-read refusals are defined by `api.PremortemDocumentError` and `readPremortemSource` in the [conversion implementation](../../internal/dispatch/api/premortem_convert.go).
 A line naming a check of another project, a check of a retired document, or a check of the document being converted, which the conversion has retired by the time it writes the risks, is refused by the store's rule on `prevented_by` (`graphstore`'s `pointerRules`) as the write runs, exit 1, naming the line, its risk and the check by its address, with `--dry-run` as without it, and nothing is written: the document stays unretired.
-`--dry-run` runs every write in a savepoint it rolls back and prints what the conversion would write, with no address; a document whose address carries a `moved_to` tuple already is reported converted, naming its lens, and nothing is written.
+`--dry-run` executes the real writes and store validation in a top-level READ COMMITTED transaction begun with `store.WithRollbackOnly`, then rolls it back and prints what the conversion would write, with no new address.
+The store refuses `Commit` and prepared commit with `ErrRollbackOnly` before any `BeforeCommit` step or graph seal, and the conversion opens no savepoint.
+A document whose address carries a `moved_to` tuple already is reported converted, naming its lens, and nothing is written.
 
 ### The type migrations of the block schema
 
@@ -7504,6 +7512,11 @@ Those writes determine whether a run still lists and counts the document, and wh
 The [document guide](../../../../docs/site/src/content/docs/dispatch/documents.md) describes the document page.
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) list the document lifecycle routes and their refusals from the source declarations in `internal/dispatch/api/route_*.go`.
 Read these descriptions in the same checkout, or generate the reference pages from the same build, rather than using a deployed page from another build.
+The removal declares its complete lens subtrees before its first graph lock and compares their placement and node set again under its held plan before it deletes the document's row.
+A gone-state write likewise declares every current descendant, including hidden nodes, and repeats the same recursive read under the declared heads.
+If that set changed while the heads were being acquired, the state write or removal rolls back the whole attempt and replans on the server in a fresh transaction, up to three total attempts (`api.statePlanAttempts`).
+Only if every attempt meets a changed subtree does it answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written.
+Read again and retry under a new Idempotency-Key after that refusal, since the key keeps this 409.
 A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 

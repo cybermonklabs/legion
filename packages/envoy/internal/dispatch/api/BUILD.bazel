@@ -962,9 +962,12 @@ ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
+# (spec_form_terms_counted_test.go, source_tree), and the two pre-mortem conversion tests whose
+# plain build runs fault builds of the same kind (premortem_convert_test.go): they run in
+# api_norace_counted_test, in the sandbox.
 NORACE_COUNTED = [
+    "TestAConversionPlansItsWholeTransactionBeforeItsFirstLock",
+    "TestADryRunConvertsInARollbackOnlyTransaction",
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
@@ -1599,6 +1602,7 @@ go_test(
         "premortem_pointer_test.go",
         "present_ask_plan_test.go",
         "prevention_gone_race_test.go",
+        "prior_lock_writers_test.go",
         "priorities_read_test.go",
         "priority_backlog_move_test.go",
         "priority_description_tree_exact_test.go",
@@ -1690,6 +1694,7 @@ go_test(
         "reasoning_attribution_test.go",
         "reasoning_display_trees_test.go",
         "reasoning_routes_test.go",
+        "reasoning_transaction_plan_test.go",
         "reasoning_write_test.go",
         "rebuild_test.go",
         "reference_excerpts_test.go",
@@ -2158,6 +2163,7 @@ go_test(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
@@ -2478,13 +2484,13 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# Four of the six tests the race build cannot run, in the plain build, at full size and on the
+# Four of the eight tests the race build cannot run, in the plain build, at full size and on the
 # service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
 # judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
 # the two tests of the priorities read across the fill of the fields priority_members stores
 # (priority_read_fields_fill_test.go); and the test of what that fill costs an append
 # (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1). The other
-# two, which read raceEnabled, run in api_norace_counted_test.
+# four, which read raceEnabled, run in api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",

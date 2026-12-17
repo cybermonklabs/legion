@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -109,6 +110,46 @@ func TestAnIssueCreateWritesOneGraphTransaction(t *testing.T) {
 	}
 	if revision != created[0] {
 		t.Fatalf("issue %s's revision = %q; want its create's graph transaction %s", issue.Key, revision, created[0])
+	}
+}
+
+// A settle writes the node's state in a graph transaction whose seal moves the node's revision, so
+// a revision read before the settle no longer matches after it, as a proposal moved it before.
+func TestASettleMovesTheNodesRevision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "SRV", "A settled revision", ":::requirement{#r1}\nEvery write is idempotent.\n:::\n")
+	address := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
+	var node string
+	if err := database.Pool.QueryRow(ctx, `select ref_key || '#r1' from artifacts where id = $1::uuid`, issue.PrimaryArtifactID).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	revision := func() string {
+		t.Helper()
+		revision, err := graphstore.NodeRevision(ctx, database.Pool, refs.BlockNodeKind, node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revision
+	}
+	if response := writeStateAs(t, handler, issue.Key, address, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("propose %s: status=%d body=%s", address, response.Code, response.Body.String())
+	}
+	proposed := revision()
+	if proposed == "" {
+		t.Fatalf("the proposal of %s left it no revision", address)
+	}
+	before := graphTransactionIDs(t, database)
+	if response := dispatchRequest(t, handler, http.MethodPost, statePath(issue.Key, address, "settle"), nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("settle %s: status=%d body=%s", address, response.Code, response.Body.String())
+	}
+	var settle string
+	if err := database.Pool.QueryRow(ctx, `select id::text from graph_transactions where id::text <> all($1::text[])`, before).Scan(&settle); err != nil {
+		t.Fatalf("read the settle's one graph transaction: %v", err)
+	}
+	if got := revision(); got != settle || got == proposed {
+		t.Fatalf("%s's revision after the settle = %q; want the settle's transaction %s, not the proposal's %s", address, got, settle, proposed)
 	}
 }
 

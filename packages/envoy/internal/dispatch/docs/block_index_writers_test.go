@@ -709,7 +709,7 @@ var indexPasses = map[string]string{
 	// lenses on the document that the delete leaves stale go gone with all beneath them, read as the
 	// stale lenses on its node (refs.StaleLensesOn) and what stands beneath each
 	// (graphstore.WriteState), where it read one standing there.
-	"api/artifact_removal.go#removeArtifact": "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, and the event it appended",
+	"api/artifact_removal.go#removeArtifactAttempt": "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, and the event it appended",
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.

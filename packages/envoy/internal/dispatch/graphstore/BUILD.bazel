@@ -66,6 +66,7 @@ go_test(
         "pointer_rules_test.go",
         "project_check_plan_test.go",
         "project_test.go",
+        "reasoning_order_test.go",
         "restating_write_test.go",
         "store_writers_test.go",
         "supertag_check_test.go",

@@ -1300,7 +1300,8 @@ func beginTracked(ctx context.Context, options pgx.TxOptions, begin func(context
 		return nil, err
 	}
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	tracked := &trackedTx{Tx: tx, beforeCommit: beforeCommit}
+	rollbackOnly, _ := ctx.Value(rollbackOnlyKey{}).(bool)
+	tracked := &trackedTx{Tx: tx, beforeCommit: beforeCommit, rollbackOnly: rollbackOnly}
 	if holder != nil {
 		tracked.release = holder(ctx)
 	}
@@ -1338,6 +1339,26 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
+type rollbackOnlyKey struct{}
+
+// ErrRollbackOnly refuses committing or preparing a rollback-only transaction.
+// Its writes are real, but the store rolls them back before BeforeCommit or a graph seal.
+var ErrRollbackOnly = errors.New("store: a rollback-only transaction cannot commit or prepare")
+
+// WithRollbackOnly makes every transaction the pool or BeginOn begins under ctx rollback-only.
+// It does not make the transaction read-only: validation and writes run normally.
+// The property is captured at Begin and cannot be removed by the Commit context.
+func WithRollbackOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rollbackOnlyKey{}, true)
+}
+
+// RollbackOnly reports whether tx is a top-level store transaction begun
+// rollback-only. A savepoint is not a top-level rollback-only transaction.
+func RollbackOnly(tx pgx.Tx) bool {
+	tracked, ok := tx.(*trackedTx)
+	return ok && tracked.rollbackOnly
+}
+
 // trackedTx is every transaction this pool or BeginOn begins. It clears the caller's mark however
 // the transaction ends, takes the caller's BeforeCommit step before it commits, and, for a graph
 // transaction that opened (graphState), flushes its deferred constraint groups after that step
@@ -1346,11 +1367,13 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 // context the pool does not track, or a transaction BeginOn began on a connection its caller
 // holds, has no mark, one with no step commits with none, and a transaction that never opened is
 // neither flushed nor sealed. A rollback never seals.
+// A rollback-only transaction refuses commit and prepare before any of those steps.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
 	graph        graphState
+	rollbackOnly bool
 	// savepoints numbers the savepoints this transaction opens (trackedTx.savepoint).
 	savepoints int
 	// sent is whether the transaction has sent a statement past its BEGIN, or ended:
@@ -1360,9 +1383,10 @@ type trackedTx struct {
 }
 
 // Commit takes the BeforeCommit step, then flushes the deferred constraint groups of an opened
-// graph transaction and seals it, then commits. A transaction that has already failed takes none
-// of them and is not sealed: pgx answers its commit with its own rollback error. A step, a flush
-// or a seal that fails rolls the transaction back, and Commit returns that failure.
+// graph transaction and seals it, then commits. A rollback-only transaction instead rolls back
+// and returns ErrRollbackOnly before any of those steps. A transaction that has already failed
+// takes none of them: pgx answers its commit with its own rollback error. A step, a flush or a
+// seal that fails rolls the transaction back, and Commit returns that failure.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
 	t.sent = true
@@ -1377,6 +1401,10 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 // which can open the graph transaction or lock a node. The head update precedes the flush, so the
 // flush also fires any deferred work the update queues, and the seal follows the flush.
 func (t *trackedTx) prepareCommit(ctx context.Context) error {
+	if t.rollbackOnly {
+		_ = t.Rollback(ctx)
+		return ErrRollbackOnly
+	}
 	if (t.beforeCommit != nil || t.graph.identity != "") && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if t.beforeCommit != nil {
 			if err := t.beforeCommit(ctx, t); err != nil {

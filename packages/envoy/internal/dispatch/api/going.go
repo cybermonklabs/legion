@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -161,6 +162,9 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 		return goingRequest{}, err
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(author)); err != nil {
+		return goingRequest{}, err
+	}
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		return goingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
@@ -244,22 +248,21 @@ const goingFrameRow = `
 	on conflict do nothing
 	returning sequence`
 
-// appendGoingEvent stores event as the run's next frame and answers the sequence it took. It is
-// the one path every frame of a run is written by: the answer's own frames, its ending and the
-// deadline's ending a reader or the sweep writes, which all three reach through endGoingRun.
+// appendGoingEvent stores event as the run's next frame and answers its sequence.
+// The recording producer supplies its committed-node plan; other callers discover
+// the complete plan without locking before beginning each transaction.
 // requestID is the run's uuid in the lowercase text its interaction node is keyed by, which every
 // caller holds: the id Postgres wrote, or the stream's path id, which canonicalizeUUIDPath has
 // spelled so.
 //
-// Each frame is a transaction of its own. It first takes the run's interaction node row
-// `for no key update` (lockGoingRun), so two frames of one run queue there and the second reads
-// the sequence the first took. It then takes the run's row and the next sequence in one statement
-// (goingNextFrame), whose snapshot is taken once that lock is granted. The two are sent one after
-// the other and not as one batch: a connection that prepares a batch's statements before it runs
-// the first would take the run's going_requests table, a later step of the lock order, before the
-// node's row. A frame of a run with no node that finds, under the run's row, a node another
-// transaction committed and holds lets its transaction go and begins again once
-// (errGoingRunNodeHeld), so it takes that node's row first and holds nothing while it waits there.
+// Each frame opens one tracked graph transaction before its first row lock, declaring
+// the interaction and, when absent, every author node WriteRun may write. It then
+// takes the interaction row before going_requests. These are separate batches so
+// preparing the later statement cannot take a later table before the node's row.
+// A missing-node attempt rolls back its transaction and open, then begins once more with a
+// newly read plan, in either of two cases: it finds a newly committed node another transaction
+// holds (skip locked, errGoingRunNodeHeld), or WriteRun's locked reread finds an author or node
+// set other than the plan declared (graphstore.ErrRunPlanChanged). A second failure is its answer.
 // Last, in one round trip, it appends the frame as one `frame` value tuple of the node holding
 // that sequence, the frame's name and its data (graphstore.FrameTuple, queued as graphstore.Write
 // appends it by graphstore.QueueFrameTuple), and then writes the going_events row (goingFrameRow);
@@ -278,14 +281,18 @@ const goingFrameRow = `
 // step a keyed request's context carries (store.WithoutBeforeCommit): the answer's context is
 // derived from its POST's, and a frame that committed while that POST was still answering would
 // otherwise mark the POST's key, or be rolled back with a key a repeat had taken over.
-func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (int, error) {
+func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event, known ...graphstore.RunPlan) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
 		return 0, err
 	}
-	tx, err := beginGoingFrame(ctx, pool, requestID)
-	if errors.Is(err, errGoingRunNodeHeld) {
-		tx, err = beginGoingFrame(ctx, pool, requestID)
+	var plan *graphstore.RunPlan
+	if len(known) > 0 {
+		plan = &known[0]
+	}
+	tx, err := beginGoingFrame(ctx, pool, requestID, plan)
+	if errors.Is(err, errGoingRunNodeHeld) || errors.Is(err, graphstore.ErrRunPlanChanged) {
+		tx, err = beginGoingFrame(ctx, pool, requestID, plan)
 	}
 	if err != nil {
 		return 0, err
@@ -305,22 +312,18 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 	if ended {
 		return 0, pgx.ErrNoRows
 	}
-	batch := &pgx.Batch{}
-	if err := graphstore.QueueFrameTuple(batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
+	batch := store.NewWriteBatch(ctx)
+	if err := graphstore.QueueFrameTuple(&batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
 		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
 	}
-	batch.Queue(goingFrameRow, requestID, sequence, event.Name, data)
-	results := tx.SendBatch(ctx, batch)
-	if _, err := results.Exec(); err != nil {
-		_ = results.Close()
+	batch.Queue("", goingFrameRow, requestID, sequence, event.Name, data).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&sequence)
+	})
+	if err := batch.Send(ctx, tx); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, err
+		}
 		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
-	}
-	rowErr := results.QueryRow().Scan(&sequence)
-	if err := results.Close(); rowErr == nil {
-		rowErr = err
-	}
-	if rowErr != nil {
-		return 0, rowErr
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -328,15 +331,40 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 	return sequence, nil
 }
 
-// beginGoingFrame begins one frame's transaction and takes the run's node in it (lockGoingRun),
-// and answers that transaction. A transaction it could not lock the node in is rolled back before
-// it answers the error.
-func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string) (pgx.Tx, error) {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
+// Each run writer uses a service identity, not the run's author.
+var (
+	goingFrameWriter = graphstore.WriterOf(graphstore.FrameWriter)
+	goingSweepWriter = graphstore.WriterOf(goingSweepActor)
+)
+
+// beginGoingFrame discards the parent request's keyed-write commit step.
+func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string, known *graphstore.RunPlan) (pgx.Tx, error) {
+	return beginGoingRun(store.WithoutBeforeCommit(ctx), pool, requestID, goingFrameWriter, "a frame", known)
+}
+
+// beginGoingRun discovers the plan before beginning, unless the producer supplies
+// its committed-node proof. The first row-lock batch registers that entire plan.
+// A refusal rolls back the open too; the next caller reads and plans afresh.
+func beginGoingRun(ctx context.Context, pool *store.Pool, requestID string, writer store.GraphWriter, what string, known *graphstore.RunPlan) (pgx.Tx, error) {
+	var plan graphstore.RunPlan
+	if known == nil {
+		discovered, err := graphstore.ReadRunPlan(ctx, pool, requestID)
+		if err != nil {
+			return nil, err
+		}
+		plan = discovered
+	} else {
+		plan = *known
 	}
-	if err := lockGoingRun(ctx, tx, requestID); err != nil {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin %s of run %s: %w", what, requestID, err)
+	}
+	err = store.EnableGraphTransaction(tx, writer)
+	if err == nil {
+		err = lockGoingRun(ctx, tx, requestID, plan)
+	}
+	if err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -370,23 +398,30 @@ const goingRunNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 // transaction holds it the answer is errGoingRunNodeHeld, which a frame begins again on and the
 // sweep passes over, so nothing waits on a node's row while it holds the run's. A run the record
 // holds neither a row nor a node of is errGoingRunGone.
-func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
-	locked, err := graphstore.LockInteraction(ctx, tx, requestID)
+func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string, plan graphstore.RunPlan) error {
+	locked, err := graphstore.LockInteraction(ctx, tx, plan)
 	if err != nil || locked {
 		return err
 	}
-	written, err := graphstore.WriteRun(ctx, tx, requestID)
+	written, err := graphstore.WriteRun(ctx, tx, plan)
 	if err != nil {
 		return err
 	}
 	if !written.Held {
 		return errGoingRunGone
 	}
-	taken, err := tx.Exec(ctx, goingRunNodeTaken, graphstore.KindInteraction, requestID)
-	if err != nil {
+	taken := false
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		plan.Register(b)
+		b.Queue("", goingRunNodeTaken, graphstore.KindInteraction, requestID).Exec(func(tag pgconn.CommandTag) error {
+			taken = tag.RowsAffected() > 0
+			return nil
+		})
+		return nil
+	}); err != nil {
 		return fmt.Errorf("lock the interaction node of run %s: %w", requestID, err)
 	}
-	if taken.RowsAffected() == 0 {
+	if !taken {
 		return errGoingRunNodeHeld
 	}
 	return nil
@@ -400,12 +435,12 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 // run. event must be terminal (going.Event.Terminal); anything else would end no run and is
 // refused here rather than stored as a frame no reader stops on. A run the record no longer
 // holds is errGoingRunGone.
-func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (goingEvent, error) {
+func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event going.Event, known ...graphstore.RunPlan) (goingEvent, error) {
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
 	for range goingTerminalWrites {
-		sequence, err := appendGoingEvent(ctx, pool, requestID, event)
+		sequence, err := appendGoingEvent(ctx, pool, requestID, event, known...)
 		if err == nil {
 			return goingEvent{Sequence: sequence, Event: event}, nil
 		}
@@ -833,18 +868,22 @@ type goingRunGone struct {
 // before deleted between the read and the write is a node whose row is gone, which this states
 // gone, as the second read would.
 func goRunGone(ctx context.Context, pool *store.Pool, id string) (goingRunGone, error) {
-	tx, err := pool.Begin(ctx)
+	plan, err := graphstore.ReadRunPlan(ctx, pool, id)
 	if err != nil {
-		return goingRunGone{}, fmt.Errorf("begin the end of run %s: %w", id, err)
+		return goingRunGone{}, err
 	}
-	defer tx.Rollback(ctx)
-	err = lockGoingRun(ctx, tx, id)
+	plan, err = plan.DeclaringGone(ctx, pool)
+	if err != nil {
+		return goingRunGone{}, err
+	}
+	tx, err := beginGoingRun(ctx, pool, id, goingSweepWriter, "the end", &plan)
 	if errors.Is(err, errGoingRunGone) || errors.Is(err, errGoingRunNodeHeld) {
 		return goingRunGone{}, nil
 	}
 	if err != nil {
 		return goingRunGone{}, err
 	}
+	defer tx.Rollback(ctx)
 	// lockGoingRun answers nil only where this transaction holds the node's row, so the read below
 	// finds it.
 	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
