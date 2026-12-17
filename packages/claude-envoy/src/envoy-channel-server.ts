@@ -219,6 +219,7 @@ import {
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
   type PreparedUserTurn,
+  pendingWrites,
   replyWarning,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -1547,20 +1548,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const sessionStderr = gatedStderr(() => shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
-  /** Writes nothing else waits for, each until it settles: every take record, and the writes of a
-   *  router a `/clear` replaced. A stop waits for them (`shutdown`), so a message taken just
-   *  before it is on disk when the process goes. */
-  const landing = new Set<Promise<void>>()
-  const untilLanded = (write: Promise<void>): Promise<void> => {
-    landing.add(write)
-    const settle = (): void => {
-      landing.delete(write)
-    }
-    write.then(settle, settle)
-    return write
-  }
+  /** Writes nothing else waits for: every take record, and the writes of a router a `/clear`
+   *  replaced. A stop waits for them (`shutdown`), so a message taken just before it is on disk
+   *  when the process goes. */
+  const landing = pendingWrites()
   const taken = (take: TakenMessage): Promise<void> =>
-    untilLanded(
+    landing.track(
       recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
@@ -1742,7 +1735,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * attempt could be accepted twice.
    */
   const restoreTurns = async (): Promise<void> => {
-    if (routing !== undefined) void untilLanded(routing.router.idle())
+    if (routing !== undefined) void landing.track(routing.router.idle())
     routing = undefined
     if (options.router === undefined) return
     const closing = closingRelays.get(identity.id)?.turns
@@ -3291,7 +3284,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // before the process goes.
       await stateWriter?.idle()
       await routing?.router.idle()
-      while (landing.size > 0) await Promise.allSettled(landing)
+      await landing.idle()
       // The handoff directory stays: Claude Code restarts this server inside the
       // same `claude` process (plugin reload, changed config), and the hook does
       // not rewrite the file until the next SessionStart. Startup pruning removes

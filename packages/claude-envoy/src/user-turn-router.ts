@@ -375,8 +375,31 @@ export interface UserTurnRouter {
   idle(): Promise<void>
 }
 
-/** The writes a router starts that nothing else waits for, each kept until it settles, and the
- *  router's `idle` over them. Every host's router records its takes through `take`, which says a
+/** Writes nothing else waits for: each is kept from `track` until it settles, and `idle` resolves
+ *  once none is left. A write that settles can start another (a row's record starts its take), so
+ *  `idle` looks again after each wait. */
+export function pendingWrites(): {
+  readonly track: (write: Promise<void>) => Promise<void>
+  readonly idle: () => Promise<void>
+} {
+  const pending = new Set<Promise<void>>()
+  return {
+    track(write) {
+      pending.add(write)
+      const settle = (): void => {
+        pending.delete(write)
+      }
+      write.then(settle, settle)
+      return write
+    },
+    async idle() {
+      while (pending.size > 0) await Promise.allSettled(pending)
+    },
+  }
+}
+
+/** The writes a router starts that nothing else waits for, and the router's `idle` over them and
+ *  the state's own writes. Every host's router records its takes through `take`, which says a
  *  write that failed on stderr (`warn`) and never rejects. */
 export function routerWrites(
   taken: UserTurnRouterOptions["taken"],
@@ -387,19 +410,11 @@ export function routerWrites(
   readonly take: (take: TakenMessage) => Promise<void>
   readonly idle: () => Promise<void>
 } {
-  const writing = new Set<Promise<void>>()
-  const track = (write: Promise<void>): Promise<void> => {
-    writing.add(write)
-    const settle = (): void => {
-      writing.delete(write)
-    }
-    write.then(settle, settle)
-    return write
-  }
+  const writes = pendingWrites()
   return {
-    track,
+    track: writes.track,
     take: (take) =>
-      track(
+      writes.track(
         taken(take).catch((error: unknown) => {
           warn(
             `could not record the take of Dispatch message ${take.messageId} — ${messageFor(error)}`,
@@ -407,10 +422,11 @@ export function routerWrites(
         }),
       ),
     async idle() {
-      // A write that settles can start another (a row's record starts its take), so this waits
-      // until none is left.
-      while (writing.size > 0) await Promise.allSettled(writing)
+      // The state's writes first: a take can start once one lands (`recordRecovered`), and the
+      // wait over the router's own writes then sees it. No write the router tracks starts a state
+      // write when it settles.
       await state.idle()
+      await writes.idle()
     },
   }
 }

@@ -53,6 +53,7 @@ import {
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
+  routerWrites,
   thinkingPicked,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -305,7 +306,7 @@ async function harness(input: {
     replies,
     replySessions,
     router: {
-      idle: () => router.idle(),
+      idle: router.idle,
       prepare: router.prepare,
       async route(rendered) {
         const write = await router.prepare(
@@ -1663,6 +1664,44 @@ test("the router's idle waits for the take a recognised row records, not only fo
   } finally {
     held.resolve()
     await session.close()
+  }
+})
+
+// A recovered row records its message on disk and only then starts its take (`recordRecovered`);
+// an `idle` asked while that record is landing must still wait for the take.
+test("the router's idle waits for a take that starts once a state write lands", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-turns-"))
+  const held = Promise.withResolvers<void>()
+  let landed = false
+  try {
+    const file = userTurnStateFile(directory, SESSION)
+    const state = userTurnState(file, await readUserTurnState(file))
+    const writes = routerWrites(
+      async () => {
+        await held.promise
+        landed = true
+      },
+      state,
+      () => undefined,
+    )
+    const recovering = (async () => {
+      await state.delivered("row-recovered", MESSAGE)
+      void writes.take({ sessionId: SESSION, messageId: MESSAGE })
+    })()
+    let idled = false
+    const idle = writes.idle().then(() => {
+      idled = true
+    })
+    await recovering
+    // The take has started and is held: an idle that already resolved missed it.
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve()
+    expect(idled).toBe(false)
+    held.resolve()
+    await idle
+    expect(landed).toBe(true)
+  } finally {
+    held.resolve()
+    await rm(directory, { recursive: true, force: true })
   }
 })
 
