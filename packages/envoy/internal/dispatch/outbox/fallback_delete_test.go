@@ -212,16 +212,16 @@ func TestAFallbackPassPublishesNoCopyOfACommentItsAuthorDeleted(t *testing.T) {
 				if !row.settled || row.published {
 					t.Fatalf("the held copy is settled=%v published=%v, want it settled with nothing published: the author deleted the comment", row.settled, row.published)
 				}
-				if !slices.Equal(published, []string{issueTopic}) {
-					t.Fatalf("the scan and the pass published %v, want the scan's issue topic alone: the pass published a copy of a deleted comment", published)
+				if want := []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created"}; !slices.Equal(published, want) {
+					t.Fatalf("the scan and the pass published %v, want only %v: the pass published a copy of a deleted comment", published, want)
 				}
 				return
 			}
 			if !row.settled || !row.published {
 				t.Fatalf("the held copy is settled=%v published=%v, want it settled and published: its mention failed and nothing withdrew it", row.settled, row.published)
 			}
-			if !slices.Equal(published, []string{issueTopic, sessionTopic}) {
-				t.Fatalf("the scan and the pass published %v, want the issue topic and then s1's copy", published)
+			if want := []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created", sessionTopic}; !slices.Equal(published, want) {
+				t.Fatalf("the scan and the pass published %v, want %v", published, want)
 			}
 		})
 	}
@@ -304,8 +304,8 @@ func TestAFallbackPassPublishesNoCopyHeldAfterItsCommentWasDeleted(t *testing.T)
 			row := readHeldCopy(t, database, commentID, sessionTopic)
 			published := topicsOf(publisher.all())
 			if tc.deletes {
-				if !slices.Equal(published, []string{issueTopic}) {
-					t.Fatalf("the scan and the pass published %v, want the scan's issue topic alone: the pass published a copy held after the comment was deleted", published)
+				if want := []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created"}; !slices.Equal(published, want) {
+					t.Fatalf("the scan and the pass published %v, want only %v: the pass published a copy held after the comment was deleted", published, want)
 				}
 				if !row.settled || row.published {
 					t.Fatalf("the held copy is settled=%v published=%v, want it settled with nothing published: the author deleted the comment", row.settled, row.published)
@@ -315,8 +315,8 @@ func TestAFallbackPassPublishesNoCopyHeldAfterItsCommentWasDeleted(t *testing.T)
 			if !row.settled || !row.published {
 				t.Fatalf("the held copy is settled=%v published=%v, want it settled and published: its mention failed and nothing withdrew it", row.settled, row.published)
 			}
-			if !slices.Equal(published, []string{issueTopic, sessionTopic}) {
-				t.Fatalf("the scan and the pass published %v, want the issue topic and then s1's copy", published)
+			if want := []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created", sessionTopic}; !slices.Equal(published, want) {
+				t.Fatalf("the scan and the pass published %v, want %v", published, want)
 			}
 		})
 	}

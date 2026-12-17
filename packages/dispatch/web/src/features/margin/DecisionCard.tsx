@@ -1,5 +1,4 @@
 import { type ReactNode, useMemo } from "react";
-
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
@@ -22,6 +21,7 @@ import { decisionTextSource } from "../issue/decision-entries";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
+import { EMPTY_CUT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
@@ -52,6 +52,7 @@ function MarginDecisionText({
   const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
+      taskComments={EMPTY_CUT}
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
@@ -113,7 +114,12 @@ export function DecisionCard({
   );
   // The heading's plain words name the card and word its link (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.
-  const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
+  const {
+    reads,
+    taskComments,
+    tree: headingTree,
+    words: heading,
+  } = useDecisionHeadingWords(decision, source);
   const props: DecisionCardProps = {
     authorLine: false,
     decision: shown,
@@ -122,6 +128,7 @@ export function DecisionCard({
       // piece of its document.
       node: (
         <MarkdownBody
+          taskComments={taskComments}
           markdown={decisionHeading(decision)}
           source={source}
           surface="margin-decision-passage"

@@ -180,9 +180,9 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 	counts := map[string]scopedReadCount{}
 	r.serve(t, target, trees, "", read.wantStatus(), "the warming")
 	r.coldConnections(t)
-	r.served.listAnswers = newListAnswerCache()
+	r.served.listAnswers, r.served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	_, counts["cold"] = r.measure(t, target, trees, "", read.wantStatus(), "cold")
-	r.served.listAnswers = newListAnswerCache()
+	r.served.listAnswers, r.served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	warm, warmCount := r.measure(t, target, trees, "", read.wantStatus(), "warm")
 	counts["warm"] = warmCount
 	if read.kept && !read.asOf {

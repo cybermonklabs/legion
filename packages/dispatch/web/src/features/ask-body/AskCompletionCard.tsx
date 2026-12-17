@@ -36,7 +36,7 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { AskApprovalLink } from "./AskApprovalLink";
@@ -109,7 +109,7 @@ export function AskEditHistory({
     return null;
   }
   const tones = TONES[palette];
-  const source = textSourceOf("ask", ask.id, ask.issue_key, ask.question_document);
+  const source = askTextSource(ask);
   return (
     <div className={`mt-2 text-xs ${tones.quiet}`}>
       <p>
@@ -157,21 +157,23 @@ export function AskEditHistory({
 
 /** Earlier answers to an ask whose answer was changed, oldest first. Every text here is the
  *  ask's own (`refs.ScopeOf`), answer and question alike, so each is drawn as a record of that
- *  ask (`source`). A chosen option's label is drawn from the tree the answer carries beside it
+ *  ask. A chosen option's label is drawn from the tree the answer carries beside it
  *  (`selected_trees`), which is the label's own whether or not the ask still holds that option.
  *  It draws in the answered record's palette (`palette`). */
 export function AskAnswerHistory({
   answers,
+  ask,
   palette = "main",
   renderText,
-  source,
 }: {
   answers: AskAnswerWithTrees[];
+  /** The ask the answers are of, whose text source each earlier answer's `#id`s resolve in
+   *  (`askTextSource`), as every other part of the card's do. */
+  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document">;
   palette?: AskPalette;
   renderText: AskTextRenderer;
-  /** The ask's own text source, against the document its read named (`question_document`). */
-  source: TextSource | undefined;
 }): ReactNode {
+  const source = askTextSource(ask);
   const earlier = answers.slice(0, -1);
   const latest = answers.at(-1);
   if (earlier.length === 0 || latest === undefined) return null;
@@ -316,7 +318,7 @@ function AnsweredAsk({
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
-  const source = textSourceOf("ask", ask.id, ask.issue_key, ask.question_document);
+  const source = askTextSource(ask);
   // A chosen "Other" answer carries no real option (answer.selected is empty) but still has
   // free text - render it under an Other label so the record reads as a chosen option, not an
   // unlabeled addendum. An ask with no options at all has no Other row to have chosen, so its
@@ -416,12 +418,7 @@ function AnsweredAsk({
             </div>
           )}
         </AskHeader>
-        <AskAnswerHistory
-          answers={answers}
-          palette={palette}
-          renderText={renderText}
-          source={source}
-        />
+        <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
         {onChangeAnswer === undefined ? null : (
           <button
             className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
@@ -462,7 +459,7 @@ function ResolvedAsk({
   const notchRoom = useNotchRoom(ask, inBlock);
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
-  const source = textSourceOf("ask", ask.id, ask.issue_key, ask.question_document);
+  const source = askTextSource(ask);
   return (
     <article
       className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`}

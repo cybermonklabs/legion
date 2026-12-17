@@ -409,7 +409,7 @@ func (s *scopedExpectations) requireOwnAnswers(t *testing.T, rig *liveSocketRig,
 	if gzipped {
 		header.Set("Accept-Encoding", "gzip")
 	}
-	rig.served.listAnswers = newListAnswerCache()
+	rig.served.listAnswers, rig.served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	warmed := s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, second, header)
@@ -453,7 +453,7 @@ func (s *scopedExpectations) setScopedReserved(t *testing.T, reserved bool) {
 func (s *scopedExpectations) requireTransitions(t *testing.T, rig *liveSocketRig, read scopedRead) {
 	t.Helper()
 	alice, bob := scopedReaders[0], scopedReaders[1]
-	rig.served.listAnswers = newListAnswerCache()
+	rig.served.listAnswers, rig.served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	defer s.setScopedReserved(t, true)
 	reservedAnswer := s.requireAnswer(t, rig, read, bob, nil)
 	s.requireAnswer(t, rig, read, alice, nil)
@@ -505,7 +505,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 		return named
 	}
 	defer s.setScopedReserved(t, true)
-	served.listAnswers = newListAnswerCache()
+	served.listAnswers, served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	first := scopedGet(t, handler, target, bob.login, false, nil)
 	if first.Code != http.StatusOK {
 		t.Fatalf("bob's read while the documents are reserved: status=%d body=%s", first.Code, first.Body.String())
@@ -513,7 +513,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 	firstBody := scopedBody(t, first)
 	s.requireAll(t, read, bob, firstBody)
 
-	served.listAnswers = newListAnswerCache()
+	served.listAnswers, served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	gate := newScopedReadGate()
 	defer gate.open()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, bob.login)

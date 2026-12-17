@@ -284,17 +284,28 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		read.arguments = append(read.arguments, refs.VisibilityArg(*read.scopeFor))
 		scope = `, ` + askReaderScopeColumn(len(read.arguments))
 	}
-	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + scope + `
-		` + askReadFrom + askScopeJoin + snoozeJoin + `
-		where ` + read.clause() + `
-		order by ` + read.order
+	conditions, paging := read.clause(), ``
 	if page != nil {
-		statement += ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
+		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
 	}
-	rows, err := q.Query(ctx, statement, read.arguments...)
+	// Every part the statement varies by is rendered above the call that sends it: each appends
+	// its argument to read.arguments, and Go does not order the read of them among the arguments
+	// of one call against a call inside another of them. The statement is written at the call, so
+	// the static guards read it there.
+	rows, err := q.Query(ctx, `select `+askReadColumns+askV2Columns+`, `+snooze+scope+`
+		`+askReadFrom+askScopeJoin+snoozeJoin+`
+		where `+conditions+`
+		order by `+read.order+paging, read.arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
+	return scanAskV2Rows(rows, read.markOf != "", read.scopeFor != nil)
+}
+
+// scanAskV2Rows reads the rows of a statement of askV2Rows' columns; marked is whether it selects
+// the caller's snooze, and scoped whether it selects the ask's scope for a reader
+// (askReaderScopeColumn).
+func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
 	// Every target is set at each scan, a pointer to nil for a null, so one list serves every
@@ -304,7 +315,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	var snoozedUntil *time.Time
 	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
 		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
-	if read.scopeFor != nil {
+	if scoped {
 		extra = append(extra, &askScope)
 	}
 	for rows.Next() {
@@ -313,7 +324,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if err != nil {
 			return nil, err
 		}
-		if read.scopeFor != nil {
+		if scoped {
 			ask.Scope = model.ScopeNamed(askScope)
 		}
 		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scopeArtifact)
@@ -323,7 +334,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		if read.markOf != "" {
+		if marked {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
 			if snoozedUntil != nil {
 				stamp := timestampValue(*snoozedUntil)
@@ -671,7 +682,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, actor, kind, id, human)
 		if !ok {
 			return
 		}

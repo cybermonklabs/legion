@@ -1,9 +1,11 @@
 import {
   ComposerPrimitive,
+  type DataMessagePartComponent,
   MessagePrimitive,
   type MessageState,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
+  type ThreadComposerRuntime,
   ThreadPrimitive,
   type ToolCallMessagePartComponent,
   type Unstable_DirectiveFormatter,
@@ -16,7 +18,9 @@ import {
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
+  type ChangeEvent,
   type ComponentPropsWithoutRef,
+  type CompositionEvent,
   createContext,
   type ReactNode,
   type RefObject,
@@ -29,8 +33,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
-import { ChevronIcon } from "../../components/DisclosureToggle";
+import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
@@ -66,6 +69,7 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
   appendToDraft,
@@ -81,8 +85,11 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
+import { ReferenceHostIs } from "../refs/reference-host";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
@@ -186,15 +193,21 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
  *  animation frame (`useFrameCoalesced`) rather than once per delta: the publisher sends at most
  *  ten snapshots a second, and a frame is the most anyone can see anyway. A module constant, as
  *  `Reasoning` is: a component minted per render would remount every part. */
+// Resolve references from the settled text prop in the same commit. The coalesced draft can
+// still end in a partial address even when the turn's status is already complete.
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
-  const markdown = useFrameCoalesced(text);
+  const running = useAuiState((state) => state.message.status?.type === "running");
+  const draft = useFrameCoalesced(text);
+  const markdown = running ? draft : text;
   return (
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
       markdown={markdown}
       preservePaintedNodes
+      resolveReferences={!running}
       softBreaks="line"
       surface="agent-turn-text"
       wholeText
@@ -202,18 +215,59 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   );
 };
 
-const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
-  const markdown = useFrameCoalesced(text);
+/** How long this view watched a reasoning part stream, in whole seconds and at least one: from
+ *  the render that first drew it streaming to the first that drew it done. No frame carries how
+ *  long a session thought, so it is undefined while the part streams and for a part already done
+ *  when the view first drew it, as on a replayed or fetched turn. */
+function useThoughtSeconds(thinking: boolean): number | undefined {
+  const [since] = useState(() => (thinking ? Date.now() : undefined));
+  const [seconds, setSeconds] = useState<number>();
+  if (!thinking && since !== undefined && seconds === undefined) {
+    setSeconds(Math.max(1, Math.round((Date.now() - since) / 1000)));
+  }
+  return seconds;
+}
+
+/** A turn's reasoning, open while it streams and folded to one line once it is done, while the
+ *  answer below it may still stream, so a long chain of thought does not push the answer off the
+ *  screen. Once the reader presses the toggle, their choice holds whatever the turn does. The
+ *  words draw only while it is open. */
+const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
+  const running = useAuiState((state) => state.message.status?.type === "running");
+  const thinking = status.type === "running";
+  const seconds = useThoughtSeconds(thinking);
+  const [pressed, setPressed] = useState<boolean>();
+  const expanded = pressed ?? thinking;
+  const wordsId = useId();
+  const draft = useFrameCoalesced(text);
+  const markdown = running ? draft : text;
   return (
-    <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-      <MarkdownBody
-        elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
-        markdown={markdown}
-        preservePaintedNodes
-        softBreaks="line"
-        surface="agent-turn-reasoning"
-        wholeText
+    <div className="my-1" data-testid="agent-reasoning">
+      <DisclosureToggle
+        controls={wordsId}
+        expanded={expanded}
+        label={
+          thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
+        }
+        onToggle={() => setPressed(!expanded)}
+        testId="agent-reasoning-toggle"
       />
+      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
+        {expanded ? (
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            elementTiming={
+              rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined
+            }
+            markdown={markdown}
+            preservePaintedNodes
+            resolveReferences={!running}
+            softBreaks="line"
+            surface="agent-turn-reasoning"
+            wholeText
+          />
+        ) : null}
+      </div>
     </div>
   );
 };
@@ -248,6 +302,88 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
     <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
+  );
+}
+
+const EVENT_PREVIEW_CHARS = 480;
+const EVENT_PREVIEW_LINES = 6;
+
+function eventPreviewEnd(body: string): number {
+  const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
+  let lines = 1;
+  for (let offset = 0; offset < end; offset += 1) {
+    if (body[offset] !== "\n") continue;
+    lines += 1;
+    if (lines > EVENT_PREVIEW_LINES) return offset;
+  }
+  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
+}
+
+/** A runtime event's or an Envoy card's words (`AgentEventData`): its sender, and its body, which
+ *  folds to a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters. */
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const previewEnd = eventPreviewEnd(body);
+  const foldable = previewEnd < body.length;
+  const EventBodyTag = code ? "pre" : "div";
+  return (
+    <>
+      {/* The stream supplies exact characters, not Markdown to interpret. */}
+      <ReferenceHostIs host="diff">
+        <p
+          className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+          data-testid="agent-event-source"
+        >
+          <MarkdownBody
+            markdown={source}
+            surface="agent-event-words"
+            taskComments={WHOLE_TEXT}
+            variant="inline"
+          />
+        </p>
+        {body === "" ? null : (
+          <EventBodyTag
+            className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
+            data-testid="agent-event-body"
+            id={bodyId}
+          >
+            <MarkdownBody
+              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
+              surface="agent-event-words"
+              taskComments={foldable && !expanded ? EMPTY_CUT : WHOLE_TEXT}
+              variant="inline"
+            />
+          </EventBodyTag>
+        )}
+      </ReferenceHostIs>
+      {foldable ? (
+        <DisclosureToggle
+          controls={bodyId}
+          expanded={expanded}
+          label={expanded ? "Hide full event" : "Show full event"}
+          onToggle={() => setExpanded((open) => !open)}
+          testId="agent-event-toggle"
+          textClassName={textSecondaryOnSurface}
+        />
+      ) : null}
+    </>
+  );
+};
+
+/** A module constant: `MessagePrimitive.Parts` draws a part again whenever the `data` it is
+ *  given is a new object. */
+const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
+
+function EventMessage({ turn }: { turn: string }): ReactNode {
+  return (
+    <div
+      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
+      data-message-id={turn}
+      data-testid="agent-message-event"
+    >
+      <MessagePrimitive.Parts components={EVENT_PARTS} />
+    </div>
   );
 }
 
@@ -288,7 +424,17 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
   );
 }
 
+/** Runtime events and Pi cards keep the wire's v1 user role for compatibility; what marks one is
+ *  its `agent-event` data part (`toThreadMessages`). */
 function UserMessage(): ReactNode {
+  const turn = useTurnKey();
+  const event = useAuiState((state) =>
+    state.message.content.some((part) => part.type === "data" && part.name === AGENT_EVENT_PART)
+  );
+  return event ? <EventMessage turn={turn} /> : <PersonMessage turn={turn} />;
+}
+
+function PersonMessage({ turn }: { turn: string }): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
   // (AgentRuntimeThread names them): it sits on the session's side of the thread with its author,
   // never styled as the viewer's own. Both are text a person or an agent wrote (a broadcast, a
@@ -303,7 +449,6 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
   );
   const { deleted, edited } = useCorrection();
-  const turn = useTurnKey();
   const dispatchTurn = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
   );
@@ -788,6 +933,8 @@ export interface StopPresentation {
 // `ComponentPropsWithoutRef` keeps the input's `submitMode` / `submitOnEnter` union; an `Omit`
 // over it would merge the two arms into one the input refuses.
 type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
+  /** The thread composer the input's change handler writes, before the store publishes it. */
+  composer: ThreadComposerRuntime;
   inputRef: RefObject<HTMLTextAreaElement | null>;
 };
 
@@ -795,8 +942,34 @@ type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input>
  *  text changes or the window resizes, but not when a DOM write alone changes its width. The
  *  keyboard-up layout widens it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in
  *  the narrower box would keep the taller height and take the thread's room. A width change
- *  renders this box again, and only it, which measures it. */
-function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
+ *  renders this box again, and only it, which measures it.
+ *
+ *  The input draws the composer text the store last published, and the store publishes a
+ *  keystroke's text only when the render that the keystroke started commits. A render of this box
+ *  that joins that pass, such as the width change or a parent's render, would draw the text from
+ *  before the keystroke and move the caret to the end. So the box draws the reader's own edit
+ *  until the store publishes something else, or until the composer holds a text of its own. */
+function ComposerBox({
+  composer,
+  inputRef,
+  onChange,
+  onCompositionEnd,
+  ...props
+}: ComposerBoxProps): ReactNode {
+  const aui = useAui();
+  const live = useSyncExternalStore(composer.subscribe, () => composer.getState().text);
+  const published = useAuiState((state) => state.composer.text);
+  const editing = useAuiState((state) => state.composer.isEditing);
+  const [edit, setEdit] = useState<{ text: string; replaced: string } | null>(null);
+  const pending = edit !== null && editing && published === edit.replaced && live === edit.text;
+  if (edit !== null && !pending) setEdit(null);
+  const remember = (
+    event: ChangeEvent<HTMLTextAreaElement> | CompositionEvent<HTMLTextAreaElement>
+  ) => {
+    if (!event.defaultPrevented && aui.composer.getState().isEditing) {
+      setEdit({ text: event.currentTarget.value, replaced: published });
+    }
+  };
   const [, setWidth] = useState(0);
   useEffect(() => {
     const node = inputRef.current;
@@ -807,7 +980,21 @@ function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
     observer.observe(node);
     return () => observer.disconnect();
   }, [inputRef]);
-  return <ComposerPrimitive.Input {...props} ref={inputRef} />;
+  return (
+    <ComposerPrimitive.Input
+      {...props}
+      {...(pending ? { value: edit.text } : {})}
+      onChange={(event) => {
+        onChange?.(event);
+        remember(event);
+      }}
+      onCompositionEnd={(event) => {
+        onCompositionEnd?.(event);
+        remember(event);
+      }}
+      ref={inputRef}
+    />
+  );
 }
 
 /**
@@ -825,6 +1012,7 @@ function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
  */
 export function AgentThread({
   commands,
+  composer,
   contentIds,
   earlierIds,
   earlierTurns,
@@ -853,6 +1041,8 @@ export function AgentThread({
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
   commands: readonly AgentStreamCommand[] | undefined;
+  /** The runtime's thread composer, from which the message box reads its live text. */
+  composer: ThreadComposerRuntime;
   /** Every turn of the transcript, in the order it is rendered, by the key each one carries in
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
@@ -1169,6 +1359,7 @@ export function AgentThread({
               <ComposerBox
                 aria-label={placeholder}
                 className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                composer={composer}
                 // The stable browser-row handle stays independent of the session's current hint.
                 data-agent-message=""
                 // Native textarea placeholders do not reliably draw an ellipsis, so the native

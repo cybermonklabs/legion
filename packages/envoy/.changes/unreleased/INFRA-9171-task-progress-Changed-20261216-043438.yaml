@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch counts the issues' stored task counts again once, as each process starts, as
+  `legion-envoy-v37.0.0` does, and runs no further round while it serves: each round reads every
+  issue, in every process. So a count no writer of this release stamps - a late count a process of
+  an earlier release writes during a rolling release, an earlier release's start, or the offline
+  seed on an older schema - is counted again when a process of this release next starts. Until
+  then the issue read and list answer that count, and a read at a cut (`as_of`) counts the issue's
+  version at the cut again. `DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE` is no longer read, and the
+  test hook `GET /api/v1/issues/_test/task-progress-worker` names the start's round alone, with
+  `maintenance` the empty string.
+time: 2026-12-16T04:34:38.922579100Z
+custom:
+    Issue: INFRA-9171

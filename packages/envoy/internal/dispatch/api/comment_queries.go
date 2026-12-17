@@ -66,13 +66,18 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // created_at is there because an issue key comes back, and neither counter tells the issue that
 // held it from the one that holds it now. The browser harness empties issues between scenarios
 // and restarts each project's numbering, under a server process that keeps running
-// (packages/dispatch/e2e/seed.ts), and it leaves comment_watermarks in place: a new issue under
+// (packages/dispatch/e2e/reset.ts), and it leaves comment_watermarks in place: a new issue under
 // an old key with no comment of its own stands at the old list's count, and the two validators
-// meet once its last_seq reaches the one the old list was read at. A database restored under a
-// running process starts both counters again, and gives it the same reading. Either way its
-// reader would be answered 304, or written the old issue's comments this server kept. The feed
-// hashes the same stamp for the same reason (eventFeedETag). A document's list needs none, since
-// its owner is a uuid that never comes back.
+// meet once its last_seq reaches the one the old list was read at. Its reader would be answered
+// 304, or written the old issue's comments this server kept. The feed hashes the same stamp for
+// the same reason (eventFeedETag). A document's list needs none, since its owner is a uuid that
+// never comes back.
+//
+// The transaction that last raised the watermark, the start of the database server and the
+// identity of the tables and triggers that keep the list's history are in the hash too
+// (commentListStamp), on an issue's list and a document's alike: a database taken back under a
+// running process sets both counters back and keeps the issue's created_at, and the writes after
+// it can bring both counters to a reading this process answered before, with other comments.
 //
 // Each comment names the document its body's `#id`s resolve against for who, the reader
 // (question_document, hydrateCommentReads), so the answer is who's own: its validator hashes
@@ -85,6 +90,11 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.
+//
+// A list at the present that asks for no page of threads, and that the kept answers cannot write,
+// is built from the list this server kept at its last build, reading only the comments marked
+// since and those whose body names another document for who than the kept row of it names
+// (commentListAnswer), so a list kept from another reader's read answers who's own rows.
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
@@ -108,9 +118,8 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
-	ownerHeld := false
+	var basis commentListBasis
 	if !atCut {
-		var basis commentListBasis
 		var err error
 		if page == nil {
 			basis, err = s.readCommentListBasis(r.Context(), owner)
@@ -129,11 +138,21 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		ownerHeld = basis.ownerHeld
+		if page == nil {
+			answer, err := s.commentListAnswer(r.Context(), who, owner, artifactFilter, name, trees, basis)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.writeCommentListAnswer(w, key, answer, basis.keeps())
+			return
+		}
 	}
-	// The answer is kept and handed to every request of who's whose request names this owner and
-	// ETag (listAnswers), so beside who's scopes it is read as everyReader: one reader's view of a
-	// block reserved for its author must never be the answer kept for the next.
+	// What is left is a page of threads at the present, kept and handed to every request of who's
+	// whose request names this owner and ETag (listAnswers), and the whole list at a cut, kept
+	// under no key. Beside who's scopes, both are read as everyReader: one reader's view of a
+	// block reserved for its author must never be the answer kept for the next, and the list at a
+	// cut shows what the list at the present shows every reader.
 	var reads any
 	var err error
 	if page == nil {
@@ -163,13 +182,16 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, ownerHeld)
+	s.writeListAnswer(w, key, encoded, basis.keeps())
 }
 
 // commentListBasis is what a comment list's validator is built on (commentListETag), with whether
 // a row holds the list's owner at all.
 type commentListBasis struct {
-	watermark int64     // the list's own counter, which every write the list shows raises
+	// commentListStamp is the list's own counter, which every write the list shows raises, the
+	// transaction that last raised it, the start of the database server and the identity of the
+	// tables and triggers that keep it.
+	commentListStamp
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
 	// scopes is what the document of each comment the answer holds is decided from, for every
@@ -183,27 +205,38 @@ type commentListBasis struct {
 	ownerHeld bool
 }
 
+// keeps says whether what is built on b may be kept for later reads: a row holds its owner
+// (writeKeptListAnswer says why that matters), and b has a storage another read can match.
+func (b commentListBasis) keeps() bool {
+	return b.ownerHeld && !b.unstored
+}
+
 // issueCommentListBasis is the basis statement of an issue's comment list, the issue's key bound at
-// $1: the list's watermark, the issue's last_seq and created_at, whether a row holds the issue, and
-// the scope evidence of the comments where names (refs.CommentListScopeEvidence), opened by with,
-// the common table expressions where reads, or nothing. artifactCommentListBasis is the same for a
-// document's list, the document's id bound at $1.
+// $1: the list's stamp (commentListStampSQL), the issue's last_seq and created_at, whether a row
+// holds the issue, and the scope evidence of the comments where names
+// (refs.CommentListScopeEvidence), opened by with, the common table expressions where reads, or
+// nothing. artifactCommentListBasis is the same for a document's list, the document's id bound at
+// $1.
 func issueCommentListBasis(with, where string) string {
 	return with + `
-			select coalesce((select seq from comment_watermarks where issue_key = $1), 0),
+			select ` + commentListStampSQL + `,
 			       coalesce(i.last_seq, 0), i.created_at, i.key is not null,
 			       coalesce(` + refs.CommentListScopeEvidence(where) + `, '')
-			from (values (1)) as one(x) left join issues i on i.key = $1
+			from (values (1)) as one(x)
+			left join issues i on i.key = $1
+			left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true
 		`
 }
 
 func artifactCommentListBasis(with, where string) string {
 	return with + `
-			select coalesce((select seq from comment_watermarks where artifact_id = $1), 0),
+			select ` + commentListStampSQL + `,
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
 			       exists(select 1 from artifacts where id = $1),
 			       coalesce(` + refs.CommentListScopeEvidence(where) + `, '')
+			from (values (1)) as one(x)
+			left join (select seq, xmin from comment_watermarks where artifact_id = $1) w on true
 		`
 }
 
@@ -249,15 +282,15 @@ var (
 )
 
 // readCommentListBasis reads, in one statement, the basis of a list that answers every comment of
-// its owner. Each counter reads 0 and the stamp the zero time where no row answers - an owner
-// nothing has written carries no counter, a document has no stamp, and a key no issue holds
-// answers the empty list rather than a refusal, as this route has always done - so a list never
-// written and one whose owner does not exist are one case in the answer. They are two for the
-// server's own keeping: the empty list of an owner no row holds is kept under no key, since that
-// key is the path the caller spelled (writeListAnswer). The issue's row is read once, joined to a
-// one-row table so that a key no issue holds still answers a row. The scopes of the owner's
-// comments are read in the same statement (commentListBasis.scopes), so the validator costs no
-// statement more.
+// its owner. Each counter reads 0, the stamp no transaction and created_at the zero time where no
+// row answers - an owner nothing has written carries no counter, a document has no created_at,
+// and a key no issue holds answers the empty list rather than a refusal, as this route has always
+// done - so a list never written and one whose owner does not exist are one case in the answer.
+// They are two for the server's own keeping: the empty list of an owner no row holds is kept under
+// no key, since that key is the path the caller spelled (writeKeptListAnswer). The issue's row and
+// the watermark's are each read once, joined to a one-row table so that a key no row holds still
+// answers a row. The scopes of the owner's comments are read in the same statement
+// (commentListBasis.scopes), so the validator costs no statement more.
 func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
 	switch {
 	case owner.IssueKey != nil:
@@ -294,9 +327,11 @@ func (s *server) readCommentThreadPageBasis(ctx context.Context, key, artifactFi
 func (s *server) queryCommentListBasis(ctx context.Context, query string, args ...any) (commentListBasis, error) {
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.scopes); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
+		&basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.scopes); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
+	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
 	return basis, nil
 }
@@ -305,13 +340,16 @@ func (s *server) queryCommentListBasis(ctx context.Context, query string, args .
 // (commentListBasis), with who's credential and the basis's scopes (writeReaderScopes), closed
 // with the lines both lists' ETags carry (listETag): one line per part, then the hash of them.
 // Unlike the feed's, it names its owner, so two lists standing at one count never share a
-// validator. An issue's key alone does not
-// name it, since a new issue takes the key of one gone (answerCommentList), so its created_at is
-// written beside the key as eventFeedETag writes it.
+// validator. An issue's key alone does not name it, since a new issue takes the key of one gone
+// (answerCommentList), so its created_at is written beside the key as eventFeedETag writes it.
+// The watermark alone names no state of the list either, since a database taken back under the
+// server sets it back (commentListStamp), so the transaction that raised it, the start of the
+// database server and the storage are written beside it.
 func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
-		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
+		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
+		basis.storage, basis.lastSeq)
 	writeReaderScopes(hash, who, basis.scopes)
 	if page != nil {
 		before := ""
@@ -340,21 +378,27 @@ func (s *server) loadOwnerComments(ctx context.Context, q queryer, who, scopeFor
 // hydrates the page it answers (hydrateCommentSideTables reads the side tables of only the
 // comments it is given), and none of the rows before or after it.
 func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter string) ([]model.Comment, error) {
-	var ownerColumn, ownerValue string
-	switch {
-	case owner.IssueKey != nil:
-		ownerColumn, ownerValue = "issue_key", *owner.IssueKey
-	case owner.ArtifactID != nil:
-		ownerColumn, ownerValue = "artifact_id", *owner.ArtifactID
-	default:
-		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+	return queryOwnerComments(ctx, q, owner, artifactFilter, "")
+}
+
+// readOwnerCommentsAmong reads only the comments ids names. A comment that is gone or has moved
+// off the list or out of its scope is absent, so updateCommentList drops its kept row.
+func readOwnerCommentsAmong(ctx context.Context, q queryer, owner owner, artifactFilter string, ids []string) ([]model.Comment, error) {
+	return queryOwnerComments(ctx, q, owner, artifactFilter, ` and id = any($3::uuid[])`, ids)
+}
+
+func queryOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter, among string, extra ...any) ([]model.Comment, error) {
+	column, value, err := commentOwnerColumn(owner)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := q.Query(ctx, fmt.Sprintf(`
+	args := append([]any{value, artifactFilter}, extra...)
+	rows, err := q.Query(ctx, `
 		select `+commentColumns+`
 		from comments
-		where %s = $1 and ($2 = '' or anchor->>'artifact_id' = $2)
+		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+among+`
 		order by created_at, id
-	`, ownerColumn), ownerValue, artifactFilter)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -371,6 +415,17 @@ func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilt
 		return nil, err
 	}
 	return comments, nil
+}
+
+// commentOwnerColumn is the column of a comments row that names owner, with the value it holds.
+func commentOwnerColumn(owner owner) (column, value string, err error) {
+	switch {
+	case owner.IssueKey != nil:
+		return "issue_key", *owner.IssueKey, nil
+	case owner.ArtifactID != nil:
+		return "artifact_id", *owner.ArtifactID, nil
+	}
+	return "", "", errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 }
 
 func commentHasOwner(comment model.Comment, owner owner) bool {
@@ -761,10 +816,10 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	return comment, nil
 }
 
-// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement
-// (commentSideTablesQuery), then loads the blocks its replies answer for who. It names no
-// comment's document: a write's answer reads through it (hydrateWrittenComment, freshComment), and
-// a read that answers its reader reads through hydrateCommentReads instead.
+// hydrateCommentSideTables loads the blocks a page's replies answer for who, and reads its mentions
+// and delivery attempts in one statement (commentSideTablesQuery). It names no comment's document:
+// a write's answer reads through it (hydrateWrittenComment, freshComment), and a read that answers
+// its reader reads through hydrateCommentReads instead.
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
 	return s.hydrateComments(ctx, q, who, nil, comments)
 }
@@ -779,36 +834,52 @@ func (s *server) hydrateCommentReads(ctx context.Context, q queryer, who, scopeF
 	return s.hydrateComments(ctx, q, who, &scopeFor, comments)
 }
 
-// hydrateComments is the hydration both of those make. One statement reads the comments'
-// mentions and delivery attempts, and where scopeFor is not nil each comment's scopes for that
-// reader (commentScopes) beside them (scopedCommentSideTablesQuery); then hydrateCommentReplyBlocks
-// loads the block each reply answers for who. A comment with no mention or attempt answers empty
-// lists, and its Scope and its block's are set only where scopeFor is not nil.
+// hydrateComments is the hydration both of those make: hydrateCommentReplyBlocks loads the block
+// each reply answers for who, then hydrateCommentSides reads the comments' mentions and delivery
+// attempts, and where scopeFor is not nil each comment's documents for that reader beside them. A
+// comment with no mention or attempt answers empty lists, and its Scope and its block's are set
+// only where scopeFor is not nil.
 func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, comments []model.Comment) ([]model.Comment, error) {
 	if len(comments) == 0 {
 		return comments, nil
 	}
-	ids := make([]string, len(comments))
 	replies := make([]*model.Comment, len(comments))
 	for index := range comments {
-		ids[index] = comments[index].ID
 		replies[index] = &comments[index]
 	}
-	query, arguments := commentSideTablesQuery, []any{ids}
-	if scopeFor != nil {
-		query, arguments = scopedCommentSideTablesQuery, append(arguments, refs.VisibilityArg(*scopeFor))
-	}
-	rows, err := q.Query(ctx, query, arguments...)
-	if err != nil {
+	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
 		return nil, err
+	}
+	if err := hydrateCommentSides(ctx, q, scopeFor, comments); err != nil {
+		return nil, err
+	}
+	return comments, nil
+}
+
+// hydrateCommentSides sets each comment's mentions and delivery attempts, read in one statement,
+// and where scopeFor is not nil the documents its texts resolve against for that reader
+// (commentScopes), read in the same statement (scopedCommentSideTablesQuery): the comment's Scope,
+// and its block's where the comment carries one. A block is set before this runs
+// (hydrateCommentReplyBlocks), or its document is not set.
+func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, comments []model.Comment) error {
+	ids := make([]string, len(comments))
+	for index := range comments {
+		ids[index] = comments[index].ID
+	}
+	var rows pgx.Rows
+	var err error
+	if scopeFor == nil {
+		rows, err = q.Query(ctx, commentSideTablesQuery, ids)
+	} else {
+		rows, err = q.Query(ctx, scopedCommentSideTablesQuery, ids, refs.VisibilityArg(*scopeFor))
+	}
+	if err != nil {
+		return err
 	}
 	sides, err := scanCommentSideTables(rows)
 	rows.Close()
 	if err != nil {
-		return nil, err
-	}
-	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
-		return nil, err
+		return err
 	}
 	for index := range comments {
 		comment := &comments[index]
@@ -828,7 +899,7 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 			comment.ReplyBlock.Scope = side.scopes.block
 		}
 	}
-	return comments, nil
+	return nil
 }
 
 // hydrateWrittenComment is the comment a write answers, with the side tables GET

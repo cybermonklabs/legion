@@ -7,6 +7,7 @@ import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
+import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
@@ -72,9 +73,9 @@ export const BATCH_WINDOW_MS = 100;
 
 // Only an incomplete replay refreshes the whole cache, including backlink reads but neither
 // GitHub's own answers nor a source's question-map binding (`isSourceBindingQuery` in
-// `query-refresh.ts` says why). Repeated gaps share one leading/trailing throttle so a rolling
-// restart cannot refetch everything at each reconnect. Unknown event types use the scope ids in
-// their JSON instead.
+// `query-refresh.ts` says why). It also withdraws snippet authority. Repeated gaps share one
+// leading/trailing throttle so a rolling restart cannot refetch everything at each reconnect.
+// Unknown event types use the scope ids in their JSON instead.
 // Exported for the one test that deliberately runs at the production window rather than an
 // injected one, so it reads the real number instead of keeping a copy that drifts.
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
@@ -225,6 +226,7 @@ export function useEventFeed({
         if (cursor === null) {
           cursor = eventPosition(since);
         }
+        if (!replayComplete) invalidateGitHubSnippets();
         if (!afterGap) {
           return;
         }
@@ -267,6 +269,11 @@ export function useEventFeed({
         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the
         // payload, which the route table carries as `unknown`.
         const event = raw as DispatchEvent;
+        if (event.type === "github_repository.invalidated") {
+          invalidateGitHubSnippets(
+            event.payload.every_repository ? undefined : event.payload.repository_ids
+          );
+        }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];
         try {

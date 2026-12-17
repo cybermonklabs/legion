@@ -87,7 +87,7 @@ func validateAskWording(question string, options []model.AskOption) error {
 
 // validateAskOptions checks the options a write sends, trims each label, and empties each
 // option's id. An option's id is read-only: it is the part the index minted for that option
-// (attachAskPartIDs), so a caller sending an option back as it read it neither mints a part id
+// (applyAskPartIDs), so a caller sending an option back as it read it neither mints a part id
 // nor moves one, and the id never reaches the ask's row.
 func validateAskOptions(options []model.AskOption) error {
 	if len(options) > maxAskOptions {
@@ -827,9 +827,9 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 // askDocument is the document a write of an ask would write, read beside the ask in the
 // statement readAskForTransition sends: a block ask's document is the one holding its block, and
 // an approval request's the one it asks approval of. It holds whether the row is there, its slug
-// and name, and its deleted mark. The read runs in the writer's transaction, which holds the ask's
-// owner's lock: a block ask's owner is its block document's owner (createAskBlock), and the delete
-// and the restore take that lock too, so the mark read is the mark as it stands.
+// and name, and the deleted mark an earlier build's delete left. The read runs in the writer's
+// transaction, which holds the ask's owner's lock: a block ask's owner is its block document's
+// owner (createAskBlock). No route of this build writes or clears the mark.
 type askDocument struct {
 	found      bool
 	slug, name *string
@@ -1395,37 +1395,26 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 	return s.loadAskFor(ctx, q, nil, id)
 }
 
-// loadAskQuery is loadAskFor's statement: the ask $1 names as every ask read reads it, with the id
-// of the event that opened it at the cut ctx carries, or at the present, as its next column
-// (events.AskOpenedEventIDSQL), null where no event did, and where scoped the ask's scope for the
-// reader bound at $2 as its last column (askReaderScopeColumn), after the opening event's id. The
-// event's column depends on ctx, so the statement is built for each read.
-func loadAskQuery(ctx context.Context, scoped bool) string {
-	scope := ``
-	if scoped {
-		scope = `, ` + askReaderScopeColumn(2)
-	}
-	return `
-		select ` + askReadColumns + `, ` + events.AskOpenedEventIDSQL(ctx) + scope + `
-		` + askReadFrom + `
-		where a.id = $1
-	`
-}
-
-// loadAskFor is loadAsk for the read of one ask that answers scopeFor: the same statement with the
-// ask's scope for that reader as its last column (loadAskQuery, scoped), set as the ask's Scope. A
-// nil scopeFor reads loadAsk's statement, as a write's read does. Either statement reads the id of
-// the event that opened the ask beside its row, and an ask no event opened is refused
+// loadAskFor is loadAsk for the read of one ask that answers scopeFor: the ask $1 names as every
+// ask read reads it, with the id of the event that opened it at the cut ctx carries, or at the
+// present, as its next column (events.AskOpenedEventIDSQL), and the ask's scope for that reader
+// bound at $2 as its last column (askReaderScopeColumn), set as the ask's Scope. A nil scopeFor
+// reads no scope, as a write's read does. An ask no event opened is refused
 // (missingAskOpenedEvent).
 func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Actor, id string) (model.Ask, error) {
 	var openedEventID *int64
 	var scope *string
-	arguments, extra := []any{id}, []any{&openedEventID}
+	arguments, extra, scopeColumn := []any{id}, []any{&openedEventID}, ``
 	if scopeFor != nil {
 		arguments = append(arguments, refs.VisibilityArg(*scopeFor))
 		extra = append(extra, &scope)
+		scopeColumn = `, ` + askReaderScopeColumn(2)
 	}
-	ask, _, err := scanAskRead(q.QueryRow(ctx, loadAskQuery(ctx, scopeFor != nil), arguments...), extra...)
+	ask, _, err := scanAskRead(q.QueryRow(ctx, `
+		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+scopeColumn+`
+		`+askReadFrom+`
+		where a.id = $1
+	`, arguments...), extra...)
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -1473,7 +1462,7 @@ func ownerAsksStatement(where string) string {
 
 // readOwnerAsks returns an owner's asks, oldest first, filtered by state ("all", "open", or
 // "answered"), each with its opening event id, its block document, the part ids of its options
-// and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites) and
+// and answer with its part revision (applyAskPartIDs), its rewrite (queueAskRewrites) and
 // WaitingOn when open, each naming the document its texts resolve against for who
 // (model.Ask.Scope), read by the list's own statement. The newest reply in each ask's thread is
 // returned keyed by ask id; an ask nobody has replied to has no entry. The issue's own ask lists,

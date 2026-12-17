@@ -97,7 +97,10 @@ export interface TextSource {
   readonly issue: string | undefined;
   /** The document a `#id` in the text resolves against for this reader, as the read that
    *  answered the record named it (`question_document`), in one of three states:
-   *  - an id: that document, whose question map alone is read (`useQuestionMap`);
+   *  - an id: that document, whose question map alone is read (`useQuestionMap`). An ask whose
+   *    answer left the field out names the document its decision block stands on, where the page
+   *    holds it (`block_artifact`), which is the first document the server's scope reads for an
+   *    ask (`refs.ScopeOf`, `askTextSource`);
    *  - `null`: the server said the text belongs to no document for this reader, so no map is read
    *    and every `#id` stays the words written;
    *  - `undefined`: nothing named it - a text held only from a live frame, which is shared by every
@@ -168,6 +171,27 @@ export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     node.issue_key,
     kind === "artifact" ? holder.id : holder.question_document
   );
+}
+
+/** The source of an ask's own text - its question, its options, its answers: the ask, on its
+ *  issue, against the document its read named for this reader (`question_document`). Where the
+ *  answer left that out, an ask of a decision block names the document its block is on, which is
+ *  the scope's first answer (`refs.ScopeOf`), so a `#id` in it reads that document's map with no
+ *  read of the ask's own (`TextSource.document`). */
+export function askTextSource(ask: {
+  readonly block_artifact?: { readonly id: string } | null;
+  readonly id: string;
+  readonly issue_key: string | null;
+  readonly question_document?: string | null;
+}): TextSource | undefined {
+  const block = ask.block_artifact?.id;
+  const document =
+    ask.question_document !== undefined
+      ? ask.question_document
+      : block === undefined || block === ""
+        ? undefined
+        : block;
+  return textSourceOf("ask", ask.id, ask.issue_key, document);
 }
 
 /** What a caller already knows about the text. Each is read only where the text holds a

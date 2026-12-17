@@ -279,7 +279,7 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 	if (before == "") != toNamed {
 		t.Fatalf("the fixture decides nothing: bob's scope of %s (%s) before the change is %q", textName, textID, before)
 	}
-	served.listAnswers = newListAnswerCache()
+	served.listAnswers, served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	awaitQuietDatabase(t, database, false)
 	target := route.target(f)
 	kept := scopedGet(t, handler, target, "bob", false, nil)
@@ -612,7 +612,7 @@ func runScopePageBoundProbe(t *testing.T, handler http.Handler, database *store.
 	bound scopePageBound, page, whole string, probe scopePageProbe, reserved string,
 ) {
 	t.Helper()
-	served.listAnswers = newListAnswerCache()
+	served.listAnswers, served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	awaitQuietDatabase(t, database, false)
 	kept := map[string]string{}
 	for _, target := range []string{page, whole} {
