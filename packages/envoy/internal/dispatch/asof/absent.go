@@ -182,9 +182,13 @@ var AbsentFields = map[string][]AbsentField{
 		{"/items/*/ask/snoozed_until", reasonNoEvent},
 		{"/items/*/priority_rank", reasonPriorityRank},
 		{"/items/*/thread", reasonThreadMarks},
+		{"/total", reasonThreadMarks},
+		// The ask counts count only asks the reader has not snoozed past now, and snoozes keep no
+		// history; the thread counts rest on the thread marks.
+		{"/counts/asks_waiting", reasonNoEvent},
 		{"/counts/threads_unread", reasonThreadMarks},
 		{"/counts/needs_you", reasonThreadMarks},
-		{"/counts/by_type/thread", reasonThreadMarks},
+		{"/counts/by_type", reasonThreadMarks},
 	}, askFields("/items/*/ask"), routeReachFields("/items/*/ask/thread"), commentFields("/items/*/ask/thread/replies/*"),
 		documentFields("/items/*/ask/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {

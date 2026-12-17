@@ -650,9 +650,11 @@ function inbox(when: When): Answered {
       "/items/*/ask/multiple",
       "/items/*/ask/urgency",
       "/items/*/thread",
+      "/total",
+      "/counts/asks_waiting",
       "/counts/threads_unread",
       "/counts/needs_you",
-      "/counts/by_type/thread",
+      "/counts/by_type",
     ],
   };
 }

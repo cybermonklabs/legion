@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -27,7 +28,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"by a statement that builds no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
 			"live priority its issue advances, own or inherited, or null. Entries are newest first by at, ids breaking " +
-			"ties; total counts the entries the query keeps. Dispatch-As-Of gives the time of the answer.",
+			"ties; total counts the entries the query keeps. Dispatch-As-Of gives the time of the answer. as_of reads " +
+			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now); " +
+			"that answer holds the asks open then and no thread, and Dispatch-As-Of-Absent names what it leaves out.",
 		Handler:  s.listMyInboxV2,
 		Resource: "inbox", Kind: kindReport,
 		Query: meInboxQuery{},
@@ -35,6 +38,10 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: meInbox{},
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
-		Refusals:    listRefusals(assigneeNotSignedInRefusal),
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, assigneeNotSignedInRefusal,
+			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},
+			{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf},
+		},
 	}
 })

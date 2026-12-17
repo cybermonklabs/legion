@@ -24,6 +24,8 @@ import (
 // R1, routes_v2_shape_test.go): it answers every entry and takes no limit, offset or project, which
 // the page applies in the browser.
 type meInboxQuery struct {
+	// asOfQuery is the past time the read answers as of (decision 18 of INFRA-1152's plan).
+	asOfQuery
 	// Shape is list, every entry and the counts, or counts, the counts and total alone, read by a
 	// statement that builds no entry.
 	Shape string `query:"shape" enum:"list,counts" default:"list"`

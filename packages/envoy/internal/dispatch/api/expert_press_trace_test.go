@@ -92,6 +92,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       49,
 		expertPressBlockAnswerChange: 54,
 		expertPressAskReply:          36,
+		// The one Inbox read is one statement beside the cookie's session read (cookie-get-ask's
+		// first): the list and the counts alone each send those two. The shared agent token holds
+		// no person scope, so the subtest reads as the page does, by the cookie.
+		meInboxCookieList:   2,
+		meInboxCookieCounts: 2,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,
@@ -104,6 +109,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       16,
 		expertPressBlockAnswerChange: 20,
 		expertPressAskReply:          11,
+		meInboxCookieList:            2,
+		meInboxCookieCounts:          2,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -112,6 +119,14 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		}
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
+	t.Run("me inbox", func(t *testing.T) {
+		for _, tc := range []expertPressCase{
+			{name: meInboxCookieList, method: http.MethodGet, path: "/api/v2/me/inbox", status: http.StatusOK},
+			{name: meInboxCookieCounts, method: http.MethodGet, path: "/api/v2/me/inbox?shape=counts", status: http.StatusOK},
+		} {
+			t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
+		}
+	})
 	rig.runPreparedWrites(t, issueKey, nil)
 	// A comment of a text no other test writes, posted without display trees, leaves the kept read
 	// a new row whose tree is in no process cache, however the parallel tests that write the
@@ -128,6 +143,13 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// their side tables, and keeps every other row.
 	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
 }
+
+// The me inbox subtest's requests: the one Inbox read, as the list and as the counts alone, by the
+// cookie and by the shared agent token.
+const (
+	meInboxCookieList   = "cookie-get-me-inbox"
+	meInboxCookieCounts = "cookie-get-me-inbox-counts"
+)
 
 // readKeptComments reads issueKey's comment list again once writes changed it, after the
 // background work those writes handed the server has run.

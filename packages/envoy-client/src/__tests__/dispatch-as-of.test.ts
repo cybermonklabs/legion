@@ -452,9 +452,11 @@ describe("each read command with and without --as-of", () => {
         "snoozes",
         ...ASK_WORDING_FIELDS,
         "the threads",
+        "the entry total",
+        "the waiting ask count",
         "the unread thread count",
         "the Needs you count",
-        "the unread thread count by type",
+        "the counts by type",
       ],
     });
     const ask = (key: string, id: string, question = `Question of ${key}?`) =>

@@ -400,7 +400,8 @@
     "/results/*/snippet_tree_task_comments"
   ],
   "GET /api/v2/me/inbox": [
-    "/counts/by_type/thread",
+    "/counts/asks_waiting",
+    "/counts/by_type",
     "/counts/needs_you",
     "/counts/threads_unread",
     "/items/*/ask/anchor/block_id",
@@ -437,6 +438,7 @@
     "/items/*/ask/urgency",
     "/items/*/ask/waiting_on_person",
     "/items/*/priority_rank",
-    "/items/*/thread"
+    "/items/*/thread",
+    "/total"
   ]
 }
