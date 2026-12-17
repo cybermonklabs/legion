@@ -697,13 +697,19 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 }
 
 // TestARenewerFollowsTheEnrollmentTheRecordNames: a command that found the enrollment ended
-// registers the next one and writes it to the record. The renewer already running renews that one
-// from its next renewal on: while a command uses the sign-in each lease, the same renewer, by its
-// pid, keeps the new enrollment live, and the commands start no other. The record names the next
-// enrollment before the first ends, and the first ends only once the renewer has renewed the next:
-// a renewal of the first that the broker refused between its end and the record's write would stop
-// the renewer, as it rightly does where the record names no other enrollment (endRefused), and the
-// test could not tell that stop from one that ignores the record.
+// registers the next one, writes it to the record and asks for its secret again under it, so the
+// next enrollment holds a grant with an end. The renewer already running renews that one from its
+// next renewal on: the same renewer, by its pid, keeps the new enrollment live, and the commands
+// start no other. The record names the next enrollment before the first ends, and the first ends
+// only once the renewer has renewed the next: a renewal of the first that the broker refused
+// between its end and the record's write would stop the renewer, as it rightly does where the
+// record names no other enrollment (endRefused), and the test could not tell that stop from one
+// that ignores the record.
+//
+// The grant is what keeps the next enrollment needed here, not the commands' cadence: a renewer
+// stops once nothing has used the sign-in for a lease and no grant of its enrollment with an end
+// is live (need), and a use every half lease plus a command's run outlasts the 3 s lease on a
+// loaded machine. A renewer that ignored the record still fails: the grant renews no lease.
 func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
@@ -723,6 +729,9 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	}
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
+	if code, stdout, stderr := rig.machine.run("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true"); code != 0 {
+		t.Fatalf("the use command under the next enrollment: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+	}
 	made := rig.leaseExpiry()
 	rig.waitFor("the renewer to renew the enrollment the record names", func() bool {
 		if !rig.enrollmentLive() {
@@ -770,9 +779,12 @@ func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 }
 
 // TestCommandsAtOnceKeepOneRenewer: a busy machine runs eight commands of one sign-in at once,
-// every half lease for three leases. The first eight leave exactly one renewer, every later round
-// finds it and starts none, so the same renewer runs to the end, and the enrollment lives on
-// through it.
+// every half lease for three leases. The first eight, racing to start it, leave exactly one
+// renewer, every later round finds it and starts none, so the same renewer runs to the end, and
+// the enrollment lives on through it. After the first round one use holds a grant with an end,
+// which keeps the enrollment needed whatever time a round of eight takes on a loaded machine,
+// where a round plus the half lease outlasts the 3 s lease and a renewer kept by uses alone stops
+// as unused (need).
 func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
@@ -799,6 +811,9 @@ func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 		}
 	}
 	round()
+	if code, stdout, stderr := rig.machine.run("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true"); code != 0 {
+		t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+	}
 	var first []int
 	rig.waitFor("one renewer of the sign-in", func() bool { first = rig.renewerPIDs(); return len(first) == 1 })
 	rig.assertSessionLeader(first[0])
