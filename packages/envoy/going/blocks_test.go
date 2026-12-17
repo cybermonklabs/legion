@@ -387,7 +387,7 @@ var eachStatus = []struct {
 
 // TestTheChartTasksChainsDrawTheirRows: the chains the system prompt gives for the words of
 // chart-17, "P0 and P1 open issues per project", and of chart-19, "how many issues in each status
-// across DEMO and OPS", draw the rows going/eval/tasks.json grades them by: chart-17 counts
+// across DEMO and OPS", draw the rows the evaluation grades them by: chart-17 counts
 // DEMO-10, open with no priority of its own under DEMO-1 at P1, among DEMO's P1 issues. A
 // count split by two fields, each status per project, is a table with a column for each and one
 // row for each pair of values; a chart of two groups is refused, saying to

@@ -75,7 +75,7 @@ type ReplaceData struct{}
 // WaitData says the answer waits for the model service: the model service answered the run's
 // model call with a 429, which the run waits out before it makes the call again. Until is the
 // moment that wait ends, in RFC 3339 and UTC, while the run waits, and is left out once the wait
-// ended. The agent's runs write it as the data of their wait frame too (going/agent).
+// ended.
 type WaitData struct {
 	Until string `json:"until,omitempty"`
 }

@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
-// ErrQuotaPastDeadline is an agent model call a Pacer cannot pace inside its context's time.
-// It wraps context.DeadlineExceeded; the agent waits and makes its step again (going/agent).
+// ErrQuotaPastDeadline is a model call a Pacer cannot pace inside its context's time. It wraps
+// context.DeadlineExceeded.
 var ErrQuotaPastDeadline = fmt.Errorf("going: the quota cannot pace this call inside the time left: %w", context.DeadlineExceeded)
 
 // Pacer paces one process's model calls to its share of the chat model's tokens a minute
@@ -19,8 +19,8 @@ var ErrQuotaPastDeadline = fmt.Errorf("going: the quota cannot pace this call in
 // runs): one rate.Limiter of the share's tokens a second with a burst of a minute's share. Each
 // HTTP attempt draws the estimate of what it sends before it is made (Paced), and each model call
 // that ended is charged the tokens it spent past what its attempts drew (Owe), so the calls stay
-// within the share where they spend more than their estimates. The agent process uses this pacer;
-// server callers share modelpace instead. A nil Pacer paces nothing.
+// within the share where they spend more than their estimates. Server callers share modelpace
+// instead. A nil Pacer paces nothing.
 type Pacer struct {
 	limiter *rate.Limiter
 	now     func() time.Time

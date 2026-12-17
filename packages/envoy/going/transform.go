@@ -406,8 +406,8 @@ func groupsHold(table []chainRow, field string) bool {
 }
 
 // unheldField is the refusal of a group by a field no row of table's groups holds. Where the field
-// is a value's words (the agent's _shown field, packages/envoy/going/agent/shown.go) and the rows
-// hold that value, it names the value's field to group by.
+// is a value's words (a _shown field) and the rows hold that value, it names the value's field to
+// group by.
 func (t Transform) unheldField(table []chainRow) error {
 	refusal := fmt.Sprintf("no row holds %s, so every row would be in the group none: group by a field the rows hold", t.Field)
 	if value, isWords := strings.CutSuffix(t.Field, "_shown"); isWords && groupsHold(table, value) {
