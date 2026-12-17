@@ -3613,7 +3613,13 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	if got.Pending != nil || len(conn.Prompts()) != prompts {
 		t.Fatalf("after its phase ended the implementer holds %+v and was prompted %d more times, want no task", got.Pending, len(conn.Prompts())-prompts)
 	}
-	if remaining := outboxRows(t, pool); remaining != 0 {
+	// The completion opens the next step's obligations, whose core_point rows this hand-built outbox,
+	// with no core runner, keeps; the start row is the one this test is about.
+	var remaining int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind <> 'core_point' and "+notStateRows).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
 		t.Fatalf("outbox rows left = %d, want the start written for the left phase finished, not retried", remaining)
 	}
 }

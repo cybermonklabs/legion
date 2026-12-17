@@ -108,7 +108,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
-	if s.Runs, err = c.runs(ctx, tx, *issue, lines, e.Report.Claim); err != nil {
+	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
@@ -475,20 +475,41 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 }
 
 // runs is each run of issue's generation whose start raised the latest entry of its role at its
-// place (record.Store.EntryRuns), and, for a report of claim, the claim's run as the engine's
-// completion reads it (record.Store.RunOfClaim: its open run, else its latest, whatever its entry,
-// entry 0 of a run no start raised among them), at a place of its task's line, in the order of
-// task, place, role and entry.
-func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, token string) ([]workflow.Run, error) {
+// place (record.Store.EntryRuns); each run of issue's generation whose start raised no entry (entry
+// 0, which R20 keeps) where it is the latest run (record.Store.Runs) of the place one of tasks
+// stands at, in place of a run of the same task, place and role EntryRuns gives, which is then an
+// earlier one (LEGION's loader contract of 2026-12-17 11:08Z: such a run is its place's current run
+// where it is the only run of that task, place and role in the generation, and where a later run
+// stands the later run is current; read at the task's own place alone, so a claim's entry-0 runs at
+// its task's earlier places do not stand beside it, which rule 9's run of a report would read); and,
+// for a report of claim, the claim's run as the engine's completion reads it
+// (record.Store.RunOfClaim: its open run, else its latest, whatever its entry, entry 0 of a run no
+// start raised among them), at a place of its task's line, in the order of task, place, role and
+// entry.
+func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
 	}
 	var runs []workflow.Run
 	for _, run := range entries {
-		if read, ok := c.runOf(issue, lines, run); ok && run.Entry.Entry > 0 {
+		if read, ok := c.runOf(issue, lines, run); ok {
 			runs = append(runs, read)
 		}
+	}
+	latest, err := c.store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range latest {
+		read, ok := c.runOf(issue, lines, run)
+		if !ok || run.Entry.Entry != 0 || !slices.ContainsFunc(tasks, func(t workflow.Task) bool { return t.ID == read.Task && t.At == read.Place }) {
+			continue
+		}
+		runs = slices.DeleteFunc(runs, func(held workflow.Run) bool {
+			return held.Task == read.Task && held.Place == read.Place && held.Role == read.Role
+		})
+		runs = append(runs, read)
 	}
 	if token != "" {
 		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(token))
