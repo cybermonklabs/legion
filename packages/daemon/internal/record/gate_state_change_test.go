@@ -118,7 +118,7 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 	if got := gateChangesOf(t, st.Pool(), other.Project, other.Key); len(got) != 0 {
 		t.Errorf("a gate write through a store whose state events are off queued %q, want none", got)
 	}
-	tx, err := st.Pool().Begin(ctx)
+	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "artifact-302", LatestVersion: 1,
 		ApprovedVersion: new(1), ApprovedMark: EventMark{Seq: 8, At: at}}))
