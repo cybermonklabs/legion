@@ -266,7 +266,7 @@ func (p *pass) readBase(ctx context.Context, base string) (string, error) {
 }
 
 // merged reports whether base contains head: GitHub's compare of head with base answers identical
-// or ahead (base is head, or has head behind it), as CI's removal act reads it.
+// or ahead (base is head, or has head behind it).
 func (p *pass) merged(ctx context.Context, head, base string) (bool, error) {
 	body, status, _, err := p.get(ctx, "compare", p.repoPath()+"/compare/"+url.PathEscape(head)+"..."+url.PathEscape(base))
 	switch {

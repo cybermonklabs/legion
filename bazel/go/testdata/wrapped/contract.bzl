@@ -53,7 +53,7 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         deadline = 65,
-        tags = ["daily-compare", "no-sandbox"],
+        tags = ["no-sandbox"],
     )
     go_test_part(
         name = "part_test",
@@ -284,8 +284,6 @@ def wrapper_contract_tests():
         _require(public["visibility"] == inner["visibility"], name + " inner lost visibility for source collectors")
         if name not in ["explicit_external_test", "pipeline_test"]:
             _require("external" not in public["tags"], name + " lost its cacheable opt-out")
-        if name != "pipeline_test":
-            _require("daily-compare" not in public["tags"], name + " inherited its parent's pairing")
         if name in ["pipeline_test", "part_tools_test"]:
             _require(public["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath //bazel/go:wrapper.sh)", name + " bypasses its check")
             _require("LEGION_TOOL_PATH" in public["env"], name + " lost its declared Go tool")
