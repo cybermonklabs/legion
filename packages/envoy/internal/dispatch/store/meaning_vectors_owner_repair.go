@@ -65,6 +65,21 @@ const (
 // start cannot be read, so the worker must leave the observed repairs queued.
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
+// meaningVectorOwnerUnreadableStartWait is how long the pick (nextMeaningVectorOwnerRepair) reads
+// the open transactions again, every meaningVectorOwnerUnreadableStartPoll, while one of this
+// login's backends holds a virtual transaction lock and shows no start, before it answers
+// ErrMeaningVectorOwnerRepairStatisticsUnavailable. The read takes the backends' statuses and
+// pg_locks at two moments of one statement, so a backend whose transaction begins or ends between
+// them shows a lock and no start: the backends of a pipelined batch (begin, a lock_timeout, an
+// owner lock, commit), whose transactions follow each other closely, did so in the passes beside
+// two builds' processes. A start that stays unreadable, a backend's that turned track_activities
+// off, still leaves the observed repairs queued. A second of reads keeps the pick's transaction
+// within the 5 s every transaction of the server keeps.
+const (
+	meaningVectorOwnerUnreadableStartWait = time.Second
+	meaningVectorOwnerUnreadableStartPoll = 20 * time.Millisecond
+)
+
 // RepairMeaningVectorOwners observes committed entries, then repairs at most limit entries after
 // older transactions of this login and all prepared transactions have drained, each in batches of
 // copies copies (repairOneMeaningVectorOwner). The caller holds the maintenance sweep lease.
@@ -302,28 +317,40 @@ func nextMeaningVectorOwnerRepair(ctx context.Context, pool *Pool, skipped []int
 	if !tracking {
 		return repair, false, ErrMeaningVectorOwnerRepairStatisticsUnavailable
 	}
-	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-		return repair, false, fmt.Errorf("clear transaction statistics snapshot: %w", err)
-	}
 	// A same-login backend normally exposes xact_start. If it instead has no
 	// readable start but holds a virtual transaction lock, and was not observed
-	// idle, its age is unknown; do not treat that as a drained horizon.
+	// idle, its age is unknown; do not treat that as a drained horizon until a
+	// read finds none (meaningVectorOwnerUnreadableStartWait).
 	var oldest *time.Time
 	var oldestPID *int32
-	var unknown bool
-	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
-		select distinct pid from pg_locks where locktype = 'virtualxid'
-	)
-	select min(a.xact_start),
-	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
-	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
-	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
-	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-	  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &unknown, &oldestPID); err != nil {
-		return repair, false, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
-	}
-	if unknown {
-		return repair, false, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+	unreadableUntil := time.Now().Add(meaningVectorOwnerUnreadableStartWait)
+	for {
+		if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+			return repair, false, fmt.Errorf("clear transaction statistics snapshot: %w", err)
+		}
+		var unknown bool
+		if err := tx.QueryRow(ctx, `with in_transaction as materialized (
+			select distinct pid from pg_locks where locktype = 'virtualxid'
+		)
+		select min(a.xact_start),
+		       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
+		       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
+		from pg_stat_activity a left join in_transaction x on x.pid = a.pid
+		where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+		  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &unknown, &oldestPID); err != nil {
+			return repair, false, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
+		}
+		if !unknown {
+			break
+		}
+		if !time.Now().Before(unreadableUntil) {
+			return repair, false, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+		}
+		select {
+		case <-ctx.Done():
+			return repair, false, ctx.Err()
+		case <-time.After(meaningVectorOwnerUnreadableStartPoll):
+		}
 	}
 	// Read this after activity: a transaction seen active above can prepare
 	// before this statement. Blocking every prepared transaction closes that gap.
