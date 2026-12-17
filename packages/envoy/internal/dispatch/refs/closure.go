@@ -61,9 +61,19 @@ type References struct {
 // one-time filter the planner re-reads on each loop. Only a target that probe finds no row for is
 // followed through moved_to_reach, the SQL function every resolver reads a move through, so a
 // block that stands costs the probe alone.
+//
+// The lateral ends in `offset 0`, which keeps it a subquery of its own, and that is what keeps
+// its to_kind test a one-time filter. Without it the planner pulls the lateral up into the left
+// join, and the test becomes the join's Join Filter, which runs after the probe and after
+// moved_to_reach: every link the statement reads is probed and followed, a document's, an
+// issue's or a comment's as much as a block's. On production's database, for the issue with the
+// most 503s, that was 20,170 calls of moved_to_reach for 217 links to blocks: 549 ms of the out
+// statement's 746 ms under the generic plan. Taking the `offset 0` out as tidying puts that back;
+// TestTheOutStatementResolvesOnlyALinkToABlockAsABlock fails on it.
 var (
 	documentBlockHeld = `left join lateral (` + movedTarget(`r.to_id`) + `
 				where r.to_kind = 'block'
+				offset 0
 			) block_target on true`
 	documentTarget   = `(r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.node_id is not null or block_target.ask_document is not null))`
 	documentOfTarget = `case when r.to_kind = 'block' then coalesce(split_part(block_target.node_id, '#', 1), block_target.ask_document) else r.to_id end`

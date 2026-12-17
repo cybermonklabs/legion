@@ -444,6 +444,114 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 	}
 }
 
+// The out statement of the read (linksOutQuery) resolves a link to a block (documentBlockHeld):
+// it probes document_blocks for the block, and follows the block's moves (moved_to_reach) where no
+// row holds it. It does neither for a link whose target is no block. Over the one-hop fixture
+// (newOneHopFixture), whose issue's own content links to 25 documents, an issue of another
+// project, an ask, the issue itself and its spec, and to two blocks, the plan of the statement
+// Closure sends, read by EXPLAIN (ANALYZE, BUFFERS) under each plan-cache mode
+// (explaintest.PlanCacheModes), runs each scan of document_blocks through document_blocks_node_id
+// and each Function Scan of moved_to_reach at most as many times as the issue's content holds
+// links to blocks. That count is 4 for the two blocks: each is linked once in block_refs and once
+// by the mention its document's own refs row holds, which the statement drops by its anti-join
+// against block_links, so it is an upper bound. The count is of loops, not of time, so it holds
+// on any machine.
+//
+// The read once ran both for every link. The planner pulled documentBlockHeld's lateral up into
+// the left join, so the lateral's own test of to_kind became the join's Join Filter, which runs
+// after the probe and the call. On production's database (PostgreSQL 18.7), under the generic
+// plan, for the issue with the most 503s, the statement read 20,342 links and called
+// moved_to_reach 20,170 times; the Join Filter then kept 217 of the 20,342 rows. That was 549 ms
+// of the statement's 746 ms, and 862 ms of 1,136 ms for the next issue. With the in statement and
+// the node loaders, the two reads took 1.76 s and 2.18 s of database time before their round
+// trips, close to and past the route's 2 s bound (referencesClosureBound).
+//
+// Negative control: the statement with the `offset 0` taken out of documentBlockHeld
+// (documentBlockHeldBefore), under each mode, fails the check: each scan of
+// document_blocks_node_id and the Function Scan of moved_to_reach run once for each link the
+// statement reads.
+func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
+	t.Parallel()
+	fixture := newOneHopFixture(t)
+	ctx := context.Background()
+	recorder := &statementRecorder{Queryer: fixture.database.Pool}
+	if _, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{}); err != nil {
+		t.Fatalf("read the references of %s: %v", fixture.issue, err)
+	}
+	if len(recorder.statements) < 1 || recorder.statements[0].sql != ClosureTag+linksOutQuery() {
+		t.Fatalf("Closure sent %d statements, and not the out statement first", len(recorder.statements))
+	}
+	out := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+	// The links the issue's own content holds, and those of them to a block, counted by keyed reads
+	// of the three tables the out statement reads them from; the statement reads each at most once.
+	var links, blockLinks float64
+	if err := fixture.database.Pool.QueryRow(ctx, `
+		with sources (kind, id) as (
+			select 'artifact', a.id::text from artifacts a where a.issue_key = $1
+			union all select 'comment', x.id::text from comments x where x.issue_key = $1
+			union all select 'message', x.id::text from messages x where x.issue_key = $1
+			union all select 'ask', x.id::text from asks x where x.issue_key = $1
+		), held (to_kind) as (
+			select r.to_kind from sources s join refs r on r.from_kind = s.kind and r.from_id = s.id
+			union all select r.to_kind from artifacts a join block_refs r on r.artifact_id = a.id where a.issue_key = $1
+			union all select r.to_kind from asks x join ask_block_refs r on r.ask_id = x.id where x.issue_key = $1
+		)
+		select count(*), count(*) filter (where to_kind = 'block') from held`, fixture.issue).Scan(&links, &blockLinks); err != nil {
+		t.Fatalf("count the links of %s's own content: %v", fixture.issue, err)
+	}
+	// A count the fixture cannot fail is no check: the links to no block must outnumber the bound.
+	if blockLinks == 0 || links < blockLinks+10 {
+		t.Fatalf("%s's own content holds %.0f links, %.0f of them to blocks; the test needs links to blocks and ten more to other nodes", fixture.issue, links, blockLinks)
+	}
+	// check holds the plan of the out statement to probing and following links to blocks alone.
+	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
+		tb.Helper()
+		var probes, calls int
+		var faults, ran []string
+		for _, node := range nodes {
+			resolves := node.Relation == "document_blocks" && node.Index == "document_blocks_node_id"
+			follows := node.Type == "Function Scan" && node.FunctionName == "moved_to_reach"
+			if !resolves && !follows {
+				continue
+			}
+			if resolves {
+				probes++
+			} else {
+				calls++
+			}
+			described := fmt.Sprintf("%s ran %.0f times", node, node.Loops)
+			ran = append(ran, described)
+			if node.Loops > blockLinks {
+				faults = append(faults, "  "+described)
+			}
+		}
+		t.Logf("under %s, over %.0f links, %.0f of them to blocks: %s", mode, links, blockLinks, strings.Join(ran, "; "))
+		// The plan must hold both reads, or a renamed function or index would pass unread.
+		if probes == 0 || calls == 0 {
+			tb.Errorf("under %s, the out statement's plan holds %d scans of document_blocks_node_id and %d calls of moved_to_reach; want both", mode, probes, calls)
+		}
+		if len(faults) > 0 {
+			tb.Errorf("under %s, the out statement resolves links to no block as blocks: %s's content holds %.0f links, %.0f of them to blocks, and\n%s",
+				mode, fixture.issue, links, blockLinks, strings.Join(faults, "\n"))
+		}
+	}
+	control := explaintest.Statement{SQL: explaintest.Spliced(t, out.SQL, documentBlockHeldBefore), Args: out.Args}
+	for _, mode := range explaintest.PlanCacheModes {
+		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, fixture.database.Pool, out, mode, "json")))
+		plan := explaintest.ExplainBuffered(t, ctx, fixture.database.Pool, control, mode, "json")
+		explaintest.RequireControlFails(t, "the out statement without documentBlockHeld's offset 0 under "+mode, "the control",
+			"a probe of every link from a probe of links to blocks", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+	}
+}
+
+// documentBlockHeldBefore is documentBlockHeld's lateral as it stood before its `offset 0`, put
+// back into the out statement the read sends now: the lateral the planner pulls up into the left
+// join.
+var documentBlockHeldBefore = explaintest.Part{
+	Name: "documentBlockHeld's lateral without offset 0", Opens: "where r.to_kind = 'block'\n\t\t\t\toffset 0",
+	Closes: "\n\t\t\t) block_target on true", Text: "where r.to_kind = 'block'",
+}
+
 // The in statement of the read (linksInQuery) reads the links into the blocks of the issue's own
 // documents and items by a range of their node ids, one range for each document or item, through
 // each link table's index of the links into blocks by node id in byte order (blockRangeIndexes,
