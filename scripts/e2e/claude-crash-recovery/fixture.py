@@ -4496,6 +4496,8 @@ ROWS = {
 for _fixture in OWNED_FIXTURES:
     for _variant in (None, 'interrupted', 'unanswered'):
         ROWS['owned-' + _fixture + ('-' + _variant if _variant else '')] = lambda c, f=_fixture, v=_variant: owned(c, f, v)
+for _fixture in UNRECORDED_FIXTURES:
+    ROWS['owned-' + _fixture] = lambda c, f=_fixture: owned_unrecorded(c, f)
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
 # lose_writes fails.
 TRACED_ROWS = {'lost-write-probe'} | {name for name in ROWS if name.startswith('owned-')}
