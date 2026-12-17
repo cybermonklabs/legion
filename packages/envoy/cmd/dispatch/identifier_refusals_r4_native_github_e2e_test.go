@@ -479,7 +479,7 @@ func r4NativeFrontText(text, own string, others []string) (string, error) {
 	last := 0
 	for _, at := range r4NativeBaseAt(text, own) {
 		out.WriteString(text[last:at])
-		out.WriteString(r4NativeGitHubPlaceholder)
+		out.WriteString(own)
 		last = at + len(own)
 	}
 	out.WriteString(text[last:])
