@@ -80,7 +80,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `main`'s record. A window with no ready pull request gives UNKNOWN. The report also prints the
   median wait of the merged pull requests and the runner job-minutes of both weeks: every job of
   every `ci.yaml` run (pull requests, pushes, merge groups, the bot's staging), UNKNOWN where a
-  job cannot be read; these gate nothing.
+  job cannot be read or the week's listing found no run; these gate nothing.
   Merged pull requests come from one GitHub search per day, and group runs from separate push
   and merge-group queries per day. A day at GitHub's 1,000-result limit gives UNKNOWN rather
   than a partial verdict; the job-minutes' listing of every run reads such a day again in halves.

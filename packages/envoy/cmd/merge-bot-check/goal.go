@@ -413,7 +413,8 @@ func selectRecordedMain(ctx context.Context, repo string, at time.Time, records 
 }
 
 // goalJobMinutes is the sum of the durations of the jobs of every ci.yaml run of the week that from
-// starts, in minutes, or UNKNOWN with the reason where any of them cannot be read.
+// starts, in minutes, or UNKNOWN with the reason where any of them cannot be read, or where the
+// week's listing found no run.
 func goalJobMinutes(weeks []goalJobWeek, from time.Time) string {
 	i := slices.IndexFunc(weeks, func(w goalJobWeek) bool { return w.From.Equal(from) })
 	if i < 0 {
@@ -422,6 +423,9 @@ func goalJobMinutes(weeks []goalJobWeek, from time.Time) string {
 	week := weeks[i]
 	if week.ReadError != "" {
 		return "UNKNOWN (" + week.ReadError + ")"
+	}
+	if len(week.Runs) == 0 {
+		return "UNKNOWN (the week's listing found no ci.yaml run)"
 	}
 	var total time.Duration
 	for _, run := range week.Runs {

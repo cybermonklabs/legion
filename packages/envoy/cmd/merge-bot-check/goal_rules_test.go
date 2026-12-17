@@ -22,7 +22,8 @@ import (
 //     merges it is 0, the smaller of the two, and cannot fail;
 //   - the week before's merges not read, a ready pull request with no ready record from its
 //     creation or with no GitHub facts, a staging with members and no start, no group at or before
-//     the start, no group runs and a number a merged search lists twice are each UNKNOWN.
+//     the start, no group runs and a number a merged search lists twice are each UNKNOWN, and a
+//     week whose listing found no runs has UNKNOWN job-minutes.
 func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 	t.Parallel()
 	const h, m = time.Hour, time.Minute
@@ -199,6 +200,12 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			b.r.MergedBefore = []int{90, 90}
 			return b.record()
 		}, []string{"UNKNOWN: #90 is listed more than once in GitHub's merged search of the week before"}, []string{"the week before's: 0.29"}},
+		// A week whose listing found no ci.yaml run has job-minutes not read, not 0.
+		{"a week whose listing found no runs", func() *goalRecord {
+			b := newGoalBuild()
+			b.r.JobWeeks = []goalJobWeek{{From: goalWeekStart.Add(-goalWeek), Runs: []goalRunJobs{}}, {From: goalWeekStart, Runs: []goalRunJobs{{Run: 7, Jobs: []goalJob{{ID: 1, Status: "completed", StartedAt: goalAt(h), CompletedAt: goalAt(h + 30*m)}}}}}}
+			return b.record()
+		}, []string{"runner job-minutes, the week before: UNKNOWN (the week's listing found no ci.yaml run)", "runner job-minutes, the window: 30 over 1 runs"}, []string{"over 0 runs"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
