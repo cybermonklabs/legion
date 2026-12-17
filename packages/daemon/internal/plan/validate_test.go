@@ -187,13 +187,11 @@ func TestValidateRefusesAPlanWithNoTask(t *testing.T) {
 	}
 }
 
-// Legion takes a plan of several tasks whose needs lead to one task that no task needs: the plan
-// of two tasks where b needs a, and the plan of tasks a to e, where c needs b, d needs a and c,
-// and e needs d, are each answered no reason by either check (Refusals). Every other plan of
-// several tasks is refused for its own cause, by its own reason: two tasks that no task needs for
-// the single-sink reason, beside the reason of their two merges (Merging), and a cycle, a task
-// that needs itself and a need that names no task each by Validate's reason alone, since each of
-// those plans holds one task that no task needs.
+// Legion takes a plan of several tasks: the plan of two tasks where b needs a, the plan of tasks a
+// to e, where c needs b, d needs a and c, and e needs d, and the plan of two tasks that no task
+// needs, each of which merges by itself (R12), are each answered no reason by either check
+// (Refusals). A cycle, a task that needs itself and a need that names no task are each refused by
+// Validate's reason alone.
 //
 // The fault it catches is a plan of several tasks, or a task that needs another, refused as not
 // carried out yet (its control: the Supported of the release before, which refuses the plan of
@@ -208,10 +206,7 @@ func TestAPlanOfSeveralTasksIsTaken(t *testing.T) {
 	}{
 		{name: "two tasks, b needing a", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b", needWord("a")))},
 		{name: "the plan of tasks a to e", plan: planOfTasksAToE(t)},
-		{name: "two tasks that no task needs", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b")), want: []Refusal{
-			{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
-			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-		}},
+		{name: "two tasks that no task needs", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b"))},
 		{name: "a cycle", plan: planOf(t, 1, taskNeeding("a", needWord("b")), taskNeeding("b", needWord("a")), taskNeeding("c", needWord("b"))),
 			want: []Refusal{{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}}},
 		{name: "a task that needs itself", plan: planOf(t, 1, taskNeeding("a", needWord("a")), taskNeeding("b", needWord("a"))),
@@ -255,12 +250,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		plan Plan
 		want []Refusal
 	}{
-		{name: "more than one task that no task needs", plan: Plan{Tasks: []Task{
-			{ID: "a", Steps: implementer}, {ID: "b", Steps: implementer}, {ID: "c"},
-		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 3 tasks that no task needs (a, b, c), and this release allows only one such task." + yet},
-			{Task: "", Reason: "the plan has 3 tasks that merge (a, b, c), and this release merges one task of an issue." + yet},
-		}},
 		// c is needed by a reference to its block in the plan's own document (planDocument): a
 		// reference into another document or issue names no task of this plan (resolveNeeds). a
 		// alone is needed by no task, so the plan is taken.
@@ -281,16 +270,12 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		{name: "one task merges explicitly and one has no needer", plan: Plan{Tasks: []Task{
 			{ID: "a", Merges: true, Steps: implementer},
 			{ID: "b", Needs: []string{"a"}, Steps: implementer},
-		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-		}},
+		}}},
 		{name: "two tasks need the same merging task", plan: Plan{Tasks: []Task{
 			{ID: "a", Merges: true, Steps: implementer},
 			{ID: "c", Needs: []string{"a"}, Steps: implementer},
 			{ID: "b", Needs: []string{"a", "c"}, Steps: implementer},
-		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-		}},
+		}}},
 		{name: "owner", plan: withTask(Task{ID: "f", Owner: "architect"}),
 			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
 		{name: "a part of a task", plan: withTask(Task{ID: "f1", PartOf: "f", Steps: implementer}),
@@ -315,11 +300,10 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 
 	// Both checks run, so a plan with causes of each kind gets the reasons of both, as one refusal.
 	twoTasks := oneTask("a", "implementer prober")
-	twoTasks.Tasks = append(twoTasks.Tasks, Task{ID: "b", Steps: implementer})
+	twoTasks.Tasks = append(twoTasks.Tasks, Task{ID: "b", Owner: "architect"})
 	got := append(Supported(twoTasks, builtin), Validate(twoTasks, builtin)...)
 	want := []Refusal{
-		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
-		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
+		{Task: "b", Reason: "task b names owner." + yet},
 		{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -1049,7 +1033,7 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		{name: "21 sets of tasks that need each other: 20 named, 1 counted", plan: planOf(t, 1, selves...),
 			want: slices.Concat(selfSets, counting(1))},
 		{name: "the reasons named keep the checks' order, the dropped ones left out", plan: mixed,
-			want: slices.Concat(naming("", "(a, b)", "tasks that merge (a, b)"), naming("a", numbered("x", MostReasons)...),
+			want: slices.Concat(naming("a", numbered("x", MostReasons)...),
 				counting(8), naming("a", "r00001", "r00002"), naming("b", "r00003"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

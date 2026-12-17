@@ -186,21 +186,17 @@ func TestATaskThatNeedsItselfIsRefused(t *testing.T) {
 	}
 }
 
-// This release refuses a plan with more than one task that no task needs, naming them in id
-// order. That refusal is separate from the one for more than one task merging. The control is
-// Supported without the sink refusal, whose answer to a and b lacks the first reason. A plan
-// whose tasks all lead to one task is taken.
-func TestTwoTasksThatNoTaskNeedsAreNotCarriedOutYet(t *testing.T) {
+// Sinks names the tasks that no task needs, in id order, and Legion takes a plan of two of them,
+// each of which merges by itself (R12), as it takes a plan whose tasks all lead to one task. The
+// control is Supported with the release before's refusal of more than one task that no task needs,
+// whose answer to a and b is that refusal.
+func TestSinksNamesTheTasksThatNoTaskNeeds(t *testing.T) {
 	two := planOf(t, 1, taskNeeding("b"), taskNeeding("a"))
 	if got := Sinks(two.Tasks); !reflect.DeepEqual(got, []string{"a", "b"}) {
 		t.Fatalf("Sinks(b, a) = %q, want [a b], in id order", got)
 	}
-	want := []Refusal{
-		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
-		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-	}
-	if got := Supported(two, builtin); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Supported(a, b) =\n%+v\nwant\n%+v", got, want)
+	if got := Supported(two, builtin); len(got) != 0 {
+		t.Fatalf("Supported(a, b) = %+v, want none: each merges by itself", got)
 	}
 
 	aToE := planOfTasksAToE(t)

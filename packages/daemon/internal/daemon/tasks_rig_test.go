@@ -158,6 +158,9 @@ type tasksRig struct {
 	// meets that claim's next launch as a new pane (attach), and closes the connection of the pane
 	// it played first, which that launch stopped, where the test has not closed it already.
 	ended map[claim.Token]bool
+	// merging is how many tasks of the plan giveTasksPlan gave merge by themselves: mergeOf waits
+	// for the issue's done only at the last of their merges.
+	merging int
 	// done is whether the issue reached done.
 	done bool
 }
@@ -192,12 +195,13 @@ type takenPrompt struct {
 }
 
 // tasksPlan is an owner's plan of several tasks as the rig writes its plan.md (planText): each
-// task's id in the order the document lists them, the ids of the tasks each needs, and its steps
-// attribute.
+// task's id in the order the document lists them, the ids of the tasks each needs, its steps
+// attribute, and whether its block says it merges.
 type tasksPlan struct {
-	order []string
-	needs map[string][]string
-	steps map[string]string
+	order  []string
+	needs  map[string][]string
+	steps  map[string]string
+	merges map[string]bool
 }
 
 // examplePlan is the spec's example plan: a and b run `implementer
@@ -309,18 +313,34 @@ func (r *tasksRig) planText(p tasksPlan) string {
 			}
 			needs = ` needs="` + strings.Join(named, " ") + `"`
 		}
+		if p.merges[task] {
+			needs += ` merges="true"`
+		}
 		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, p.steps[task], task, task)
 	}
 	return text.String()
 }
 
 // giveTasksPlan writes p as the issue's plan.md and has its architect give version 1 of it, which
-// the daemon must take.
+// the daemon must take, and counts its tasks that merge by themselves (merging): each task whose
+// block says it merges and each task that no task needs.
 func (r *tasksRig) giveTasksPlan(p tasksPlan) {
 	r.t.Helper()
 	artifact := r.document("plan.md", r.planText(p))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		r.t.Fatalf("register_plan of %s's plan of the steps %v = %d %s, want 200", r.key, p.steps, status, body)
+	}
+	needed := map[string]bool{}
+	for _, needs := range p.needs {
+		for _, need := range needs {
+			needed[need] = true
+		}
+	}
+	r.merging = 0
+	for _, task := range p.order {
+		if p.merges[task] || !needed[task] {
+			r.merging++
+		}
 	}
 }
 
@@ -1433,8 +1453,10 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// mergeOf is the merge of the pull request of step's task, the task that merges: GitHub merges it
-// into main, closes it, and Envoy relays its merge; the issue then reaches done.
+// mergeOf is the merge of the pull request of step's task, a task that merges: GitHub merges it
+// into main, closes it, and Envoy relays its merge. Before the last merge of the plan's tasks that
+// merge (merging), that task is then done and the issue is not (R22); at the last, the issue
+// reaches done.
 func (r *tasksRig) mergeOf(step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1461,8 +1483,30 @@ func (r *tasksRig) mergeOf(step taskStep) {
 		t.Fatal(err)
 	}
 	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
+	r.githubMu.Lock()
+	merges := len(r.merged)
+	r.githubMu.Unlock()
+	if merges < r.merging {
+		r.waitTaskState(step.task, record.TaskDone)
+		if stands := r.d.state().Issues[r.key].Phase; stands == phase.Done || stands == phase.Verifying {
+			t.Fatalf("%s stands in %s once task %s merged, the merge %d of %d: a merge ends its task, not the issue", r.key, stands, step.task, merges, r.merging)
+		}
+		return
+	}
 	r.waitPhase(phase.Done)
 	r.done = true
+}
+
+// waitTaskState waits for task of the issue's plan to stand in want, as the store holds it.
+func (r *tasksRig) waitTaskState(task string, want record.TaskState) {
+	r.t.Helper()
+	var last record.TaskState
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		last = r.taskStates()[task]
+		return last == want
+	}) {
+		r.t.Fatalf("task %s of %s stands %q, want %q", task, r.key, last, want)
+	}
 }
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the

@@ -5,37 +5,39 @@ import (
 	"testing"
 )
 
-// Supported refuses a plan with more than one merging task and lists those tasks. This applies
-// when a needed task says it merges and when two top-level tasks have no needer. A plan with one
-// merging task gets no such refusal.
+// Legion takes a plan in which several tasks merge (R12): a needed task that says it merges, and
+// two tasks that no task needs, each of which merges by itself. Merging lists each such task.
 //
-// The fault it catches is a refusal that lists no merging tasks when several would merge.
-// The control is Supported without the manyMerges check, under which the rows
-// "a needed task merges explicitly" and "two tasks that no task needs" fail.
-func TestAPlanWithSeveralMergesIsRefusedUntilTheLift(t *testing.T) {
+// The fault it catches is a refusal of a plan for its count of merging tasks or of tasks that no
+// task needs. Its control is Supported with the release before's two refusals (manySinks and
+// manyMerges), under which the rows "a needed task merges explicitly" and "two tasks that no task
+// needs" are refused.
+func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	t.Parallel()
 	a, b, bNeedsA := taskNeeding("a"), taskNeeding("b"), taskNeeding("b", "a")
 	aMerges, aMergesFalse := taskNeeding("a"), taskNeeding("a")
 	aMerges.Attributes["merges"] = "true"
 	aMergesFalse.Attributes["merges"] = "false"
 
-	twoSinks := Refusal{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet}
-	twoMerges := Refusal{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet}
 	for _, tc := range []struct {
-		name   string
-		blocks []Block
-		want   []Refusal
+		name    string
+		blocks  []Block
+		merging []string
 	}{
-		{"one task without merges", []Block{a}, nil},
-		{`one task with merges="true"`, []Block{aMerges}, nil},
-		{`one task with merges="false"`, []Block{aMergesFalse}, nil},
-		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []Refusal{twoMerges}},
-		{"two tasks that no task needs", []Block{a, b}, []Refusal{twoSinks, twoMerges}},
-		{"only the task with no needer merges", []Block{a, bNeedsA}, nil},
+		{"one task without merges", []Block{a}, []string{"a"}},
+		{`one task with merges="true"`, []Block{aMerges}, []string{"a"}},
+		{`one task with merges="false"`, []Block{aMergesFalse}, []string{"a"}},
+		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []string{"a", "b"}},
+		{"two tasks that no task needs", []Block{a, b}, []string{"a", "b"}},
+		{"only the task with no needer merges", []Block{a, bNeedsA}, []string{"b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Supported(planOf(t, 1, tc.blocks...), Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Supported =\n%+v\nwant\n%+v", got, tc.want)
+			p := planOf(t, 1, tc.blocks...)
+			if got := Refusals(p, Deployment{Roles: BuiltinRoles()}); len(got) != 0 {
+				t.Fatalf("Refusals = %+v, want none", got)
+			}
+			if got := Merging(p.Tasks); !reflect.DeepEqual(got, tc.merging) {
+				t.Fatalf("Merging = %q, want %q", got, tc.merging)
 			}
 		})
 	}

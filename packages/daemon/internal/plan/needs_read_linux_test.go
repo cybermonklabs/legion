@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,4 +236,81 @@ func firstOther(found, want [][]string) string {
 		}
 	}
 	return "every cycle as wanted"
+}
+
+// waitsBound is the most CPU time of its own thread that Validate may spend on each plan of
+// TestTheWaitsOfAPlanAreJudgedInLinearTime.
+const waitsBound = time.Second
+
+// register_plan reads a plan of 40,000 tasks (api's TestRegisterPlanAnswersAPlanOfManyCausesWithinABound),
+// and Validate reads the waits of each plan whose needs form no cycle (waitReasons). The waits of
+// the tasks a task builds on are grouped, so the graph holds waits linear in the plan, Kahn's order
+// releases it in linear time, and each node joins one walk of the cycles; the case R14 names is
+// found by one backward walk of the needs for each merging task an attester's stuck step attests.
+// Each plan below, a chain of 40,000 tasks, a cycle of waits through such a chain, and an attester
+// whose task needs a waiter of a merge through such a chain, is judged within waitsBound of the
+// thread's own CPU time, and the reason of each refused one stays within a few hundred bytes: its
+// chain names at most MostReasons events or tasks and counts the rest. The fault is a wait for the
+// attesters of every task a task builds on, one by one, under which the chain holds 800 million
+// waits; its control is newWaitGraph with waitBuiltOn's grouping replaced by those waits.
+func TestTheWaitsOfAPlanAreJudgedInLinearTime(t *testing.T) {
+	implementerReviewer, err := ParseSteps("implementer reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester, err := ParseSteps("tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 40_000
+	// chainFrom is n tasks c00000 to c<n-1>, the first needing first and each later one the one
+	// before it.
+	chainFrom := func(first string) []Task {
+		chain := make([]Task, n)
+		for i := range chain {
+			need := first
+			if i > 0 {
+				need = chain[i-1].ID
+			}
+			chain[i] = Task{ID: fmt.Sprintf("c%05d", i), Steps: implementerReviewer}
+			if need != "" {
+				chain[i].Needs = []string{need}
+			}
+		}
+		return chain
+	}
+	last := fmt.Sprintf("c%05d", n-1)
+	a := Task{ID: "a", Steps: implementerReviewer}
+	aMerges := Task{ID: "a", Merges: true, Steps: implementerReviewer}
+	for _, tc := range []struct {
+		name  string
+		tasks []Task
+		want  string // the start of the one reason, "" for none
+		count string
+	}{
+		{name: "a chain of 40,000 tasks", tasks: chainFrom("")},
+		{name: "a cycle of waits through a chain of 40,000 tasks", tasks: slices.Concat([]Task{a, {ID: "j", Merges: true, Needs: []string{"a"}, Steps: implementerReviewer}},
+			chainFrom("j"), []Task{{ID: "x", Needs: []string{"a", last}, Steps: tester}}),
+			want: "the waits of the plan form a cycle, so none of them ends: the finish of task j waits for the report of step 1 of task x", count: "more events"},
+		{name: "an attester whose task needs a waiter of a merge through a chain of 40,000 tasks", tasks: slices.Concat([]Task{aMerges, {ID: "b", Needs: []string{"a"}, Steps: implementerReviewer}},
+			chainFrom("b"), []Task{{ID: "t", Needs: []string{"a", last}, Steps: tester}}),
+			want: "step 1 of task t attests task a, which merges by itself, and task t needs task " + last, count: "more tasks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			before := threadCPU(t)
+			got := Validate(Plan{Tasks: tc.tasks}, builtin)
+			spent := threadCPU(t) - before
+			switch {
+			case tc.want == "" && len(got) != 0:
+				t.Fatalf("Validate(%s) = %.500v, want none", tc.name, got)
+			case tc.want != "" && (len(got) != 1 || !strings.HasPrefix(got[0].Reason, tc.want) || !strings.Contains(got[0].Reason, tc.count) || len(got[0].Reason) > 2048):
+				t.Fatalf("Validate(%s) = %.3000v, want one reason of at most 2,048 bytes starting %q and counting %q", tc.name, got, tc.want, tc.count)
+			case spent > waitsBound:
+				t.Fatalf("Validate(%s) spent %v of its thread's CPU, want at most %v", tc.name, spent, waitsBound)
+			}
+			t.Logf("Validate(%s) spent %v of its thread's CPU", tc.name, spent)
+		})
+	}
 }
