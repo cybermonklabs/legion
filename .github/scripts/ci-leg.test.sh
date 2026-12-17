@@ -51,7 +51,7 @@
 #     build that leaves no image of its tag, an image of another platform, and a part that holds
 #     an image target itself fail by name; each variable reaches the ordinary run; natsd,
 #     fixturebuckets and the listener, built through Bazel where a test inherits
-#     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; Oh My Pi, laid out from Bazel's
+#     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; omp's Oh My Pi, laid out from Bazel's
 #     declared repository at a path naming its sha256 in a test-x86_64 leg whose entry's
 #     env_inherit holds LEGION_TEST_OMP and in no other leg, whatever its labels, exported to the
 #     ordinary run, its files read with one cquery expression (the stand-in refuses two, as Bazel
@@ -1412,10 +1412,10 @@ check "names the build and the test that starts the stack" \
   "$(contains "$err" "building //packages/envoy:envoy_stack_binaries failed, so the tests that start them cannot run: $smoke_role_test")"
 check "records no stack directory" "$(is "$(test -e "$temp/leg/envoy-stack" && echo yes || echo no)" no)"
 
-new_case "prepare lays out Oh My Pi from Bazel's declared repository where the entry's env_inherit holds LEGION_TEST_OMP"
+new_case "omp lays out Oh My Pi from Bazel's declared repository where the entry's env_inherit holds LEGION_TEST_OMP, and prepare builds none"
 select_leg test-x86_64 1 "[\"//:pass_test\", \"$omp_test\"]" "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "says why" "$(contains "$out" "laying out Oh My Pi from //bazel/tools:omp, since the part's env_inherit holds LEGION_TEST_OMP")"
 check "builds the tool and its row once, asks for their files in one expression and the output base, and fetches nothing itself" \
@@ -1426,6 +1426,8 @@ check "lays out the whole repository at a path that names the archive's sha256" 
   "$(is "$(test -x "$temp/$omp_dir/bin/omp" && test -f "$temp/$omp_dir/lib/asset.txt" && echo yes || echo no)" yes)"
 check "records the variable and the binary" \
   "$(is "$(cat "$temp/leg/omp")" "LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
+leg prepare test-x86_64 1
+check "prepare exits 0" "$(is "$status" 0)"
 leg service test-x86_64 1
 check "the service step exits 0" "$(is "$status" 0)"
 check "the frozen runtime.bazelrc does not hold the variable" \
@@ -1435,14 +1437,14 @@ leg ordinary test-x86_64 1
 check "the ordinary run exits 0" "$(is "$status" 0)"
 check "the ordinary run's environment holds the binary, for the tests that inherit it" \
   "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
-check "the leg built the tool once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
+check "the leg built the tool once in all, in omp" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
 
 new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, which has a linux-x64 build alone, even where its env_inherit holds the variable"
 for job in test-arm64 test-browser; do
   select_leg "$job" 1 "[\"$omp_test\"]" "$(with_omp "$job")"
   export STUB_INHERITS=$inherits_all
   rm -f "$temp/bazel.log"
-  leg prepare "$job" 1
+  leg omp "$job" 1
   check "$job: exits 0" "$(is "$status" 0)"
   check "$job: builds no tool" "$(is "$(count "$calls" "//bazel/tools:omp")" 0)"
   check "$job: records no Oh My Pi" "$(is "$(test -e "$temp/leg/omp" && echo yes || echo no)" no)"
@@ -1454,26 +1456,26 @@ new_case "an x86_64 part whose env_inherit lacks LEGION_TEST_OMP builds none, wh
 select_leg test-x86_64 1 "[\"//:pass_test\", \"$omp_test\"]" \
   '.legs["test-x86_64"]["1"].bun_checkout = true | .legs["test-x86_64"]["1"].env_inherit = ["HOME", "LEGION_TEST_OMPX"]'
 export STUB_INHERITS=$inherits_all STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "builds no tool" "$(is "$(count "$calls" "//bazel/tools:omp")" 0)"
 leg service test-x86_64 1
 leg ordinary test-x86_64 1
 check "the ordinary run's environment holds no LEGION_TEST_OMP" "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=unset")"
 
-new_case "a failed build of Oh My Pi fails prepare by name"
+new_case "a failed build of Oh My Pi fails omp by name"
 select_leg test-x86_64 1 "[\"$omp_test\"]" "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//bazel/tools:omp
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the build and why the leg built it" \
   "$(contains "$err" "building //bazel/tools:omp failed, so the tests that run Oh My Pi cannot run (the part's env_inherit holds LEGION_TEST_OMP)")"
 check "records no Oh My Pi" "$(is "$(test -e "$temp/leg/omp" && echo yes || echo no)" no)"
 
-new_case "a repository row that names no sha256 fails prepare by name"
+new_case "a repository row that names no sha256 fails omp by name"
 select_leg test-x86_64 1 "[\"$omp_test\"]" "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all STUB_OMP_REPO=omp_bad_row
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the row" "$(contains "$err" "external/omp_bad_row/ci_tools_row.txt names no sha256 of the Oh My Pi archive")"
 check "records no Oh My Pi, and lays none out" \

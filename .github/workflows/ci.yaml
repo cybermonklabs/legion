@@ -817,8 +817,8 @@ jobs:
         with:
           node-version: 24
       # The host tools the x86_64 class's tests run, gated as on the arm64 legs. Oh My Pi is no
-      # install here: the prepare step lays it out from Bazel's declared repository, in the legs
-      # whose tests inherit LEGION_TEST_OMP (.github/scripts/ci-leg.sh prepare).
+      # install here: "Lay out Oh My Pi from Bazel's repository" takes it from Bazel's declared
+      # repository, in the legs whose tests inherit LEGION_TEST_OMP (.github/scripts/ci-leg.sh omp).
       - *install-jj
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-tmux
@@ -872,6 +872,9 @@ jobs:
       - *postgres-settings
       - *postgres-ceiling
       - *validate
+      # A step of its own, which the merge bot's staging recovery owns as setup.
+      - name: Lay out Oh My Pi from Bazel's repository
+        run: bash .github/scripts/ci-leg.sh omp "$GITHUB_JOB" "${{ matrix.leg }}"
       - *prepare
       - *service
       - *held-test
