@@ -378,6 +378,7 @@ export function readsInAnotherOrder(
   const recorded = har.log.entries.flatMap((entry) => {
     const address = new URL(entry.request.url);
     return entry.request.method === "GET" &&
+      address.origin === asked.origin &&
       address.pathname === READS_ROUTE &&
       otherParameters(address) === others
       ? [{ entry, reads: address.searchParams.getAll("read") }]
@@ -412,14 +413,15 @@ export function readsInAnotherOrder(
   return undefined;
 }
 
-/** The parameters of a reads address other than its reads, in one order, so two addresses that
- *  differ only in the order of their reads compare equal. */
+/** The parameters of a reads address other than its reads, as pairs in one order, so two
+ *  addresses that differ only in the order of their reads compare equal, and no value that holds
+ *  `&` or `=` reads as another parameter. */
 function otherParameters(address: URL): string {
-  return [...address.searchParams]
-    .filter(([name]) => name !== "read")
-    .map(([name, value]) => `${name}=${value}`)
-    .sort()
-    .join("&");
+  return JSON.stringify(
+    [...address.searchParams]
+      .filter(([name]) => name !== "read")
+      .sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : x > y ? 1 : 0) : a < b ? -1 : 1))
+  );
 }
 
 /** A recording as it is written to disk: two spaces and a trailing newline, so a diff reads. */

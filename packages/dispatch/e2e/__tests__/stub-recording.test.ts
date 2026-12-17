@@ -314,10 +314,22 @@ describe("a read of several records", () => {
     ).toBeUndefined();
   });
 
-  test("with another method, another parameter, or a read named twice, is left to the HAR router", () => {
+  test("with another method, origin or parameter, or a read named twice, is left to the HAR router", () => {
     const reversed = `${from}${address(summary, ask)}`;
     expect(readsInAnotherOrder(recording, "POST", reversed)).toBeUndefined();
+    expect(
+      readsInAnotherOrder(recording, "GET", `https://other.example${address(summary, ask)}`)
+    ).toBeUndefined();
     expect(readsInAnotherOrder(recording, "GET", `${reversed}&limit=1`)).toBeUndefined();
+    // One parameter whose value holds `&` and `=` is not the two parameters it spells.
+    const paged = recorded({
+      body: JSON.stringify({ items: [askMember, summaryMember] }),
+      url: `${address(ask, summary)}&limit=100&offset=0`,
+    });
+    expect(
+      readsInAnotherOrder(paged, "GET", `${reversed}&limit=${encodeURIComponent("100&offset=0")}`)
+    ).toBeUndefined();
+    expect(readsInAnotherOrder(paged, "GET", `${reversed}&offset=0&limit=100`)).toBeDefined();
     // The server answers each occurrence of a read on its own - here a refusal, then the record -
     // so the replay cannot say which member belongs where once the order moves.
     const twice = recorded({
