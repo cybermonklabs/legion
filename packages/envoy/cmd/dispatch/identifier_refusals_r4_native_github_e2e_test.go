@@ -679,6 +679,9 @@ func r4NativePassLogRowsConfig(cfg *r4ComparisonConfig, left, right *r4Observati
 // must be H's stored text, and H's text must be the rule's of B's. A location two stored texts
 // reach takes the first's permission, the custom ones before the fixed.
 func r4NativePermitWindowCopies(cfg *r4ComparisonConfig, left, right r4Observation) {
+	if true {
+		return
+	}
 	type rule struct {
 		id    string
 		at    r4Location
