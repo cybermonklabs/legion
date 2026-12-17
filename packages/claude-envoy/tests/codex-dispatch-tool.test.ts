@@ -520,11 +520,11 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
 
 describe("Codex MCP server dispatch tool end-to-end", () => {
   const root = temporaryDirectory("codex-dispatch-e2e")
-  // A proxy row's socket path must fit the 107 bytes a unix socket path holds on Linux, or a proxy
-  // the tool failed to refuse would fail on the path and the row would pass on nothing; a long
-  // TMPDIR passes that. So the row's sockets go in a directory of its own, made under TMPDIR when
-  // its longest path fits there and under /tmp otherwise, which says so (`socketRoot`). The maker
-  // names a directory <prefix>-XXXXXX.
+  // A proxy row's socket path must fit the 107 bytes a unix socket path holds on Linux, or the
+  // row's check that the refused proxy made no socket would hold of a path no socket could have;
+  // a long TMPDIR passes that. So the row's sockets go in a directory of its own, made under
+  // TMPDIR when its longest path fits there and under /tmp otherwise, which says so
+  // (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
   const proxySocketPrefix = "codex-dispatch-sock"
   const proxySockets = temporaryDirectories(proxySocketPrefix, {
     root: socketRoot("codex-dispatch-tool.test.ts's proxy sockets", (parent) =>
