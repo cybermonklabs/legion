@@ -78,12 +78,10 @@ type ClientReader struct {
 	reader *Reader
 }
 
-// NewClientReader is a reader of the CI record bucket over client, opened with opts.
 func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
 	return &ClientReader{client: client, opts: opts}
 }
 
-// Head is Reader.Head through the reader of the client's current connection.
 func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	reader, err := r.bind()
 	if err != nil {
