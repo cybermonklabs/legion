@@ -6,11 +6,17 @@ body: |-
   `branches`, which version 18 reads; and `plan_task`'s `size`, which version 16 reads, and
   `issue`, which version 17 reads.
   A write may add each of them to a document that holds none.
-  A build at version 18 reads all five, refuses a write that first introduces one with
+  A build at version 18 reads all five.
+  It refuses a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue` with
   `this Dispatch build reads ... but cannot write it yet`, and keeps accepting writes into
-  documents that already hold one, so the first introduction needs a deployed Dispatch at
-  version 19.
-  A write gives a task's `size` as the plain count (`size="90"`), or as `90m`, `2h` or `1h30m`,
+  documents that already hold one, so the first introduction of those four needs a deployed
+  Dispatch at version 19.
+  It sets and changes a `size` as the release before does, and writes it as its count followed
+  by `m` (`size="90m"`), which this release reads.
+  Deploy this release only once production serves `legion-envoy-v40.3.0` or a later release, so
+  a rollback reaches a build that reads the plain count this release writes:
+  `legion-envoy-v37.0.0` reads a size only as hours and minutes.
+  A markdown write gives a task's `size` as the plain count (`size="90"`), or as `90m`, `2h` or `1h30m`,
   and the document holds the count, which every rendering writes as the plain integer.
   A count a write sets or changes must be a whole number of minutes from 1 to 10000, and a count
   a document already holds outside that range is kept where the write gives it again, in any
@@ -26,9 +32,10 @@ body: |-
   element stays staged and the raise moves no `creatable_since`.
   Its writes are literal and bounded: an update of each of the eight type nodes by its primary
   key and one insert of their eight `version` tuples. It reads and rewrites no application row.
-  Roll back the image alone, leaving the schema nodes, tuples and migration record intact: a
-  build at version 18 then reads every document this release wrote and refuses again a write
-  that first introduces one of the five.
+  Roll back the image alone, to `legion-envoy-v40.3.0` or a later release, leaving the schema
+  nodes, tuples and migration record intact: a build at version 18 then reads every document
+  this release wrote, refuses again a write that first introduces `plan_role`, `ci_repo`,
+  `branches` or `issue`, and writes sizes as its count followed by `m`.
 time: 2026-12-16T12:30:59Z
 custom:
   Issue: pr9919

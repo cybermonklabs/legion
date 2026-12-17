@@ -162,9 +162,10 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
-- Make size creatable at version 16, below this build's 18: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
-  The ordinary build then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
-  The text of its edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
+- Make size creatable at version 16, below the reader's 18: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+  Build this control's reader at version 18 with `jq '.version = 18'` in place of the recipe's `creatable_since - 1`: the mutation makes that 15, a manifest that still declares elements read from 16 to 18, which the build refuses at start (`validateElementVersions`), so the reader would never reach the assertion.
+  The reader then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
+  The text of the reader's edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
 
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.
   This control is a read, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md`` must find the request, where it finds nothing at the head.

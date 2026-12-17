@@ -477,8 +477,8 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		return value, nil
 	case BlockAttributeMinutes:
 		// A base-10 integer with no sign: strconv.ParseUint refuses a sign, a fraction, a unit and a
-		// space, and heldMinutesValue a count no document holds. A write's parse then refuses a
-		// count outside 1..contracts.MinutesAttributeMax the write does not keep (refuseSetMinutes).
+		// space, and heldMinutesValue a count no document holds. A markdown write reads a minutes
+		// value through parseWrittenMinutesAttribute or parseUncreatedMinutesAttribute, not here.
 		parsed, err := strconv.ParseUint(text, 10, 64)
 		minutes, ok := heldMinutesValue(float64(parsed))
 		if err != nil || !ok {

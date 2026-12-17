@@ -404,17 +404,17 @@ func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page s
 }
 
 // writeTaskMetadata appends skills and docs, which version 16 reads and creates
-// and version 15 does not read. Neither page creates size: it is not readable at
-// version 15 and this build cannot create it until version 19.
+// and version 15 does not read. Neither page writes size, which version 15 does
+// not read.
 func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
 	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
-// writeLegacyTaskMetadata sends the version-16 browser's size-bearing Yjs shape directly.
-// The test process's current pmdoc writer cannot create size before version 19, while a browser
-// can still send a raw Yjs update. Version 15 cannot itself create size, so this also probes an
-// obsolete page sending an update it could not have authored through its own schema.
+// writeLegacyTaskMetadata sends the version-16 browser's size-bearing Yjs shape directly: a
+// browser can send a raw Yjs update whatever its page's schema creates. Version 15 cannot itself
+// read or create size, so this also probes an obsolete page sending an update it could not have
+// authored through its own schema.
 func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
 	fragment := page.Doc.GetXmlFragment("prosemirror")

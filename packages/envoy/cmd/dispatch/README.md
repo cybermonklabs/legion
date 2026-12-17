@@ -2780,7 +2780,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Stored documents: the elements this release activates.**
   This build, at version 19, creates the five elements the release before it staged, so a write may add each of them to a document that holds none, and this manifest stages nothing for the next version.
   They are the typed block `plan_role`, read from version 13; `check`'s `ci_repo`, read from 14, and `branches`, read from 18; and `plan_task`'s `size`, read from 16, and `issue`, read from 17, one issue written as `dispatch://<KEY>`.
-  A write gives a task's `size` as the count (`size="90"`), or as `90m`, `2h` or `1h30m`, and the document holds the count (Stored documents: task attributes, above).
+  A markdown write gives a task's `size` as the count (`size="90"`), or as `90m`, `2h` or `1h30m`, and the document holds the count (Stored documents: task attributes, above).
   A build at version 18 reads all five.
   It refuses a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue` into a document that does not already hold it, while it takes a write into a document that already holds it, and it sets a size as the release before does, its count followed by `m` (Stored documents: task attributes, above).
   So the first write that introduces one of those four needs a process of this build, and while the release rolls such a write is refused whenever it reaches a process of 18.
@@ -2793,6 +2793,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Migration `20261212000635` moved `size` from being creatable at 16 to 19, because no build before this raise writes it in the integer form: such a build writes a size as the release before does, its count followed by `m` (Stored documents: task attributes, above).
   Migration `20261216095308` moves every block type from 18 to 19, so this release creates all five (The type migrations of the block schema, below).
   A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
+  This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
   The roll from 18 to 19 makes no page read-only: this build registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
 
 - **Stored documents: what a build does not know.**
@@ -3166,8 +3167,9 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   It reads a head's CI through one function (`checkStatesCIAt`, `api/check_states_ci.go`), a `cistore.Reader` that finds the record under any case of the repository's name, separate from the merge window's reader; with NATS off it has no reader, and each check CI proves reads `unknown` for `read_failed`.
   The results route still reads that CI from GitHub (`GET /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), so for as long as it reads GitHub while the settler reads the listener's record, `dispatch results` and a stored state can name two states of one check at one head where GitHub and the record differ, and the stored state follows the record.
 
-  - **This release appends no `check.state_changed`** for a change: `legion-envoy-v37.0.0`, the release a rollback reaches, knows no such type, so a page of it offers its reload banner for one sent live and its Activity tab fails on one stored.
-    A release may append it again once its rollback target knows the type; it then has to publish the states this release stored, each with `event_seq` 0.
+  - **This release appends no `check.state_changed`** for a change.
+    A page of `legion-envoy-v37.0.0` knows no such type: it offers its reload banner for one sent live and its Activity tab fails on one stored, so no release whose rollback reaches `legion-envoy-v37.0.0` may append it.
+    A rollback of a release that serves block schema 19 reaches `legion-envoy-v40.3.0` or a later release (Stored documents: the elements this release activates, above), which knows the type, so such a release may append it again; it then has to publish the states this release stored, each with `event_seq` 0.
 
   - **A `test` handoff waits for no mark** and stores no `check_states_serial`, as in `legion-envoy-v37.0.0` (`recordHandoff`, `api/handoffs.go`).
     With no serial stored the wait would guard nothing, while its refusal, `503 CHECK_STATES_UNSETTLED`, kept under the request's `Idempotency-Key`, would leave a handoff unrecorded that `legion-envoy-v37.0.0` records, since its clients ask again under the key after every 5xx.

@@ -729,8 +729,9 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
 // of the build at 12, which reads the decision group and creates none of it). This case reads the
 // shipped manifest as it is, so it fails when blocks.json moves a since or a creatable_since of
-// these elements, or stays at a version below 19, where each of the five writes is refused as an
-// element the build reads but cannot write yet.
+// these elements, or stays at a version below 19, where each write of plan_role, ci_repo, issue
+// and branches is refused as an element the build reads but cannot write yet (a build of 18 takes
+// a size and writes it as F0 does; TestAVersionReadListsTaskSizeSkillsAndDocs fails there).
 func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()

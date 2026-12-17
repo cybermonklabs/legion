@@ -45,14 +45,19 @@
 --
 -- Rolling deploy. A build of version 12 to 18 installs a store schema above its own version at its
 -- own version (pmdoc.Install, asOfVersion), so it serves beside this build on one database. A
--- build of version 18 reads each of the five and creates none of them, since their
--- `creatable_since`, 19, is above its version: it reads a document this build wrote one of them
--- into, edits beside it and keeps it, and refuses a write that adds one to a document that holds
--- none. A build below an element's `since` reads a document holding that element as a document it
--- does not know (409 DOC_NEWER_CONTENT). The way back is the image alone, and the store stays at
--- version 19: a build of version 12 to 18 leaves a version schema_migrations records and it has no
--- file of as it is (pgmigrate.Reconcile) and installs the store's schema at its own version, as
--- above. A later return to this release finds the migration recorded and runs nothing.
+-- build of version 18 reads each of the five. It creates none of `plan_role`, `check`'s `ci_repo`
+-- and `branches`, and `plan_task`'s `issue`, since their `creatable_since`, 19, is above its
+-- version: it reads a document this build wrote one of them into, edits beside it and keeps it,
+-- and refuses a write that adds one to a document that holds none. It sets and changes
+-- `plan_task`'s `size` as the release before does, and writes each size as its count followed by
+-- one `m`, which this build reads (pmdoc's refuseUncreatableIn and refuseSetMinutes leave a
+-- `minutes` attribute to that bridge). A build below an element's `since` drops that element
+-- (asOfVersion) and reads a document holding it as a document it does not know (409
+-- DOC_NEWER_CONTENT). The way back is the image alone, to legion-envoy-v40.3.0 or a later release,
+-- the build of 18 that bridges sizes, and the store stays at version 19: that build leaves a
+-- version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile) and
+-- installs the store's schema at its own version, as above. A later return to this release finds
+-- the migration recorded and runs nothing.
 --
 -- It runs once, as the runner applies every file, in one transaction, and the triggers of
 -- 20261109051232 announce the change at its commit, so every running server installs the new

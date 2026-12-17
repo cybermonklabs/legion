@@ -1,7 +1,6 @@
 # Check results
 
-Read it before you decide, qualify, record or carry a check result.
-Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
+Read it before you decide, qualify, record or carry a check result, before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
@@ -12,16 +11,16 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    No pull request is not a pass.
    An unordered merged set or a failed read leaves the answer unknown.
    Results at other heads do not decide those gates.
-   Your checks as tester or reviewer name your branch in `branches`, or else no branch.
-   A check naming no branch is `not yet due`, and not yours, while a part is open.
+   Your checks as tester or reviewer name your branch in `branches`, or, if none does, no branch.
+   A part is a pull request on a branch a check names.
+   A check naming no branch reads `not yet due` while a part is open in its repository: no part's round decides it; at a branch no check names, it fails until no part is open.
    `after_merge` and `default_branch` checks run at their own times, not in a testing round.
    Copy each head's printed `Pull request line` into that head's own pull request body.
 
 2. **Qualify the evidence before using a pass.**
    Require current check words, correct placement, no retraction and no exclusion.
    An ordinary pass and fail at one required head leave the answer unknown until the false evidence is retracted.
-   Read recording sessions in `dispatch results --issue <issue> --json`.
-   Plain output hides the session of a result that names a role.
+   Read recording sessions in `dispatch results --issue <issue> --json`; plain output hides them.
    Read implementation sessions with `git log --format='%h %(trailers:key=Legion-Role,valueonly) %(trailers:key=Omp-Session,valueonly)' <merge base>..<head>`.
    `Legion-Role: implementer` marks implementation commits, and `Omp-Session:` names their sessions.
    Exclude those sessions' passes from tester and reviewer decisions and from architect acceptance.
@@ -37,11 +36,9 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Run checks from one fixed-path clone for your role under `$TMPDIR`.
    Check out each head there.
    If the check needs the workspace itself, run it there instead.
-   Without `-trimpath`, Go's build-cache key includes the package's directory.
-   A new checkout path recompiles it even with a shared `GOCACHE`.
-   Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.
-   Run it in the tree that the check used.
-   If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
+   Without `-trimpath`, a new checkout path recompiles Go packages even with a shared `GOCACHE`.
+   Before recording a result, run `git diff --quiet <head> -- <files the check reads>` in the tree the check used.
+   If no surface reaches the changed path, reuse a rig before asking the architect for one.
    Read observed values from the tested head's own output, never an external expected list or file.
    Expected values can come from outside the head.
    A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
