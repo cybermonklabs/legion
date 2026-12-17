@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // jobMinutesBQ writes a stand-in for bq into a new directory and returns it, to go first on PATH: it
@@ -31,7 +33,7 @@ func jobMinutesBQ(t *testing.T, loads, jobs string, exit int) (dir, log string) 
 	if exit != 0 {
 		script = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + log + "'\necho 'BigQuery error in query operation: Access Denied' >&2\nexit 1\n"
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bq"), []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "bq"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return dir, log
