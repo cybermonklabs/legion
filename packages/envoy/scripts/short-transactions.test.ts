@@ -258,6 +258,7 @@ import {
   type SmallCase,
   SOURCE_COPIED,
   SPANS_AFTER_MS,
+  STAGED_GRAPH,
   STORED_ATTRIBUTION_HELD,
   type StagedProof,
   SWEEP_ELIGIBILITY_MARGIN_S,
@@ -278,6 +279,7 @@ import {
   siteEndpoint,
   sizeUtility,
   spansBoots,
+  stagedGraphSwap,
   stagedOwners,
   stallProblems,
   standingReadError,
@@ -16501,12 +16503,13 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   // the renewal, retry and owed-retry drives, each three stagings of two budget waits (150, 45,
   // 45 s) with their claim's 30 s and 15 s past the call, a 6 s hold and a 125 s claim, then its
   // writer's bound and the commit's (4,494); B1's 1,200 s span and a cold reset (1,500); B2's
-  // copy and build of 1,800 s each, a cold reset, its 120 s PATCH and its 200 s wait for the write
-  // (4,220); B6's cold reset and 600 s span (900); B3's cold reset and 180 s span (480); B5's 780 s
+  // swap of the fixture's staged graph under a 60 s statement bound, a cold reset, its 120 s PATCH
+  // and its 200 s wait for the write (680); B6's cold reset and 600 s span (900); B3's cold reset
+  // and 180 s span (480); B5's 780 s
   // span, within which B7 runs, the longest writer's 780 s bound past it and the commit's 200 s
   // (1,760); eleven statement logs, each two 10 s reloads and three 5 s settling reads (385); and
   // 30 statements of 60 s (1,800).
-  expect(bounds.meaning_cases_s).toBe(20427);
+  expect(bounds.meaning_cases_s).toBe(16887);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -26209,4 +26212,43 @@ test("MH14: a meaning-only drive waits for the block-index window arm to drain t
   expect(only.indexOf('bun "$st_ts" window-backlog --admin-env ST_SMALL_ADMIN')).toBeLessThan(
     only.indexOf("st_lock_wait_phase")
   );
+});
+
+test("MH15: B2 builds no graph: it takes the fixture's staged copy of its project's partition in, under the attach key, in one transaction, and stage-meaning-graph builds that copy once in the restored fixture with meaning_vectors' columns, owners, key, indexes, a check on the project and the server's graph", () => {
+  expect(STAGED_GRAPH).toBe("short_transactions_meaning_graph");
+  expect(stagedGraphSwap("SEED1", "meaning_vectors_p_seed1")).toEqual([
+    'drop table if exists public."meaning_vectors_p_seed1"',
+    "delete from only public.meaning_vectors_default where project_key = 'SEED1'",
+    'alter table public.short_transactions_meaning_graph rename to "meaning_vectors_p_seed1"',
+    'alter index public.short_transactions_meaning_graph_hnsw rename to "meaning_vectors_p_seed1_hnsw"',
+    "alter table public.meaning_vectors attach partition public.\"meaning_vectors_p_seed1\" for values in ('SEED1')",
+  ]);
+  const script = readFileSync(SCRIPT, "utf8");
+  const tail = script.slice(script.indexOf("async function runMeaningCases("));
+  const cases = tail.slice(0, tail.indexOf("\n}\n"));
+  // The undo control: round 19's B2 copied the project's vectors and built their graph itself, a
+  // build its 1,800 s bound cut.
+  expect(cases).not.toContain("create index concurrently");
+  expect(cases).toMatch(
+    /await keyHolder`select pg_advisory_lock\(\$\{MEANING_ATTACH_KEY\}::bigint\)`;\s*try \{\s*await stage\.unsafe\("begin"\);\s*await stage\.unsafe\(`set local statement_timeout = '\$\{MEANING_STATEMENT_LIMIT_S\}s'`\);\s*for \(const statement of stagedGraphSwap\(project, part\)\) await stage\.unsafe\(statement\);\s*await stage\.unsafe\("commit"\);/
+  );
+  const shell = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  const stageGraph = shell.slice(shell.indexOf("st_stage_meaning_graph() {"));
+  const body = stageGraph.slice(0, stageGraph.indexOf("\n}\n"));
+  expect(body).toContain(
+    "generated always as (public.subvector(embedding, 1, 1024)::public.halfvec(1024)) stored"
+  );
+  expect(body).toContain(
+    "constraint short_transactions_meaning_graph_project_check check (project_key = :'project')"
+  );
+  expect(body).toContain(
+    "cross join lateral short_transactions_stage.meaning_vectors_owner(e.kind, e.id) o"
+  );
+  expect(body).toContain(
+    "using hnsw (embedding_prefix public.halfvec_cosine_ops) with (m = 48, ef_construction = 400)"
+  );
+  expect(body.indexOf('alter database :"db" with allow_connections true;')).toBeLessThan(
+    body.indexOf('alter database :"db" with allow_connections false;')
+  );
+  expect(shell).toContain('  stage-meaning-graph) st_stage_meaning_graph "$@" ;;\n');
 });

@@ -5715,9 +5715,18 @@ fill on each kind from its start, after removing the copies of its first 22 batc
 server's batch size (`DISPATCH_MEANING_FILL_BATCH`, else the server's 200, in the record) and a
 cold reset, and pauses it after 20 cursor advances, the kind's end or 240 s, within 1,200 s; each
 kind needs 20 batches that inserted copies, each under the 5 s rule by its measured length, with each kind's and each
-size's p50, p90 and max. `meaning-commit-graphs` (B2) copies the fixture project's vectors into
-its partition and builds its graph itself (the server builds a partition's graph only once the
-fill is done and unpaused), is unproven where that graph is not valid, makes the cache cold and
+size's p50, p90 and max. `meaning-commit-graphs` (B2) takes in the fixture's staged copy of the
+project's partition as that partition, under the attach key, in one transaction under a statement's
+bound: `public.short_transactions_meaning_graph`, which `short-transactions.sh
+stage-meaning-graph` builds once in the restored fixture before `checkpoint` packs it again,
+meaning_vectors' columns, every vector of the project with its owner, the key and the two btree
+indexes the attach takes as the partition's, a check on the project, so the attach scans none of
+its rows, and the project's HNSW graph (m 48, ef_construction 400). The server builds a
+partition's graph only once the fill is done and unpaused, and a build of SEED1's 569,046 vectors
+takes 45 to 50 minutes on 8 CPUs, past the case's bounds, with more memory than PostgreSQL's
+container leaves it; the fixture's fingerprint comment stands, so the staged fixture is the fixture
+its `fixture.json` describes. A fixture without the copy leaves B2 unrun, named. B2 is unproven
+where that graph is not valid, makes the cache cold and
 PATCHes one issue's title, so the server's queue embeds it; it judges the server's commits that
 carried the issue and whose update wrote it, and needs the new vector and its copy written.
 `meaning-repair-cold` (B6) queues a repair of the owner with the most windows after a cold reset
