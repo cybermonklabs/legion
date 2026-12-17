@@ -3944,7 +3944,7 @@ func TestIdentifierDeliveryOwedSQLWaitsOnlyForAttemptsSomethingRunningEnds(t *te
 // settle's related-terms wait (identifierTermStatsOwedSQL) to a real database's reading of the
 // serving process's registration: a check that searched, or timed out, after the process registered
 // owes its project's refresh, and one an earlier process recorded before it, whose refresh that
-// process's stop lost, does not.
+// process's stop lost, does not, nor one whose project holds its totals row.
 func TestIdentifierTermStatsOwedSQLWaitsOnlyForChecksTheServingProcessRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3953,21 +3953,25 @@ func TestIdentifierTermStatsOwedSQLWaitsOnlyForChecksTheServingProcessRecorded(t
 		t.Fatalf("open the settle's database: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `create table search_term_totals (project_key text primary key); insert into search_term_totals values ('IDRT')`); err != nil {
+		t.Fatalf("make the totals table the condition reads: %v", err)
+	}
 	var registered time.Time
 	if err := conn.QueryRow(ctx, `select now() - interval '1 minute'`).Scan(&registered); err != nil {
 		t.Fatalf("read the registration moment: %v", err)
 	}
 	for _, c := range []struct {
-		name, search, reason, madeAgo string
-		owed                          bool
+		name, project, search, reason, madeAgo string
+		owed                                   bool
 	}{
-		{"searched after the serving process registered", "'searched'", "null", "10 seconds", true},
-		{"timed out after it registered", "null", "'timeout'", "10 seconds", true},
-		{"searched before it registered, on an earlier process", "'searched'", "null", "2 minutes", false},
-		{"timed out before it registered", "null", "'timeout'", "2 minutes", false},
+		{"searched after the serving process registered", "IDRF", "'searched'", "null", "10 seconds", true},
+		{"timed out after it registered", "IDRF", "null", "'timeout'", "10 seconds", true},
+		{"searched before it registered, on an earlier process", "IDRF", "'searched'", "null", "2 minutes", false},
+		{"timed out before it registered", "IDRF", "null", "'timeout'", "2 minutes", false},
+		{"searched after it registered, in a project that holds its totals row", "IDRT", "'searched'", "null", "10 seconds", false},
 	} {
 		var n int
-		query := `select count(*) from (values ('IDRF', now() - interval '` + c.madeAgo + `', ` + c.search + `::text, ` + c.reason + `::text)) as c(project_key, created_at, search, reason) where ` + identifierTermStatsOwedSQL
+		query := `select count(*) from (values ('` + c.project + `', now() - interval '` + c.madeAgo + `', ` + c.search + `::text, ` + c.reason + `::text)) as c(project_key, created_at, search, reason) where ` + identifierTermStatsOwedSQL
 		if err := conn.QueryRow(ctx, query, registered).Scan(&n); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
