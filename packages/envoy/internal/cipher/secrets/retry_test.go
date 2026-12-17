@@ -797,3 +797,42 @@ func TestRetryBudgetStopsManyMintsFailingAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestAMintWhoseCallerLeftInARetryWaitIsTheCallersLeaving: a call that failed with a failure it
+// retries, and whose caller then left during the wait before the next attempt, ends with the last
+// attempt's failure and wraps context.Canceled too, as a call its caller cut during an attempt
+// does, so a release can tell that its caller's leaving ended the call; its words stay the
+// failure's own. A call that would not have retried does not wrap it.
+func TestAMintWhoseCallerLeftInARetryWaitIsTheCallersLeaving(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	retry := secrets.NewRetry(metrics.New())
+	retry.Sleep = func(ctx context.Context, _ time.Duration) error {
+		cancel()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	_, err := secrets.GoogleLogin{TokenURL: server.URL, HTTP: server.Client(), Retry: retry}.
+		Mint(ctx, secrets.MintRequest{Type: "google-login", Value: googleLoginValue()})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, secrets.ErrMintUpstream) || secrets.MintAttempts(err) != 1 || strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("Mint whose caller left in the retry wait = %v (attempts %d); want the 503's failure, one attempt, wrapping context.Canceled in no words of its own", err, secrets.MintAttempts(err))
+	}
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	defer refusing.Close()
+	left, stop := context.WithCancel(t.Context())
+	_, err = secrets.GoogleLogin{TokenURL: refusing.URL, HTTP: refusing.Client(), Retry: secrets.NewRetry(metrics.New())}.
+		Mint(left, secrets.MintRequest{Type: "google-login", Value: googleLoginValue()})
+	stop()
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("a refusal Google answered = %v; want no context.Canceled", err)
+	}
+}

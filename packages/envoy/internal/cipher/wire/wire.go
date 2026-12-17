@@ -47,8 +47,9 @@ const HeaderApproverBrowser = "Dispatch-Approver-Browser"
 // writes no line and is counted cancelled; at or past the callers' timeout every stalled request
 // would end that way, and a store that stalls on every request would leave no line at all.
 //
-// A release of a slack-login secret is the exception: once it has taken its chain's lock, its
-// refresh and the write of it run past this bound by RequestWriteMargin
+// A release of a slack-login secret is the exception: once it has its turn at that login in its own
+// broker process, its wait for a database connection and for another broker pod's lock on the
+// login's chain, its refresh and the write of it run past this bound by RequestWriteMargin
 // (secrets.SlackLogin), since a bound that fell between Slack's answer and the write would lose
 // the chain Slack rotated to. When Slack or the database stalls there, the release answers up to
 // 40 seconds from its start, past the callers' 30-second timeout, which then see no 502

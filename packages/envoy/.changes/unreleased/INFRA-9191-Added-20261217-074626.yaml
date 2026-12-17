@@ -23,8 +23,8 @@ body: |-
   A release whose caller went away now writes its `broker: mint failed` line whenever the failure is
   not one the caller's leaving made: a refusal the minter makes before any call, an upstream's
   answer, and every failure of a `slack-login` refresh, which runs on past its caller to the
-  release's bound and `RequestWriteMargin` more. A call the caller's leaving cut short still writes
-  no line and is counted `cancelled`.
+  release's bound and 15 seconds more. A call the caller's leaving cut short, in an attempt or in
+  the wait before the next one, still writes no line and is counted `cancelled`.
 time: 2026-12-17T07:46:26Z
 custom:
   Issue: INFRA-9191

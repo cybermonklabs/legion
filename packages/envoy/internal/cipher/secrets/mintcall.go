@@ -208,11 +208,24 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		}
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
-		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
+		again := retry && resendable && (!served || resendLost)
+		if !again || !mint.again(ctx, attempt, err) {
+			if again && errors.Is(ctx.Err(), context.Canceled) {
+				// The caller left in the wait for the next attempt: the call ends with the last
+				// attempt's failure, which its leaving cut short as it would an attempt.
+				err = &callerLeftError{err: err}
+			}
 			return body, &attemptsError{err: err, attempts: attempt}
 		}
 	}
 }
+
+// callerLeftError is a call's last failure where the caller left in the wait for the next attempt:
+// it says what that failure says, and wraps it and context.Canceled.
+type callerLeftError struct{ err error }
+
+func (e *callerLeftError) Error() string   { return e.err.Error() }
+func (e *callerLeftError) Unwrap() []error { return []error{e.err, context.Canceled} }
 
 // mintAttempt is one attempt of a mintCall, under mintAttemptTimeout within the request's own
 // context. A later attempt reads its body from the request's GetBody. A status other than want
