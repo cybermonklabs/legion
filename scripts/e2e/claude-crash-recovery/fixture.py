@@ -444,6 +444,9 @@ class Case:
         self.journal_row = None
         self.transcript_row = None
         self.after_restore = []
+        # Arguments Claude Code's command line gets after claudelaunch.Argv's, for a row that sets
+        # what the launch cannot set otherwise.
+        self.native_args = []
         # In release mode the journal's records each generation appended, by seq, as read from its
         # file (commits), and the greatest seq the restore left in that file.
         self.appended = {}
@@ -648,7 +651,7 @@ class Case:
         for plugin in plugins:
             args += ['--plugin-dir', str(plugin)]
         args += ['--model', 'claude-sonnet-4-5', '--session-id' if seed else '--resume', self.sid,
-                 '--append-system-prompt-file', str(self.prompt)]
+                 '--append-system-prompt-file', str(self.prompt)] + self.native_args
         environ = dict(PATH=os.environ['PATH'], SHELL='/bin/bash', TERM='dumb', HOME=str(self.d / 'home'),
                        TMPDIR=str(self.inboxtmp), CLAUDE_CONFIG_DIR=str(self.config), CLAUDE_CODE_DISABLE_CRON='1',
                        CLAUDE_CODE_RESUME_INTERRUPTED_TURN='0', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
