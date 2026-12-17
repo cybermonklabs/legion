@@ -143,11 +143,12 @@ func TestATaskProgressResumeRunsNoRound(t *testing.T) {
 }
 
 // A wake that comes with a pause, before the loop takes either, is not lost. The loop is held in
-// its waiting hook after its boot round, before it waits; an issue is owed, the loop's wake
-// signalled and a pause asked, and once both signals have left their channels the loop goes on to
-// wait, so it takes them together. That pass holds under the pause and runs no round; once resumed,
-// the loop runs the round the wake earned and counts the issue. A pause and its resume with no wake
-// run no round (TestATaskProgressResumeRunsNoRound).
+// its waiting hook at its first rest, after its boot round (RunWoken also reports the boot attempt
+// to the hook, armed for at once, before it runs); an issue is owed, the loop's wake signalled and a
+// pause asked, and once both signals have left their channels the loop goes on to wait, so it takes
+// them together. That pass holds under the pause and runs no round; once resumed, the loop runs the
+// round the wake earned and counts the issue. A pause and its resume with no wake run no round
+// (TestATaskProgressResumeRunsNoRound).
 func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -155,13 +156,16 @@ func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
 	hold := newParkOnce(t)
 	var holding atomic.Bool
 	holding.Store(true)
-	service.taskProgressTest = &taskProgressTest{waiting: func(time.Time, bool) {
-		if holding.CompareAndSwap(true, false) {
+	service.taskProgressTest = &taskProgressTest{waiting: func(_ time.Time, armed bool) {
+		if !armed && holding.CompareAndSwap(true, false) {
 			hold.park(0)
 		}
 	}}
 	loop := runTaskProgressLoop(t, service)
-	testwait.Receive(t, "the loop to be held before it waits after its boot round", hold.parked)
+	testwait.Receive(t, "the loop to be held at its first rest, after its boot round", hold.parked)
+	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
+		t.Fatalf("held at its first rest the worker reads %s, want %s", got, want)
+	}
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
 	loop.wake()
 	answered := pauseInTheBackground(t, service)
@@ -185,6 +189,94 @@ func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
 	loop.awaitRounds(t, 2, "the loop to end the round the wake earned")
 	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=2 last=2:owed:no drift"; got != want {
 		t.Fatalf("after the resume the worker reads %s, want %s", got, want)
+	}
+}
+
+// A signal a round already served earns no second round. While a pause holds the loop, an issue is
+// owed and the loop's wake signalled; the signal waits in the merged wake, since the loop is held in
+// a pass. The resume ends that pass, which asks to run again at once, so the loop holds both a timer
+// that has fired (the service's clock is a fake, which fires a timer armed for a moment it has
+// reached at once) and the waiting signal, and takes them in an order Go's select picks at random.
+// When it takes the timer first, the round it runs counts the issue and the signal is left for the
+// pass after it, whose round would read nothing new. The test runs this ten times and then holds the
+// real clock for a span: the loop must have ended exactly one round for each, and make no statement
+// in the span.
+//
+// Control: with every pass after the boot running a round, a timer taken before its signal leaves a
+// round more for that signal, which one of the ten turns shows with all but a 1 in 1,024 chance.
+func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, counter, _ := tracedTaskProgressService(t, database)
+	loop := runTaskProgressLoop(t, service)
+	loop.awaitRounds(t, 1, "the loop to end its boot round")
+	const turns = 10
+	for turn := 1; turn <= turns; turn++ {
+		pauseWorker(t, service)
+		key := seedUncountedIssue(t, database, turn, oneOfTwo)
+		loop.wake()
+		testwait.Until(t, "the loop's wake to leave its channel while the pause holds the loop", func() (int, bool) {
+			return len(loop.owed), len(loop.owed) == 0
+		})
+		resumeWorker(t, service)
+		awaitCounted(t, database, key, 1, 2, 1)
+	}
+	before := counter.Count()
+	testwait.Span(t, 2*time.Second,
+		"a round a stale signal ran starts at once after the round before it, and the worker records "+
+			"it only once it ends; the span holds the real clock long past its first statement")
+	if made := counter.Count() - before; made != 0 {
+		t.Errorf("the loop made %d statements after its last round, with nothing owed, want none", made)
+	}
+	if rounds := readWorker(t, service).Rounds; rounds != 1+turns {
+		t.Errorf("the worker has ended %d rounds, want %d: its boot round and one for each wake", rounds, 1+turns)
+	}
+}
+
+// A resume after a pause runs no round early when the round before it left only a retry owed: a
+// boot round whose owe step failed asks for its retry at a due time, and a pause and its resume
+// before that time bring the retry no nearer. The owe step fails because a transaction of the test
+// holds the stamps table, which its bounded transaction waits on no longer than its lock timeout;
+// the test releases the table once the boot round has ended. The service's clock (Deps.Clock) is a
+// fake the test never moves, so the retry's due time never comes, and the test holds the real
+// clock for a span after the resume, over which the loop makes no statement.
+//
+// Control: with the pause's pass treating the failed owe step's retry as a fresh wake, the resume
+// runs a round inside the span, and this test fails on its statements and its rounds.
+func TestAResumeAfterAFailedOweStepRunsNoRoundBeforeItsRetry(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the stamps table: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table issue_task_progress_rules in access exclusive mode`); err != nil {
+		t.Fatalf("hold the stamps table: %v", err)
+	}
+	service, counter, _ := tracedTaskProgressService(t, database)
+	loop := runTaskProgressLoop(t, service)
+	loop.awaitRounds(t, 1, "the loop to end its boot round, whose owe step the held table fails")
+	if last := readWorker(t, service).LastRound; last == nil || !last.DriftLeft {
+		t.Fatalf("the boot round ended %+v, want it to leave drift: its owe step failed", last)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the stamps table: %v", err)
+	}
+	pauseWorker(t, service)
+
+	before := counter.Count()
+	resumeWorker(t, service)
+	testwait.Span(t, 2*time.Second,
+		"the test's state does not reach a round the resume started early, which the worker records "+
+			"only once it ends; the span holds the real clock long past the first statement such a "+
+			"round makes at once")
+	if made := counter.Count() - before; made != 0 {
+		t.Errorf("the loop made %d statements after the resume, with its retry's due time never reached, want none: the resume ran the retry early", made)
+	}
+	if rounds := readWorker(t, service).Rounds; rounds != 1 {
+		t.Errorf("after the resume the worker has ended %d rounds, want its boot round alone", rounds)
 	}
 }
 

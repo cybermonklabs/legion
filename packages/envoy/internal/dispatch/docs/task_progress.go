@@ -182,14 +182,18 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 }
 
 // runTaskProgressReconciliation is the loop on owed, the wake of TaskProgressOwedChannel, and
-// membership, that of processes.MembershipChannel: a round at each pass, the boot round first,
-// which owes the stamps of other rules at the boot and on the pass after a membership signal.
-// Under the test hooks (taskProgressWorker) it records each round it ends with what started it,
-// and a pause a test asks of it wakes it to rest under the pause between two rounds; without them
-// each of those seams does nothing. A pass that rested under a pause runs no round and keeps the
-// due time the round before it asked for, unless the wake it took carried work as well: a pause and
-// a notification that arrive together are one signal of the merged wake, so that work runs at once
-// when the pause ends.
+// membership, that of processes.MembershipChannel: the boot round first, which owes the stamps of
+// other rules at the boot and on the pass after a membership signal. worked records a signal of
+// either channel until a round begins, so a pass runs a round only at boot, for such a signal, or
+// at the due time the last round asked for. A signal that reached the merged wake while a round
+// already ran after it earns a pass with worked clear, which runs none: that round's snapshot read
+// whatever the signal reported. Under the test hooks (taskProgressWorker) the loop records each
+// round it ends with what started it, and a pause a test asks of it wakes it to rest under the
+// pause between two rounds; without them each of those seams does nothing. A pass that rested under
+// a pause runs no round and keeps its due time, unless it took a signal of either channel with the
+// pause, for a pause and a notification that arrive together are one signal of the merged wake:
+// that work runs at once when the pause ends. changed also stays set after a failed owe step, for
+// the round its retry runs at its due time, which a pause does not bring forward.
 func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membership <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
 	worker := s.hooks.taskProgressWorker()
@@ -201,15 +205,20 @@ func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membe
 		wait time.Duration
 	)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:    duty.MergeWakes(ctx, flagOnWake(ctx, owed, &worked), flagOnWake(ctx, membership, &changed), worker.askedPause()),
+		Wake:    duty.MergeWakes(ctx, flagOnWake(ctx, owed, &worked), flagOnWake(ctx, flagOnWake(ctx, membership, &changed), &worked), worker.askedPause()),
 		Clock:   s.clock,
 		Waiting: s.taskProgressTest.waitingHook(),
 		Pass: func(ctx context.Context) time.Time {
-			if cause != TaskProgressBoot && worker.holdIfPaused(ctx) {
-				if worked.Load() || changed.Load() {
-					return s.clock.Now()
+			if cause != TaskProgressBoot {
+				if worker.holdIfPaused(ctx) {
+					if worked.Load() {
+						return s.clock.Now()
+					}
+					return due
 				}
-				return due
+				if !worked.Load() && (due.IsZero() || s.clock.Now().Before(due)) {
+					return due
+				}
 			}
 			worked.Store(false)
 			driftLeft := false
@@ -424,10 +433,9 @@ pass:
 	return driftLeft
 }
 
-// taskProgressBatchResult is what one batch did: the keys of the issues its snapshot read, in the
-// order of their first owed row, the id of the last row it read, whether it read a full page of
-// rows, how many issues its publish wrote, and whether that publish found an issue still owed
-// anywhere.
+// taskProgressBatchResult is what one batch did. full is whether its snapshot read a whole page of
+// rows, so the pass reads on after last; remaining is whether its publish found an issue still owed
+// anywhere, behind the cursor included.
 type taskProgressBatchResult struct {
 	keys      []string
 	last      int64
