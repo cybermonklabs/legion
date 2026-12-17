@@ -356,11 +356,11 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 }
 
 // TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead: once a pull request merged, the listener's
-// settlement of its final head folds the record into the kept runs, so a rerun that ends after the
-// merge replaces the run kept at the merge; a write of the record that brings no settlement changes
-// no row. A run older than the one kept never replaces it: a record written again after it expired,
-// holding the first attempt alone, leaves the rerun kept. A settlement of an open pull request keeps
-// nothing.
+// settlement of its final head folds the record into the kept runs, so a run the record gains after
+// the merge, from a webhook that still names the pull request, replaces the run kept at the merge; a
+// write of the record that brings no settlement changes no row. A run older than the one kept never
+// replaces it: a record written again after it expired, holding the first attempt alone, leaves the
+// newer run kept. A settlement of an open pull request keeps nothing.
 func TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))

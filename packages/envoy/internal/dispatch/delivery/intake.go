@@ -887,11 +887,14 @@ var errCheckStatesNotMarked = errors.New("the check states of the issues holding
 //
 // Where Dispatch holds the pull request merged at the settled commit, its final head, the
 // settlement then folds the listener's record of that head into the runs Dispatch keeps of it
-// (keepMergedHeadCI, RecordMergedHeadCI), so a run that ended, or was rerun, after the merge
-// reaches them. The fold keeps the higher-ranked of two copies of a run, so a repeat writes nothing,
-// and the keep claims no effect of the delivery. A failure to keep them is errMergedHeadCINotKept,
-// which deliver hands back as well. It reads no setting, so it marks and keeps with no settings
-// saved as well, and it makes no call to GitHub.
+// (keepMergedHeadCI, RecordMergedHeadCI). That catches a run that finished before the merge whose
+// webhook or settlement arrived after it. A run that ends, or is rerun, after the merge reaches no
+// record and so no settlement: GitHub names only open pull requests on a check run, and the
+// listener records a CI delivery that names none nowhere (contracts.GithubCIObservations). The fold
+// keeps the higher-ranked of two copies of a run, so a repeat writes nothing, and the keep claims no
+// effect of the delivery. A failure to keep them is errMergedHeadCINotKept, which deliver hands back
+// as well. It reads no setting, so it marks and keeps with no settings saved as well, and it makes
+// no call to GitHub.
 func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]string) error {
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
