@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
@@ -43,6 +44,15 @@ type Model struct {
 	Pace *modelpace.Caller
 	// Timeout bounds one call, its wait for the pacer included; zero is DefaultTimeout.
 	Timeout time.Duration
+	// Clock sets the call's deadline and measures each try's model time; nil is clock.Real().
+	Clock clock.Clock
+}
+
+func (m Model) clock() clock.Clock {
+	if m.Clock == nil {
+		return clock.Real()
+	}
+	return m.Clock
 }
 
 // deployment is the deployment the model's requests name: an Azure deployment where the endpoint
@@ -111,7 +121,7 @@ func (e *ModelError) Unwrap() error { return e.Err }
 func call[T any](ctx context.Context, m Model, purpose, system, input string, schema json.RawMessage, usable func(T) string) (T, Call, error) {
 	var none T
 	c := Call{Purpose: purpose, Deployment: m.deployment()}
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(m.Timeout, DefaultTimeout))
+	ctx, cancel := context.WithDeadline(ctx, m.clock().Now().Add(cmp.Or(m.Timeout, DefaultTimeout)))
 	defer cancel()
 	var last error
 	for c.Attempts < callTries {
@@ -157,17 +167,21 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
 	if m.Pace != nil {
-		reserved, err := m.Pace.Reserve(ctx, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
+		reservation, err = m.Pace.Reserve(ctx, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
 		if err != nil {
+			var refused *modelpace.ReserveError
+			if errors.As(err, &refused) {
+				c.Queued += refused.Waited
+			}
 			return nil, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", err)}
 		}
-		reservation = reserved
-		c.Queued += reserved.Waited()
+		c.Queued += reservation.Waited()
 	}
+	clk := m.clock()
 	// The run's own bound is the time the call has left after the pacer's wait.
 	left := cmp.Or(m.Timeout, DefaultTimeout)
 	if deadline, ok := ctx.Deadline(); ok {
-		left = time.Until(deadline)
+		left = deadline.Sub(clk.Now())
 	}
 	if left <= 0 {
 		if reservation != nil {
@@ -176,7 +190,7 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 		return nil, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", context.DeadlineExceeded)}
 	}
 	c.Attempts++
-	started := time.Now()
+	started := clk.Now()
 	result, err := agentloop.Run(ctx, agentloop.Request{
 		Model:   m.Model,
 		System:  system,
@@ -185,7 +199,7 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
 		Final:   schema,
 	})
-	c.Elapsed += time.Since(started)
+	c.Elapsed += clk.Now().Sub(started)
 	if reservation != nil && result.Usage.Metered {
 		u := result.Usage
 		reservation.Settle(u.Input + u.CacheWrite + u.CacheRead + u.Output)

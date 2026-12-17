@@ -2,13 +2,10 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -51,22 +48,19 @@ type arrival struct {
 
 func newHeldModel(t *testing.T, standIn string, now func() time.Time) *heldModel {
 	t.Helper()
-	target, err := url.Parse(standIn)
-	if err != nil {
-		t.Fatalf("read the stand-in's URL: %v", err)
-	}
 	held := &heldModel{now: now, open: make(chan struct{}), arrived: make(chan arrival, burstSize)}
-	transport := &http.Transport{}
-	testcleanup.Add(t, transport.CloseIdleConnections)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = transport
+	proxy := standInProxy(t, standIn)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		held.arrived <- arrival{at: held.now(), runes: promptRunes(body)}
+		select {
+		case held.arrived <- arrival{at: held.now(), runes: promptRunes(body)}:
+		case <-r.Context().Done():
+			return
+		}
 		select {
 		case <-held.open:
 		case <-r.Context().Done():
@@ -128,44 +122,21 @@ func refillTime(tokens, perMinute int) time.Duration {
 	return time.Duration(tokens) * time.Minute / time.Duration(perMinute)
 }
 
-// waitsWithoutSettlement is the longest wait of reservations of charges, made at once in that
-// order on a deployment of quota tokens a minute, none of them settled: the control of the burst.
-func waitsWithoutSettlement(t *testing.T, charges []int, quota int) time.Duration {
-	t.Helper()
-	now := time.Now()
-	pacer := modelpace.New(modelpace.Config{
-		Quotas: map[string]int{"reviewer": quota},
-		Now:    func() time.Time { return now },
-		Sleep: func(_ context.Context, d time.Duration) error {
-			now = now.Add(d)
-			return nil
-		},
-	})
-	share := pacer.Join(modelpace.Share{Deployment: modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"}})
-	var longest time.Duration
-	start := now
-	for _, charge := range charges {
-		if _, err := share.Reserve(t.Context(), 0, charge); err != nil {
-			t.Fatalf("reserve %d tokens: %v", charge, err)
-		}
-		longest = now.Sub(start)
-	}
-	return longest
-}
-
 // A burst of Defines waits only until the first calls end. The pacer charges each call its whole
 // reply bound when it starts, so a quota of 200,000 tokens a minute serves only a few Defines at
 // once; each of those ends, after 3 s on the pacer's clock, with 300 output tokens the stand-in
 // reports, and its settlement gives the rest of its charge back. The others reach the stand-in at
-// that moment, not when the quota would have refilled. The waits are read at the stand-in's door,
-// on the pacer's clock, from outside the pacer; which calls fit at once is computed from each
-// request's own prompt. The control: the same charges, none settled, wait for the refill.
+// that moment, not when the quota would have refilled. The arrivals are read at the stand-in's
+// door, on the pacer's clock; which calls fit at once is computed from each request's own prompt.
+// The control is the server's own pacer before the first calls end: it has each waiting call
+// asleep until the refill would serve it, after the first calls take, and the last until the
+// refill of every charge but the quota.
 func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	pacer := modelpace.New(modelpace.Config{Quotas: map[string]int{"reviewer": burstQuota}, Now: fake.Now, Sleep: fake.Sleep})
 	share := pacer.Join(modelpace.Share{Deployment: modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"}})
-	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: burstReply(t)}})
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: burstReply(t)}})
 	held := newHeldModel(t, stand.URL, fake.Now)
 	listenerURL, listener := newRewriteListener(t)
 	group := standInModel(held.url)
@@ -192,7 +163,6 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 			answers <- response
 		}()
 	}
-	// Every Define has either reached the door or waits on the pacer, whose clock stands still.
 	var first []arrival
 	testwait.Until(t, "every Define of the burst at the stand-in's door or asleep on the pacer", func() (string, bool) {
 		for drained := false; !drained; {
@@ -221,16 +191,14 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 		t.Fatalf("the %d tokens the first calls leave, and what refills while they run, serve a call of %d: the burst cannot tell a refund from the refill", left, charge(first[0]))
 	}
 
+	asleep := fake.Armed()
 	fake.Advance(firstCallsTake)
 	close(held.open)
 	rest := make([]arrival, 0, burstSize-len(first))
 	for len(rest) < burstSize-len(first) {
 		rest = append(rest, testwait.Receive(t, "a waiting Define's request at the stand-in", held.arrived))
 	}
-	charges := make([]int, 0, burstSize)
-	for _, came := range first {
-		charges = append(charges, charge(came))
-	}
+	floor := start.Add(refillTime(spent-burstQuota, burstQuota))
 	for _, came := range rest {
 		if spent+charge(came) <= burstQuota {
 			t.Errorf("a call of %d waited though the quota held %d after the calls served at once", charge(came), burstQuota-spent)
@@ -238,7 +206,7 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 		if waited := came.at.Sub(start); waited != firstCallsTake {
 			t.Errorf("a call the quota could not serve at once waited %s, want the %s the first calls took", waited, firstCallsTake)
 		}
-		charges = append(charges, charge(came))
+		floor = floor.Add(refillTime(charge(came), burstQuota))
 	}
 	for range burstSize {
 		response := testwait.Receive(t, "a Define's answer", answers)
@@ -250,12 +218,17 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 		}
 	}
 
-	refill := 0
-	for _, c := range charges {
-		refill += c
+	if len(asleep) != len(rest) || !asleep[0].After(start.Add(firstCallsTake)) || !asleep[len(asleep)-1].Equal(floor) {
+		t.Errorf("before the first calls ended, the pacer had %d calls asleep until %v after the burst, want the %d that waited, each after %s, the last until %s, the refill of all but the quota",
+			len(asleep), durationsSince(start, asleep), len(rest), firstCallsTake, floor.Sub(start))
 	}
-	floor := refillTime(refill-burstQuota, burstQuota)
-	if longest := waitsWithoutSettlement(t, charges, burstQuota); longest < floor || longest <= firstCallsTake {
-		t.Errorf("the same charges, none settled, wait at most %s, want at least %s, the refill of all but the quota, and more than the %s the burst waited", longest, floor, firstCallsTake)
+}
+
+// durationsSince is each of times as its time after start.
+func durationsSince(start time.Time, times []time.Time) []time.Duration {
+	durations := make([]time.Duration, 0, len(times))
+	for _, at := range times {
+		durations = append(durations, at.Sub(start))
 	}
+	return durations
 }

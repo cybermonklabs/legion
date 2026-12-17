@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // standInTokens is what the stand-in reports a text costs in tokens (modeltest's own count).
@@ -157,11 +158,9 @@ func TestATryAgainThatCannotStartInsideTheBoundIsNotMade(t *testing.T) {
 	m := chatModel(stand.URL, "rewriter")
 	m.Timeout = 5 * time.Second
 	// A quota of one and a half tries a minute serves the first try at once, and the second only
-	// about 20 s later, well past the call's bound.
+	// about 20 s later, well past the call's bound; nothing moves the pacer's clock.
 	tokens := rewriteCharge(t)
-	m.Pace = modelpace.New(modelpace.Config{Quotas: map[string]int{"rewriter": tokens + tokens/2}}).Join(modelpace.Share{
-		Deployment: modelpace.Deployment{Kind: "azure", Host: "stand-in", Name: "rewriter"},
-	})
+	m = pacedOn(m, clocktest.New(time.Now()), tokens+tokens/2)
 	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
 	var failure *ModelError
 	if !errors.As(err, &failure) || failure.Fault != agentloop.FaultMalformed {
@@ -186,12 +185,14 @@ func rewriteCharge(t *testing.T) int {
 	return modelpace.Charge(utf8.RuneCountInString(p.system)+utf8.RuneCountInString(p.input), DefaultOutputTokens)
 }
 
-// pacedOn is m paced on a deployment whose quota is quota tokens a minute, on a pacer whose clock
-// is fake's, which stands still until the test moves it, so nothing the calls take refills.
+// pacedOn is m paced on a deployment whose quota is quota tokens a minute, with fake as the clock of
+// the pacer and of m's bound, which stands still until the test moves it, so nothing the calls take
+// refills.
 func pacedOn(m Model, fake *clocktest.Fake, quota int) Model {
 	m.Pace = modelpace.New(modelpace.Config{Quotas: map[string]int{"rewriter": quota}, Now: fake.Now, Sleep: fake.Sleep}).Join(modelpace.Share{
 		Deployment: modelpace.Deployment{Kind: "azure", Host: "stand-in", Name: "rewriter"},
 	})
+	m.Clock = fake
 	return m
 }
 
@@ -209,12 +210,11 @@ func holds(t *testing.T, pace *modelpace.Caller, fake *clocktest.Fake, tokens in
 	return err == nil
 }
 
-// chatServer is a Chat Completions deployment that streams reply in one chunk, then its finish,
+// chatHandler is a Chat Completions deployment that streams reply in one chunk, then its finish,
 // then a chunk that carries usage where usage is not nil, then the stream's end. Where cut, it
 // breaks the stream after the reply's chunk, as a connection lost mid-reply does.
-func chatServer(t *testing.T, reply string, usage map[string]int, cut bool) string {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+func chatHandler(reply string, usage map[string]int, cut bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		send := func(choices []any, usage any) {
 			data, err := json.Marshal(map[string]any{"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": "rewriter", "choices": choices, "usage": usage})
@@ -233,20 +233,30 @@ func chatServer(t *testing.T, reply string, usage map[string]int, cut bool) stri
 			send([]any{}, usage)
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
+	}
+}
+
+// serve is handler's URL on a test server of its own.
+func serve(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return server.URL
 }
 
-// A try records how long it waited for the pacer and how long its model call took, apart: a try
-// that waits for half a minute's tokens records half a minute of queue, and a reply the model
-// holds for 200 ms at least that much of model time.
+// A try records how long it waited for the pacer and how long its model call took, apart, on the
+// model's clock: a try that waits for half a minute's tokens records half a minute of queue, and a
+// reply the model takes 200 ms to give that much of model time.
 func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	const held = 200 * time.Millisecond
-	stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite()), Delay: held}})
-	charge := rewriteCharge(t)
 	fake := clocktest.New(time.Now())
-	m := chatModel(stand.URL, "rewriter")
+	reply := chatHandler(rewriteReply(t, keptRewrite()), nil, false)
+	url := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.Advance(held)
+		reply(w, r)
+	}))
+	charge := rewriteCharge(t)
+	m := chatModel(url, "rewriter")
 	m.Timeout = time.Minute
 	m = pacedOn(m, fake, 2*charge)
 	if _, err := m.Pace.Reserve(t.Context(), 0, 2*charge); err != nil {
@@ -257,8 +267,44 @@ func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	if err != nil || len(rewritten.Calls) != 1 {
 		t.Fatalf("Rewrite = %+v, %v, want the one rewrite call", rewritten.Calls, err)
 	}
-	if got := rewritten.Calls[0]; got.Queued != 30*time.Second || got.Elapsed < held {
-		t.Errorf("the call queued %s and took %s, want 30s of queue, a charge at a quota of two a minute, and at least the %s the model held its reply", got.Queued, got.Elapsed, held)
+	if got := rewritten.Calls[0]; got.Queued != 30*time.Second || got.Elapsed != held {
+		t.Errorf("the call queued %s and took %s, want 30s of queue, a charge at a quota of two a minute, and the %s the model took", got.Queued, got.Elapsed, held)
+	}
+}
+
+// A try the pacer refuses after it waited records that wait as queue too: a settlement's debt,
+// 10 s into the try's wait, makes the wait longer than the time the call has left.
+func TestATryRefusedAfterItWaitedRecordsItsQueue(t *testing.T) {
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
+	charge := rewriteCharge(t)
+	fake := clocktest.New(time.Now())
+	m := pacedOn(chatModel(stand.URL, "rewriter"), fake, charge)
+	m.Timeout = 90 * time.Second
+	spent, err := m.Pace.Reserve(t.Context(), 0, charge)
+	if err != nil {
+		t.Fatalf("spend the minute's quota: %v", err)
+	}
+	type outcome struct {
+		rewritten Rewritten
+		err       error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+		done <- outcome{rewritten, err}
+	}()
+	fake.AwaitArmed(t, "the try's wait for the minute's quota", 1)
+	fake.Advance(10 * time.Second)
+	spent.Settle(2 * charge)
+	got := testwait.Receive(t, "the rewrite's end", done)
+	if !errors.Is(got.err, modelpace.ErrPastDeadline) || len(got.rewritten.Calls) != 1 || got.rewritten.Calls[0].Attempts != 0 {
+		t.Fatalf("Rewrite = %+v, %v, want one call of no try, refused by the pacer", got.rewritten.Calls, got.err)
+	}
+	if queued := got.rewritten.Calls[0].Queued; queued != 10*time.Second {
+		t.Errorf("the refused try recorded %s of queue, want the 10s it waited", queued)
+	}
+	if requests := len(stand.Requests()); requests != 0 {
+		t.Errorf("the stand-in got %d requests, want none", requests)
 	}
 }
 
@@ -266,7 +312,7 @@ func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 // deployment holds after it is the quota less the tokens the stand-in counted, exactly.
 func TestAMeteredTrySettlesToItsUsage(t *testing.T) {
 	good := rewriteReply(t, keptRewrite())
-	stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: good}})
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: good}})
 	charge := rewriteCharge(t)
 	fake := clocktest.New(time.Now())
 	m := pacedOn(chatModel(stand.URL, "rewriter"), fake, charge)
@@ -290,7 +336,7 @@ func TestAMeteredTrySettlesToItsUsage(t *testing.T) {
 // start as message_start's usage and delta as message_delta's.
 func anthropicStream(t *testing.T, reply string, start, delta map[string]int) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		send := func(event string, data any) {
 			encoded, err := json.Marshal(data)
@@ -310,8 +356,6 @@ func anthropicStream(t *testing.T, reply string, start, delta map[string]int) st
 		send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": delta})
 		send("message_stop", map[string]any{"type": "message_stop"})
 	}))
-	t.Cleanup(server.Close)
-	return server.URL
 }
 
 // A metered try on Anthropic Messages, the kind Rewrite and Define's group speaks in production,
@@ -341,61 +385,55 @@ func TestAnAnthropicTrySettlesToItsCacheCountsToo(t *testing.T) {
 	}
 }
 
-// The control of a metered try: a provider that reports zero tokens reports a free call, which
-// gives back the whole charge.
-func TestAMeteredZeroUsageTrySettlesToZero(t *testing.T) {
-	url := chatServer(t, rewriteReply(t, keptRewrite()), map[string]int{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}, false)
-	charge := rewriteCharge(t)
-	fake := clocktest.New(time.Now())
-	m := pacedOn(chatModel(url, "rewriter"), fake, charge)
-	if _, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}); err != nil {
-		t.Fatal(err)
-	}
-	if !holds(t, m.Pace, fake, charge) {
-		t.Errorf("the deployment does not serve its whole quota of %d after a try that reported zero tokens", charge)
-	}
-}
-
-// A try whose provider reported no usage at all keeps its whole reservation, since what it used is
-// unknown: a quota of one try's charge serves nothing after it.
-func TestAnUnmeteredTryKeepsItsReservation(t *testing.T) {
-	url := chatServer(t, rewriteReply(t, keptRewrite()), nil, false)
-	charge := rewriteCharge(t)
-	fake := clocktest.New(time.Now())
-	m := pacedOn(chatModel(url, "rewriter"), fake, charge)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
-	if err != nil || len(rewritten.Calls) != 1 || rewritten.Calls[0].Usage.Metered {
-		t.Fatalf("Rewrite = %+v, %v, want one call with no usage reported", rewritten.Calls, err)
-	}
-	if holds(t, m.Pace, fake, 1) {
-		t.Error("the deployment serves a token after a try that reported no usage, want its whole charge kept")
-	}
-}
-
-// A try whose stream broke before its usage came keeps its whole reservation.
-func TestAnInterruptedStreamKeepsItsReservation(t *testing.T) {
-	url := chatServer(t, strings.Repeat("The rewrite begins ", 50), map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}, true)
-	charge := rewriteCharge(t)
-	fake := clocktest.New(time.Now())
-	m := pacedOn(chatModel(url, "rewriter"), fake, charge)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
-	var failure *ModelError
-	if !errors.As(err, &failure) || len(rewritten.Calls) != 1 || rewritten.Calls[0].Usage.Metered {
-		t.Fatalf("Rewrite = %+v, %v, want one failed call with no usage reported", rewritten.Calls, err)
-	}
-	if holds(t, m.Pace, fake, 1) {
-		t.Error("the deployment serves a token after a try whose stream broke, want its whole charge kept")
+// A try settles only to usage the provider reported: a report of zero tokens is a free call, which
+// gives back the whole charge, and a try the provider reported no usage for, or whose stream broke
+// before its usage came, keeps its whole reservation, since what it used is unknown.
+func TestATrySettlesOnlyToReportedUsage(t *testing.T) {
+	good := rewriteReply(t, keptRewrite())
+	for _, row := range []struct {
+		name  string
+		reply string
+		usage map[string]int
+		cut   bool
+		// keeps says the try keeps its whole charge, so the deployment serves no token after it;
+		// else it gives back the whole charge.
+		keeps bool
+	}{
+		{name: "AMeteredZeroUsageTrySettlesToZero", reply: good, usage: map[string]int{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}},
+		{name: "AnUnmeteredTryKeepsItsReservation", reply: good, keeps: true},
+		{name: "AnInterruptedStreamKeepsItsReservation", reply: strings.Repeat("The rewrite begins ", 50), usage: map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}, cut: true, keeps: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			charge := rewriteCharge(t)
+			fake := clocktest.New(time.Now())
+			m := pacedOn(chatModel(serve(t, chatHandler(row.reply, row.usage, row.cut)), "rewriter"), fake, charge)
+			rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+			var failure *ModelError
+			if (err != nil) != row.cut || (row.cut && !errors.As(err, &failure)) || len(rewritten.Calls) != 1 || rewritten.Calls[0].Usage.Metered == row.keeps {
+				t.Fatalf("Rewrite = %+v, %v, want one call, metered %t, failed %t", rewritten.Calls, err, !row.keeps, row.cut)
+			}
+			if row.keeps && holds(t, m.Pace, fake, 1) {
+				t.Error("the deployment serves a token after the try, want its whole charge kept")
+			}
+			if !row.keeps && !holds(t, m.Pace, fake, charge) {
+				t.Errorf("the deployment does not serve its whole quota of %d after the try", charge)
+			}
+		})
 	}
 }
 
-// A try the pacer served when the call's time was already spent is never sent, so it gives back
-// its whole charge.
+// A try the pacer served when the call's time was spent is never sent, so it gives back its whole
+// charge: the try waits the whole minute of its bound for the deployment to refill.
 func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
-	stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
 	charge := rewriteCharge(t)
 	fake := clocktest.New(time.Now())
 	m := pacedOn(chatModel(stand.URL, "rewriter"), fake, charge)
-	m.Timeout = time.Nanosecond
+	m.Timeout = time.Minute
+	if _, err := m.Pace.Reserve(t.Context(), 0, charge); err != nil {
+		t.Fatalf("spend the minute's quota: %v", err)
+	}
+	fake.MoveAtEachArm(t)
 	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
 	if !errors.Is(err, context.DeadlineExceeded) || len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 0 {
 		t.Fatalf("Rewrite = %+v, %v, want one call of no try, ended on its deadline", rewritten.Calls, err)

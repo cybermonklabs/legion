@@ -158,10 +158,9 @@ func (p *Pacer) Join(share Share) *Caller {
 		d.stated = max(d.stated, share.TokensPerMinute)
 	}
 	if d.bucket == nil {
-		d.bucket = newBucket(now, d.tokensPerMinute())
-	} else {
-		d.bucket.setRate(now, d.tokensPerMinute())
+		d.bucket = newBucket(now, 0)
 	}
+	d.bucket.setRate(now, d.tokensPerMinute())
 	caller := &Caller{pacer: p, buckets: []*bucket{d.bucket}}
 	if share.TokensPerMinute > 0 {
 		caller.buckets = append(caller.buckets, newBucket(now, share.TokensPerMinute))
@@ -175,19 +174,23 @@ func (p *Pacer) Join(share Share) *Caller {
 // needs, takes the limiter's tokens as soon as the limiter serves it, and goes once both have,
 // which a refund (Reservation.Settle) can bring before the limiters refill. A call neither could
 // ever serve, or one they cannot serve inside the time ctx has left as they stand, is refused
-// with ErrPastDeadline when it asks rather than waited on, since waiting would spend the caller's
-// whole window to make no call; a ctx that ends during the wait ends it with ctx's error. A
-// refused or abandoned call gives back the tokens it took and leaves the lines.
+// with ErrPastDeadline when it asks, or later if a settlement's debt makes its wait longer, rather
+// than waited on, since waiting would spend the caller's whole window to make no call; a ctx that
+// ends during the wait ends it with ctx's error. Every refusal is a *ReserveError, which says how
+// long the call waited first. A refused or abandoned call gives back the tokens it took and
+// leaves the lines.
 func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Reservation, error) {
 	p := c.pacer
 	tokens := Charge(promptRunes, replyBound)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	start := p.now()
+	refuse := func(err error) (*Reservation, error) {
+		return nil, &ReserveError{Waited: p.now().Sub(start), Err: err}
+	}
 	for _, b := range c.buckets {
 		if b.paced() && tokens > b.perMinute {
-			// The call costs more than a minute's whole quota, so no wait would ever serve it.
-			return nil, ErrPastDeadline
+			return refuse(ErrPastDeadline)
 		}
 	}
 	w := &waiter{tokens: tokens, owed: slices.Clone(c.buckets)}
@@ -196,8 +199,8 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 	}
 	for {
 		now := p.now()
-		// longest is when the last limiter serves the call, and soonest when the next one does,
-		// at which the call wakes to take that one's tokens.
+		// The call wakes when the next limiter serves it, to take that one's tokens, and its
+		// deadline is weighed against when the last one does.
 		var longest, soonest time.Duration
 		var owed []*bucket
 		for _, b := range w.owed {
@@ -218,22 +221,31 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 		}
 		if deadline, ok := ctx.Deadline(); ok && now.Add(longest).After(deadline) {
 			c.leave(w)
-			return nil, ErrPastDeadline
+			return refuse(ErrPastDeadline)
 		}
 		if err := p.sleepLocked(ctx, w, soonest); err != nil {
 			c.leave(w)
-			return nil, err
+			return refuse(err)
 		}
 	}
 }
 
-// leave gives back w's tokens to each of the caller's limiters that served w, takes w out of the
-// line of each other one, and wakes the calls waiting on each.
+// ReserveError is a call Reserve refused: why (Err, which it unwraps to) and how long the call
+// waited first, on the pacer's clock.
+type ReserveError struct {
+	Waited time.Duration
+	Err    error
+}
+
+func (e *ReserveError) Error() string { return e.Err.Error() }
+
+func (e *ReserveError) Unwrap() error { return e.Err }
+
 func (c *Caller) leave(w *waiter) {
 	now := c.pacer.now()
 	for _, b := range c.buckets {
 		if slices.Contains(w.owed, b) {
-			b.line = slices.DeleteFunc(b.line, func(waiting *waiter) bool { return waiting == w })
+			b.remove(w)
 		} else {
 			b.refill(now)
 			b.give(w.tokens)
@@ -248,12 +260,12 @@ func (c *Caller) leave(w *waiter) {
 func (p *Pacer) sleepLocked(ctx context.Context, w *waiter, d time.Duration) error {
 	sleepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	w.wake, w.woken = cancel, false
+	w.wake = cancel
 	p.mu.Unlock()
 	err := p.sleep(sleepCtx, d)
 	p.mu.Lock()
 	w.wake = nil
-	if w.woken && ctx.Err() == nil {
+	if sleepCtx.Err() != nil && ctx.Err() == nil {
 		return nil
 	}
 	return err
@@ -290,18 +302,14 @@ func (r *Reservation) Settle(tokens int) {
 	r.tokens = tokens
 }
 
-// waiter is one call in the line of each limiter it waits on.
 type waiter struct {
 	tokens int
 	// owed are the limiters that have not served the call yet, in whose lines it waits.
 	owed []*bucket
-	// wake ends the waiter's sleep, nil while it is not asleep; woken says a wake ended it.
-	wake  context.CancelFunc
-	woken bool
+	// wake ends the waiter's sleep, nil while it is not asleep.
+	wake context.CancelFunc
 }
 
-// bucket is one limiter: tokens it refills at perMinute tokens a minute up to a minute's worth,
-// which each call it serves takes, and the line of calls that wait on it, in the order they came.
 type bucket struct {
 	// perMinute is the limiter's rate and its burst; zero or less paces nothing.
 	perMinute int
@@ -309,10 +317,10 @@ type bucket struct {
 	// it held.
 	tokens float64
 	at     time.Time
-	line   []*waiter
+	// line is the calls that wait on the limiter, in the order they came.
+	line []*waiter
 }
 
-// newBucket is a limiter of perMinute tokens a minute that holds a minute's tokens at now.
 func newBucket(now time.Time, perMinute int) *bucket {
 	return &bucket{perMinute: perMinute, tokens: float64(perMinute), at: now}
 }
@@ -326,15 +334,15 @@ func (b *bucket) setRate(now time.Time, perMinute int) {
 		return
 	}
 	b.refill(now)
-	if !b.paced() {
+	if b.paced() {
+		b.tokens = min(b.tokens, float64(perMinute))
+	} else {
 		b.tokens = float64(perMinute)
 	}
 	b.perMinute = perMinute
-	b.tokens = min(b.tokens, float64(perMinute))
 	b.wake()
 }
 
-// refill brings the limiter's tokens up to now.
 func (b *bucket) refill(now time.Time) {
 	elapsed := now.Sub(b.at)
 	if elapsed <= 0 {
@@ -347,7 +355,7 @@ func (b *bucket) refill(now time.Time) {
 }
 
 // wait is how long w must wait at now for the limiter to hold its tokens and those of every call
-// before it in the line: zero where it holds them now.
+// before it in the line, whose tokens w must not take.
 func (b *bucket) wait(now time.Time, w *waiter) time.Duration {
 	if !b.paced() {
 		return 0
@@ -366,27 +374,28 @@ func (b *bucket) wait(now time.Time, w *waiter) time.Duration {
 	return time.Duration(math.Ceil(need * float64(time.Minute) / float64(b.perMinute)))
 }
 
-// take takes w's tokens from the limiter, and w out of its line.
 func (b *bucket) take(w *waiter) {
 	if b.paced() {
 		b.tokens -= float64(w.tokens)
 	}
+	b.remove(w)
+}
+
+func (b *bucket) remove(w *waiter) {
 	b.line = slices.DeleteFunc(b.line, func(waiting *waiter) bool { return waiting == w })
 }
 
 // give adds tokens to the limiter, up to a minute's worth; a negative count takes them, below
-// zero where it must.
+// zero where it must, as a settlement's debt does.
 func (b *bucket) give(tokens int) {
 	if b.paced() {
 		b.tokens = min(float64(b.perMinute), b.tokens+float64(tokens))
 	}
 }
 
-// wake ends the sleep of every call waiting on the limiter, so each reads it again.
 func (b *bucket) wake() {
 	for _, w := range b.line {
 		if w.wake != nil {
-			w.woken = true
 			w.wake()
 		}
 	}

@@ -63,7 +63,6 @@ const (
 // drive runs each caller for span on c, every one asking for its next call as soon as its last
 // was made, as a caller with more to do than its share does, and makes each call to the
 // stand-in's deployment once the pacer lets it go. Each caller is named by its index in callers.
-// No call is settled, so each keeps its whole charge.
 func drive(t *testing.T, c *clock, stand *modeltest.Model, deployment string, callers ...*Caller) {
 	t.Helper()
 	start := c.now
@@ -262,9 +261,6 @@ func TestEachDeploymentHasALimiterOfItsOwn(t *testing.T) {
 	pacer := New(c.config(nil))
 	one := pacer.Join(Share{Deployment: Deployment{Kind: "azure", Host: "models.example", Name: "chat"}, TokensPerMinute: 600})
 	other := pacer.Join(Share{Deployment: Deployment{Kind: "anthropic", Host: "models.example", Name: "chat"}, TokensPerMinute: 600})
-	if one.buckets[0] == other.buckets[0] {
-		t.Fatal("two kinds of one name share a limiter, want one each")
-	}
 	if _, err := one.Reserve(t.Context(), 0, 600); err != nil {
 		t.Fatal(err)
 	}
@@ -281,23 +277,23 @@ func TestAReservationPastItsDeadlineIsRefusedAndTakesNoTokens(t *testing.T) {
 	c := newClock()
 	pacer := New(c.config(map[string]int{"chat": 600}))
 	caller := pacer.Join(Share{Deployment: Deployment{Name: "chat"}, TokensPerMinute: 600})
-	reserve := func(ctx context.Context, tokens int) error {
+	ask := func(ctx context.Context, tokens int) error {
 		_, err := caller.Reserve(ctx, 0, tokens)
 		return err
 	}
 	start := c.now
-	if err := reserve(t.Context(), 400); err != nil || !c.now.Equal(start) {
+	if err := ask(t.Context(), 400); err != nil || !c.now.Equal(start) {
 		t.Fatalf("the first call: %v, waited %s, want served at once from the burst", err, c.now.Sub(start))
 	}
 	ctx, cancel := context.WithDeadline(t.Context(), c.now.Add(time.Second))
 	defer cancel()
-	if err := reserve(ctx, 400); !errors.Is(err, ErrPastDeadline) || !errors.Is(err, context.DeadlineExceeded) {
+	if err := ask(ctx, 400); !errors.Is(err, ErrPastDeadline) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a call that would wait 20s with 1s left: %v, want ErrPastDeadline", err)
 	}
-	if err := reserve(t.Context(), 200); err != nil || !c.now.Equal(start) {
+	if err := ask(t.Context(), 200); err != nil || !c.now.Equal(start) {
 		t.Errorf("a call inside what is left: %v, waited %s, want served at once", err, c.now.Sub(start))
 	}
-	if err := reserve(t.Context(), 601); !errors.Is(err, ErrPastDeadline) {
+	if err := ask(t.Context(), 601); !errors.Is(err, ErrPastDeadline) {
 		t.Errorf("a call past a minute's quota: %v, want ErrPastDeadline", err)
 	}
 }
@@ -364,47 +360,72 @@ func tokensTime(tokens, perMinute int) time.Duration {
 	return time.Duration(tokens) * time.Minute / time.Duration(perMinute)
 }
 
-// A call settled to what it used gives back the rest of its charge at once: two calls of 45,000
-// fill a quota of 100,000 a minute so a third waits, and settling both to 2,000 lets the third
-// go at the moment of the settlement.
-func TestASettledCallRefundsWhatItDidNotUse(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		caller := chatCaller(100_000, 0)
-		start := time.Now()
-		first, second := reserve(t, caller, 45_000), reserve(t, caller, 45_000)
-		third := reserveLater(t.Context(), caller, 45_000)
-		synctest.Wait()
-		if third.returned() {
-			t.Fatalf("a third call of 45,000 with 10,000 left returned (%v), want it to wait", third.err)
-		}
-		first.Settle(2_000)
-		second.Settle(2_000)
-		synctest.Wait()
-		if !third.servedAt(start) {
-			t.Fatalf("after both settled to 2,000 the third call %s, want served at once", third.since(start))
-		}
-	})
+// A refund serves a call that waits: the rest of a settled call's charge goes back to the
+// deployment and to the caller's own ceiling at once, and a call waiting on either goes at the
+// settlement that serves it, not when the limiter would have refilled.
+func TestARefundServesAWaitingCall(t *testing.T) {
+	for _, row := range []struct {
+		name           string
+		quota, ceiling int
+		reserved       []int
+		waiting        int
+		after          time.Duration
+		settledTo      int
+	}{
+		// Two calls of 45,000 fill the quota; the third goes only once both refunds count.
+		{name: "ASettledCallRefundsWhatItDidNotUse", quota: 100_000, reserved: []int{45_000, 45_000}, waiting: 45_000, settledTo: 20_000},
+		// The call waits on its caller's ceiling, with the deployment's quota to spare.
+		{name: "ARefundReachesTheCallersCeilingToo", quota: 200_000, ceiling: 50_000, reserved: []int{45_000}, waiting: 45_000, settledTo: 2_000},
+		// The call has waited 5 s of the 24 s the refill would take.
+		{name: "AWaitingCallGoesWhenARefundComes", quota: 100_000, reserved: []int{90_000}, waiting: 50_000, after: 5 * time.Second, settledTo: 10_000},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				caller := chatCaller(row.quota, row.ceiling)
+				var reservations []*Reservation
+				for _, tokens := range row.reserved {
+					reservations = append(reservations, reserve(t, caller, tokens))
+				}
+				start := time.Now()
+				waiting := reserveLater(t.Context(), caller, row.waiting)
+				time.Sleep(row.after)
+				synctest.Wait()
+				for i, reservation := range reservations {
+					if waiting.returned() {
+						t.Fatalf("the call of %d %s before settlement %d, want it to wait", row.waiting, waiting.since(start), i+1)
+					}
+					reservation.Settle(row.settledTo)
+					synctest.Wait()
+				}
+				if !waiting.servedAt(start.Add(row.after)) {
+					t.Fatalf("the call of %d %s, want served at the last settlement, after %s", row.waiting, waiting.since(start), row.after)
+				}
+			})
+		})
+	}
 }
 
-// A call settled to more than it was charged takes the rest from the deployment as debt, so the
-// next call waits for that rest; one settled to its charge leaves the next call as it was.
+// A call settled to more than it was charged takes the rest from the deployment as debt, below
+// zero where it must, so the next call waits for that rest; one settled to its charge leaves the
+// next call as it was.
 func TestASettledCallThatUsedMoreTakesTheRestAsDebt(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		used int
-		wait time.Duration
+		name                 string
+		reserved, used, next int
+		wait                 time.Duration
 	}{
-		{"used its charge", 45_000, 0},
-		{"used 15,000 more", 60_000, tokensTime(15_000, 100_000)},
+		{"used its charge", 45_000, 45_000, 55_000, 0},
+		{"used 15,000 more", 45_000, 60_000, 55_000, tokensTime(15_000, 100_000)},
+		{"a debt below zero", 90_000, 130_000, 10_000, tokensTime(40_000, 100_000)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				caller := chatCaller(100_000, 0)
-				reserve(t, caller, 45_000).Settle(row.used)
+				reserve(t, caller, row.reserved).Settle(row.used)
 				start := time.Now()
-				reserve(t, caller, 55_000)
+				reserve(t, caller, row.next)
 				if got := time.Since(start); got != row.wait {
-					t.Errorf("a call of 55,000 after a call of 45,000 that used %d waited %s, want %s", row.used, got, row.wait)
+					t.Errorf("a call of %d after a call of %d that used %d waited %s, want %s", row.next, row.reserved, row.used, got, row.wait)
 				}
 			})
 		})
@@ -431,27 +452,6 @@ func TestARefundStopsAtAMinutesTokens(t *testing.T) {
 	})
 }
 
-// A settlement refunds the caller's own ceiling as well as the deployment: a call that waits on
-// its caller's ceiling, with the deployment's quota to spare, goes once the call before it is
-// settled.
-func TestARefundReachesTheCallersCeilingToo(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		caller := chatCaller(200_000, 50_000)
-		start := time.Now()
-		first := reserve(t, caller, 45_000)
-		next := reserveLater(t.Context(), caller, 45_000)
-		synctest.Wait()
-		if next.returned() {
-			t.Fatalf("a call of 45,000 with 5,000 of the ceiling left returned (%v), want it to wait", next.err)
-		}
-		first.Settle(2_000)
-		synctest.Wait()
-		if !next.servedAt(start) {
-			t.Fatalf("after the first settled to 2,000 the next call %s, want served at once", next.since(start))
-		}
-	})
-}
-
 // A reservation never settled keeps its whole charge: the third call of 45,000 against a quota
 // of 100,000 a minute waits for the 35,000 it lacks to refill, and says how long it waited.
 func TestAReservationNeverSettledKeepsItsCharge(t *testing.T) {
@@ -467,28 +467,6 @@ func TestAReservationNeverSettledKeepsItsCharge(t *testing.T) {
 		}
 		if got := third.Waited(); got != want {
 			t.Errorf("the third call says it waited %s, want %s", got, want)
-		}
-	})
-}
-
-// A call already waiting for the deployment's tokens goes at the moment a refund brings them, not
-// when the deployment would have refilled them.
-func TestAWaitingCallGoesWhenARefundComes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		caller := chatCaller(100_000, 0)
-		start := time.Now()
-		first := reserve(t, caller, 90_000)
-		waiting := reserveLater(t.Context(), caller, 50_000)
-		time.Sleep(5 * time.Second)
-		synctest.Wait()
-		if waiting.returned() {
-			t.Fatalf("a call of 50,000 with 10,000 left returned (%v) within 5 s, want it to wait", waiting.err)
-		}
-		first.Settle(10_000)
-		synctest.Wait()
-		if !waiting.servedAt(start.Add(5 * time.Second)) {
-			t.Fatalf("the waiting call %s, want served at the refund, after 5s, and not at the refill, after %s",
-				waiting.since(start), tokensTime(40_000, 100_000))
 		}
 	})
 }
@@ -537,11 +515,40 @@ func TestAnAbandonedWaitHoldsNoCallBehindIt(t *testing.T) {
 		}
 		cancel()
 		synctest.Wait()
-		if !abandoned.returned() || !errors.Is(abandoned.err, context.Canceled) {
-			t.Fatalf("the abandoned call %s, want it ended with context.Canceled", abandoned.since(start))
+		var refused *ReserveError
+		if !abandoned.returned() || !errors.Is(abandoned.err, context.Canceled) || !errors.As(abandoned.err, &refused) || refused.Waited != time.Second {
+			t.Fatalf("the abandoned call %s, want it ended with context.Canceled after it waited 1s", abandoned.since(start))
 		}
 		if !behind.servedAt(start.Add(time.Second)) {
 			t.Fatalf("the call behind %s, want served when the call ahead left, after 1s", behind.since(start))
+		}
+	})
+}
+
+// A call abandoned after its deployment served it, while it still waits on its caller's ceiling,
+// gives the deployment back the tokens it took: another caller of the deployment then goes at once.
+func TestAnAbandonedCallGivesBackWhatItsDeploymentServed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pacer := New(Config{Quotas: map[string]int{"chat": 100_000}})
+		deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
+		group := pacer.Join(Share{Deployment: deployment, TokensPerMinute: 40_000})
+		other := pacer.Join(Share{Deployment: deployment})
+		reserve(t, group, 35_000)
+		ctx, cancel := context.WithCancel(t.Context())
+		held := reserveLater(ctx, group, 35_000)
+		synctest.Wait()
+		if held.returned() {
+			t.Fatalf("a call of 35,000 with 5,000 of its ceiling left returned (%v), want it to wait", held.err)
+		}
+		cancel()
+		synctest.Wait()
+		if !held.returned() || !errors.Is(held.err, context.Canceled) {
+			t.Fatalf("the abandoned call %s, want it ended with context.Canceled", held.since(time.Now()))
+		}
+		start := time.Now()
+		reserve(t, other, 65_000)
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("another caller's call of 65,000 waited %s after the abandoned call left: the deployment kept the 35,000 it had served it", waited)
 		}
 	})
 }
@@ -550,9 +557,9 @@ func TestAnAbandonedWaitHoldsNoCallBehindIt(t *testing.T) {
 // in the deployment's line: the answerer, with the deployment's quota as its own, beside Rewrite
 // and Define's group under a lower ceiling, as the server joins the two, goes once the deployment
 // has refilled what the calls before it took, however long the group's calls wait on the group's
-// ceiling; and a call the deployment cannot serve inside its deadline is refused when it asks, not
-// after it has waited. Each group call is charged a rewrite's 34,000 tokens and each answerer call
-// 10,000.
+// ceiling. A group call refused on its ceiling leaves the deployment's line, and a call the
+// deployment cannot serve inside its deadline is refused when it asks, not after it has waited.
+// Each group call is charged a rewrite's 34,000 tokens and each answerer call 10,000.
 func TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine(t *testing.T) {
 	const groupCall, answererCall = 34_000, 10_000
 	for _, row := range []struct {
@@ -568,6 +575,10 @@ func TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine(t *testing.T) {
 		{name: "group calls bounded at 120 s", quota: 100_000, ceiling: 46_000, calls: 4, groupBound: 120 * time.Second, answerBound: 30 * time.Second, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
 		{name: "a higher ceiling", quota: 100_000, ceiling: 50_000, calls: 4, groupBound: 120 * time.Second, answerBound: 30 * time.Second, served: tokensTime(4*groupCall+answererCall-100_000, 100_000)},
 		{name: "a deadline the deployment cannot meet", quota: 100_000, ceiling: 40_000, calls: 4, answerBound: 20 * time.Second, refused: true},
+		// Each waiting call wakes when its next limiter serves it, not its last.
+		{name: "a line past a minute's worth", quota: 100_000, ceiling: 40_000, calls: 5, served: tokensTime(5*groupCall+answererCall-100_000, 100_000)},
+		// The fourth group call needs 144 s on the ceiling, so it is refused when it asks.
+		{name: "a group call refused on its ceiling leaves the line", quota: 100_000, ceiling: 40_000, calls: 4, groupBound: 120 * time.Second, served: tokensTime(3*groupCall+answererCall-100_000, 100_000)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

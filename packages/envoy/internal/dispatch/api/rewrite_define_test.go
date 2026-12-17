@@ -65,17 +65,28 @@ func standInModel(url string) reviewer.Model {
 	}
 }
 
-// servedAs is the URL of a proxy in front of the stand-in at standIn that answers each reply as
-// served by served: it writes served, as its JSON string, in place of named, the model each
-// request names, as its JSON string too, as an Azure deployment or a gateway alias answers with
-// the model behind it. Its requests go on a transport of its own, never http.DefaultTransport,
-// whose idle connections another test's server can close under it.
-func servedAs(t *testing.T, standIn, named, served string) string {
+// standInProxy is a reverse proxy to the stand-in at standIn. Its requests go on a transport of its
+// own, never http.DefaultTransport, whose idle connections another test's server can close under
+// it.
+func standInProxy(t *testing.T, standIn string) *httputil.ReverseProxy {
 	t.Helper()
 	target, err := url.Parse(standIn)
 	if err != nil {
 		t.Fatalf("read the stand-in's URL: %v", err)
 	}
+	transport := &http.Transport{}
+	testcleanup.Add(t, transport.CloseIdleConnections)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = transport
+	return proxy
+}
+
+// servedAs is the URL of a proxy in front of the stand-in at standIn that answers each reply as
+// served by served: it writes served, as its JSON string, in place of named, the model each
+// request names, as its JSON string too, as an Azure deployment or a gateway alias answers with
+// the model behind it.
+func servedAs(t *testing.T, standIn, named, served string) string {
+	t.Helper()
 	from, err := json.Marshal(named)
 	if err != nil {
 		t.Fatal(err)
@@ -85,10 +96,7 @@ func servedAs(t *testing.T, standIn, named, served string) string {
 		t.Fatal(err)
 	}
 	from, to = append([]byte(`"model":`), from...), append([]byte(`"model":`), to...)
-	transport := &http.Transport{}
-	testcleanup.Add(t, transport.CloseIdleConnections)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = transport
+	proxy := standInProxy(t, standIn)
 	proxy.ModifyResponse = func(response *http.Response) error {
 		body, err := io.ReadAll(response.Body)
 		_ = response.Body.Close()
