@@ -1827,46 +1827,74 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 }
 
-// C implements, its own reviewer reviews it, and C's own pull request merged. A rejection of a pull
-// request the issue links is of work that is not C's own, so C's merge says nothing of it: it is
-// applied as before, and C's reviewer is told nothing of main. A rejection of C's own pull request
-// is the failure of main: it is not applied, and the reviewer is told once.
+// C is the task that merges, its issue links the pull request L, and C's reviewer approved C's own
+// pull request at its head, which then merged. A maintainer requests changes on L, through the
+// review round that works the issue's links.
 //
-// The fault it catches is a linked pull request's rejection judged by the task's own merged pull
-// request, under which unmerged linked work is called the failure of main.
-func TestALinkedPullRequestsRejectionIsNotJudgedByTheOwnMerge(t *testing.T) {
+//   - C implements: L is work that is not C's own, so C's merge says nothing of it. The rejection is
+//     applied, C goes back to its implementer to work L, and nobody is told of main.
+//   - C implements nothing and reviews A, whose own pull request merged: C fails its inputs, never
+//     itself, and every input it fails is merged, so the failure is main's. A is not sent back, C
+//     does not wait for an attestation, and C's reviewer is told once.
+//
+// The faults it catches are a linked rejection judged by C's own merged pull request, under which
+// unmerged L is called the failure of main, and a linked rejection that skips the failure-of-main
+// check of a task that implements nothing, under which C waits for an attestation no return brings.
+func TestALinkedPullRequestsRejectionIsJudgedByWhatTheTaskFails(t *testing.T) {
 	t.Parallel()
-	for _, linked := range []bool{true, false} {
-		name := "a rejection of the task's own pull request"
-		if linked {
-			name = "a rejection of a linked pull request"
+	for _, implements := range []bool{true, false} {
+		name := "a task that implements nothing"
+		if implements {
+			name = "a task that implements"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newAttestationFixture(t,
-				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
-			pr := f.pulls["c"]
-			pr.State = record.PullRequestMerged
-			seedPR(t, f.pool, pr)
+			var f *attestationFixture
+			if implements {
+				f = newAttestationFixture(t,
+					planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			} else {
+				f = newAttestationFixture(t,
+					planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+					planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				merged := f.pulls["a"]
+				merged.State = record.PullRequestMerged
+				seedPR(t, f.pool, merged)
+			}
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			linkDeploy(t, f.pool, apply, f.issue.Key, "", 2, "fix/deploy")
+			own := f.pulls["c"]
+			if implements {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", own.HeadSHA)
+				})
+			}
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
-			row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
-			row.Decision = &record.ReviewDecision{State: "changes_requested", Head: pr.HeadSHA}
-			var applied bool
-			onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) (err error) {
-				applied, err = f.engine.rejectedAttestation(ctx, tx, s, row, linked)
-				return err
-			})
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			mustTake(t, "the approval of C's own pull request", apply("approve-own", intake.PullRequestReview{Repo: own.Repo, Number: own.Number,
+				State: "approved", CommitID: own.HeadSHA, HeadSHA: own.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C is right."}))
+			own.State = record.PullRequestMerged
+			seedPR(t, f.pool, own)
+			mustTake(t, "the request for changes on L", apply("reject-linked", intake.PullRequestReview{Repo: deployLink.Repo, Number: deployLink.Number,
+				State: "changes_requested", CommitID: "head-6990", HeadSHA: "head-6990", Author: "maintainer", AuthorCanWrite: true, Body: "L fails."}))
+			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			told := 0
 			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-				if strings.Contains(message.Body, "failure is main's") {
+				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
 					told++
 				}
 			}
-			if linked && (!applied || told != 0) {
-				t.Fatalf("the linked rejection: applied %t, told %d times; want it applied, told nothing", applied, told)
+			if c := tasks["c"]; implements && (c.Place != stepPlace(1) || c.Counts.Pass <= before.Counts.Pass || told != 0) {
+				t.Fatalf("C, which implements, after the request for changes on L = %+v, told %d times; want it sent back to its implementer, told nothing", c, told)
 			}
-			if !linked && (applied || told != 1) {
-				t.Fatalf("the rejection of C's own merged pull request: applied %t, told %d times; want it not applied, told once", applied, told)
+			if implements {
+				return
+			}
+			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+				t.Fatalf("A, whose own pull request merged, after the request for changes on L = %+v, want it passed and not returned", a)
+			}
+			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || told != 1 {
+				t.Fatalf("C, which implements nothing, after the request for changes on L = %+v, told %d times; want no attestation wait, told once", c, told)
 			}
 		})
 	}
