@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // hubRig is a delivery hub on the API test server: the handler a test writes through, the store
@@ -980,7 +981,7 @@ func applyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta Deliv
 	return raw
 }
 
-// truncateChanges empties the delivery change log and restarts its numbering, as e2e/seed.ts:150's
+// truncateChanges empties the delivery change log and restarts its numbering, as e2e/reset.ts's
 // reset does.
 func truncateChanges(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1881,7 +1882,7 @@ func appendHubEvent(t *testing.T, rig *hubRig, event model.Event) model.Event {
 // is what Broker.Append writes: one QueueAppend on a batch of its own.
 func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) model.Event {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -1925,7 +1926,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	// the reset is left for a move after it to answer.
 	rig.settlePastQuiet(t)
 
-	// The event log restarts at id 1, as e2e/seed.ts:20 and :150 reset it; then a title the view
+	// The event log restarts at id 1, as e2e/reset.ts resets it; then a title the view
 	// names changes, its event (id 1) below the relay's cursor.
 	firstReset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {

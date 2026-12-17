@@ -15,11 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -72,20 +74,25 @@ var checkKinds = map[string]checkClass{
 		values: goWords(&model.Scopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",
 		clauseReason: "api.tokenScopes checks the dependency inline while handling HTTP, with no standalone predicate",
 	},
-	"artifact_reviews.artifact_reviews_kind_check":                             words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
-	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
-	"ask_rewrites.ask_rewrites_state_check":                                    words("model.RewriteStates", goWords(&model.RewriteStates), false),
-	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
-	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
-	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
-	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
-	"delivery_run_jobs.delivery_run_jobs_conclusion_check":                     words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
-	"delivery_runs.delivery_runs_conclusion_check":                             words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
-	"delivery_runs.delivery_runs_kind_check":                                   words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
-	"design_gates.design_gates_step_check":                                     reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
-	"embedding_window_states.embedding_window_states_kind_check":               words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
-	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
+	"artifact_reviews.artifact_reviews_kind_check":                 words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
+	"artifacts.artifacts_role_check":                               reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
+	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
+	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
+	"check_states.check_states_state_check":                        words("model.PassStandsYes, PassStandsNo and PassStandsUnknown, the answers passStandsOf gives and the check states settler stores (upsertCheckState)", func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
+	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
+	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
+	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
+	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
+	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),
+	"github_read_attempts.github_read_attempts_read_check":         words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
+	"github_repository_visibility.github_repository_visibility_visibility_check": words(
+		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
+		visibilityWords, false),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
@@ -175,6 +182,13 @@ var checkKinds = map[string]checkClass{
 		listed:       "one element that holds a comma, such as C12345678,G87654321, which the comma-joined match admits and slackChannel refuses",
 		listedReason: "access.SetSlackChannels refuses such an element with slackChannel before any write, so no stored row holds one",
 	},
+	"browser_principals.browser_principals_issuer_check":       testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/browser_principals.go) apply before binding", principalIssuerRows),
+	"browser_principals.browser_principals_subject_check":      testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/browser_principals.go) apply before binding", principalSubjectRows),
+	"github_connections.github_connections_access_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("access_token")),
+	"github_connections.github_connections_check1": testedBy(
+		"auth.Principal.Valid: a connection's issuer and subject are the verified browser principal the link routes take (routes/github_link.go's browserPrincipal), which a sign-in binds, and an IAP assertion names, only when Valid",
+		principalRows),
+	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
 
 	// Database invariants are grouped by the reason they have no Go mirror.
 	"embedder_active.embedder_active_one_check":                                       singleton,
@@ -207,9 +221,15 @@ var checkKinds = map[string]checkClass{
 	"broker_revocations.broker_revocations_issuer_check":                              canonicalText,
 	"broker_revocations.broker_revocations_subject_check":                             canonicalText,
 	"check_result_retractions.check_result_retractions_reason_check":                  canonicalText,
+	"check_state_serials.check_state_serials_serial_check":                            numericInvariant,
+	"check_state_sets.check_state_sets_head_sha_check":                                onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckStateSet); no Go predicate checks the stored commit"),
+	"check_states.check_states_check_block_id_check":                                  canonicalText,
+	"check_states.check_states_head_sha_check":                                        onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckState); no Go predicate checks the stored commit"),
+	"check_states_owed.check_states_owed_failures_check":                              numericInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
+	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
 	"comment_thread_follows.comment_thread_follows_session_id_check":                  canonicalText,
 	"comment_watermarks.comment_watermarks_one_owner":                                 rowInvariant,
 	"comments.comments_one_owner":                                                     rowInvariant,
@@ -229,9 +249,16 @@ var checkKinds = map[string]checkClass{
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
 	"event_horizon.event_horizon_id_check":                                            singleton,
 	"events.events_one_owner":                                                         rowInvariant,
+	"github_connections.github_connections_check":                                     rowInvariant,
+	"github_connections.github_connections_check2":                                    rowInvariant,
+	"github_connections.github_connections_connection_generation_check":               numericInvariant,
+	"github_connections.github_connections_token_generation_check":                    numericInvariant,
 	"github_read_attempts.github_read_attempts_cause_when_failed":                     rowInvariant,
+	"github_repository_generations.github_repository_generations_generation_check":    numericInvariant,
+	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
+	"handoffs.handoffs_check_states_serial_check":                                     numericInvariant,
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
 	"issue_components.issue_components_check":                                         rowInvariant,
 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
@@ -247,6 +274,9 @@ var checkKinds = map[string]checkClass{
 	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
 	"legion_reads.legion_reads_check":                                                 rowInvariant,
 	"machine_login_revocations.machine_login_revocations_email_check":                 canonicalText,
+	"meaning_vectors_fill.meaning_vectors_fill_backup_ref_check":                      canonicalText,
+	"meaning_vectors_fill.meaning_vectors_fill_check":                                 rowInvariant,
+	"meaning_vectors_fill.meaning_vectors_fill_singleton_check":                       singleton,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check":                         rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check1":                        rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check2":                        rowInvariant,
@@ -311,6 +341,8 @@ var checkKinds = map[string]checkClass{
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
+	"search_items_bm25_counts.search_items_bm25_counts_elements":                      rowInvariant,
+	"search_items_bm25_fill.search_items_bm25_fill_singleton_check":                   singleton,
 	"search_items_fill.search_items_fill_singleton_check":                             singleton,
 	"search_items_queue.search_items_queue_kind_check":                                onlySQL("search item triggers write the queue; Go reads and drains it"),
 	"search_opened_hits.search_opened_hits_rank_check":                                numericInvariant,
@@ -381,6 +413,10 @@ func stringsOf[S ~string](values []S) []string {
 		words[i] = string(value)
 	}
 	return words
+}
+
+func visibilityWords() []string {
+	return append([]string{""}, stringsOf(githubauthority.Visibilities)...)
 }
 
 func mergeBotOutcomeKinds() []string {
@@ -488,6 +524,40 @@ func projectKeyRows() []storetest.CheckRow {
 func handoffPhaseRows() []storetest.CheckRow {
 	return storetest.StringCheckRows("phase", regexp.MustCompile(contracts.HandoffPhasePattern).MatchString,
 		"", "a", "a2-b", strings.Repeat("a", 32), strings.Repeat("a", 33), "-a", "1a", "A", "a_b", "a\n")
+}
+
+func principalIssuerRows() []storetest.CheckRow {
+	return storetest.StringCheckRows("issuer", func(issuer string) bool {
+		return auth.Principal{Issuer: issuer, Subject: "subject"}.Valid()
+	}, "", " ", "https://issuer.example")
+}
+
+func principalSubjectRows() []storetest.CheckRow {
+	return storetest.StringCheckRows("subject", func(subject string) bool {
+		return auth.Principal{Issuer: "https://issuer.example", Subject: subject}.Valid()
+	}, "", " ", "subject")
+}
+
+func principalRows() []storetest.CheckRow {
+	principals := []auth.Principal{
+		{}, {Issuer: "https://issuer.example"}, {Subject: "subject"}, {Issuer: "https://issuer.example", Subject: "subject"}, {Issuer: " ", Subject: " "},
+	}
+	rows := make([]storetest.CheckRow, 0, len(principals))
+	for _, principal := range principals {
+		rows = append(rows, storetest.CheckRow{
+			Name:   fmt.Sprintf("issuer=%q subject=%q", principal.Issuer, principal.Subject),
+			Values: map[string]any{"issuer": principal.Issuer, "subject": principal.Subject}, Go: principal.Valid(),
+		})
+	}
+	return rows
+}
+
+func sealedTokenRows(column string) func() []storetest.CheckRow {
+	return func() []storetest.CheckRow {
+		// A NULL token is a connection with no such token.
+		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
+			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
+	}
 }
 
 func causeLengthRows() []storetest.CheckRow {

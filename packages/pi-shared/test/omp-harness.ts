@@ -32,6 +32,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
+import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
@@ -55,7 +56,10 @@ export type Cleanup = (() => Promise<void>)[];
 /**
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
- * a case writes none of them.
+ * a case writes none of them, and its extension loader's parse cache starts as the fullest one an
+ * earlier home of the same binary left (omp-parse-cache.ts), so a start parses no extension source
+ * an earlier start parsed. The home leaves its own parse cache for the next once the case's later
+ * cleanup steps, which stop its Oh My Pi, have run.
  *
  * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
  * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
@@ -85,6 +89,11 @@ export async function ompRoot(
     await mkdir(directory, { recursive: true });
   }
   await linkOmpNatives(binary, home);
+  const kept = await keptParseCache(binary);
+  await seedParseCache(kept, home);
+  // After the root's removal in the list, so it runs before it, and after every step a later call
+  // pushes, which stop the home's Oh My Pi.
+  cleanup.push(() => keepParseCache(kept, home));
   return { root, home, workspace, sessions };
 }
 
@@ -1173,7 +1182,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2390-2424` and `:3783-3793` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2470-2504` and `:3912-3922` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1563,7 +1572,7 @@ export interface LegionPaneOptions {
    * as a launch does, or a `--model <selector>` that names a selection the profile's model roles
    * do not, such as an aggregator's `@upstream` pin. A configured role resolves within
    * `enabledModels`, is held to that scope by its provider and id, and starts on the role's own
-   * model, its `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag).
+   * model, its `@upstream` pin included (`main.ts:1874-1895` of Oh My Pi at the pinned tag).
    * The build `18.18.6-sami.20261204-164134` starts such a role on the scoped model without the pin. */
   readonly args?: readonly string[];
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record

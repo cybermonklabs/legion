@@ -70,6 +70,11 @@ function endsWithSessionAnswers(messages: readonly unknown[]): boolean {
   return text !== undefined && isSessionAnswersText(text);
 }
 
+/** These requests have their own conversation, not a new row in the main live view. */
+export function isPrivateContextRequest(messages: readonly unknown[]): boolean {
+  return isSideTurn(messages) || isHandoffPrompt(messages);
+}
+
 /** A session's last decided conversion: a remote compaction's cut (`"cut"`), or a request with its
  *  key (undefined unless it ended at the branch's last message) and whether it came right after a
  *  cut. */
@@ -315,7 +320,7 @@ function isTexts(value: unknown): value is readonly string[] {
 /** Whether `data` reads as an answers message sent (`AnswersSent`): `after` a string, `blocks`
  *  strings of which there is at least one and the first is a list or the failure line
  *  (`isSessionAnswersText`), and `words`, when set, strings. */
-function isAnswersSent(data: unknown): data is AnswersSent {
+export function isAnswersSent(data: unknown): data is AnswersSent {
   if (typeof data !== "object" || data === null) return false;
   if (!("after" in data) || typeof data.after !== "string") return false;
   if (!("blocks" in data) || !isTexts(data.blocks)) return false;
@@ -1107,7 +1112,7 @@ async function withAnswersContext(
   markDecided(messages);
   if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, older.unsafeLegacy);
   const entries = request.branch() ?? [];
-  if (isSideTurn(messages) || isHandoffPrompt(messages)) {
+  if (isPrivateContextRequest(messages)) {
     return withSentRebuilt(messages, entries, request, older);
   }
   const stripped = withoutPlacedLists(messages, entries);
