@@ -65,12 +65,11 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The three nats-server releases a test starts by version, each in its own variable, since
+    # The two nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
-        "TESTNATS_SERVER_2_15_1": "//bazel/tools:nats_server_2_15_1",
-        "TESTNATS_SERVER_2_15_3": "//bazel/tools:nats_server_2_15_3",
+        "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
     # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
     # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
@@ -116,6 +115,10 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
+    # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
+    # libraries the repository's host-runtime.json keys.
+    "tmux": struct(path = ["@tmux//:tmux"]),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
