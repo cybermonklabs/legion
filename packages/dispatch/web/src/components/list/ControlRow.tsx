@@ -80,16 +80,37 @@ interface LineLayout {
  *  only while it is drawn. */
 type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
 
-/** How much narrower the row's search box can still draw: its slot's width less its placeholder's
- *  (`data-row-search-floor`), the width the slot never narrows past, and two pixels more: the
- *  field lays its text box out in whole pixels on both sides, so a slot at its placeholder's
- *  fractional width, or one pixel past it, can leave the field a fraction of a pixel short of the
- *  placeholder (48 px for a 48.1 px "Search"). None where the row has no search box. */
+/** How much narrower the row's search box can still draw: its slot's width less its narrowest
+ *  (`searchFloor`). None where the row has no search box. */
 function searchGives(row: Element | null): number {
   const slot = row?.querySelector(":scope > [data-row-search]");
   if (slot === null || slot === undefined) return 0;
+  return Math.max(0, slot.getBoundingClientRect().width - searchFloor(slot));
+}
+
+/** The width the row leaves the chips: its width less its gaps, every other control it draws and
+ *  the search box at its narrowest. Undefined where the row is laid out nowhere. */
+function rowRoom(box: HTMLElement): number | undefined {
+  const row = box.parentElement;
+  if (row === null || row.clientWidth === 0) return undefined;
+  const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+  const items = [...row.children].filter((item) => item.getClientRects().length > 0);
+  let room = row.clientWidth - gap * Math.max(0, items.length - 1);
+  for (const item of items) {
+    if (item === box) continue;
+    room -=
+      item instanceof HTMLElement && item.dataset.rowSearch !== undefined
+        ? searchFloor(item)
+        : item.getBoundingClientRect().width;
+  }
+  return Math.max(0, room);
+}
+
+/** The narrowest the search box's slot draws: its placeholder's width (`data-row-search-floor`),
+ *  rounded up, and two pixels of slack for the field's whole-pixel text box. */
+function searchFloor(slot: Element): number {
   const floor = slot.querySelector("[data-row-search-floor]")?.getBoundingClientRect().width ?? 0;
-  return Math.max(0, slot.getBoundingClientRect().width - Math.ceil(floor) - 2);
+  return Math.ceil(floor) + 2;
 }
 
 /**
@@ -98,12 +119,13 @@ function searchGives(row: Element | null): number {
  * page lays the box out nowhere (no room): a test DOM, or a line in a box the page does not draw,
  * which draws every chip until it has room to share out.
  *
- * The chips' room is the box's own width and all the search box beside it can still give up: its
- * width less its placeholder's, which its slot never narrows past (`searchGives`). A narrowing the
- * reader put on stays in the line, and the search box gives way to it before any chip goes into
- * `+N more`. The box takes its chips' width and grows with the bar (`flex-auto`), and gives up
- * width only once the search box stands at its placeholder's (its `flex-shrink` a thousandth of
- * the search box's), so the two together hold what the rest of the row leaves.
+ * The chips' room is all the row holds beside its other controls and the gaps between them, with
+ * the search box counted at its narrowest - its placeholder's width, which its slot never narrows
+ * past (`searchFloor`): a narrowing the reader put on stays in the line, and the search box gives
+ * way to it before any chip goes into `+N more`. The room is read from the row and not from the
+ * box, which takes its chips' width (`flex-auto`), so it never counts a chip as fitting because
+ * the box grew to hold it. Where the row is laid out nowhere (a test DOM, whose `clientWidth` is
+ * 0), the room is the box's own width and all the search box can still give (`searchGives`).
  *
  * A chip's width is its own, not the width `max-w-full` cuts a chip wider than the line to: the
  * strip is read as wide as all it holds, for this read alone.
@@ -116,7 +138,7 @@ function readLine(
   const own = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
   if (own === 0 || !(strip instanceof HTMLElement)) return null;
-  const room = own + searchGives(box.parentElement);
+  const room = rowRoom(box) ?? own + searchGives(box.parentElement);
   // Read before the strip is widened, since neither the gap nor `+N more`, which never shrinks,
   // changes with the strip's width: read after it, they would lay the page out once more.
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
