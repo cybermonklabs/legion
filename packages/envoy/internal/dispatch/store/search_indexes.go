@@ -314,8 +314,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
 	}()
-	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking := s.IndexBuildLocking()
 	var configLiteral string
 	for _, index := range indexes {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
@@ -437,6 +436,17 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 	default:
 		slog.Error(searchIndexOutlivedBuildFailedLine, "index", name, "pid", backend, "error", buildErr)
 	}
+}
+
+// IndexBuildLocking is the lock discipline the store's own concurrent index builds and drops run
+// under: the store's (locking), its give-way among it (WithGiveWay), with the lock watch and a
+// holder's diagnosis reading on a second connection of the shared pool (searchIndexWatchConn), so
+// a build or a drop adds no connection to ConnectionsPerProcess. A drop of an index a release
+// retires runs under it too (pgmigrate.Locking.ExecIndexDrop).
+func (s *Store) IndexBuildLocking() pgmigrate.Locking {
+	locking := s.locking
+	locking.WatchConn = s.searchIndexWatchConn
+	return locking
 }
 
 // searchIndexWatchConn is where an index build's lock watch, and a holder's diagnosis after a
