@@ -14,7 +14,7 @@
 # they name instead of starting its own.
 #
 # It prints each check that failed, the row count of each typed table, `passed=N failed=K`, and
-# where the go test event stream is kept, and exits 0 only when the test ran and passed. A run in
+# where go test's whole output is kept, and exits 0 only when the test ran and passed. A run in
 # which go test reported no test at all, a build failure among them, prints UNKNOWN and exits 1
 # rather than reading an empty run as a pass.
 #
@@ -48,34 +48,32 @@ fi
 events_dir="$(cd "$events_dir" && pwd)"
 
 envoy="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-stream="${TELEMETRY_RIG_STREAM:-$(mktemp -t telemetry-rig-events.XXXXXX)}"
+output="${TELEMETRY_RIG_OUTPUT:-$(mktemp -t telemetry-rig-output.XXXXXX)}"
 
 set +e
-(cd "$envoy" && TELEMETRY_RIG_EVENTS="$events_dir" go test -json -count=1 -timeout 20m -run '^TestOneRecord$' ./internal/dispatch/telemetry/) >"$stream" 2>&1
+(cd "$envoy" && TELEMETRY_RIG_EVENTS="$events_dir" go test -v -count=1 -timeout 20m -run '^TestOneRecord$' ./internal/dispatch/telemetry/) >"$output" 2>&1
 go_exit=$?
 set -e
 
 counts="$(
   awk '
-    /"Action":"pass"/ && /"Test":"TestOneRecord"/ { pass++ }
-    /"Action":"fail"/ && /"Test":"TestOneRecord"/ { fail++ }
+    /^--- PASS: TestOneRecord/ { pass++ }
+    /^--- FAIL: TestOneRecord/ { fail++ }
     END { printf "%d %d", pass, fail }
-  ' "$stream"
+  ' "$output"
 )"
 read -r passed failed <<<"$counts"
 
 # The test's own lines: each check that failed, with its answer and its want, and each table's
-# count, which the test logs in a rig run.
-grep -F '"Action":"output"' "$stream" | grep -F '"Test":"TestOneRecord"' |
-  sed -E 's/.*"Output":"(.*)"\}$/\1/; s/\\n$//; s/\\t/\t/g; s/\\n/\n/g; s/\\"/"/g' |
-  grep -vE '^(=== RUN|--- (PASS|FAIL)|PASS$|FAIL$)' || true
+# count, which the test logs in a rig run. Go's own lines and the build's go away.
+grep -E '^( |\t)+[a-z_]+\.go:[0-9]+:|^( |\t)+ ' "$output" || true
 
 if [ "$((passed + failed))" -eq 0 ]; then
-  echo "UNKNOWN: go test reported no run of TestOneRecord (exit $go_exit); see $stream"
+  echo "UNKNOWN: go test reported no run of TestOneRecord (exit $go_exit); see $output"
   exit 1
 fi
 echo "passed=$passed failed=$failed"
-echo "events: $stream"
+echo "output: $output"
 if [ "$passed" -eq 0 ] || [ "$failed" -ne 0 ] || [ "$go_exit" -ne 0 ]; then
   exit 1
 fi

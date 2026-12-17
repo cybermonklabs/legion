@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/telemetry-rig.test.sh
 #
-# Drives telemetry-rig.sh over recorded `go test -json` streams through a stub `go` on PATH, so it
+# Drives telemetry-rig.sh over recorded `go test -v` outputs through a stub `go` on PATH, so it
 # starts no container: a run whose TestOneRecord passed is a pass and prints the test's lines; a
 # run whose test failed is not, and prints the failed check; a run that reported no test, as a
 # build failure does, says UNKNOWN; the case reaches go test as an absolute path in
@@ -16,7 +16,7 @@ trap 'rm -rf "$WORK"' EXIT
 failures=0
 mkdir -p "$WORK/case"
 
-# stub_go writes a `go` on PATH that prints the recorded stream in $1 and exits $2. It keeps its
+# stub_go writes a `go` on PATH that prints the recorded output in $1 and exits $2. It keeps its
 # arguments in $WORK/go-args and the case it was handed in $WORK/go-events.
 stub_go() {
   local events="$1" exit_code="$2"
@@ -38,7 +38,7 @@ EOF
 # $code.
 run_rig() {
   set +e
-  out="$(cd "$WORK" && PATH="$WORK/bin:$PATH" TELEMETRY_RIG_STREAM="$WORK/stream.json" "$RIG" "$@" 2>&1)"
+  out="$(cd "$WORK" && PATH="$WORK/bin:$PATH" TELEMETRY_RIG_OUTPUT="$WORK/output.txt" "$RIG" "$@" 2>&1)"
   code=$?
   set -e
 }
@@ -59,16 +59,17 @@ check_row() {
   printf 'PASS: %s\n' "$label"
 }
 
-passed_events='{"Action":"run","Package":"p","Test":"TestOneRecord"}
-{"Action":"output","Package":"p","Test":"TestOneRecord","Output":"    store_test.go:80: events.legion_state_events: 4 rows\n"}
-{"Action":"pass","Package":"p","Test":"TestOneRecord","Elapsed":31.2}
-{"Action":"pass","Package":"p","Elapsed":31.3}'
+passed_events='=== RUN   TestOneRecord
+    store_test.go:83: events.legion_state_events: 4 rows
+--- PASS: TestOneRecord (31.20s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	31.300s'
 
 stub_go "$passed_events" 0
 run_rig --events case
 check_row "a run whose TestOneRecord passed" 0 "passed=1 failed=0"
 check_row "a passing run prints the test's table counts" 0 "events.legion_state_events: 4 rows"
-check_row "a passing run names where its events are kept" 0 "events: $WORK/stream.json"
+check_row "a passing run names where go test's output is kept" 0 "output: $WORK/output.txt"
 if [ "$(cat "$WORK/go-events")" = "$WORK/case" ]; then
   printf 'PASS: %s\n' "the case reaches go test as an absolute path"
 else
@@ -82,10 +83,11 @@ else
   failures=$((failures + 1))
 fi
 
-failed_events='{"Action":"run","Package":"p","Test":"TestOneRecord"}
-{"Action":"output","Package":"p","Test":"TestOneRecord","Output":"    cases.go:213: daemon-state/rows answered:\n"}
-{"Action":"fail","Package":"p","Test":"TestOneRecord","Elapsed":30.0}
-{"Action":"fail","Package":"p","Elapsed":30.1}'
+failed_events='=== RUN   TestOneRecord
+    store_test.go:79: daemon-state/rows answered:
+--- FAIL: TestOneRecord (30.00s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/telemetry	30.100s'
 stub_go "$failed_events" 1
 run_rig --events case
 check_row "a run whose TestOneRecord failed" 1 "passed=0 failed=1"
