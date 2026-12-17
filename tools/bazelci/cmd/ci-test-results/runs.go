@@ -563,7 +563,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 				r.Problems = append(r.Problems, fmt.Sprintf("measurement commit has parents %v, not the sole parent base_sha", info.Parents))
 			}
 			if other := otherPaths(changes); len(other) > 0 {
-				r.Problems = append(r.Problems, "measurement changes more than an external tag or the upload overlay: "+strings.Join(other, "; "))
+				r.Problems = append(r.Problems, "measurement changes more than an external tag: "+strings.Join(other, "; "))
 			}
 		}
 	}

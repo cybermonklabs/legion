@@ -25,8 +25,9 @@
 // different connections have no such order.
 //
 // A request whose connection reconnects in place can receive replies sent
-// after reconnecting. A request whose connection is replaced waits until its
-// deadline unless canceled. Neither outage yields ErrNoResponders. A query
+// after reconnecting. A request whose connection is replaced, or closed while
+// Rooms runs, ends with ErrLostWithConnection as the close is reported, before
+// its deadline. Neither outage yields ErrNoResponders. A query
 // dropped by the responder's receive channel also gets no refusal reply;
 // callers must treat the request's deadline as the refusal in that case.
 //

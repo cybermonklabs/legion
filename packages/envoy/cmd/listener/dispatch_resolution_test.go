@@ -318,7 +318,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config))
+	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config))
 	if err != nil {
 		t.Fatalf("bind the listener's durable consumer: %v", err)
 	}
@@ -334,7 +334,8 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 // every process on the machine before any test of this binary runs (internal/testpg/testdb), and
 // every leg that runs this package would pay it.
 // Without the variable the row skips, as every Postgres-backed Dispatch test does, and storetest's
-// skip says what to set; CI's envoy-go-race job sets it for the step that runs this package.
+// skip says what to set; the postgres service that listener_test and listener_group1_test start
+// (services, BUILD.bazel) sets it.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	t.Helper()
 	ctx := context.Background()

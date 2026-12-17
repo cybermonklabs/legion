@@ -22,7 +22,8 @@ import type { CodexInboxItem } from "./codex-inbox"
  *   left as it was.
  * - A person's Send or Aside is accepted through the step both other hosts take
  *   (`acceptUserTurn`, `@legion/pi-shared/accept-user-turn`), and the body Dispatch stored is put
- *   into the session as the person's own words (`deliver`, `./codex-delivery`).
+ *   into the session as the person's own words, with the Dispatch message it is
+ *   (`deliver`, `./codex-delivery`), which the session's inbox keeps for the live view.
  * - A `/` message is answered that it was not run: Codex runs no command it did not read from its
  *   own terminal.
  *

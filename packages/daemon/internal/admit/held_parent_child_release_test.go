@@ -48,10 +48,11 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
-	spSeedParent(t, pool, spParent, phase.Held, false, func(issue *record.Issue) {
-		issue.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-	})
+	spSeedParent(t, pool, spParent, phase.Retro, false, nil)
 	planByOwner(t, pool, spParent, record.TaskPlace{Kind: record.PlaceRetro})
+	held := issue(t, pool, spParent)
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+	putIssue(t, pool, held)
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	spPass(t, pool, admission)
@@ -98,10 +99,11 @@ func TestAPassReadsAHeldParentOnlyWhenItsFactsChange(t *testing.T) {
 		Clock: func() time.Time { return fixedNow }}, log)
 	admission := New(record.NewStore(), engine, 2, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
-	spSeedParent(t, pool, spParent, phase.Held, false, func(issue *record.Issue) {
-		issue.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-	})
+	spSeedParent(t, pool, spParent, phase.Retro, false, nil)
 	planByOwner(t, pool, spParent, record.TaskPlace{Kind: record.PlaceRetro})
+	held := issue(t, pool, spParent)
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+	putIssue(t, pool, held)
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	spPass(t, pool, admission)

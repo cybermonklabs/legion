@@ -1,0 +1,5 @@
+2026-12-13T16:20:06.149907276Z checker: [claude-bridge] started /legion/scratch/state/checker/legion-claude-code/g1/node_modules/@anthropic-ai/claude-code-linux-x64/claude (pid 57) for session 99ff177d-7850-42d5-ba78-5a21042c7645
+2026-12-13T16:20:09.043738505Z checker: agent_start
+2026-12-13T16:20:09.405551311Z checker: agent_end
+2026-12-13T16:20:09.420956594Z checker: agent_start
+2026-12-13T16:20:13.622742010Z checker: agent_end
