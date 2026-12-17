@@ -272,6 +272,7 @@ func renderTables(steps []stepData) string {
 	mentionsTable(&md, steps)
 	editorsTable(&md, steps)
 	roomsTable(&md, steps)
+	holdPartsTable(&md, steps)
 	routesTable(&md, steps)
 	recoveryTable(&md, steps)
 	recoveryWindowsTable(&md, steps)
@@ -915,6 +916,77 @@ func editorsTable(md *markdown, steps []stepData) {
 	for _, n := range notes {
 		md.line("\n%s.", strings.TrimSuffix(n, "."))
 	}
+}
+
+// holdParts are the store wait's parts a build serves in dispatch_rooms.hold_ms, in order.
+var holdParts = []string{"queued", "locked", "committed", "released", "held"}
+
+// holdPartsTable is each part of the store wait (dispatch_rooms.hold_ms) in the window, on a build
+// that serves them.
+func holdPartsTable(md *markdown, steps []stepData) {
+	served := false
+	for _, s := range steps {
+		served = served || (s.sum.Rooms != nil && s.sum.Rooms.Batches != nil && s.sum.Rooms.Batches.HoldMs != nil)
+	}
+	if !served {
+		return
+	}
+	md.line("\n## Store wait parts\n")
+	md.line("Each browser update a room append stored, from dispatch_rooms.hold_ms in the window: queued, from its classification to the start of the append that stored it; locked, from that start (or the classification, if later) to the answer of the append's opening pipeline (a room-appends connection, the document's advisory lock, begin, the gate's read); committed, from there to the commit's answer. Released: from the last commit a held message waited for to its release. Held: from a held message's offer to its release. Each cell is p50 / p95 / p99 as the upper bound of the bucket it falls in (1, 2, 5, 10, 20, 50 ... 10,000 ms, then more), with the count.\n")
+	columns := append([]string{"step"}, holdParts...)
+	md.header(columns...)
+	for _, s := range steps {
+		if s.sum.Rooms == nil || s.sum.Rooms.Batches == nil || s.sum.Rooms.Batches.HoldMs == nil {
+			md.emptyRow(s.label(), len(columns))
+			continue
+		}
+		cells := []string{s.label()}
+		for _, part := range holdParts {
+			cells = append(cells, holdPartText(s.sum.Rooms.Batches.HoldMs[part]))
+		}
+		md.row(cells...)
+	}
+}
+
+// holdPartText is one part's histogram as "p50 / p95 / p99 (n)", each the upper bound of the bucket
+// the quantile falls in, "> 10,000" past the last; "-" for none.
+func holdPartText(buckets map[string]uint64) string {
+	type bucket struct {
+		upper float64
+		count uint64
+	}
+	var all []bucket
+	var n uint64
+	for label, count := range buckets {
+		upper := math.Inf(1)
+		if label != "inf" {
+			parsed, err := strconv.ParseFloat(label, 64)
+			if err != nil {
+				continue
+			}
+			upper = parsed
+		}
+		all = append(all, bucket{upper, count})
+		n += count
+	}
+	if n == 0 {
+		return "-"
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].upper < all[j].upper })
+	quantile := func(q float64) string {
+		var cum uint64
+		for _, b := range all {
+			cum += b.count
+			if float64(cum) >= q*float64(n) {
+				if math.IsInf(b.upper, 1) {
+					return "> 10,000"
+				}
+				return num(b.upper, 0)
+			}
+		}
+		return "-"
+	}
+	return fmt.Sprintf("%s / %s / %s (%s)", quantile(0.50), quantile(0.95), quantile(0.99), num(float64(n), 0))
 }
 
 func roomsTable(md *markdown, steps []stepData) {

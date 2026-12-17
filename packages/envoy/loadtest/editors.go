@@ -496,18 +496,26 @@ type editorWorkload struct {
 	probe    *durableProbe
 	probeErr error
 	markers  atomic.Int64
+	// current is each editor's open connection, nil while it has none.
+	current []*atomic.Pointer[editorConn]
 	// schedules is done once every editor's schedule has ended (the window's end); all once every
 	// goroutine has stopped, after the step's context ended.
 	schedules sync.WaitGroup
 	all       sync.WaitGroup
 }
 
-// startEditors starts the browser editors (nil in a step without editors): it connects
-// cfg.editors editors, editor i to the (i mod D)-th of the first D seeded specs in key order, as
-// person-<i>, and runs each one's schedule from the step's start to the window's end: updates at
-// cfg.rate a second, open-loop on stream 3+i of the step's RNG seed (openLoop). An update is
-// scheduled whether or not its editor is connected; one whose editor is not connected and synced
-// is counted as not sent. The durable probe reads its floors before the first editor connects.
+// editorConnectWait bounds how long startEditors waits for every editor to be synced before the
+// step's load starts.
+const editorConnectWait = 2 * time.Minute
+
+// startEditors connects the browser editors (nil in a step without editors) and returns once each
+// has synced, or editorConnectWait has passed: it connects cfg.editors editors, editor i to the
+// (i mod D)-th of the first D seeded specs in key order, as person-<i>, and keeps each connected
+// (a dial editorReconnectDelay after a failed one or a close). The editors connect before the
+// step's events and requests start: dialled under a load that saturates the server, an editor's
+// upgrade can wait past its handshake timeout again and again, and an editor that is not synced
+// sends nothing, so the step would measure a fraction of the editors' rate. The durable probe reads
+// its floors before the first editor connects. startTyping runs their schedules.
 func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	cfg := st.cfg.editors
 	if cfg.editors == 0 {
@@ -537,7 +545,8 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 		d := w.docs[i%cfg.docs]
 		url := base + "/ws/doc/" + d.artifactID + "?schema_version=" + schema
 		login := fmt.Sprintf("person-%d", i)
-		var current atomic.Pointer[editorConn]
+		current := new(atomic.Pointer[editorConn])
+		w.current = append(w.current, current)
 		w.all.Go(func() {
 			for ctx.Err() == nil {
 				c, err := dialEditor(ctx, url, login, schema, d, w.stats)
@@ -559,6 +568,32 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 				sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
 			}
 		})
+	}
+	began := time.Now()
+	synced := 0
+	for deadline := began.Add(editorConnectWait); ctx.Err() == nil; {
+		synced = 0
+		for _, current := range w.current {
+			if c := current.Load(); c != nil && c.synced.Load() {
+				synced++
+			}
+		}
+		if synced == cfg.editors || !time.Now().Before(deadline) {
+			break
+		}
+		sleepUntil(ctx, time.Now().Add(100*time.Millisecond))
+	}
+	lg.Printf("editors: %d of %d synced %s after the first dial, before the load starts", synced, cfg.editors, time.Since(began).Round(time.Millisecond))
+	return w
+}
+
+// startTyping runs each editor's schedule from the step's start to the window's end: updates at
+// cfg.rate a second, open-loop on stream 3+i of the step's RNG seed (openLoop). An update is
+// scheduled whether or not its editor is connected; one whose editor is not connected and synced
+// is counted as not sent. The step's window is open (openWindow).
+func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
+	for i, current := range w.current {
+		d := w.docs[i%w.cfg.docs]
 		w.schedules.Add(1)
 		w.all.Go(func() {
 			defer w.schedules.Done()
@@ -569,7 +604,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 			// events and the requests, not the editors (README.md, "Load schedule and recovery").
 			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
 			updates := 0
-			typing := []rateSegment{{from: st.start, rate: cfg.rate}}
+			typing := []rateSegment{{from: st.start, rate: w.cfg.rate}}
 			openLoop(ctx, st.cfg.rngSeed, 3+uint64(i), typing, st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) {
 				word := words[r.IntN(len(words))]
 				c := current.Load()
@@ -596,7 +631,6 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 			})
 		})
 	}
-	return w
 }
 
 type editorsSummary struct {
