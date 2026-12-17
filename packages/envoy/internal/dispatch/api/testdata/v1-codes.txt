@@ -322,6 +322,7 @@ FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
+IDENTITY_UNAVAILABLE 503 # whether a personal token's owner is still confirmed by Google cannot be read now
 INSERT_DOES_NOT_FIT 400 # #6307, a doc-edit insert lands inside its anchor's parent, and Markdown that parent cannot hold is refused
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_ATTRIBUTE_VALUE 400 # #4193, a node state or visibility value not admitted by its attribute
@@ -334,6 +335,7 @@ LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's re
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
 LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
 LENS_KIND_REQUIRED 400 # #4193, a lens invocation names a kind from the lens catalogue
+MEMBERSHIP_HELD 401 # a personal or broker-issued token of a person Dispatch holds is refused until the hold ends, and nothing is revoked
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch

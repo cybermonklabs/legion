@@ -55,6 +55,11 @@ func (r GroupRule) CanRefresh(stored string) bool {
 	return true
 }
 
+// Holds is false: a refused refresh ends a pool sign-in (End), and holds nobody.
+func (r GroupRule) Holds() bool {
+	return false
+}
+
 // ConfirmSubject always records no subject under a group.
 func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
 	return "", nil

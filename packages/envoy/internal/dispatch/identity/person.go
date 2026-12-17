@@ -47,6 +47,10 @@ type SignInRule interface {
 	// (auth.PersonMembership.Subject, empty when it records none), lets this rule confirm it
 	// without asking the issuer first.
 	CanRefresh(stored string) bool
+	// Holds says whether Dispatch holds anyone's credentials under this rule: the Google rule
+	// holds a person Google no longer confirms, as once they leave the Workspace, until they sign
+	// in again; the sign-in pool's group rule holds nobody, and a refused refresh ends the sign-in.
+	Holds() bool
 	// ConfirmSubject is the subject Membership.Confirm should record for a refresh whose verified
 	// claims, and whose membership's stored subject, are given.
 	ConfirmSubject(claims oidc.Claims, stored string) (string, error)

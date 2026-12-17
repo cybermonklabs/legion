@@ -10,6 +10,7 @@ go_library(
         "membership.go",
         "person.go",
         "principal.go",
+        "standing.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/identity",
     visibility = ["//packages/envoy:__subpackages__"],

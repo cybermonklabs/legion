@@ -65,6 +65,12 @@ func (r DomainRule) CanRefresh(stored string) bool {
 	return stored != ""
 }
 
+// Holds is true: a person Google no longer confirms, as once they leave the Workspace, is held
+// until they sign in again.
+func (r DomainRule) Holds() bool {
+	return true
+}
+
 // ConfirmSubject requires the refreshed token to still name the account stored records; a
 // refreshed token naming another account is an error whose text names both, for the caller to end
 // the sign-in with.
