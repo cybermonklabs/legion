@@ -408,7 +408,7 @@ func columnsOf(answer string) map[string]map[string]string {
 }
 
 var (
-	referenceSection = regexp.MustCompile("^### events\\.(\\w+)$")
+	referenceSection = regexp.MustCompile(`^### events\.(\w+)$`)
 	referenceRow     = regexp.MustCompile("^\\| `(\\w+)` \\| `([^`]+)` \\| .+ \\|$")
 )
 
