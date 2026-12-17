@@ -362,7 +362,8 @@ type staleCredentialRow struct {
 // the routes skipped by name here: the drain (claims/register, claims/ready and claims/activity),
 // claims/ready-for-update, which no stale refusal guards by design (api/update.go: the update
 // round serves a stale claim), children/park, which answers 410 to every caller
-// (removedChildRoute), and the routes no claim credential authenticates. A route that is neither
+// (removedChildRoute), the state reads, which admit a claim's credential with no stale rule
+// (stateReader), and the routes no claim credential authenticates. A route that is neither
 // skipped nor refusing fails by name, and so does a route added to the table later that has no
 // row here. The secret form of claims/turn-outcome is the one walked; its boot-token form names a
 // launch's boot token, which no stale claim's secret is.
@@ -384,14 +385,15 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 	const (
 		drain          = "the drain: served to a stale claim while its refresh is held (TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld)"
 		noCredential   = "no credential authenticates this route, so no claim's is refused"
+		stateRead      = "a claim's credential reads it, and stateReader applies no stale rule (TestStateRouteUntouchedForAStaleClaim)"
 		operatorBearer = "the operator's bearer authenticates this route, and no claim credential does"
 	)
 	refusedClaimRoute := func(body any) staleCredentialRow { return staleCredentialRow{body: body} }
 	refusedCoded := func(body any) staleCredentialRow { return staleCredentialRow{body: body, coded: true} }
 	agentDoor := refusedCoded(ClaimRequest{GrantID: grantID, Issue: issue, Role: string(claim.RoleImplementer)})
 	rows := map[string]staleCredentialRow{
-		"GET /legion/v1/state":               {skip: noCredential},
-		"GET /legion/v1/issues/{key}/record": {skip: noCredential + " (issueRecordRoute serves anyone)"},
+		"GET /legion/v1/state":               {skip: stateRead},
+		"GET /legion/v1/issues/{key}/record": {skip: stateRead},
 		"GET /healthz":                       {skip: noCredential},
 		"GET /readyz":                        {skip: noCredential},
 
@@ -460,7 +462,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		"POST /legion/v1/issues/pod-release-confirmation": refusedCoded(PodReleaseConfirmationRequest{
 			GrantID: grantID, Issue: issue, PodUID: "pod-a",
 			Reason: "The person lets the workspace go.", ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7"}),
-		"GET /legion/v1/issues/pod-release-records":                {skip: noCredential},
+		"GET /legion/v1/issues/pod-release-records":                {skip: stateRead},
 		"POST /legion/v1/operator/claims":                          {skip: operatorBearer},
 		"GET /legion/v1/operator/claims":                           {skip: operatorBearer},
 		"POST /legion/v1/operator/claims/{token}/deliver":          {skip: operatorBearer},

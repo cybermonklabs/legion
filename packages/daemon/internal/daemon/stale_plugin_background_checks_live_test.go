@@ -383,7 +383,8 @@ func (r *staleBackgroundLive) hostFences() {
 }
 
 // hostReadRecord is host-read-record: the bundle's `legion` tool's read_record, which requests no
-// grant, is answered with H's issue record, as the record route answers every caller.
+// grant, is answered with H's issue record, as the record route answers the claim's credential
+// the bundle sends (stateReader).
 func (r *staleBackgroundLive) hostReadRecord() {
 	read := r.host.call(r, map[string]any{"op": "tool", "name": "legion", "args": map[string]any{"op": "read_record"}})
 	if statusOf(read, "") != http.StatusOK || read["isError"] != false {

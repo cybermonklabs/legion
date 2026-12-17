@@ -28,8 +28,8 @@ package api
 // claim in an update round, of a launch that installs no plugin, or of a daemon that can relaunch
 // onto no plugin is answered as before. A claim in a turn was served before and still is, its
 // activity report going through its machine as above. Every code is one the routes already
-// answer, so the floor does not move: DaemonAPIFloor stays the reviewer-own-clone entry
-// (reviewerOwnCloneContract).
+// answer, so the floor does not move: DaemonAPIFloor stays the state-read-credential entry
+// (stateReadCredentialContract).
 const stalePluginDrainContract = 20261210095826
 
 func init() {
