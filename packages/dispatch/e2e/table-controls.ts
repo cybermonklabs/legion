@@ -2194,7 +2194,10 @@ async function expectInboxBar(
   const resting = spot?.under("at rest");
   const narrow = rest.width < NARROW_BELOW;
   const said = `${where}: ${saidOf(rest)}`;
-  const [all, blocked] = rest.controls;
+  // The switch is the bar's first control, after the page's head's search box and Done where the
+  // page's bar is its one-row head (from the split width).
+  const switchAt = rest.controls.findIndex((one) => one.control === CONTROL.segmentedControl);
+  const [all, blocked] = rest.controls.slice(Math.max(0, switchAt));
   expect(all?.name, `${said}, the switch's first part`).toBe("All");
   resting?.ran("the switch's first part is All");
   expect(blocked?.name, `${said}, Blocked on you's name`).toMatch(/^Blocked on you: \d+ items?\b/);
