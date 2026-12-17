@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -31,9 +32,56 @@ var meaningVectorPartitionPolicies = []struct{ name, clauses string }{
 
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions,
 // then gives each attached partition that lacks them row security and its parent's policies
-// (secureMeaningVectorPartitions).
+// (secureMeaningVectorPartitions). It is the server's repair pass: a project whose attach fails,
+// or times out on a lock, is logged and tried again at the next pass.
 // The default partition keeps a project's rows until the attach transaction moves them.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	if err := s.attachMissingMeaningVectorPartitions(ctx, func(key string, err error) error {
+		if isLockNotAvailable(err) {
+			slog.Info("dispatch: meaning vector partition attach timed out", "project", key, "error", err)
+		} else {
+			slog.Error("dispatch: meaning vector partition attach failed", "project", key, "error", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.secureMeaningVectorPartitions(ctx)
+}
+
+// AttachMeaningVectorPartitions attaches the partition of each project that lacks one, as
+// EnsureMeaningVectorPartitions does, for a caller that writes vectors next and so needs every
+// partition first (dispatch-seed). It stops at the first project whose attach fails, a lock
+// timeout included, and returns that error, which names the project. It also fails, naming each
+// project, when a project is still without its partition after the pass: the attach skips a
+// project, and returns no error, while another process holds the attach lock.
+func (s *Store) AttachMeaningVectorPartitions(ctx context.Context) error {
+	if err := s.attachMissingMeaningVectorPartitions(ctx, func(key string, err error) error {
+		return fmt.Errorf("attach the meaning vector partition of project %s: %w", key, err)
+	}); err != nil {
+		return err
+	}
+	missing, err := s.missingMeaningVectorPartitions(ctx)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	keys := make([]string, len(missing))
+	for i, p := range missing {
+		keys[i] = p.key
+	}
+	return fmt.Errorf("projects %s have no meaning vector partition after the attach pass, which skips a project while another process holds the attach lock",
+		strings.Join(keys, ", "))
+}
+
+// meaningVectorPartition is a project and the name of its partition of meaning_vectors.
+type meaningVectorPartition struct{ key, table string }
+
+// missingMeaningVectorPartitions lists each project that has no attached partition of
+// meaning_vectors, with the name its partition takes, in the order of the project keys.
+func (s *Store) missingMeaningVectorPartitions(ctx context.Context) ([]meaningVectorPartition, error) {
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
 		where not exists (
@@ -43,22 +91,33 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 		    and c.relname=public.meaning_vectors_partition_name(p.key))
 		order by p.key`)
 	if err != nil {
-		return fmt.Errorf("list missing meaning vector partitions: %w", err)
+		return nil, fmt.Errorf("list missing meaning vector partitions: %w", err)
 	}
-	type project struct{ key, table string }
-	var missing []project
+	var missing []meaningVectorPartition
 	for rows.Next() {
-		var p project
+		var p meaningVectorPartition
 		if err := rows.Scan(&p.key, &p.table); err != nil {
 			rows.Close()
-			return fmt.Errorf("scan missing meaning vector partitions: %w", err)
+			return nil, fmt.Errorf("scan missing meaning vector partitions: %w", err)
 		}
 		missing = append(missing, p)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return fmt.Errorf("list missing meaning vector partitions: %w", err)
+		return nil, fmt.Errorf("list missing meaning vector partitions: %w", err)
+	}
+	return missing, nil
+}
+
+// attachMissingMeaningVectorPartitions attaches the partition of each project that lacks one
+// (missingMeaningVectorPartitions), each in a transaction of its own, and hands the key and the
+// error of each project whose attach fails to failed. The pass goes on to the next project when
+// failed returns nil, and stops with the error failed returns otherwise.
+func (s *Store) attachMissingMeaningVectorPartitions(ctx context.Context, failed func(key string, err error) error) error {
+	missing, err := s.missingMeaningVectorPartitions(ctx)
+	if err != nil {
+		return err
 	}
 	for _, p := range missing {
 		if err := ctx.Err(); err != nil {
@@ -68,17 +127,12 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if isLockNotAvailable(err) {
-				slog.Info("dispatch: meaning vector partition attach timed out", "project", p.key, "error", err)
-			} else {
-				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)
+			if err := failed(p.key, err); err != nil {
+				return err
 			}
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return s.secureMeaningVectorPartitions(ctx)
+	return ctx.Err()
 }
 
 // secureMeaningVectorPartitions gives each attached partition of meaning_vectors that lacks row

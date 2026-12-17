@@ -321,7 +321,7 @@ func (w *filteredQueryWalk) remove(sessionID string) {
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
-	if err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry); err != nil {
+	if _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry); err != nil {
 		w.t.Fatalf("register %s: %v", sessionID, err)
 	}
 }

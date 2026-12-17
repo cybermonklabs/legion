@@ -3783,7 +3783,7 @@ A partition of `meaning_vectors` that Dispatch makes at run time gets row securi
 
 **A migration that drops a table with row security drops, after the table, each rule wrapper whose only callers were that table's policies, and the same change removes the table's entries from `store.RowSecurityClasses` and `store.RowSecurityTableDrops` and each dropped wrapper's entry from `store.RowSecurityWrapperDrops`.**
 Each policy depends on the wrapper it calls, so Postgres refuses to drop a wrapper while the table stands; the drop of the table drops its policies.
-The table's own row-security migration stays in the set, as every migration a database may have run does, and `store.TestEveryOneTableMigrationIsItsShape` admits that file only for a table its list of dropped tables names with the migration that drops it.
+The table's own row-security migration stays in the set, as every migration a database may have run does; `store.TestEveryOneTableMigrationIsItsShape` holds that file to its shape alone, and `store.TestEveryTableIsClassedForRowSecurity` fails on a registry entry, in either map, for a table the database no longer holds.
 
 **A migration that changes the type or the collation of a column a row-security policy reads drops that policy before the change and makes it again after it, in the same migration.**
 Postgres refuses `alter table … alter column … type` on a column a policy's expression names (`cannot alter type of a column used in a policy definition`, SQLSTATE `0A000`), so each column a table's `viewer` or `limited_reader` passes to its wrapper, the columns `store.RowSecurityClasses` names for the table, is held to its type while the policy stands.
@@ -3793,6 +3793,21 @@ A test that changes such a column for its own set-up does the same (`api.TestAdv
 **A migration that makes a `security definer` function, or alters a function into one, revokes `EXECUTE` on it from `PUBLIC` and grants it to `dispatch_app`.**
 Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
 `store.TestNoOwnerRunFunctionIsOpenToTheReadLogin` holds the rule: no `security definer` function of schema `public` that no extension owns is open to `PUBLIC`, but those `store.ReadLoginHelpers` lists.
+
+**A Dispatch login without CREATEROLE runs the migrations once `dispatch_app` and `dispatch_row_limited` exist and it may set `dispatch_app`.**
+Postgres checks CREATEROLE before it checks whether a role exists, and a grant of a role needs the ADMIN option on it, so `20261216193500` and `20261216193501` make each role only where `pg_roles` lacks it, and grant `dispatch_app` to the login `WITH SET TRUE, INHERIT FALSE` only where the login cannot set it yet.
+A deployment whose Dispatch login lacks CREATEROLE makes the two roles beforehand, as an administrator, and grants `dispatch_app` to that login:
+
+```sql
+CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_row_limited NOLOGIN;
+GRANT dispatch_app TO <the Dispatch login> WITH SET TRUE, INHERIT FALSE;
+```
+
+`envoy-infra:aws:Dispatch`'s bootstrap does this (`infra/aws/dispatch_bootstrap.sh.tmpl`); a login with CREATEROLE, such as the Cloud SQL user `infra/gcp` makes, lets the migrations make both.
+An `aws:Dispatch` deployment takes the component release whose bootstrap does this before, or with, the Dispatch image that carries these migrations: the bootstrap runs again when its command changes, and the service waits for it, so one `pulumi up` that moves both runs the bootstrap first.
+`dispatch_row_limited` is made as theorem-labs/agent-infra's grants job makes it (`legion/dispatch-read.sh`), so it is the same role whichever makes it first.
+`store.TestTheRoleMigrationsRunAsALoginWithoutCreateRole` holds the rule: both migrations run as a database owner without CREATEROLE once the roles exist.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 The numbered versions are the sequence the set grew up with;
@@ -6973,6 +6988,10 @@ a question of plain words matches an item that holds any of them, and BM25 score
 The keyword candidates come from the `bm25` indexes over `search_items` (above), each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind:
 the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`search_items_bm25_issue` to `search_items_bm25_message`), and the best of each issue's and document's `name` (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row.
+pg_textsearch 1.5.1 tests every narrowing of a scan (the projects, the owner and access tests, the dates, the row's vector) on the rows the scan hands back, after the scan, and drives the scan deeper until enough rows pass, so a search of a small project walks the postings of its words in every other project too, and each row it passes over costs what the tests cost.
+So each scan tests the row's own project label, `search_items.project_key`, before its owner probes, and a one-project label before its vector too (`searchBM25Label` in `api/search_bm25.go`, which says why it is written `(…) is true`), so a row of another project costs one comparison of a column of its row.
+Nothing moves an item or its owner to another project (`TestNothingMovesASearchItemToAnotherProject`), so the label drops no row the owner tests keep.
+On production on 2026-12-17, in second runs of [the measurement](dispatch://INFRA-8556/artifact/bm25-read-label-is-true-production-txt) against [the small projects' read](dispatch://INFRA-8556/artifact/bm25-read-tiny-projects-v40-3-0-production-txt), [the medium projects' read](dispatch://INFRA-8556/artifact/bm25-read-medium-projects-v40-3-0-production-txt) and [the first read](dispatch://INFRA-8556/artifact/bm25-read-explain-v40-3-0-production-txt) without the label, the read of a search of a project of 594 of 1.02 million items took 0.46 to 1.13 s with the label against 9.8 to 15.2 s without it, of a phrase in a project of 20,811 items 2.0 s against 8.6 s, of a project of 44,546 items 0.67 to 1.16 s against 2.0 to 5.3 s, and of INFRA (467,337) 3.0 to 3.8 s against 2.8 to 3.7 s, each with the same rows in the same order and with the same scores.
 Each kind's index scores on its own kind's statistics, so the read scores every candidate on the indexes over every kind's text and name (`search_items_bm25`, `search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no ordered scan can choose them;
 the title list also reads the name index by a Boolean scan.
 The body list holds the candidates of the text scans by their text's score.
