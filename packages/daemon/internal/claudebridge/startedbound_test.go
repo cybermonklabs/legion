@@ -45,8 +45,9 @@ func TestAStartedFrameInAnOpenStepWaitsPastTheEvidenceBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
 	inbox := r.dialInbox()
-	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,echo,assistant,gate:tool,result:self:1,completed"))
-	r.logged("Envoy delivery send starts a turn")
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,line:after-started,init,assistant,gate:tool,result:self:1,completed"))
+	// The marker line follows the started state, so the bridge has read that state once it logs it.
+	r.logged(notJSONLogged("after-started"))
 	clock.raise(5 * unreadBound)
 	inbox.noAnswer()
 	if strings.Contains(r.log.String(), "is undecided") {
