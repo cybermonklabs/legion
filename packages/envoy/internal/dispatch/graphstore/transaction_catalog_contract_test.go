@@ -20,7 +20,7 @@ func requireGraphCatalogContract(t *testing.T, db *store.Store) {
 		"graph_commit_positions":   "commit_position=bigint! transaction_id=uuid! sealed_at=timestamptz!",
 		"graph_tuple_transactions": "seq=bigint! transaction_id=uuid! commit_position=bigint!",
 		"graph_document_gates":     "document_id=text!",
-		"graph_node_heads":         "kind=text! id=text! locked_xid=xid8 last_seq=bigint! last_transaction_id=uuid last_position=bigint",
+		"graph_node_heads":         "kind=text! id=text! locked_xid=xid8 last_seq=bigint! last_transaction_id=uuid last_changed_at=timestamptz last_position=bigint",
 		"graph_relation_heads":     "from_kind=text! from_id=text! kind=text! to_kind=text! to_id=text! seq=bigint! asserted=boolean! transaction_id=uuid commit_position=bigint",
 		"graph_value_heads":        "from_kind=text! from_id=text! kind=text! seq=bigint! asserted=boolean! transaction_id=uuid commit_position=bigint",
 		"graph_head_state":         "singleton=boolean! phase=text! legacy_through=bigint! boundary=bigint! legacy_at_boundary=bigint! arrivals_at_publish=bigint! coverage_kind=text coverage_id=text coverage_complete=boolean!",

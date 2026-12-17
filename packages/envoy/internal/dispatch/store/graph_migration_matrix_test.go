@@ -310,17 +310,18 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 	if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table graph_nodes") {
 		t.Fatalf("an unrowed migration's ShareLock on graph_nodes: err=%v; want a refusal naming graph_nodes", err)
 	}
-	// The lock each rowless form of DDL on a graph data table takes is admitted in a file that holds
-	// it, and refused in a file that does not; a row write beside it is refused.
+	// The locks the observer recorded for each rowless form of DDL on a graph data table, the
+	// runner's first lock among them, are admitted in a file that holds the form, and refused in a
+	// file that does not; a row write beside them is refused.
 	for _, tc := range []struct {
 		name, sql, table string
 		locks            []string
 	}{
-		{"row security", `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"AccessExclusiveLock"}},
+		{"row security", `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
 		{"a policy", `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"AccessExclusiveLock"}},
-		{"an added column", `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"AccessExclusiveLock"}},
-		{"a trigger", `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"ShareRowExclusiveLock"}},
-		{"an index", `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"AccessExclusiveLock", "ShareLock"}},
+		{"an added column", `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{"a trigger", `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{"an index", `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"ShareLock", "ShareUpdateExclusiveLock", "AccessExclusiveLock"}},
 		{"a concurrent index", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"IndexTarget"}},
 	} {
 		observe := func(sql string, locks ...string) graphMigrationObservation {

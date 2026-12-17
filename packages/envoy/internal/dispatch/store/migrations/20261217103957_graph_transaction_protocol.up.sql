@@ -53,6 +53,7 @@ create table public.graph_node_heads (
   locked_xid xid8,
   last_seq bigint not null default 0,
   last_transaction_id uuid,
+  last_changed_at timestamptz,
   last_position bigint,
   primary key (kind, id)
 );

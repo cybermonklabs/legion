@@ -51,13 +51,15 @@ type graphMigrationObservation struct {
 // the reader reads as schema there (pgmigrate.GraphSchemaForms): ACCESS EXCLUSIVE for row security,
 // a policy and an added column; SHARE ROW EXCLUSIVE for a trigger; SHARE for an index, beside the
 // new index's own ACCESS EXCLUSIVE, which graphObserverLiveLocks reads as its table's; and a
-// concurrent build's IndexTarget row. None is ROW EXCLUSIVE, the lock of a row write.
+// concurrent build's IndexTarget row. A transactional form the runner's touch reading names, by
+// ALTER TABLE, CREATE INDEX or CREATE TRIGGER, also gets the runner's first lock, SHARE UPDATE
+// EXCLUSIVE (pgmigrate.FirstLockTables). None is ROW EXCLUSIVE, the lock of a row write.
 var graphSchemaFormLocks = map[pgmigrate.GraphSchemaKind][]string{
-	pgmigrate.GraphSchemaRowSecurity:     {"AccessExclusiveLock"},
+	pgmigrate.GraphSchemaRowSecurity:     {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
 	pgmigrate.GraphSchemaPolicy:          {"AccessExclusiveLock"},
-	pgmigrate.GraphSchemaColumn:          {"AccessExclusiveLock"},
-	pgmigrate.GraphSchemaTrigger:         {"ShareRowExclusiveLock"},
-	pgmigrate.GraphSchemaIndex:           {"ShareLock", "AccessExclusiveLock"},
+	pgmigrate.GraphSchemaColumn:          {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
+	pgmigrate.GraphSchemaTrigger:         {"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
+	pgmigrate.GraphSchemaIndex:           {"ShareLock", "AccessExclusiveLock", "ShareUpdateExclusiveLock"},
 	pgmigrate.GraphSchemaConcurrentIndex: {"IndexTarget"},
 }
 
@@ -720,12 +722,12 @@ func TestTheObserverAdmitsTheLocksOfAnUnrowedFilesRowlessGraphDDL(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	files := []struct{ name, sql, table, lock string }{
-		{"20261201000001_rowless_columns.up.sql", `alter table graph_nodes add column rowless_owner text; alter table graph_tuples add column if not exists rowless_target text not null default '';`, "graph_tuples", "AccessExclusiveLock"},
+		{"20261201000001_rowless_columns.up.sql", `alter table graph_nodes add column rowless_owner text; alter table graph_tuples add column if not exists rowless_target text not null default '';`, "graph_nodes", "AccessExclusiveLock"},
 		{"20261201000002_rowless_row_security.up.sql", `alter table graph_nodes enable row level security, force row level security;`, "graph_nodes", "AccessExclusiveLock"},
 		{"20261201000003_rowless_policies.up.sql", `create policy rowless_every on graph_nodes using (true) with check (true);
 alter policy rowless_every on graph_nodes rename to rowless_all;
 drop policy rowless_all on graph_nodes;
-create policy rowless_reader on graph_tuples for select using (true);`, "graph_tuples", "AccessExclusiveLock"},
+create policy rowless_reader on graph_tuples for select using (true);`, "graph_nodes", "AccessExclusiveLock"},
 		{"20261201000004_rowless_trigger.up.sql", `create function rowless_keys() returns trigger language plpgsql as $$ begin new.rowless_owner := coalesce(new.rowless_owner, 'deployment'); return new; end $$;
 create trigger rowless_keys before insert on graph_nodes for each row execute function rowless_keys();`, "graph_nodes", "ShareRowExclusiveLock"},
 		{"20261201000005_rowless_index.up.sql", `create index rowless_graph_nodes_owner on graph_nodes (rowless_owner);`, "graph_nodes", "ShareLock"},
