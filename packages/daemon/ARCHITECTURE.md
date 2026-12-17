@@ -117,6 +117,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Claude Code's bridge (`internal/claudebridge`) keeps its own delivery journal, apart from Claude Code's transcript, since the transcript alone cannot decide a delivery: a frame written to Claude Code's stdin proves no take, and once Claude Code has reported a state of an input, a missing transcript row proves no non-take.
   The journal holds each attempt's identity and frame bytes, the evidence of each take and each receipt still owed, so the session's next bridge goes on without handing an uncertain delivery over again.
   Where the session lives in Oh My Pi's session table, a record is durable only once that table holds it too (`internal/ompsessions`), and the launcher restores the journal from it when it resumes the session, so a pod whose disk is lost loses no record.
+  In a pod that keeps no volume the transcript too comes back only from the launcher's committed save, so there the bridge counts a transcript row as durable, and sends the settled line that the plugin posts "Delivered" at, only once the saved length the launcher writes after each commit reaches the row (`LEGION_CLAUDE_SAVE_GATE`, `claudelaunch.SavedLengthSuffix`).
   A compaction keeps every unsettled record, and no sequence number is used twice.
   A failed read of the restored transcript decides nothing: the delivery stays owed.
 
