@@ -896,6 +896,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.expireStop()
 		case <-b.pressBoundPassed():
 			b.expirePress()
+		case <-b.cancelBound():
+			b.lapseCancels()
 		case snapshot := <-b.reading:
 			b.reconciled(snapshot)
 		case <-b.settleBound():

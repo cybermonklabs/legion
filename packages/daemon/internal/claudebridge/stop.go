@@ -60,6 +60,8 @@ func (req stopRequest) bound() time.Duration {
 // interrupt (pressStop).
 //
 // interruptAnswered is whether Claude Code answered the interrupt the stop sent (interruptFrom).
+// cancelBy is when the stop gives up waiting for Claude Code's answers to the cancels it sent
+// (cancelAnswerBound), and cancelsLapsed whether that time has passed with one unanswered.
 //
 // The result fills in what the stop is settled with (settleStop): whether it aborted the step,
 // whether a step of the bridge's was open, the deliveries queued by then (seq below ended) and the
@@ -88,6 +90,8 @@ type turnStop struct {
 	pressed           bool
 	pressBy           <-chan time.Time
 	cancels           []string
+	cancelBy          <-chan time.Time
+	cancelsLapsed     bool
 	interruptFrom     uint64
 	interruptAnswered bool
 
@@ -362,6 +366,13 @@ func (b *bridge) handedSendOf(d delivery) (delivery, bool) {
 // press still lets the stop stop Claude Code within the 2 s Legion promises.
 const pressBound = time.Second
 
+// cancelAnswerBound is how long a stop waits for Claude Code's answers to the cancels it sent
+// before it settles without them (lapseCancels): with pressBound before the press, the stop still
+// answers within the 2 s Legion promises where Claude Code answers a cancel late or never, as a
+// release whose version the probe could not tell may. A frame whose cancel it did not hear answered
+// is withdrawn only once Claude Code reports it dropped unrun (withdrawCancelled).
+const cancelAnswerBound = time.Second
+
 // recordAndPress records p's records, with those of w, a withdrawal of p's whose records must be
 // durable first, where there is one, and, where the journal records, sends p's cancels and its
 // interrupt only once those records are durable, so that no restart can hand over again a frame p
@@ -459,7 +470,8 @@ func (b *bridge) owedSends() []JournalAttempt {
 // sends neither; one whose step ended meanwhile sends only the cancels, of the frames still
 // unstarted, its interrupt having no step to stop. p's interrupt is sent again at its step's init
 // where the step had none yet (retry); interruptFrom is the first interrupt p sent, whose answer,
-// or its retry's, tells that Claude Code read it.
+// or its retry's, tells that Claude Code read it. p waits for its cancels' answers only until
+// cancelBy (cancelAnswerBound).
 func (b *bridge) pressStop(p *turnStop, cancels []string) {
 	if p.pressed || p.answer != nil || b.claudeExited || b.toClaude.closed {
 		return
@@ -469,6 +481,9 @@ func (b *bridge) pressStop(p *turnStop, cancels []string) {
 		if h := b.handed[uuid]; h != nil && h.stop == nil && b.unstarted(h) {
 			h.stop = p
 			b.writeCancel(p, uuid)
+			if p.cancelBy == nil {
+				p.cancelBy = b.cfg.clock().After(cancelAnswerBound)
+			}
 		}
 	}
 	if b.pendingStop == p && !p.held {
@@ -551,16 +566,17 @@ func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
 }
 
 // unstarted is whether Claude Code holds h queued or has reported no state of it, where this Claude
-// Code reports states: it has shown one (lifecycleSeen), or its version writes them
-// (writesLifecycle). A stop may come before the bridge reads the queued row of a frame it has just
-// written, the session's first among them, and it chooses its cancels then, without waiting for
-// that row. One that reports none may take no cancel either.
+// Code may report states: it has shown one (lifecycleSeen), its version writes them
+// (writesLifecycle), or its version is unknown. A stop may come before the bridge reads the queued
+// row of a frame it has just written, the session's first among them, and it chooses its cancels
+// then, without waiting for that row. A release known to predate those states reports none, and
+// takes no cancel either.
 func (b *bridge) unstarted(h *handedFrame) bool {
 	if h.state == "queued" {
 		return true
 	}
-	writes, _ := writesLifecycle(b.claudeVersion)
-	return h.state == "" && (b.lifecycleSeen || writes)
+	writes, known := writesLifecycle(b.claudeVersion)
+	return h.state == "" && (b.lifecycleSeen || writes || !known)
 }
 
 // handedDelivery is a delivery of the handed frame uuid that the bridge still holds.
@@ -682,12 +698,44 @@ func (b *bridge) endUnrunStep(p *turnStop) {
 }
 
 // awaitsTarget is whether p waits on what it targeted (recordAndPress): its records not durable
-// yet, or a cancel of p's that Claude Code has not answered.
+// yet, or a cancel of p's that Claude Code has not answered while p still waits for those answers
+// (cancelsLapsed).
 func (b *bridge) awaitsTarget(p *turnStop) bool {
-	return p.targetRecords > 0 || slices.ContainsFunc(b.handedUUIDs(), func(uuid string) bool {
+	return p.targetRecords > 0 || !p.cancelsLapsed && slices.ContainsFunc(b.handedUUIDs(), func(uuid string) bool {
 		h := b.handed[uuid]
 		return h.stop == p && h.cancel != ""
 	})
+}
+
+// cancelBound is when the stop that waits for its cancels' answers stops waiting (cancelBy), or nil
+// where none waits.
+func (b *bridge) cancelBound() <-chan time.Time {
+	if p := b.cancelWaiter(); p != nil {
+		return p.cancelBy
+	}
+	return nil
+}
+
+// cancelWaiter is the pending or settling stop that still waits for an answer to a cancel it sent,
+// or nil.
+func (b *bridge) cancelWaiter() *turnStop {
+	for _, p := range append([]*turnStop{b.pendingStop}, b.settling...) {
+		if p != nil && p.answer == nil && p.cancelBy != nil && !p.cancelsLapsed && !b.claudeExited {
+			return p
+		}
+	}
+	return nil
+}
+
+// lapseCancels has the stop whose cancelBy passed wait no more for its cancels' answers, and settles
+// it where it waited only on them (resumeStop). A cancel answered later still withdraws its frame
+// where it was answered true (cancelAnswered), and so does a later report that Claude Code dropped
+// the frame unrun (withdrawCancelled).
+func (b *bridge) lapseCancels() {
+	p := b.cancelWaiter()
+	p.cancelsLapsed = true
+	b.log.Printf("stop %s waits no longer for Claude Code's answers to its cancels: none came within %v", p.requests[0].id, cancelAnswerBound)
+	b.resumeStop(p)
 }
 
 // resumeStop settles p where it waited in settling only on its targets (awaitsTarget), none of
