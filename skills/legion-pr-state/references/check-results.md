@@ -1,26 +1,26 @@
 # Check results
 
-Read it before you decide, qualify, record or carry a check result, before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
+Read it before you decide, qualify, record or carry a check result.
+Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
-   `--at` puts one named commit in place of the required heads, keeping repository scope; use it only to diagnose.
-   A `before_merge` check needs a pass at each open head it compares with.
-   With none open, it needs one at the final head of the last pull request to merge.
-   `ci_repo` limits a check to that repository's heads.
+   `--at` substitutes one named commit for the issue's required heads, including its supported repository scope.
+   Use it only for diagnosis, then return to the ordinary read for decisions.
+   A `before_merge` check needs a pass at every open issue pull-request head.
+   With none open, it needs a pass at the final head of the last pull request to merge.
+   `ci_repo` limits a CI check to that repository's heads.
    No pull request is not a pass.
    An unordered merged set or a failed read leaves the answer unknown.
    Results at other heads do not decide those gates.
-   Your checks as tester or reviewer name your branch in `branches`, or, if none does, no branch.
-   A part is a pull request on a branch a check names.
-   A check naming no branch reads `not yet due` while a part is open in its repository: no part's round decides it; at a branch no check names, it fails until no part is open.
    `after_merge` and `default_branch` checks run at their own times, not in a testing round.
    Copy each head's printed `Pull request line` into that head's own pull request body.
 
 2. **Qualify the evidence before using a pass.**
    Require current check words, correct placement, no retraction and no exclusion.
    An ordinary pass and fail at one required head leave the answer unknown until the false evidence is retracted.
-   Read recording sessions in `dispatch results --issue <issue> --json`; plain output hides them.
+   Read recording sessions in `dispatch results --issue <issue> --json`.
+   Plain output hides the session of a result that names a role.
    Read implementation sessions with `git log --format='%h %(trailers:key=Legion-Role,valueonly) %(trailers:key=Omp-Session,valueonly)' <merge base>..<head>`.
    `Legion-Role: implementer` marks implementation commits, and `Omp-Session:` names their sessions.
    Exclude those sessions' passes from tester and reviewer decisions and from architect acceptance.
@@ -36,9 +36,11 @@ Read it before you decide, qualify, record or carry a check result, before a tes
    Run checks from one fixed-path clone for your role under `$TMPDIR`.
    Check out each head there.
    If the check needs the workspace itself, run it there instead.
-   Without `-trimpath`, a new checkout path recompiles Go packages even with a shared `GOCACHE`.
-   Before recording a result, run `git diff --quiet <head> -- <files the check reads>` in the tree the check used.
-   If no surface reaches the changed path, reuse a rig before asking the architect for one.
+   Without `-trimpath`, Go's build-cache key includes the package's directory.
+   A new checkout path recompiles it even with a shared `GOCACHE`.
+   Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.
+   Run it in the tree that the check used.
+   If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
    Read observed values from the tested head's own output, never an external expected list or file.
    Expected values can come from outside the head.
    A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
