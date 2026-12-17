@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` answers an attempt its session already
+  accepted with `answered`, as the v1 accept and the recovery do: true for a settled attempt and
+  for one whose session's error reply gave its reason (`transcript_unread`). The write that changes
+  nothing answered `answered: false` there, so a plugin that wrote its acceptance again could hand
+  a Send over that its session had already answered.
+time: 2026-12-17T22:25:00Z
+custom:
+    Issue: LINUX-2471

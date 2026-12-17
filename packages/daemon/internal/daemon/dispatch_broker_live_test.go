@@ -172,6 +172,14 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 // the rig gives, such as the listener ENVOY_URL names.
 func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, extra []string) *dispatchBrokerRig {
 	t.Helper()
+	return newDispatchBrokerRigFrom(t, lifetime, "", extra)
+}
+
+// newDispatchBrokerRigFrom is newDispatchBrokerRigWith on the Dispatch executable binary, an
+// archived build that migrates an empty database at its first start, or this process's own build
+// where binary is empty (brokerDispatchSetup.binary).
+func newDispatchBrokerRigFrom(t *testing.T, lifetime time.Duration, binary string, extra []string) *dispatchBrokerRig {
+	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is unset: the rig fails rather than skips without it (scripts/e2e/dispatch-broker.sh sets BROKER_TEST_DATABASE_URL to LEGION_TEST_PG_DSN)", name)
@@ -199,7 +207,7 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, extra []stri
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, brokerURL: r.broker.URL,
+		root: root, binary: binary, brokerURL: r.broker.URL,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), extra: extra,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))

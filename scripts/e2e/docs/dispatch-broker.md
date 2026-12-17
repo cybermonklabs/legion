@@ -67,3 +67,21 @@ With P's `proven_sessions` on:
 
 With `proven_sessions` off, the pane's count and hold are stored and shown, its clears remove them, and the bridge's own reports are answered 200.
 The test writes each report, its credential, the stored state after it and the two live view lines to a table under `TMPDIR`, and prints the table in go test's output.
+
+## Held reports under each credential, M1's decisions and the rollout
+
+`LEGION_E2E_HELD=1` runs four more tests beside it.
+Each runs `legion claude-bridge` built from the checkout behind the stand-in Claude Code.
+A waiting line on the bridge's inbox announces a person's Send undecided, which the bridge reports held `undecided_input` with its session's count until the line's connection closes.
+A journal seeded with one `withdrawn` record of a Send the session accepted makes the bridge post that withdrawal's reply when its journal opens (the mirror gap).
+
+- `TestHeldReportsAndTheMirrorGapReplyUnderEachCredential`: a pod whose role is not told `DISPATCH_TOKEN_BROKER=1` reports on the shared bearer `DISPATCH_TOKEN_FILE` names, taken and shown with P's `proven_sessions` off and refused 403 `HELD_NOT_PROVEN` with no change with it on, and its mirror-gap reply is taken under both.
+  Under the proof rule the pane's bearer, a person's own token and a service-account token (from `dev-oidc-issuer`, which Dispatch reads through `DISPATCH_OIDC_ISSUER`) are refused each held report, while the accept, written and reply routes take the pane's bearer.
+  With the rule off the held route takes a report under each credential exactly where the accept route takes the accept, and another session's broker token is refused by both.
+
+- `TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive`: on a broker whose tokens live two minutes, the session's token is taken, then refused 401 `BROKER_TOKEN_NOT_ACTIVE` once it has expired, and another session's token is refused 403 `ACTOR_SESSION_MISMATCH`; neither changes the hold.
+
+- `TestHeldReportsChangeNoRecoveryReceiptOrGoneDeadlineDecisionLive`: with `ENVOY_SESSION_GONE_HORIZON=60s`, the recovery, the written receipt and the gone deadline of a held Send answer and store what they do for a Send with no report, held fields apart.
+
+- `TestHeldReportsRollOutBehindDispatch`: main's bridge behind the checkout's Dispatch makes no held report and changes nothing; main's Dispatch answers the checkout's bridge 404, which the bridge sends again and names once; and once the checkout's Dispatch replaces main's on the same database, the newest state shows within 30 s.
+  It runs main's builds, which `LEGION_E2E_HELD_BASE_DISPATCH` and `LEGION_E2E_HELD_BASE_LEGION` name, else builds the script makes from the merge base of main and `HEAD` (`BASE_COMMIT` replaces it) and removes.

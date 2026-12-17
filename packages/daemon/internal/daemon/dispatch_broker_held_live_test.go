@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -531,11 +532,12 @@ func (r *dispatchBrokerRig) heldBrokerTransport(role *rigRole) http.RoundTripper
 }
 
 // heldBridge is one run of `legion claude-bridge`: its process, the file its stderr, the pane's
-// text, goes to, and a channel closed once it exits.
+// text, goes to, the TMPDIR its inbox's socket is made under, and a channel closed once it exits.
 type heldBridge struct {
 	t       *testing.T
 	command *exec.Cmd
 	stderr  string
+	tmp     string
 	exited  chan struct{}
 }
 
@@ -544,6 +546,14 @@ type heldBridge struct {
 // is the whole of the pane's environment besides those two, so no variable of the test's own, and
 // no session table it names, reaches the bridge.
 func startHeldBridge(t *testing.T, legion, session, dir string, env []string) *heldBridge {
+	t.Helper()
+	return startHeldBridgeWith(t, legion, session, dir, env, nil)
+}
+
+// startHeldBridgeWith is startHeldBridge with journal appended first to the delivery journal the
+// bridge opens in its configuration directory (claudelaunch.JournalPath), as an earlier bridge of
+// the session left it.
+func startHeldBridgeWith(t *testing.T, legion, session, dir string, env []string, journal []claudebridge.JournalRecord) *heldBridge {
 	t.Helper()
 	scratch := t.TempDir()
 	claude := filepath.Join(scratch, "claude")
@@ -554,12 +564,24 @@ func startHeldBridge(t *testing.T, legion, session, dir string, env []string) *h
 	if err := os.Mkdir(config, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if len(journal) > 0 {
+		j, err := claudebridge.OpenJournal(t.Context(), claudebridge.JournalOptions{Path: claudelaunch.JournalPath(config, session)})
+		if err != nil {
+			t.Fatalf("open the bridge's journal: %v", err)
+		}
+		if err := j.Append(journal...); err != nil {
+			t.Fatalf("seed the bridge's journal: %v", err)
+		}
+		if err := j.Close(); err != nil {
+			t.Fatalf("close the bridge's journal: %v", err)
+		}
+	}
 	stdout, err := os.Create(filepath.Join(scratch, "stdout"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stdout.Close()
-	b := &heldBridge{t: t, stderr: filepath.Join(scratch, "stderr"), exited: make(chan struct{})}
+	b := &heldBridge{t: t, stderr: filepath.Join(scratch, "stderr"), tmp: testtmp.Dir(t, claudebridge.InboxLongestPath), exited: make(chan struct{})}
 	stderr, err := os.Create(b.stderr)
 	if err != nil {
 		t.Fatal(err)
@@ -567,8 +589,7 @@ func startHeldBridge(t *testing.T, legion, session, dir string, env []string) *h
 	defer stderr.Close()
 	b.command = exec.Command(legion, "claude-bridge", "--", claude, "--resume", session)
 	b.command.Dir = dir
-	b.command.Env = append(append([]string(nil), env...),
-		"TMPDIR="+testtmp.Dir(t, claudebridge.InboxLongestPath), "CLAUDE_CONFIG_DIR="+config)
+	b.command.Env = append(append([]string(nil), env...), "TMPDIR="+b.tmp, "CLAUDE_CONFIG_DIR="+config)
 	b.command.Stdout, b.command.Stderr = stdout, stderr
 	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.
 	b.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
