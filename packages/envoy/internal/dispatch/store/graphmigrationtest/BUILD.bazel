@@ -1,9 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# Dispatch's graph migration reader, a test helper: only the store's tests import it.
+# Dispatch's graph migration reader, a test helper: only the store's tests import it, which the
+# dispatch-test-support-from-tests-only boundary rule holds.
 go_library(
     name = "graphmigrationtest",
-    testonly = True,
     srcs = [
         "bodies.go",
         "graph_migrations.go",
@@ -12,7 +12,7 @@ go_library(
         "schema.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest",
-    visibility = ["//packages/envoy/internal/dispatch/store:__subpackages__"],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/pgmigrate",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
@@ -30,6 +30,7 @@ go_test(
         "graph_protocol_test.go",
         "graph_reader_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":graphmigrationtest"],
     embedsrcs = [
         "testdata/graph_inheritance_route.sql",

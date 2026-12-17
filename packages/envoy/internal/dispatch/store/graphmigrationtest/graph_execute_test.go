@@ -90,10 +90,13 @@ func TestTheGraphReaderRefusesAComputedSettingNameWithItsFix(t *testing.T) {
 func TestTheGraphReaderReadsEveryFormatArgumentAsSQL(t *testing.T) {
 	t.Parallel()
 	do := func(statement string) string { return "do $$ begin " + statement + " end $$;" }
+	// The migration file setting, quoted, as the marker fixture names it: no Go source names it
+	// (TestNoGoSourceNamesTheMigrationFile).
+	setting, _, _ := strings.Cut(strings.TrimPrefix(graphProtocolMarker, "select set_config("), ",")
 	for _, argument := range []string{
 		"public.graph_tx_seal()",
 		"nextval('public.graph_commit_position_seq')",
-		"set_config('dispatch.migration_file', '20261217104957_other.up.sql', true)",
+		"set_config(" + setting + ", '20261217104957_other.up.sql', true)",
 		"pg_stat_reset()",
 	} {
 		statement := "execute format('select %L', " + argument + ");"
