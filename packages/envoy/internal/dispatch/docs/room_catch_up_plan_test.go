@@ -70,12 +70,14 @@ func TestACustomPlanOfTheCatchUpReadCostsWhatItsGenericPlanCosts(t *testing.T) {
 		t.Fatalf("analyze the stored rows: %v", err)
 	}
 	through := storedHead(t, database, room) - 1
-	_, _, rows, err := queryCatchUp(ctx, database.Pool, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
+	var holds bool
+	_, _, rows, err := queryCatchUp(ctx, database.Pool, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].markers == nil {
-		t.Fatalf("the guarded statement read %d rows past %d, want one with the room's markers", len(rows), through)
+	if len(rows) != 1 || rows[0].markers == nil || !holds {
+		t.Fatalf("the guarded statement read %d rows past %d and says the room holds a guarded range: %t; want one row with the room's markers, and true",
+			len(rows), through, holds)
 	}
 	for _, read := range catchUpReads {
 		t.Run(read.name, func(t *testing.T) {

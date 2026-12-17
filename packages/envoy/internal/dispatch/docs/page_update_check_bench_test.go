@@ -257,8 +257,8 @@ func BenchmarkMarkedLoads(b *testing.B) {
 	}
 }
 
-// BenchmarkCatchUpCostProbe counts the connections a room's catch-up and its load take from the
-// service's store, on the one-client history BenchmarkDurableApplies stores:
+// BenchmarkCatchUpCostProbe counts the connections a room's catch-up, its load and a relay into it
+// take from the service's store, on the one-client history BenchmarkDurableApplies stores:
 //
 //   - catch-up-row: BenchmarkDurableApplies' catch-up-row, a resident room's catch-up of one row
 //     that another process stored.
@@ -266,6 +266,10 @@ func BenchmarkMarkedLoads(b *testing.B) {
 //     BenchmarkMarkedLoads, stored before the room loads, so that on a build with the check the
 //     room holds guarded ranges and its catch-up reads their markers.
 //   - load: BenchmarkDurableApplies' load (loadOnce).
+//   - load-guarded: BenchmarkMarkedLoads' load-marked, a load of the history of
+//     catch-up-row-guarded that installs the check and restores the guarded parts.
+//   - live-write-guarded: BenchmarkDurableApplies' live-write, another process's published write
+//     relayed into the resident room of catch-up-row-guarded.
 //
 // Each reports acquires/op: how many connections the store's shared, document-room and
 // room-append pools (store.Pool.Use) were given back across the timed calls alone, over b.N. A
@@ -284,15 +288,12 @@ func BenchmarkCatchUpCostProbe(b *testing.B) {
 		{"catch-up-row", func(tb testing.TB) *durableFixture {
 			return newDurableFixture(tb, database, history, true)
 		}, (*durableFixture).probeCatchUp},
-		{"catch-up-row-guarded", func(tb testing.TB) *durableFixture {
-			fixture := newDurableFixture(tb, database, history, false)
-			fixture.storeMarkedRows(tb, database, costBenchMarkedRowsOf(tb))
-			fixture.makeResident(tb, history)
-			return fixture
-		}, (*durableFixture).probeCatchUp},
+		{"catch-up-row-guarded", guardedFixture(database, history, true), (*durableFixture).probeCatchUp},
 		{"load", func(tb testing.TB) *durableFixture {
 			return newDurableFixture(tb, database, history, false)
 		}, (*durableFixture).probeLoad},
+		{"load-guarded", guardedFixture(database, history, false), (*durableFixture).probeLoadGuarded},
+		{"live-write-guarded", guardedFixture(database, history, true), (*durableFixture).probeLiveWrite},
 	} {
 		var fixture *durableFixture
 		var cleanups []func()
@@ -303,6 +304,19 @@ func BenchmarkCatchUpCostProbe(b *testing.B) {
 			op.run(fixture, b)
 		})
 		runCostBenchCleanups(cleanups)
+	}
+}
+
+// guardedFixture makes the fixture of a probe row on history whose rows also hold
+// BenchmarkMarkedLoads' rows, stored before the room loads, its room resident when resident.
+func guardedFixture(database *store.Store, history *costBenchHistory, resident bool) func(testing.TB) *durableFixture {
+	return func(tb testing.TB) *durableFixture {
+		fixture := newDurableFixture(tb, database, history, false)
+		fixture.storeMarkedRows(tb, database, costBenchMarkedRowsOf(tb))
+		if resident {
+			fixture.makeResident(tb, history)
+		}
+		return fixture
 	}
 }
 
@@ -514,6 +528,41 @@ func (f *durableFixture) probeLoad(b *testing.B) {
 	}
 	f.probe(b, func() {}, func() { f.loadOnce(b) })
 	b.ReportMetric(float64(f.rows), "rows/op")
+}
+
+// probeLoadGuarded is loadMarked, counting its acquisitions (probe).
+func (f *durableFixture) probeLoadGuarded(b *testing.B) {
+	if f.service.srv.GetDoc(f.artifactID) != nil {
+		b.Fatal("the document's room is resident")
+	}
+	f.probe(b, func() {}, func() {
+		doc := f.loadOnce(b)
+		f.service.installPageUpdateCheck(f.artifactID, doc)
+		f.service.onRoomReady(f.artifactID, doc)
+	})
+	if f.service.roomFailed(f.artifactID) {
+		b.Fatal("the load failed the document's room")
+	}
+	b.ReportMetric(float64(f.rows), "rows/op")
+}
+
+// probeLiveWrite is liveWrite, counting its acquisitions (probe).
+func (f *durableFixture) probeLiveWrite(b *testing.B) {
+	ctx := context.Background()
+	var update []byte
+	var version persistence.Version
+	f.probe(b, func() {
+		update = f.edits(1, " A published sentence.")[0].Update
+		var err error
+		if version, err = f.other.AppendUpdate(ctx, f.artifactID, update); err != nil {
+			b.Fatalf("store the live write: %v", err)
+		}
+	}, func() {
+		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
+			b.Fatalf("publish the live write: %v", err)
+		}
+	})
+	f.requireCurrent(b)
 }
 
 // requireCurrent fails b unless the room an op applied to is still resident and holds every edit
