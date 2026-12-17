@@ -3929,9 +3929,9 @@ def stop_check_window(c):
     writes some 100 ms after the time it names, and 300 ms after its model answer began; one case
     with the transcript's reads working, the rest with every read failing, so only Claude Code's
     stdout decides. Then, after a restart with a UserPromptSubmit hook of the person's own that
-    records its run and lasts CHECK_HOOK_SECONDS on the case's input, the same Sends and agent's
-    messages stopped 0, 50 and 200 ms after that hook began, inside the check, and as it ends, and
-    agent's messages 300 ms after their answer began. Then the comparison under
+    records its run and lasts CHECK_HOOK_SECONDS on the case's input, with the transcript's reads
+    working, agent's messages stopped 0, 50 and 200 ms after that hook began, inside the check, and
+    as it ends, and 300 ms after their answer began. Then the comparison under
     prompt-check-takes, where a prompt_check result takes the input it names. A person's Send
     stopped in that hook is stop-check-send's."""
     c.prepare()
@@ -3946,13 +3946,13 @@ def stop_check_window(c):
     hooks = install_check_hook(c)
     c.start()
     receipts, turns = Receipts(c, 'fixture-check-window-hook'), Turns(c)
-    # A read fault placed before the restart's first read succeeds holds every Send unwritten.
-    probe(c, 'the restart')
-    place_read_fault(c)
+    # The transcript's reads work here: a Stop settles what its step ended unechoed only on a read
+    # that succeeds, and with every read failing it refuses an agent's message unwritten, a refusal
+    # that claims no decision, so a non-take on the prompt_check result is reachable only so.
     hooked = []
     for kind in STOP_KINDS:
         for at, ms in (('hook', 0), ('hook', 50), ('hook', 200), ('hook-end', 0), ('response', 300)):
-            hooked.append(dict(check_case(c, turns, hooks, kind, at, ms, marked=False), reads='failing'))
+            hooked.append(dict(check_case(c, turns, hooks, kind, at, ms, marked=False), reads='working'))
     again += delivered_once(c, hooked)
     cases += hooked
     reached = {who: sorted({x['decision'] for x in cases if x['marked'] == (who == 'send')}) for who in ('send', 'agent message')}
