@@ -41,6 +41,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -207,10 +208,14 @@ func mint(args []string) error {
 	return nil
 }
 
-// configList is subjects as a nats-server configuration list, which takes a JSON array.
+// configList is subjects as a nats-server configuration list of quoted strings. It is no
+// json.Marshal: that writes > as \u003e, which the configuration parser keeps as written.
 func configList(subjects []string) string {
-	list, _ := json.Marshal(subjects)
-	return string(list)
+	items := make([]string, len(subjects))
+	for i, subject := range subjects {
+		items[i] = strconv.Quote(subject)
+	}
+	return "[" + strings.Join(items, ", ") + "]"
 }
 
 // writeConfig writes each member's configuration into -dir, n1.conf to n<servers>.conf, as the
