@@ -724,8 +724,13 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 			seedMentionDelivery(t, database, commentID, "session-claimant", "pending")
 			publisher := &countingPublisher{failTopics: tc.failTopics}
 
+			// One batch, the attempt the row checks: a scan's wake from the owner it settles early
+			// runs another batch, whose read a loaded machine delays past the back-off.
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
 			before := databaseNow(t, database)
-			holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher})).scan(ctx, unfenced{})
+			if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
+				t.Fatalf("scan the attempt's batch: %v", err)
+			}
 			after := databaseNow(t, database)
 			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, roleTopic, authorTopic, projectTopic}) {
 				t.Fatalf("topics sent = %#v, want every destination but the held-back claimant copy", got)
