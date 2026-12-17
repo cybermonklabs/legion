@@ -66,8 +66,8 @@ func TestAHoldNAKOutlastsTheDurablesAckWait(t *testing.T) {
 			early, err := sub.NextMsg(2 * time.Second)
 			came := err == nil
 			if came != c.back {
-				t.Fatalf("the message came back %v inside 2 s of the answer (after %s), want %v: the redelivery followed %s",
-					came, time.Since(answered).Round(time.Millisecond), c.back, map[bool]string{true: "the AckWait, not the NAK's delay", false: "neither the NAK's delay nor the AckWait"}[came])
+				t.Fatalf("the message came back %v inside 2 s of the answer (after %s), want %v: %s",
+					came, time.Since(answered).Round(time.Millisecond), c.back, map[bool]string{true: "it came back before the NAK's 3 s delay ended", false: "a delivery no answer reached was not redelivered at the 1 s AckWait"}[came])
 			}
 			if !came {
 				late, err := sub.NextMsg(5 * time.Second)
