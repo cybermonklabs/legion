@@ -358,50 +358,62 @@ def Readmitted (s s' : State) : Prop :=
 /-- `s` with its task at index `i` written as `t`. -/
 def withTask (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
 
-/-- The open run the delivery of the owed task `o` opens, in the issue's generation. -/
-def openRunOf (s : State) (o : Owed) : OpenRun :=
-  { generation := s.generation, task := o.task, place := o.place, role := o.role, claim := o.claim, entry := o.entry,
-    retroOpen := false }
-
-/-- One write of the engine between two core events of an issue: Go loads the State from the record for every event
-(`corerun/workflowcore/load.go:40`) and saves the core's changes (`save.go:35`), so the next event reads the state the
-core left with these writes. The list is the starts the write leaves the fact to hand the core, task and place. -/
-inductive EngineWrite : State → State → List (String × Int64) → Prop
-  /-- The answer of a read the core asked (`read_attestations`): the task's joined inputs, with any content
-  (`OwnHeadRead.lean:12-17`, the engine's `attestationJoined`). -/
+/-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
+(`corerun/apply.go:215`, `corerun/workflowcore/load.go:40`) and saves only some of the core's changes
+(`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
+not `runs`, `openRuns`, `owed`, `agentWaiters`, `runningAgents`), so the next event reads the state the core left with
+these writes. Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`), read for this statement in
+`local-notes/go-writes.md`. The first list is the starts the write leaves the fact to give the core (task and place);
+the second the starts it gives. -/
+inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
+  /-- The answer of a read the core asked (`read_attestations`): the task's joined inputs, with any content. The outbox
+  reads GitHub and the engine writes `head:<task>` into the joined inputs (`daemon/outbox_task_attestations.go:24-136`,
+  `workflow/attestation.go:486-545` `attestationJoined`); the issue write makes the fact settle. -/
   | readAnswer (s : State) (i : Nat) (inputs : List Input) :
-      EngineWrite s (withTask s i { (s.tasks.getD i default) with joinedInputs := inputs }) []
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with joinedInputs := inputs }) [] []
   /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
-  its start handed to the core in the same fact. -/
+  its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
+  `SetStepWait(none)`, then `startWaited`). -/
   | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) :
       (s.tasks.getD i default).wait = WaitJoin →
       EngineWrite s
         (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs })
-        [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)]
-  /-- The delivery of an owed task: the outbox starts its worker's session, and the run of its step is open in the
-  issue's generation. -/
-  | delivery (s : State) (o : Owed) : o ∈ s.owed →
-      EngineWrite s { s with openRuns := s.openRuns ++ [openRunOf s o] } []
-  /-- The end of a run that is over (`RunOver`): the engine applies the core's `end_step`. -/
+        [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] []
+  /-- The engine's start of a task's step opens its run in the issue's generation (`record.StartRun`,
+  `workflow/steps.go:369`, `record/step_starts.go:561-571`): in the transaction that applies the core's `owe_task`
+  (`corerun/workflowcore/carry.go:166-202`), after a `SettleStart` (`workflow/steps.go:344-369`), and at a join's start
+  (`taskJoined`'s `startWaited`). It gives the start of that task and place. -/
+  | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
+      EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
+  /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
+  run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from
+  `corerun/workflowcore/carry.go:446-470` and `workflow/run_end.go:425-475`; a task stop, `run_end.go:540-560`, ends the
+  run of a held task, which `NoHolds` excludes). -/
   | runEnd (s : State) (r : OpenRun) : r ∈ s.openRuns → RunOver s r →
-      EngineWrite s { s with openRuns := s.openRuns.erase r } []
-  /-- GitHub's state (`GitHubWrite`). -/
+      EngineWrite s { s with openRuns := s.openRuns.erase r } [] []
+  /-- GitHub's state (`GitHubWrite`): the engine's `putPullRequest` (`workflow/pullrequest.go:60-83`,
+  `record/store_pull_request_writes.go:19-140`) and the review decisions (`workflow/review.go:1090-1210`). No handler
+  turns a merged pull request back (`workflow/pullrequest.go:406, 568, 994, 1651, 1751`). -/
   | gitHub (s : State) (pr : PullRequest) (linked : List PullRequest) (rows : List Row) (tasks : List Task) :
-      GitHubWrite s pr rows tasks → EngineWrite s { s with pullRequest := pr, linked, rows, tasks } []
-  /-- The record's running steps, read again at each load (`SnapshotOf`). -/
+      GitHubWrite s pr rows tasks → EngineWrite s { s with pullRequest := pr, linked, rows, tasks } [] []
+  /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:99-107`,
+  `record/store.go:632-638`, `pods/pods.go:385-387`). -/
   | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
-      EngineWrite s { s with runningAgents := ra } []
-  /-- A re-admission into a new generation, which hands the core each carried running task's start. -/
-  | readmit (s s' : State) : Readmitted s s' → EngineWrite s s' (handOffs s')
-  /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498`
-  at daemon-cutover 8ddf85a2), or to a step where it runs, its start handed to the core in the same fact (the sign-off of
-  an acceptance). Its id and line stay. -/
+      EngineWrite s { s with runningAgents := ra } [] []
+  /-- A re-admission into a new generation (`admit/admit.go:2234-2420` `readmit`, `record/plan.go:1536-1600`
+  `CarryPlan`), which leaves the fact to give the core each carried running task's start (LEGION 2026-12-17 22:45Z,
+  item (b)). -/
+  | readmit (s s' : State) : Readmitted s s' → EngineWrite s s' (handOffs s') []
+  /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498-1535`
+  `closeMerged`/`takeMerge`), or to a step where it runs, its start given in the same fact (the sign-off of an
+  acceptance, `workflow/engine_acceptance.go:285-321`). Its id and line stay. -/
   | engineMove (s : State) (i : Nat) (t : Task) :
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
       (Finished t = true ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
-      EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)])
-  /-- The issue leaves the workflow, or comes back to it (R36): coming back hands the core each running task's start. -/
-  | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s)
+      EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)]) []
+  /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:84` `record.InWorkflow`):
+  coming back leaves the fact to give the core each running task's start. -/
+  | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
 
 /-! ## The fact -/
 
@@ -438,9 +450,11 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start. A
-delivery finds the run of its owed task open (`Write.delivery` before it). A worker's report comes from a session the
-outbox started, so the run of each task owed to its claim is open. -/
+/-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
+(`corerun/workflowcore/events.go:180-199`). The run of an owed task is open from the transaction that applied its owe
+(`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery (`daemon/outbox.go:5026-5038`,
+a later transaction) and before any report of its worker; so a delivery, and a report of a claim, find the run of each
+task owed to it open. -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -462,7 +476,8 @@ def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.
   | s, P, .event e :: acts => EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
       FactActs stepFn «at» (stepFn s e).1 (pendAfter P e) acts
   | s, P, .write s' :: acts =>
-    (∃ Q, EngineWrite s s' Q ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧ FactActs stepFn «at» s' (P ++ Q) acts)
+    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
+      FactActs stepFn «at» s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
 /-- **Progress over a fact** for a step function: from a state that keeps the invariant, every fact whose acts meet the
 contract leaves the invariant and, where each notice the state then owes reaches its recipient, a next move for every
@@ -506,10 +521,11 @@ def EventKeeps (stepFn : State → Event → State × List Effect) (kind : Event
   ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → InvAt P s → EventOK s e →
     IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
 
-/-- Each write of the engine keeps the invariant within a fact, the starts it leaves owed added. -/
+/-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
+leave the list. -/
 def WriteKeeps : Prop :=
-  ∀ (s s' : State) (P Q : List (String × Int64)), InvAt P s → EngineWrite s s' Q → Contract s' → NoHolds s' →
-    Occupants s' → InvAt (P ++ Q) s'
+  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoHolds s' →
+    Occupants s' → InvAt ((P ++ Q).filter fun p => p ∉ R) s'
 
 /-- The close of a fact keeps the invariant and leaves a next move for each open task of an issue that wants agents. -/
 def CloseKeeps (stepFn : State → Event → State × List Effect) : Prop :=

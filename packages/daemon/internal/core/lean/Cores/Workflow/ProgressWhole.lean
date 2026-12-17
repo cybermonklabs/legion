@@ -69,8 +69,8 @@ theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllE
     obtain ⟨hok, hid, hF⟩ := hF
     exact acts_keep hE hW «at» acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) hF
   | .write s' :: acts, s, P, h, hF => by
-    obtain ⟨Q, hw, hc, hn, ho, hF⟩ := hF
-    exact acts_keep hE hW «at» acts s' (P ++ Q) (hW s s' P Q h hw hc hn ho) hF
+    obtain ⟨Q, R, hw, hc, hn, ho, hF⟩ := hF
+    exact acts_keep hE hW «at» acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
 
 /-- **Progress over a fact**, from its three parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
