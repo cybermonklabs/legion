@@ -194,6 +194,7 @@ test("a rehand line of a person's Send whose line waits for its answer is acknow
     settled: () => undefined,
     refused: async () => undefined,
     unread: async () => undefined,
+    handedOver: async () => undefined,
   }
   notifier.receipts?.bind(host)
   const sending = notifier.notification(SEND)

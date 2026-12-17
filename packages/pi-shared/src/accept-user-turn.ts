@@ -259,6 +259,10 @@ export interface UserTurnAcceptOptions {
    *  and holds no reservation of (`handledTurn`). A host that gives none keeps every such frame's
    *  card. */
   readonly handledSends?: HandledSendRecovery | undefined;
+  /** Whether the host records each handoff of a Send in Dispatch before it happens
+   *  (`recordMessageDeliveryHandoff`), so its accept asks `handoff: "required"`: a gone session's
+   *  attempt then reads as handed over, or as never handed over, by that record. */
+  readonly recordsHandoff?: boolean;
 }
 
 /** What a host's own record holds of the words of a person's Send (`HandledSendRecovery.words`). */
@@ -611,6 +615,8 @@ async function recoverAttempt(
     readonly beforeFirstSend?: () => void;
     /** Whether a Stop withdrew the attempt, read when Dispatch refuses its accept. */
     readonly withdrawn: () => boolean;
+    /** Whether the host records its handoffs (`UserTurnAcceptOptions.recordsHandoff`). */
+    readonly recordsHandoff?: boolean | undefined;
   }
 ): Promise<AttemptRecovery> {
   const { client, key, messageId, attempt, beforeFirstSend } = request;
@@ -632,6 +638,7 @@ async function recoverAttempt(
     const answer = await client.acceptMessageDelivery(messageId, attempt, actor, {
       beforeFirstSend,
       writeReceipt: "required",
+      ...(request.recordsHandoff === true ? { handoff: "required" as const } : {}),
     });
     return { outcome: "unaccepted", answer };
   } catch (error) {
@@ -717,6 +724,9 @@ export async function recoverReservations(options: {
       };
   /** The host's record of its Stops' withdrawals; a host with no Stop has none. */
   readonly withdrawals?: UserTurnWithdrawals;
+  /** Whether the host records its handoffs (`UserTurnAcceptOptions.recordsHandoff`), so a
+   *  recovery's accept asks `handoff: "required"` as the frame's would. */
+  readonly recordsHandoff?: boolean;
   /** Whether a live command holds this attempt. Read only inside its owned recovery step, so a
    *  command that started while the step waited is left to its running frame too. */
   readonly commandRunning: (key: string) => boolean;
@@ -815,6 +825,7 @@ async function recoveryStep(
       attempt,
       actorId,
       withdrawn,
+      recordsHandoff: options.recordsHandoff,
     });
     if (recovery.outcome === "retired") {
       if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
@@ -1059,6 +1070,7 @@ async function freshUserTurn(
           }
         },
         writeReceipt: "required",
+        ...(options.recordsHandoff === true ? { handoff: "required" as const } : {}),
         timing,
       }
     );
@@ -1209,6 +1221,7 @@ async function recoveredUserTurn(
       actorId: options.actorId,
       beforeFirstSend: options.checkRecipient,
       withdrawn: () => isWithdrawn(options.withdrawals, key),
+      recordsHandoff: options.recordsHandoff,
     });
   } catch (error) {
     return unresolved(options, delivery, error);
