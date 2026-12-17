@@ -310,6 +310,38 @@ test("a press where two requests could each be the open's own read is counted ap
   ]);
 });
 
+test("a frame estimate is a missing observation whether its support is supported, absent, `false` or a word the page never writes, and an unsupported estimate only when it is `unsupported`", () => {
+  const press = (kind: string, index: number, context: Record<string, unknown>) => ({
+    layout: "desktop",
+    kind,
+    sequence: "first",
+    index,
+    ms: 300,
+    noFigure: null,
+    outcome: "completed",
+    record: { inputAt: 1000 * index, mark: { context }, resources: [] },
+  });
+  const estimate = { render_source: "frame_bound", render_bound_ms: 16 };
+  const base = pressDirectory(
+    { side: "base", builtCommit: "64a377ca414d9c62", runId: "run-base" },
+    [
+      press("spec-comment", 1, { ...estimate, element_timing: "supported" }),
+      press("spec-comment", 2, estimate),
+      press("spec-comment", 3, { ...estimate, element_timing: false }),
+      press("spec-comment", 4, { ...estimate, element_timing: "bogus" }),
+      press("spec-comment", 5, { ...estimate, element_timing: "unsupported" }),
+      press("spec-comment", 6, { render_source: "element", element_timing: "supported" }),
+      press("issue-comment", 1, { render_source: "element", element_timing: "supported" }),
+    ]
+  );
+
+  const rows = rowsOf(causeTables([base]));
+
+  expect(rows.get("base at `64a377ca414d`, frame estimates by support, first presses")).toEqual([
+    ["desktop", "spec-comment", "5", "1", "1", "2", "1", "4", "1"],
+  ]);
+});
+
 interface StoredProfilePress {
   readonly attribution: Record<string, unknown> & {
     readonly layout: string;

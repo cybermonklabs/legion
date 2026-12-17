@@ -28,6 +28,13 @@
  * - mark: the figure;
  * - source: the mark's `render_source` most presses carry.
  *
+ * It also gives, for each build and sequence, the layouts and kinds whose presses have frame
+ * estimates (marks whose `render_source` is `frame_bound`), each counted by the support its page
+ * wrote in `element_timing`: supported, missing (none written), invalid (any other value, such as
+ * `unknown`, `false` or a word the page never writes) and unsupported. R1 makes each supported,
+ * missing or invalid one a missing observation, and only an unsupported one an unsupported
+ * estimate.
+ *
  * A profile directory gives, for each build and sequence, a table of each layout and kind's
  * attribution parts, as the report's attribution names them (the median over the profiled
  * presses, by the report's own rank): press and native paint, the own read the report found, then
@@ -57,6 +64,7 @@ interface PressRecord {
       readonly render_source?: string;
       readonly request_route?: string;
       readonly request_start_ms?: number;
+      readonly element_timing?: unknown;
     };
   };
   readonly prePress?: readonly Resource[];
@@ -91,10 +99,15 @@ export interface Placement {
   readonly runId: string;
 }
 
+/** The support a frame estimate's page wrote, by R1's reading of `element_timing`. */
+export type EstimateSupport = "supported" | "missing" | "invalid" | "unsupported";
+
 export interface Row {
   readonly ending: "figure" | "bound" | "none";
   readonly mark?: number;
   readonly source: string;
+  /** Only on a press whose mark is a frame estimate. */
+  readonly support?: EstimateSupport;
   readonly twoReads: boolean;
   readonly read?: {
     readonly before: number;
@@ -420,10 +433,22 @@ function gatePresses(directory: string, presses: readonly ReportPress[]) {
     const ending = figure !== undefined ? "figure" : press.outcome === "bound" ? "bound" : "none";
     const record = readJson<PressRecord>(pressFile(directory, press));
     const read = figure === undefined ? undefined : ownRead(record);
+    const context = record.mark?.context;
+    const written = context?.element_timing;
     const row: Row = {
       ending,
       mark: figure,
-      source: record.mark?.context?.render_source ?? "-",
+      source: context?.render_source ?? "-",
+      ...(context?.render_source === "frame_bound"
+        ? {
+            support:
+              written === undefined
+                ? "missing"
+                : written === "supported" || written === "unsupported"
+                  ? written
+                  : "invalid",
+          }
+        : {}),
       twoReads: read === "two reads",
       read:
         read === undefined || read === "two reads" || figure === undefined
@@ -698,6 +723,41 @@ export function runTables(runs: readonly Run[]): string {
             cell(stats.readToMark),
             cell(stats.mark),
             stats.source,
+          ],
+        ];
+      }
+    ),
+    ...tableLines(
+      gates,
+      runIds("gate"),
+      (sequence) => `frame estimates by support, ${sequence} presses`,
+      [
+        "Layout",
+        "Kind",
+        "Estimates",
+        "Supported",
+        "Missing",
+        "Invalid",
+        "Unsupported",
+        "Missing observations",
+        "Unsupported estimates",
+      ],
+      (layout, kind, rows) => {
+        const estimates = rows.flatMap((row) => (row.support === undefined ? [] : [row.support]));
+        if (estimates.length === 0) return [];
+        const count = (support: EstimateSupport) =>
+          estimates.filter((each) => each === support).length;
+        return [
+          [
+            layout,
+            kind,
+            String(estimates.length),
+            String(count("supported")),
+            String(count("missing")),
+            String(count("invalid")),
+            String(count("unsupported")),
+            String(estimates.length - count("unsupported")),
+            String(count("unsupported")),
           ],
         ];
       }

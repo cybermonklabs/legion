@@ -441,6 +441,8 @@ const BASE_PARTS = `\`profile ${BASE_PROFILE} desktop spec-comment first parts =
 const CANDIDATE_PARTS = `\`profile ${CANDIDATE_PROFILE} desktop spec-comment first parts = before 11, request 14, transfer 1, body-read 12, parse 0, draw 33\``;
 const GATE_HEADER =
   "| Layout | Kind | n | At bound | No figure | Reads | Two reads | Before read | Read | Decoded bytes | Read to mark | Mark | Source |";
+const ESTIMATES_HEADER =
+  "| Layout | Kind | Estimates | Supported | Missing | Invalid | Unsupported | Missing observations | Unsupported estimates |";
 const PARTS_HEADER =
   "| Layout | Kind | n | Press | Native (n) | Own read | Before | Request | Server | DB | DB calls | DB wait | Network | Transfer | Body read | Parse | Draw | Decoded bytes | Wire bytes |";
 const rule = (columns: number) => `|${" --- |".repeat(columns)}`;
@@ -467,6 +469,14 @@ const RECORD = [
   GATE_HEADER,
   rule(13),
   "| desktop | spec-comment | 3 | 0 | 0 | 3 | 0 | 9 | 5 | 7447 | 54 | 68 | element |",
+  "",
+  "### base at `67cc136db84b`, frame estimates by support, first presses",
+  "",
+  `Runs: \`${BASE_GATE}\`.`,
+  "",
+  ESTIMATES_HEADER,
+  rule(9),
+  "| desktop | spec-comment | 3 | 0 | 3 | 0 | 0 | 3 | 0 |",
   "",
   "### base at `67cc136db84b`, profile parts, first presses",
   "",
@@ -519,8 +529,8 @@ const RECORD = [
   "| H3 | 2026-12-11T05:42:27.185Z | unknown | the stored mark of 2026-12-11T05:42:27.185Z, with no request field | the mark names no read, row or document read | the bound mark's `request_route` and `request_pending` |",
   "| H4 | 2026-12-11T06:10:00.058Z | unknown | the stored mark of 2026-12-11T06:10:00.058Z, with no request field | the mark names no read, row or document read | the bound mark's `request_route` and `request_pending` |",
   "| H5 | 2026-12-11T16:01:36.646Z | unknown | the stored mark of 2026-12-11T16:01:36.646Z, with no request field | the mark names no read, row or document read | the bound mark's `request_route` and `request_pending` |",
-  "| H6 | 2026-12-11T16:23:12.622Z | unknown | the ask read of 14,157 ms in the browser, request-log line `6f824c88-d495-416b-9336-c6146fc0b9d6` with a 69 ms handler | the 13 s between the browser's start and the handler is unattributed | `request_start_ms` (`c2e6ac5f`) |",
-  "| H7 | 2026-12-12T21:45:59.118Z | unknown | the comment list read, request-log line `01bfdc9e-7eee-497e-b798-312ba47e82e7`, a 304 | a mark names no row and no document read | `missed_paint` (`ae8deb8c`) |",
+  "| H6 | 2026-12-11T16:23:12.622Z | unknown | the ask read of 14,157 ms in the browser, request-log line `00000000-0000-4000-8000-0000000000a6` with a 69 ms handler | the 13 s between the browser's start and the handler is unattributed | `request_start_ms` (`c2e6ac5f`) |",
+  "| H7 | 2026-12-12T21:45:59.118Z | unknown | the comment list read, request-log line `00000000-0000-4000-8000-0000000000a7`, a 304 | a mark names no row and no document read | `missed_paint` (`ae8deb8c`) |",
   "| H8 | 2026-12-12T22:32:02.169Z | unknown | the stored mark of 2026-12-12T22:32:02.169Z, with no request field | the mark names no read, row or document read | the bound mark's `request_route` and `request_pending` |",
   "| H9 | 2026-12-12T22:46:31.344Z | unknown | the stored mark of 2026-12-12T22:46:31.344Z, with no request field | the mark names no read, row or document read | the bound mark's `request_route` and `request_pending` |",
   "| H10 | 2026-12-12T22:49:52.430Z | unknown | the stored mark of 2026-12-12T22:49:52.430Z, with no request field | the mark names no read, row or document read | the bound mark's `request_route` and `request_pending` |",
@@ -567,7 +577,7 @@ function changed(record: string, from: string, to: string): string {
   return record.slice(0, at) + to + record.slice(at + from.length);
 }
 
-const ruleAndPlace = (offences: readonly Offence[]) =>
+const ruleAndPlace = (offences: readonly Offence[]): readonly { rule: string; where: string }[] =>
   offences.map(({ rule, where }) => ({ rule, where }));
 
 test("the corrected record's form over copies of the runs of record has no offence", () => {

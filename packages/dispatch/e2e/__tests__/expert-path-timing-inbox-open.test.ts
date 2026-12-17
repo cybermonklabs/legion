@@ -292,6 +292,42 @@ test("support is independent of observation and unsupported estimates retain ava
   });
 });
 
+test("an estimate's support class comes from its page's element_timing, never from the browser its event names", () => {
+  const estimate = (id: string, support: unknown, browser: string) => {
+    const event = markEnvelope(id, window.from + 1000, "dispatch.inbox.open", "/", login, {
+      duration_ms: 100,
+      press_to_mark_ms: 100,
+      render_source: "frame_bound",
+      render_bound_ms: 16,
+      ...(support === undefined ? {} : { element_timing: support }),
+    });
+    Object.assign(event.attributes.attributes, { browser: { name: browser, version: "145.0" } });
+    return required(projectMark(event, scope));
+  };
+  const result = judged([
+    ...fast(),
+    estimate("supported-firefox", "supported", "Firefox"),
+    estimate("absent-firefox", undefined, "Firefox"),
+    estimate("false-safari", false, "Safari"),
+    estimate("bogus-firefox", "bogus", "Firefox"),
+    estimate("unsupported-chrome", "unsupported", "Chrome"),
+  ]);
+  expect(
+    Object.fromEntries(
+      result.events
+        .filter((event) => event.observation !== "native")
+        .map((event) => [event.id, event.observation])
+    )
+  ).toEqual({
+    "absent-firefox": "missing",
+    "bogus-firefox": "missing",
+    "false-safari": "missing",
+    "supported-firefox": "missing",
+    "unsupported-chrome": "unsupported",
+  });
+  expect(result.cohorts.configured).toMatchObject({ missing: 4, unsupported: 1 });
+});
+
 test("forwarder metadata does not replace page support or invalidate native timing without support data", () => {
   const marks = Array.from({ length: 22 }, (_, i) => {
     const support = i < 20 ? undefined : i === 20 ? "supported" : "unsupported";
