@@ -27,8 +27,8 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		insert into people (email, member_kind) values ('olga@example.com', 'full');
 		insert into projects (key, name, default_assignee, owner) values
-			('P', 'P', 'olga@example.com', 'olga@example.com'),
-			('Q', 'Q', 'olga@example.com', 'olga@example.com');
+			('PP', 'P', 'olga@example.com', 'olga@example.com'),
+			('QQ', 'Q', 'olga@example.com', 'olga@example.com');
 	`); err != nil {
 		t.Fatalf("seed two public projects: %v", err)
 	}
@@ -39,10 +39,10 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inFlight.Rollback(ctx)
-	if _, err := access.LockForAccessWrite(ctx, inFlight, "P", "", ""); err != nil {
+	if _, err := access.LockForAccessWrite(ctx, inFlight, "PP", "", ""); err != nil {
 		t.Fatalf("take P's lock: %v", err)
 	}
-	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "P", model.ProjectPrivate, by)
+	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "PP", model.ProjectPrivate, by)
 	if err != nil {
 		t.Fatalf("make P private in the open transaction: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer committed.Rollback(ctx)
-	_, y, err := access.SetVisibility(ctx, committed, events.NewBroker(), "Q", model.ProjectPrivate, by)
+	_, y, err := access.SetVisibility(ctx, committed, events.NewBroker(), "QQ", model.ProjectPrivate, by)
 	if err != nil {
 		t.Fatalf("make Q private: %v", err)
 	}
@@ -76,16 +76,16 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	for _, project := range snapshot {
 		read[project.Project] = project
 	}
-	if p := read["P"]; p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
+	if p := read["PP"]; p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
 		t.Errorf("the snapshot reads P %q at event %d, want public at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
 	}
-	if q := read["Q"]; q.Visibility != model.ProjectPrivate || q.EventID != uint64(y.ID) {
+	if q := read["QQ"]; q.Visibility != model.ProjectPrivate || q.EventID != uint64(y.ID) {
 		t.Errorf("the snapshot reads Q %q at event %d, want private at its change's %d", q.Visibility, q.EventID, y.ID)
 	}
 	if newest < y.ID || newest <= x.ID {
 		t.Errorf("control: the log's newest id the snapshot's moment sees is %d, not at least Q's %d above P's in-flight %d, so a snapshot stamped with it would not outrank P's change", newest, y.ID, x.ID)
 	}
-	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["P"].EventID, read["Q"].EventID, newest)
+	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["PP"].EventID, read["QQ"].EventID, newest)
 }
 
 // newestEventID is the newest event id a REPEATABLE READ transaction begun now sees.
