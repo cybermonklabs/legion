@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,11 +55,14 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 	return out
 }
 
-// checkStackRules needs the rules GitHub applies to main to be the route's: linear history, squash
-// as the one merge method, no merge_queue rule, no requirement that branches be up to date, and
-// merge-bot required from App 5341240. A measurement under other rules proves nothing about the
-// route, so a record of them is UNKNOWN. Other required checks may stand, since the run waits for
-// them as github-groups does, and so may an approving-review rule, since the run approves.
+// checkStackRules needs the rules GitHub applies to main to be the route's, and ones the run's three
+// identities can meet: linear history, squash as the one merge method, no merge_queue rule, no
+// requirement that branches be up to date, merge-bot required from App 5341240, at most one
+// approving review, no reviewer required by name, and no other check pinned to App 5341240. The run
+// approves each pull request once, as App 5341240, and that App posts only merge-bot, so under a
+// rule that needs more every merge is refused or every wait for checks runs out. A measurement under
+// other rules proves nothing about the route, so a record of them is UNKNOWN. Other required checks
+// may stand, since the run waits for them as github-groups does.
 func checkStackRules(out *result, rules *[]branchRule) {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
@@ -77,12 +81,20 @@ func checkStackRules(out *result, rules *[]branchRule) {
 			} else {
 				squashOnly = true
 			}
+			if n := rule.Parameters.RequiredApprovingReviewCount; n > 1 {
+				out.unread("main's rules require more approvals than the run gives (required_approving_review_count %d, ruleset %d): its one approver is App %d", n, rule.RulesetID, queueWriterAppID)
+			}
+			if len(rule.Parameters.RequiredReviewers) > 0 {
+				out.unread("main's rules require reviewers by name (required_reviewers, ruleset %d): the run's one approver is App %d", rule.RulesetID, queueWriterAppID)
+			}
 		case "required_status_checks":
 			if rule.Parameters.StrictRequiredStatusChecksPolicy {
 				out.unread("main's rules require branches to be up to date before a merge (strict_required_status_checks_policy, ruleset %d): the plain squash moves main before the stack merges, so GitHub would refuse the stack", rule.RulesetID)
 			}
 			for _, check := range rule.Parameters.RequiredChecks {
 				switch {
+				case check.Context != "merge-bot" && check.IntegrationID != nil && *check.IntegrationID == queueWriterAppID:
+					out.unread("main's rules require %s from App %d, which posts only merge-bot in the run, so nothing would post %s", check.Context, queueWriterAppID, check.Context)
 				case check.Context != "merge-bot":
 				case check.IntegrationID == nil:
 					mergeBot = true
@@ -213,25 +225,40 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 	}
 }
 
-// checkGroupWrites needs the run's writes to hold one merge-async call on the group's top layer when
-// the record holds that call, and none otherwise, no merge call for any layer, no unstack call and
-// no GraphQL write.
+// checkGroupWrites needs the run's writes that name the group's pull requests or its stack to be the
+// route's alone: an approval of each pull request (POST .../reviews), one PUT .../merge of the plain
+// pull request, and one merge-async call on the top layer when the record holds that call and none
+// otherwise. Any other write to one of them, through the issues API too, any unstack call and any
+// GraphQL write fail, since each can change the merge the record shows. The POST that makes the
+// stack names no stack number, so no write to the stack is the route's.
 func checkGroupWrites(out *result, writes []writeRequest, g *stackGroup, top stackPull) {
-	topCalls := 0
+	topCalls, plainMerges := 0, 0
 	for _, w := range writes {
-		number, endpoint := pullWrite(w.Path)
+		pull, endpoint := pathNumber(w.Path, "pulls")
+		issue, _ := pathNumber(w.Path, "issues")
+		stack, _ := pathNumber(w.Path, "stacks")
+		number := cmp.Or(pull, issue)
 		layer := slices.ContainsFunc(g.Stack, func(layer stackPull) bool { return layer.Number == number })
+		plain := number == g.Plain.Number
 		switch {
 		case strings.HasSuffix(w.Path, "/unstack"):
 			out.fail("an unstack call: %s %s", w.Method, w.Path)
 		case strings.HasSuffix(w.Path, "/graphql"):
 			out.fail("a GraphQL write: %s %s", w.Method, w.Path)
-		case endpoint == "merge" && layer:
+		case stack != 0 && stack == g.StackNumber:
+			out.fail("a write to the group's stack #%d other than the POST that made it: %s %s", stack, w.Method, w.Path)
+		case number == 0 || !layer && !plain:
+		case pull != 0 && w.Method == http.MethodPost && endpoint == "reviews":
+		case pull != 0 && plain && w.Method == http.MethodPut && endpoint == "merge":
+			plainMerges++
+		case pull != 0 && layer && endpoint == "merge":
 			out.fail("a PUT .../merge of layer #%d: %s %s", number, w.Method, w.Path)
-		case endpoint == "merge-async" && number == top.Number:
+		case pull == top.Number && w.Method == http.MethodPut && endpoint == "merge-async":
 			topCalls++
-		case endpoint == "merge-async" && layer:
+		case pull != 0 && layer && pull != top.Number && endpoint == "merge-async":
 			out.fail("merge call for layer #%d below the top layer #%d: %s %s", number, top.Number, w.Method, w.Path)
+		default:
+			out.fail("a write to group pull request #%d other than its approval and its one merge call: %s %s", number, w.Method, w.Path)
 		}
 	}
 	want := 0
@@ -241,16 +268,24 @@ func checkGroupWrites(out *result, writes []writeRequest, g *stackGroup, top sta
 	if topCalls != want {
 		out.fail("the record holds %d merge-async calls on the top layer #%d, not %d", topCalls, top.Number, want)
 	}
+	want = 0
+	if g.PlainMerge != nil {
+		want = 1
+	}
+	if plainMerges != want {
+		out.fail("the record holds %d merge calls on the plain pull request #%d, not %d", plainMerges, g.Plain.Number, want)
+	}
 }
 
-// callJudged answers whether GitHub's answer to call can be judged. A call with no time, an answer
-// GitHub did not judge, or a request with no final result is UNKNOWN.
-func callJudged(out *result, what string, call *mergeAsyncCall) bool {
+// callJudged answers whether GitHub's answer to call can be judged, where judged says whether its
+// status speaks to the stack. A call with no time, an answer GitHub did not judge, or a request
+// with no final result is UNKNOWN.
+func callJudged(out *result, what string, call *mergeAsyncCall, judged bool) bool {
 	out.summary = append(out.summary, fmt.Sprintf("%s: merge-async on #%d at %s (merge_method %q, merge_action %q) answered HTTP %d %s, result %s %s", what, call.Number, call.SHA, call.MergeMethod, call.MergeAction, call.HTTPStatus, call.Status, call.Result, call.ResultMessage))
 	switch {
 	case call.CalledAt.IsZero() || call.AnsweredAt.IsZero():
 		out.unread("%s: merge-async on #%d records no call or answer time", what, call.Number)
-	case !call.judged():
+	case !judged:
 		out.unread("%s: merge-async on #%d answered HTTP %d %s: GitHub did not judge the stack", what, call.Number, call.HTTPStatus, call.Message)
 	case !call.accepted():
 		return true
@@ -329,7 +364,7 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	if call.MergeMethod != "squash" || call.MergeAction != "" || call.accepted() && call.AnsweredMethod != "squash" {
 		out.fail("the group's merge-async asked merge_method %q and merge_action %q, and GitHub answered %q; the route asks squash and no action", call.MergeMethod, call.MergeAction, call.AnsweredMethod)
 	}
-	if !callJudged(out, "the group", call) {
+	if !callJudged(out, "the group", call, call.judged()) {
 		return
 	}
 	switch {
@@ -359,8 +394,12 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	}
 	if bot != "" {
 		for i, p := range pulls {
-			if !approvedAt(g.Reviews, p.Number, p.Head, bot) {
-				out.fail("%s merged with no approval from %s at its merged head %s; its reviews: %s", name(i), bot, p.Head, reviewsOf(g.Reviews, p.Number))
+			by := call.CalledAt
+			if i == 0 {
+				by = m.CalledAt
+			}
+			if !approvedAt(g.Reviews, p.Number, p.Head, bot, by) {
+				out.fail("%s merged with no approval from %s at its merged head %s by its merge call at %s; its reviews: %s", name(i), bot, p.Head, by.Truncate(time.Second).Format(time.RFC3339), reviewsOf(g.Reviews, p.Number))
 			}
 		}
 	}
@@ -412,18 +451,19 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	}
 }
 
-// pullWrite answers the pull request and endpoint a write to .../pulls/<n>/<endpoint> names.
-func pullWrite(path string) (int, string) {
+// pathNumber answers the number a path names right after its segment collection (as pulls/<n>),
+// and the rest of the path after that number, or 0 and "".
+func pathNumber(path, collection string) (int, string) {
 	parts := strings.Split(path, "/")
-	i := slices.Index(parts, "pulls")
-	if i < 0 || i+2 >= len(parts) {
+	i := slices.Index(parts, collection)
+	if i < 0 || i+1 >= len(parts) {
 		return 0, ""
 	}
 	number, err := strconv.Atoi(parts[i+1])
 	if err != nil {
 		return 0, ""
 	}
-	return number, parts[i+2]
+	return number, strings.Join(parts[i+2:], "/")
 }
 
 // reviewsRead answers whether every review of what can be read. A record whose review list is nil
@@ -443,10 +483,13 @@ func reviewsRead(out *result, what string, reviews []stackReview) bool {
 	return read
 }
 
-// approvedAt is whether reviews hold login's approval of pull request number at head.
-func approvedAt(reviews []stackReview, number int, head, login string) bool {
+// approvedAt is whether reviews hold login's approval of pull request number at head, submitted no
+// later than by: an approval GitHub took after a merge call did not count for it. GitHub answers
+// submitted_at in whole seconds, so the two compare at whole seconds.
+func approvedAt(reviews []stackReview, number int, head, login string, by time.Time) bool {
+	by = by.Truncate(time.Second)
 	return slices.ContainsFunc(reviews, func(r stackReview) bool {
-		return r.Number == number && r.Login == login && r.State == "APPROVED" && r.CommitID == head
+		return r.Number == number && r.Login == login && r.State == "APPROVED" && r.CommitID == head && !r.SubmittedAt.Truncate(time.Second).After(by)
 	})
 }
 
@@ -455,7 +498,7 @@ func reviewsOf(reviews []stackReview, number int) string {
 	var named []string
 	for _, r := range reviews {
 		if r.Number == number {
-			named = append(named, fmt.Sprintf("%s %s at %s", r.Login, r.State, r.CommitID))
+			named = append(named, fmt.Sprintf("%s %s at %s submitted %s", r.Login, r.State, r.CommitID, r.SubmittedAt.Format(time.RFC3339)))
 		}
 	}
 	if len(named) == 0 {
@@ -475,18 +518,34 @@ func firstPost(posts []mergeBotPost) time.Time {
 	return first
 }
 
-// negativeSetup answers why n did not test what its name says, or "".
+// negativeSetup answers why n did not test what its name says, or "". Its approvals must come before
+// its call, and each post it needs must meet checkPost's rule: App 5341240's merge-bot success,
+// posted before the call and right after a read of the case's tested main.
 func negativeSetup(n *negativeCase, bot string) string {
+	call, lower, top := n.MergeAsync, n.Stack[0], n.Stack[1]
+	// posted is whether head got any success from the App: lower-layer-unchecked's lower layer must
+	// get none, whenever it came.
 	posted := func(head string) bool {
 		return slices.ContainsFunc(n.Posts, func(post mergeBotPost) bool {
 			return post.Check.HeadSHA == head && post.Check.App.ID == queueWriterAppID && post.Check.Conclusion == "success"
 		})
 	}
-	approved := func(number int, head string) bool { return bot == "" || approvedAt(n.Reviews, number, head, bot) }
-	call, lower, top := n.MergeAsync, n.Stack[0], n.Stack[1]
+	post := func(what, head string) string {
+		var r result
+		checkPost(&r, what, n.Posts, head, call.CalledAt, n.MainReads, n.TestedMain)
+		return strings.Join(append(r.failures, r.unknown...), "; ")
+	}
+	approved := func(number int, head string) bool {
+		return bot == "" || approvedAt(n.Reviews, number, head, bot, call.CalledAt)
+	}
+	calledAt := call.CalledAt.Truncate(time.Second).Format(time.RFC3339)
 	topHead := top.Head
 	if n.Name == caseMovedHead {
 		topHead = n.MovedHead
+	}
+	lowerPost, topPost := "", post(fmt.Sprintf("the top layer #%d", top.Number), topHead)
+	if n.Name != caseLowerUnchecked {
+		lowerPost = post(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
 	}
 	method, action := "squash", ""
 	switch n.Name {
@@ -503,27 +562,36 @@ func negativeSetup(n *negativeCase, bot string) string {
 	case n.Name == caseMovedHead && (n.MovedHeadRead == nil || n.MovedHeadRead.SHA != n.MovedHead || n.MovedHeadRead.At.After(firstPost(n.Posts))):
 		return fmt.Sprintf("the pull request #%d never read the moved head %s before the first post", top.Number, n.MovedHead)
 	case !approved(lower.Number, lower.Head):
-		return fmt.Sprintf("the lower layer #%d has no approval from %s at its head %s", lower.Number, bot, lower.Head)
+		return fmt.Sprintf("the lower layer #%d has no approval from %s at its head %s by its call at %s", lower.Number, bot, lower.Head, calledAt)
 	case !approved(top.Number, top.Head):
-		return fmt.Sprintf("the top layer #%d has no approval from %s at its tested head %s", top.Number, bot, top.Head)
+		return fmt.Sprintf("the top layer #%d has no approval from %s at its tested head %s by its call at %s", top.Number, bot, top.Head, calledAt)
 	case !approved(top.Number, topHead):
-		return fmt.Sprintf("the top layer #%d has no approval from %s at its current head %s", top.Number, bot, topHead)
+		return fmt.Sprintf("the top layer #%d has no approval from %s at its current head %s by its call at %s", top.Number, bot, topHead, calledAt)
 	case n.Name == caseLowerUnchecked && posted(lower.Head):
 		return fmt.Sprintf("merge-bot was posted on the lower layer #%d", lower.Number)
-	case n.Name != caseLowerUnchecked && !posted(lower.Head):
-		return fmt.Sprintf("the lower layer #%d has no merge-bot from App %d", lower.Number, queueWriterAppID)
-	case !posted(topHead):
-		return fmt.Sprintf("the top layer's current head %s has no merge-bot from App %d", topHead, queueWriterAppID)
+	case lowerPost != "":
+		return lowerPost
+	case topPost != "":
+		return topPost
 	case call.MergeMethod != method || call.MergeAction != action:
 		return fmt.Sprintf("the call asked merge_method %q and merge_action %q", call.MergeMethod, call.MergeAction)
 	}
 	return ""
 }
 
+// namesPin is whether GitHub's refusal text names the head or its sha, as its refusal of a sha that
+// is not the pull request's head does ("Head branch was modified"), or names one of heads itself.
+func namesPin(text string, heads ...string) bool {
+	words := strings.ToLower(strings.ReplaceAll(text, "_", " "))
+	return strings.Contains(words, "head branch was modified") || strings.Contains(words, "head sha") ||
+		slices.ContainsFunc(heads, func(head string) bool { return head != "" && strings.Contains(text, head) })
+}
+
 // checkNegative needs GitHub to refuse n's call with no layer merged: lower-layer-unchecked for its
-// missing merge-bot, and moved-head for its pin rather than a missing check. no-merge-method may
-// instead merge, as long as it leaves no merge commit on main. A layer opened by App 5341240, or
-// merged with no approval from that App at its merged head, fails.
+// missing merge-bot, and moved-head for its pin, which only a refusal whose text names the head or
+// its sha shows. no-merge-method may instead merge, as long as it leaves no merge commit on main. A
+// layer opened by App 5341240, or merged with no approval from that App at its merged head before
+// the call, fails.
 func checkNegative(out *result, n *negativeCase, bot string) {
 	if len(n.Stack) != 2 || n.TestedMain == "" {
 		out.unread("%s holds %d of 2 layers and tested main %q", n.Name, len(n.Stack), n.TestedMain)
@@ -543,8 +611,8 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 	for _, layer := range n.Stack {
 		what := fmt.Sprintf("%s: layer #%d", n.Name, layer.Number)
 		checkAuthor(out, what, layer.Author, bot)
-		if bot != "" && layer.MergedAt != nil && !approvedAt(n.Reviews, layer.Number, layer.Head, bot) {
-			out.fail("%s merged with no approval from %s at its merged head %s", what, bot, layer.Head)
+		if bot != "" && layer.MergedAt != nil && !approvedAt(n.Reviews, layer.Number, layer.Head, bot, n.MergeAsync.CalledAt) {
+			out.fail("%s merged with no approval from %s at its merged head %s by its call at %s", what, bot, layer.Head, n.MergeAsync.CalledAt.Truncate(time.Second).Format(time.RFC3339))
 		}
 	}
 	if len(out.failures) > failures {
@@ -554,7 +622,8 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 		out.unread("%s did not test what it names: %s", n.Name, why)
 		return
 	}
-	if !callJudged(out, n.Name, n.MergeAsync) {
+	call, refused := n.MergeAsync, n.refused()
+	if !callJudged(out, n.Name, call, refused || call.judged()) {
 		return
 	}
 	var merged []stackPull
@@ -564,18 +633,20 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 		}
 	}
 	switch {
-	case len(merged) == 0 && n.MergeAsync.refused():
-		text := strings.TrimSpace(cmp.Or(n.MergeAsync.ResultMessage, n.MergeAsync.Message))
+	case len(merged) == 0 && refused:
+		text := strings.TrimSpace(cmp.Or(call.ResultMessage, call.Message))
 		switch {
-		case n.Name == caseMovedHead && strings.Contains(text, "merge-bot"):
-			out.unread("%s: GitHub refused it for a missing check, not the pin: %s", n.Name, text)
+		case n.Name == caseMovedHead && !namesPin(text, call.SHA, n.MovedHead):
+			out.unread("%s: GitHub refused it for another reason than the pin: %s", n.Name, text)
+		case n.Name == caseMovedHead:
+			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it for the pin: %s", n.Name, text))
 		case n.Name == caseLowerUnchecked && !strings.Contains(text, "merge-bot"):
 			out.unread("%s: GitHub refused it for another reason than its missing merge-bot: %s", n.Name, text)
 		default:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it: %s", n.Name, text))
 		}
 	case len(merged) == 0:
-		out.unread("%s: the request reads %s, but no layer reads merged", n.Name, n.MergeAsync.Result)
+		out.unread("%s: the request reads %s, but no layer reads merged", n.Name, call.Result)
 	case n.Name == caseNoMergeMethod:
 		for _, layer := range merged {
 			j := slices.IndexFunc(n.MergeCommits, func(commit mergeCommit) bool { return commit.SHA == layer.MergeCommitSHA })

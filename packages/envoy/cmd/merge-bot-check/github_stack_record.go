@@ -188,6 +188,18 @@ type negativeCase struct {
 	MergeCommits []mergeCommit  `json:"merge_commits"`
 }
 
+// refused is whether GitHub refused n's call. For moved-head that is any judged 4xx, 400 and 409
+// included, or a failed result: GitHub answers PUT .../merge at a sha that is not the head 409 "Head
+// branch was modified" and may answer merge-async so, and it refuses for other reasons with the same
+// statuses, so only the refusal's text says whether it is the pin's.
+func (n *negativeCase) refused() bool {
+	call := n.MergeAsync
+	if n.Name == caseMovedHead {
+		return judgedStatus(call.HTTPStatus) && (call.HTTPStatus/100 == 4 || call.Result == "failed")
+	}
+	return call.refused()
+}
+
 type githubStackRecord struct {
 	Repo   string `json:"repo"`
 	Layers int    `json:"layers"`

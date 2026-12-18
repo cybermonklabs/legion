@@ -71,6 +71,10 @@ type branchRule struct {
 		MinMerge                         *int    `json:"min_entries_to_merge,omitempty"`
 		MinWaitMinutes                   *int    `json:"min_entries_to_merge_wait_minutes,omitempty"`
 		CheckTimeoutMinutes              *int    `json:"check_response_timeout_minutes,omitempty"`
+
+		// A pull_request rule's approving-review count and the reviewers it requires by name.
+		RequiredApprovingReviewCount int               `json:"required_approving_review_count,omitempty"`
+		RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
 	} `json:"parameters"`
 }
 

@@ -262,7 +262,7 @@ func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, pr
 	if err := c.awaitMergeAsync(ctx, repo, n.MergeAsync); err != nil {
 		return err
 	}
-	if n.MergeAsync.refused() {
+	if n.refused() {
 		if n.FailurePosts, err = c.failStanding(ctx, repo, n.Posts); err != nil {
 			return err
 		}

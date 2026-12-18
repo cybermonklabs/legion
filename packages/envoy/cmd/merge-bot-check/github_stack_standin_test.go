@@ -47,6 +47,7 @@ type stackStandIn struct {
 	moveMainAfterPlain bool // land another commit on main right after the plain pull request merges
 	refusePlain        bool // answer PUT .../pulls/1/merge with GitHub's 405 refusal
 	failGroupCall      bool // fail the request of the group's merge-async call
+	conflictMovedHead  bool // answer a merge-async call whose sha is not the head 409, as PUT .../merge does
 	wrongTree          bool // land the group's top layer with a file the staging tree lacks
 	checksWait         time.Duration
 	reviewToken        string // GH_REVIEW_TOKEN for the run; newStackStandIn sets standReviewToken
@@ -371,6 +372,10 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				return
 			}
 			stale := body["sha"] != s.prs[n].head
+			if stale && s.conflictMovedHead {
+				answer(http.StatusConflict, map[string]string{"message": headModified})
+				return
+			}
 			method, _ := body["merge_method"].(string)
 			action, _ := body["merge_action"].(string)
 			uuid := fmt.Sprintf("uuid-%d", len(s.asyncs))
@@ -666,6 +671,19 @@ func TestGithubStackStandIn(t *testing.T) {
 		code, out, _ := runStackAgainst(t, s)
 		if code != 3 || len(s.checks) != 0 || !strings.Contains(out, "pr-title") {
 			t.Fatalf("live exit %d, posts on %v: %s", code, s.checks, out)
+		}
+	})
+	t.Run("GitHub refusing a moved head with HTTP 409 passes, and leaves merge-bot failure on its heads", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.conflictMovedHead = true
+		code, out, replay := runStackAgainst(t, s)
+		if code != 0 || replay != 0 || !strings.Contains(out, "moved-head: GitHub refused it for the pin: "+headModified) {
+			t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
+		}
+		for n := 11; n <= 12; n++ {
+			if s.appPassed(s.prs[n].head) {
+				t.Errorf("#%d's head %s still holds the App's merge-bot success", n, s.prs[n].head)
+			}
 		}
 	})
 	t.Run("GitHub landing a tree other than the staging tree fails the check", func(t *testing.T) {
