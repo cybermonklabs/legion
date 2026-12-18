@@ -343,7 +343,10 @@ const [INLINE_SOURCE] = READING_MATH_SOURCES["inline-formula"];
  *  surface carries, the party picked as the picker writes one, `[@<name>](<address>)`, under the
  *  name it held when it was picked (`READING_SESSION_PICKED_NAME`). The inline formula comes
  *  first, so every cut of the line that keeps a form keeps it. */
-function readingLine(world: ReadingWorld, forms: readonly DispatchReadingForm[]): string {
+export function readingLine(
+  world: ReadingWorld,
+  forms: readonly DispatchReadingForm[] = world.forms
+): string {
   const written = formReadings(world, forms).map((reading) => reading.written);
   return `${READING_LEAD} ${[`$${INLINE_SOURCE}$`, ...written].join(", ")}.`;
 }
@@ -628,6 +631,60 @@ export async function expectReadsMath(
   }
   if (!world.math.includes("math-fence")) {
     await expect(scope, "no fence of a math block is left").not.toContainText("```");
+  }
+}
+
+/**
+ * Holds a decision card's heading to what `decision-heading-words` draws where the decision's
+ * question is `readingLine`: one link whose words are the question's plain-text projection; each
+ * form `world` carries read as its node's name and none left as written, but for the party and
+ * the worded link on a Dispatch that creates no math, which read as their words; the inline
+ * formula's source among the words, without its dollars on a Dispatch that creates math and with
+ * them on one that creates none, as `expectReadsMath` holds it; and no formula drawn there. A
+ * block ask's question holds paragraphs alone (its content rule, `paragraph+ bullet_list?`), and
+ * the server refuses one that holds a display formula or a fenced math block
+ * (`INVALID_ASK_BLOCK`), so the question is the line of forms and holds neither block form.
+ */
+export async function expectReadsHeadingWords(card: Locator, world: ReadingWorld): Promise<void> {
+  const link = card.getByRole("heading", { level: 3 }).getByRole("link");
+  await expect(link, "the decision's heading is one link").toHaveCount(1);
+  // The link holds the question as written until the projection has answered and named its
+  // references, and the formula's source is among those characters too.
+  await expect(link, "no reference is left as its address").not.toContainText("dispatch://");
+  await expect(link, "the heading's words hold the inline formula's source").toContainText(
+    INLINE_SOURCE
+  );
+  const inline = `$${INLINE_SOURCE}$`;
+  if (CREATES_MATH) {
+    await expect(link, "the inline formula is no longer the dollars written").not.toContainText(
+      inline
+    );
+  } else {
+    await expect(link, "the inline formula shows as the text wrote it").toContainText(inline);
+  }
+  await expect(link.locator("[data-math], .katex"), "the heading draws no formula").toHaveCount(0);
+  for (const source of [
+    ...READING_MATH_SOURCES["display-formula"],
+    ...READING_MATH_SOURCES["math-fence"],
+  ]) {
+    await expect(link, "the heading holds no block form").not.toContainText(source);
+  }
+  // On a document that reads no math, a block ask's question is drawn from its flat text
+  // (`resolveAskQuestions` in `api/block_asks.go`), which keeps a link's words and drops its
+  // address (`pmdoc.FlatText`), so the party and the worded link read as the words written.
+  const written: Partial<Record<DispatchReadingForm, string>> = CREATES_MATH
+    ? {}
+    : { party: `@${READING_SESSION_PICKED_NAME}`, "worded-link": WORDED_LINK_WORDS };
+  for (const { form, reads, unread } of formReadings(world)) {
+    const words = written[form];
+    if (words !== undefined) {
+      await expect(link, `the ${form} reads as the words written`).toContainText(words);
+      continue;
+    }
+    await expect(link, `the ${form} reads as its node's name`).toContainText(reads);
+    if (unread !== undefined) {
+      await expect(link, `the ${form} is not left as written`).not.toContainText(unread);
+    }
   }
 }
 

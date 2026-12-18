@@ -12,12 +12,14 @@ import {
   createHandoff,
   createIssueArtifact,
   createMessage,
+  resolveAsk,
 } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
+  expectReadsHeadingWords,
   expectReadsMath,
   expectReadsReferences,
   formReadings,
@@ -25,6 +27,7 @@ import {
   READING_SESSION_ID,
   READING_SESSION_TITLE,
   type ReadingWorld,
+  readingLine,
   readingQuestionBlock,
   readingText,
   scopedTo,
@@ -59,33 +62,76 @@ const readingAgent = {
   as: "agent" as const,
 };
 
-/** The question of the one decision the decision row writes, and the block it is asked in: a
- *  person's answer to it is that decision. */
-const DECISION = "Which references does the reading name?";
+/** The block of the one decision the decision row writes: the ask whose question is the reading
+ *  text's line of forms, and a person's answer to it is that decision. */
 const DECISION_BLOCK = "d-read";
 
-// SLOW(>=2s): seeds the reading world and a comment, loads the Activity tab, pins the comment's
-// row, and opens the margin's Pinned tab, which reads the pinned event back before it draws it.
+/** The questions of the two asks whose events the Activity row pins: one whose answer was
+ *  changed, and one resolved with no answer. */
+const CHANGED_ASK = "Which answer stands now?";
+const RESOLVED_ASK = "Which answer is still needed?";
+
+// SLOW(>=2s): seeds the reading world, a comment and two asks, answers one twice and resolves the
+// other, loads the Activity tab, pins three events' rows, and opens the margin's Pinned tab, which
+// reads the pinned events back before it draws them.
 test("activity-event-body: a pinned Activity event draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
   await createComment(world.host.key, { body: readingText(world) }, readingAgent);
+  // An ask's event draws two of its texts inline in a line of their own: the answer a change of
+  // answer replaced, and a resolution's reason. An answered ask cannot be resolved, so each is an
+  // ask of its own.
+  const changed = await createAsk(world.host.key, { question: CHANGED_ASK }, readingAgent);
+  const first = await answerAsk(changed.id, {
+    expected_edited_at: null,
+    selected: [],
+    text: readingText(world),
+  });
+  const answeredAt = first.answer?.at;
+  if (answeredAt === undefined) {
+    throw new Error("setup: the reader's first answer came back with no answer on the ask");
+  }
+  await answerAsk(changed.id, {
+    expected_answer_at: answeredAt,
+    expected_edited_at: null,
+    selected: [],
+    text: "The cache, then the queue.",
+  });
+  const resolved = await createAsk(world.host.key, { question: RESOLVED_ASK }, readingAgent);
+  await resolveAsk(resolved.id, { kind: "resolved", reason: readingText(world) }, readingAgent);
 
   // The Activity tab draws an event's line and no body; the margin's Pinned tab is where it draws
-  // an event's body (`EventBody`), so the comment's row is pinned first.
+  // an event's body (`EventBody`), so each event's row is pinned first.
   await page.goto(`/issues/${world.host.key}/activity`);
-  const row = page
-    .getByRole("list", { name: "Issue activity" })
-    .getByRole("listitem")
-    .filter({ hasText: "commented" });
-  await expect(row).toHaveCount(1);
-  await row.getByRole("button", { name: "Pin" }).click();
-  await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute("aria-pressed", "true");
+  const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+  for (const line of ["commented", "changed the answer to", "Resolved by"]) {
+    const row = rows.filter({ hasText: line });
+    await expect(row).toHaveCount(1);
+    await row.getByRole("button", { name: "Pin" }).click();
+    await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+  }
   const margin = page.getByTestId("margin-sheet");
   await margin.getByRole("tab", { name: "Pinned" }).click();
+  const pinned = margin.locator("article");
+  await expect(pinned).toHaveCount(3);
 
-  await expectReadsReferences(margin.locator("article").locator(RENDERED_BODY), world, "link");
+  const comment = pinned.filter({ hasNotText: /Ask:/ });
+  await expectReadsReferences(comment.locator(RENDERED_BODY), world, "link");
+  // Each inline text of an ask's event draws its whole stored text, so it carries every form.
+  const replaced = pinned.filter({ hasText: CHANGED_ASK }).locator("s");
+  await expect(replaced).toHaveCount(1);
+  await expect(replaced).toContainText("was:");
+  await expectReadsReferences(replaced.locator(RENDERED_BODY), world, "link");
+  const reason = pinned
+    .filter({ hasText: RESOLVED_ASK })
+    .locator("p")
+    .filter({ hasText: "Resolved by" });
+  await expect(reason).toHaveCount(1);
+  await expectReadsReferences(reason.locator(RENDERED_BODY), world, "link");
 });
 
 // SLOW(>=2s): the reading world's seeding and an ask, then one cold load of the Activity tab;
@@ -227,11 +273,12 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
   // A person's decision is the ask they answered, and the panel draws it by their answer, a
   // record of the document the ask's block stands in, so a `#id` in it is read against that
   // document: the document declares the question block itself beside the decision's own ask,
-  // and the world is scoped to it.
+  // and the world is scoped to it. The decision's ask asks the reading text's line of forms,
+  // which heads its card (`expectReadsHeadingWords` says why no more of the text).
   const choices = await createIssueArtifact(
     seeded.host.key,
     {
-      content: `${readingQuestionBlock()}\n\n:::ask{#${DECISION_BLOCK} urgency="med"}\n${DECISION}\n:::\n`,
+      content: `${readingQuestionBlock()}\n\n:::ask{#${DECISION_BLOCK} urgency="med"}\n${readingLine(seeded)}\n:::\n`,
       name: "choices.md",
     },
     readingAgent
@@ -248,9 +295,11 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
   // than as an agent's waiting for review.
   await page.goto(`/issues/${world.host.key}/decisions`);
   const card = page.getByRole("region", { name: "Your decisions" }).locator("[data-decision]");
-  await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
+  await expect(card).toHaveCount(1);
 
-  await expectReadsReferences(card, world, "link");
+  // The paragraph is the answer, below the heading, which draws the question its own way.
+  await expectReadsReferences(card.locator("[data-decision-text]"), world, "link");
+  await expectReadsHeadingWords(card, world);
 });
 
 // SLOW(>=2s): seeds the reading world and the reader's comment, then one cold load of the new
