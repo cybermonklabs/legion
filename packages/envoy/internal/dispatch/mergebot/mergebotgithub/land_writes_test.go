@@ -16,19 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func landClient(t *testing.T, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
+func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
-	return landClientForApp(t, "merge-bot-tests", handle, options...)
+	return landClientForApp(t, "merge-bot-tests", handle)
 }
 
-func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
+func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app":
 			_, _ = fmt.Fprintf(w, `{"id":42,"slug":%q}`, slug)
 		case "/repos/acme/widgets/installation":
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","pull_requests":"write","metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","metadata":"read"}}`)
 		case "/repos/acme/widgets":
 			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/widgets"}`)
 		case "/app/installations/7/access_tokens":
@@ -41,15 +41,15 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 			}
 			token := "read-token"
 			if len(body.RepositoryIDs) > 0 {
-				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) {
+				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) || len(body.Permissions) != 1 {
 					t.Errorf("repository-scoped grant = %+v", body)
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
 				switch {
-				case len(body.Permissions) == 1 && body.Permissions["contents"] == "write":
+				case body.Permissions["contents"] == "write":
 					token = "contents-write-token"
-				case len(body.Permissions) == 1 && body.Permissions["checks"] == "write":
+				case body.Permissions["checks"] == "write":
 					token = "checks-write-token"
 				default:
 					t.Errorf("unexpected scoped permission grant: %+v", body.Permissions)
@@ -64,7 +64,7 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base, options...)
+	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)
 	}
