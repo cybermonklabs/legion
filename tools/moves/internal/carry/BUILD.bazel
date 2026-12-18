@@ -39,17 +39,13 @@ go_test(
     deadline = 900,  # keep
     embed = [":carry"],
     env = {"LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},  # keep
-    # Its goextract tests run the declared go in temporary modules (go build and go vet of each tree
-    # the carry writes, and go list -export of the standard library), with go's caches under the
-    # test's own directory, and its split tests `go run` the registry's splitters with it. Its
-    # TypeScript test starts a bridge in the declared bun, which loads the TypeScript of the
-    # workspace install bun_checkout publishes into the declared tree (source_tree;
-    # testrepo.RequireBun gives it to tsbridge), not one `bun install` fetches from npm's registry.
-    # Its jj tests and gitx run the declared jj.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # In the sandbox, with no network: its goextract tests run the declared go in temporary
+    # modules (go build and go vet of each tree the carry writes, and go list -export of the
+    # standard library), with go's caches under the test's own directory, and its split tests
+    # `go run` the registry's splitters with it. Its TypeScript test starts a bridge in the
+    # declared bun, which loads the TypeScript of the workspace install bun_checkout publishes into
+    # the declared tree (source_tree; testrepo.RequireBun gives it to tsbridge), not one
+    # `bun install` fetches from npm's registry. Its jj tests and gitx run the declared jj.
     tools = [
         "bun",
         "bun_checkout",
