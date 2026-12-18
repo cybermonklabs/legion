@@ -24,6 +24,15 @@ read such a run as complete, or refuse every run recorded before this contract, 
 takes the jobs that kept at least one artifact as the jobs that started, and says so: `legs`
 returns that reason with the legs, and each reader prints it, so no one reads that weaker reading
 as this check.
+
+On a pull request, the gate job (.github/scripts/ci-targets/gate.py) decides beside `targets`
+whether the run tests at all, so a selection's `started` names the jobs its route would start, and
+the gate's record, gate.json in the run's ci-gate-<attempt> artifact (GitHub keeps the newest
+attempt's alone, deleting a re-run job's earlier artifacts), says whether they did: the newest
+attempt's governs the legs that ran last, and a run whose gate decided
+anything but `test` started no test job, so its inventory is empty, with the line that says why. A
+download without the ci-gate artifacts reads such a run by its selection alone, and each leg it
+owes is then missing; `gh run download <run> -p 'ci-gate-*'` adds the records.
 """
 
 import json
@@ -32,6 +41,12 @@ from pathlib import Path
 # The manifest, in the artifact the targets job uploads.
 SELECTION_ARTIFACT = "ci-targets"
 SELECTION_FILE = "selection.json"
+# The pull request's gate record, in the artifact the gate job uploads, one each attempt
+# (<name>-<attempt>), and the decisions it may hold (.github/scripts/ci-targets/gate.py's
+# DECISIONS, the closed set the gate writes). A record of any other decision is unread.
+GATE_ARTIFACT = "ci-gate"
+GATE_FILE = "gate.json"
+GATE_DECISIONS = ("test", "tested-before", "draft", "stale", "held", "testing-now", "unapproved")
 # What a started leg owes: the invocation of its ordinary run, or, for a leg of no test, the
 # record ci-leg.sh writes in its place (.github/scripts/ci-leg.sh).
 ORDINARY_BEP = ("ordinary", "bep.json")
@@ -168,13 +183,45 @@ def read_selection(directory, run_id):
     return selection
 
 
+def gate_decision(directory, run_id):
+    """The decision of the run's pull-request gate, from the newest attempt's
+    <directory>/ci-gate-<attempt>/gate.json, or None where the download holds no gate record
+    (every route but a pull request's has none). A record that is not JSON, is of another run,
+    names another attempt than its artifact, or holds a decision outside GATE_DECISIONS is
+    unread: no record and an unreadable one are different answers."""
+    attempts = sorted((int(path.name.rsplit("-", 1)[1]), path) for path in Path(directory).glob(f"{GATE_ARTIFACT}-*")
+                      if path.name.rsplit("-", 1)[1].isdigit())
+    if not attempts:
+        return None
+    attempt, folder = attempts[-1]
+    path = folder / GATE_FILE
+    if not path.exists():
+        raise Unreadable(f"{folder} holds no {GATE_FILE}, so whether run {run_id} tested is unknown")
+    try:
+        gate = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Unreadable(f"{path} cannot be read as JSON ({error}), so whether run {run_id} tested is unknown") from error
+    if not isinstance(gate, dict) or str(gate.get("run_id")) != str(run_id):
+        raise Unreadable(f"{path} is no gate record of run {run_id}")
+    if str(gate.get("run_attempt")) != str(attempt):
+        raise Unreadable(f"{path} names attempt {gate.get('run_attempt')}, not the {attempt} its artifact does")
+    if gate.get("decision") not in GATE_DECISIONS:
+        raise Unreadable(f"{path} holds the decision {gate.get('decision')!r}, which no gate writes")
+    return gate["decision"]
+
+
 def legs(directory, run_id, held):
-    """([Leg], reason) of every leg the run started: the legs of its `started` jobs.
+    """([Leg], reason) of every leg the run started: the legs of its `started` jobs, or none where
+    its pull-request gate decided that it tests nothing.
 
     `held` is the artifact names the run's download holds, read only for a manifest written before
-    `started` existed; `reason` is then the one line a reader prints to say it read that older
-    manifest, and None for a manifest that names its started jobs itself."""
+    `started` existed; `reason` is then the one line a reader prints to say how it read the run
+    (that older manifest, or the gate's decision), and None for a manifest that names its started
+    jobs itself."""
     selection = read_selection(directory, run_id)
+    decision = gate_decision(directory, run_id)
+    if decision not in (None, "test"):
+        return [], f"run {run_id}'s pull-request gate decided {decision}, so it started no test job"
     by_job = selection["legs"]
     started, reason = selection.get("started"), None
     if started is None:

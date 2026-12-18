@@ -194,8 +194,6 @@ bun_test(
     ],
     before = GEN_API,
     bun_args = [
-        "--preload",
-        "@legion/test-fixtures/row-deadline",
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
@@ -336,6 +334,14 @@ exports_files(
         "package.json",
     ],
     visibility = ["//:__pkg__"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["test/nats-server.ts"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that

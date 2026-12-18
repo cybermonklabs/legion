@@ -50,7 +50,8 @@ const (
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
 	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies), and the Legion fence's gate and activation lock
+	// (lockDeploymentIssueDependencies), the HNSW freeze backend's work guard
+	// (hnswfreeze.WorkNamespace, "FRZE", key zero), and the Legion fence's gate and activation lock
 	// (legion.FenceGateNamespace, "FENC", and legion.FenceActivationNamespace, "FENA"). The second
 	// key is the listening connection's backend pid, which no other live connection has, so two
 	// processes' keys never meet.

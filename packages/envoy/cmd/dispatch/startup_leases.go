@@ -21,7 +21,7 @@ func (startup *startupState) openLeasePool() {
 	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the nine timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -73,13 +73,13 @@ func (startup *startupState) openLeasePool() {
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
-	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
-	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed. The search items worker
-	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the one not leased: it runs in every process and records no pass, because
+	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
+	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
+	//     first pass of a display parser version runs until every stored text has a tree at it)
+	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
+	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
+	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
+	//     is the ninth, and the one not leased: it runs in every process and records no pass, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time. The task progress reconciliation
@@ -170,6 +170,7 @@ func (startup *startupState) reserveLeases() {
 	leases.referenceExcerpt = reserve("reference excerpts")
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
+	leases.hnswFreeze = reserve("HNSW freeze")
 	leases.blockIndex = reserve("block index")
 	// The reference forms drain's, a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the
@@ -203,13 +204,11 @@ func (startup *startupState) reserveLeases() {
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
 	// The meaning vector fill can run alongside the embeddings fill and holds its own lease.
 	leases.meaningVectorsFill = reserve("meaning vectors fill")
-	// The search items fill (api.RunSearchItemsFill) and, once its record reads done, the BM25
-	// counts fill (api.RunBM25CountsFill), made one after the other on one goroutine under the one
-	// lease search-items-fill: leased like the embeddings fill above, each holds the connection for
-	// the whole of its one pass, so they reserve a caller of their own here, which goes back for good
-	// once the BM25 counts fill's record reads done too. The search items worker beside them takes no
-	// lease and so no caller: it writes through the shared pool, its batches serialised by their own
-	// transaction lock.
+	// The search items fill (api.RunSearchItemsFill) under the lease search-items-fill: leased
+	// like the embeddings fill above, it holds the connection for the whole of its one pass, so it
+	// reserves a caller of its own here, which goes back for good once its record reads done. The
+	// search items worker beside it takes no lease and so no caller: it writes through the shared
+	// pool, its batches serialised by their own transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
