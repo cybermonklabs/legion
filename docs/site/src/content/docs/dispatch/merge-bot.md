@@ -85,14 +85,18 @@ print modes leave the window's policy unchanged. Both exclude the window's check
 `merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
-as many approvals proven at the current head as `required_approving_review_count` requires, by
-distinct reviewers, and, under `require_code_owner_review`, an approval proven there by an owner of
-each owned file the pull request changes, by the CODEOWNERS file at main's head: a user it names,
-or a member of a team it names. An approval proven there is one of the current head, or of an
-earlier head from which only merges of main followed. A CODEOWNERS file, team or file list the
-window could not read, and `require_last_push_approval` or `required_review_thread_resolution`
-turned on, which the rule does not enforce, leave the pull request unread: it neither joins a
-group nor holds others.
+no writer's request for changes standing, as many approvals proven at the current head as
+`required_approving_review_count` requires, by distinct reviewers, and, under
+`require_code_owner_review`, an approval proven there by an owner of each owned file the pull
+request changes, by the CODEOWNERS file at main's head: a user it names, or, for a file a team
+owns, GitHub's review decision `APPROVED` at the current head, since the window reads no team's
+members. An approval proven there is one of the current head, or of an earlier head from which
+only merges of main followed. A CODEOWNERS file or file list the window could not read, a review
+decision not read where a team owns a changed file, review rules no complete read of this release
+recorded, and `require_last_push_approval`, `required_review_thread_resolution` or a
+`required_reviewers` entry turned on, which the rule does not enforce, leave the pull request
+unread: it neither joins a group nor holds others. A required check that failed at the head answers
+first, so that pull request is not ready.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
