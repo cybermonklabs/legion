@@ -16,7 +16,7 @@ import (
 
 // The release of a waiting parent's quiet pod arms no backstop for any role of it
 // (dispatch://INFRA-3320 R11): the phase no role works has no worker whose wake is due
-// (workflow.OpenPhaseRole answers none for awaiting_children), so the release's arming
+// (workflow.OpenStepsOf answers none for awaiting_children), so the release's arming
 // (outbox.armBackstops) cancels the backstops an earlier release armed, as every arming does,
 // and arms none. The control is the same release of the same issue in implementing, which arms
 // the released implementer's.
@@ -58,13 +58,20 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			// backstop with no arm time (store.armPodBackstop), so the seed carries one.
 			armed := time.Now().UTC()
 			if err := st.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: issue.Key, Role: claim.RoleImplementer,
+				Claim:   mustClaimToken(t, issue.Key, claim.RoleImplementer),
 				ArmedAt: armed, DueAt: armed.Add(30 * time.Minute)}); err != nil {
 				t.Fatalf("arm the earlier release's backstop: %v", err)
 			}
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
 				log: quietLogger(), backstop: time.Hour, now: time.Now}
 
-			if err := runner.armBackstops(ctx, issue); err != nil {
+			// The issue as the release's teardown reads it, with its running steps: the
+			// implementer's in implementing, none in awaiting_children.
+			released, err := runner.issue(ctx, issue.Key)
+			if err != nil {
+				t.Fatalf("read %s as the teardown does: %v", issue.Key, err)
+			}
+			if err := runner.armBackstops(ctx, released); err != nil {
 				t.Fatalf("arm the release's backstops: %v", err)
 			}
 
@@ -89,12 +96,12 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 // The daemon releases the quiet pod of a parent waiting on its open Dispatch children as it
 // releases any quiet pod (dispatch://INFRA-3320 R11): the idle rule reads the issue's phase for
 // nothing but a phase reminder (workflow.IdleRelease), so the idle pass
-// (workflowRuntime.releaseIdlePods) writes the same three rows for the same quiet pod — the save,
-// the role stop and the teardown — and the drain leaves its implementer suspended by `released`
-// and its Sandbox torn down by the release's own teardown. That teardown arms no backstop for
-// the waiting parent, since no role works awaiting_children (outbox.armBackstops,
-// workflow.OpenPhaseRole), where the same release in implementing, the control, arms the released
-// implementer's.
+// (workflowRuntime.releaseIdlePods) writes the same three rows for the same quiet pod — the
+// workspace check, the role stop and the teardown — and the drain leaves its implementer
+// suspended by `released` and its Sandbox torn down by the release's own teardown. That teardown
+// arms no backstop for the waiting parent, since no role works awaiting_children
+// (outbox.armBackstops, workflow.OpenStepsOf), where the same release in implementing, the
+// control, arms the released implementer's.
 func TestAWaitingParentsQuietPodIsReleasedAsAnyQuietPodAndArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -112,7 +119,7 @@ func TestAWaitingParentsQuietPodIsReleasedAsAnyQuietPodAndArmsNoBackstop(t *test
 
 			queued := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) })
 			if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
-				t.Fatalf("queued rows in %s = %v, want the save, then the role stop, then the teardown", tc.at, queued)
+				t.Fatalf("queued rows in %s = %v, want the workspace check, then the role stop, then the teardown", tc.at, queued)
 			}
 
 			rig.drain(t)

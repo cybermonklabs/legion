@@ -2,8 +2,9 @@
  *  socket on the server, as the person whose `Cookie` header the file holds, declaring the schema
  *  version, and prints the scope the server's authentication answers: `readonly` or `read-write`.
  *  It speaks the frames the browser's Hocuspocus provider speaks: the request names the version in
- *  `schema_version`, and the one token frame carries it again, as `connection.ts` sends it. The
- *  answer is read as docs/websocket_test.go TestHocuspocusAuthenticationCommunicatesSchemaReadOnly
+ *  `schema_version`, and the one token frame carries it again, as
+ *  `packages/proof-editor/src/transport.ts`'s `createDocumentConnection` sends it. The answer is
+ *  read as docs/websocket_test.go TestHocuspocusAuthenticationCommunicatesSchemaReadOnly
  *  reads it: the first authentication frame, its subtype Authenticated, then its scope. A refusal,
  *  a close or no answer within ten seconds exits 1 and says which. e2e/acceptance/ci-check.sh runs
  *  it. */

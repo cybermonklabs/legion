@@ -334,9 +334,6 @@ func (l *lexer) fail() {
 // scanner goes back to INITIAL, and scanning carries on at end.
 func (l *lexer) ret(kind sqlTokenKind, end int) {
 	token := sqlToken{kind: kind, start: l.start, end: end}
-	if kind == sqlQuotedIdentifier {
-		token.identifier = l.lit.String()
-	}
 	l.emit(token)
 	l.state = lexInitial
 	l.pos = end

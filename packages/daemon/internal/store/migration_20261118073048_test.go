@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // phaseEntryAwaitingVersion is the version of the migration this file tests, so the test can
@@ -73,22 +71,23 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 				other.role, other.issue, row.Entry, row.EntryAwaiting)
 		}
 	}
-	entries := func(st *Store) map[record.PhaseRole]record.PhaseEntry {
+	// entries is each architect's entry as the admission pass reads it of many issues at once
+	// (record.Store.ArchitectEntries), which reads whether a resume raised it: the architect's alone,
+	// since a phase worker's entry is its run's and no resume raises it.
+	entries := func(st *Store) map[string]record.PhaseEntry {
 		t.Helper()
-		var read map[record.PhaseRole]record.PhaseEntry
+		var read map[string]record.PhaseEntry
 		if err := TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			read, err = record.NewStore().PhaseEntries(ctx, tx, []string{"LEGION-208", "LEGION-209"})
+			read, err = record.NewStore().ArchitectEntries(ctx, tx, []string{"LEGION-208", "LEGION-209"})
 			return err
 		}); err != nil {
-			t.Fatalf("read the phase entries: %v", err)
+			t.Fatalf("read the architects' entries: %v", err)
 		}
 		return read
 	}
-	if read := entries(store); !read[record.PhaseRole{Issue: "LEGION-208", Role: claim.RoleArchitect}].Resumed ||
-		read[record.PhaseRole{Issue: "LEGION-208", Role: claim.RolePlanner}].Resumed ||
-		read[record.PhaseRole{Issue: "LEGION-209", Role: claim.RoleArchitect}].Resumed {
-		t.Fatalf("the phase entries after the migration = %+v, want the resumed architect's alone read as a resume's", read)
+	if read := entries(store); !read["LEGION-208"].Resumed || read["LEGION-209"].Resumed {
+		t.Fatalf("the architects' entries after the migration = %+v, want the resumed architect's alone read as a resume's", read)
 	}
 	if columnStands(t, store, "entry_verbatim") {
 		t.Fatal("phases.entry_verbatim stands after the migration, want it dropped: nothing reads it, and the wait replaced it")
@@ -111,12 +110,12 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 		if got.Entry != 2 || got.EntryAwaiting == nil || !sameWait(*got.EntryAwaiting, wait) {
 			t.Fatalf("the architect's row = entry %d, wait %+v; want entry 2 holding %+v, as it was put", got.Entry, got.EntryAwaiting, wait)
 		}
-		if !entries(st)[record.PhaseRole{Issue: "LEGION-209", Role: claim.RoleArchitect}].Resumed {
-			t.Fatal("the phase entry of the architect a resume raised is not read as a resume's, want it read so")
+		if !entries(st)["LEGION-209"].Resumed {
+			t.Fatal("the entry of the architect a resume raised is not read as a resume's, want it read so")
 		}
 	}
 
-	wayBack := headerWayBack(t, phaseEntryAwaitingVersion)
+	wayBack := wayBackOf(t, phaseEntryAwaitingVersion, "the release whose resume keeps the wait it answers")
 	for run := 1; run <= 2; run++ {
 		if _, err := store.Pool().Exec(ctx, wayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back the header carries, run %d: %v", run, err)
@@ -188,35 +187,4 @@ func sameWait(got, want record.Awaiting) bool {
 	}
 	got.AnsweredAt, got.Since.At, want.AnsweredAt, want.Since.At = nil, time.Time{}, nil, time.Time{}
 	return reflect.DeepEqual(got, want)
-}
-
-// headerWayBack is the one transaction the header of migration version carries for its way back:
-// the lines of its psql heredoc, without the comment marks.
-func headerWayBack(t *testing.T, version int) string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version != version {
-			continue
-		}
-		var block []string
-		inside := false
-		for _, line := range strings.Split(migration.SQL, "\n") {
-			text := strings.TrimPrefix(line, "--   ")
-			switch {
-			case !inside && strings.HasSuffix(text, "<<'SQL'"):
-				inside = true
-			case inside && text == "SQL":
-				return strings.Join(block, "\n")
-			case inside:
-				block = append(block, text)
-			}
-		}
-		t.Fatalf("the header of %s carries no psql heredoc closed by SQL", migration.Name)
-	}
-	t.Fatalf("no embedded migration has version %d", version)
-	return ""
 }

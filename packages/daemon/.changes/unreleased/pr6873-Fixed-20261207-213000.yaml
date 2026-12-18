@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The daemon prepares each Dispatch issue event once, though Dispatch publishes it under both forms
+  of its name. A message whose fact the same durable consumer applied from another message, and the
+  store still holds as applied, is acknowledged before its preparation, with no Dispatch or GitHub
+  read and no wait on the fact lock. Its consumer's position still moves past it, and it still
+  writes the line "an intake fact was delivered again and dropped as already applied". A
+  redelivery of the message a fact was applied from is handled as before.
+time: 2026-12-07T21:30:00Z
+custom:
+    Issue: pr6873

@@ -31,8 +31,9 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	return stages
 }
 
-// legs checks each depth's legs: CI runs each leg as a job of its own, side by side, so the legs
-// must split the depth's checks without dropping one or running one twice. Every stage the depth
+// legs checks each depth's legs: at the depth ci each leg is a Bazel test target of its own
+// (tests/models/matrix-leg.sh), so the legs must split the depth's checks without dropping one
+// or running one twice. Every stage the depth
 // runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
 // the depth runs; and of the stages the depth runs, those that decide one property
 // (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
@@ -61,7 +62,7 @@ func (v validator) legs(m object, facts modelFacts) error {
 		}
 		runs := quintStagesAt(m, facts, name, d)
 		names := make(set)
-		in := map[string]int{} // The leg of each stage but typecheck.
+		in := map[string]int{}
 		typechecked := false
 		for i, item := range items {
 			legField := fmt.Sprintf("%s[%d]", field, i)

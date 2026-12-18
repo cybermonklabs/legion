@@ -1,18 +1,18 @@
-import type { LegionRole } from "@legion/contracts"
-import type { LegionPhase } from "@legion/contracts/legion-api"
+import { messageFor } from "@legion/envoy-client/errors"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import type { HandoffReport } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
+  type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
 } from "@legion/pi-shared/legion-phase-ops"
 import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
+import { markUpdateAnswered } from "./update-answered-marker"
 
 /** This plugin's own build, which `read_build` answers with: the manifest of the module this
  * process loaded, never a path read anywhere else. In a pod a Claude Code role installs no plugin
@@ -26,14 +26,18 @@ const BUILD = pluginBuildOf(pkg, import.meta.dir)
 export const LEGION_TOOL_NAME = "legion"
 
 /** The tool as `tools/list` declares it: one object schema, `op` choosing one of the phase ops
- * (`@legion/pi-shared/legion-phase-ops`), the operations a phase worker gets. */
+ * (`@legion/pi-shared/legion-phase-ops`), the operations a phase worker gets, `report_defect`
+ * among them. */
 export function legionToolDefinition() {
   return {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({
       envoyPublish: "mcp__legion__envoy_publish",
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
-      after: PHASE_OP_SENTENCES.requestBackwardMove + PHASE_OP_SENTENCES.readBuild,
+      after:
+        PHASE_OP_SENTENCES.requestBackwardMove +
+        PHASE_OP_SENTENCES.reportDefect +
+        PHASE_OP_SENTENCES.readBuild,
     }),
     inputSchema: z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) })),
   }
@@ -43,17 +47,14 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
-   * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport>
-  /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
-   * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
-  readonly branchHead: () => Promise<string>
+  readonly env?: PhaseOpRuntime["env"]
+  /** The daemon supplies the completion phase (`completionPhase`), and a record that names none is
+   * refused; the delivered task supplies its working copy. A rated completion with no verdict
+   * whose record says the claim serves a retro of no phase (`completionRetroReport`) asks it
+   * nothing. */
+  readonly handoffReport: PhaseOpRuntime["handoffReport"]
+  readonly branchHead: PhaseOpRuntime["branchHead"]
+  readonly onWaitDeclared?: (id: string) => void | Promise<void>
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
@@ -77,24 +78,63 @@ export async function executeLegionTool(
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
+      ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
+      ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),
     },
     input,
   )
 }
 
+/** What the host does once a `ready_for_update` answered or a `declare_wait` recorded its wait
+ * (`answerLegionTool`). */
+export interface LegionToolHooks {
+  /** Holds the phase reminder back: the `Stop` of the turn the worker answered in blocks nothing
+   * (`updateAnswered`, `./legion-phase-hook`). */
+  readonly updateAnswered: () => void | Promise<void>
+  /** The session's Dispatch state directory (`sessionDirectory`,
+   * `@legion/envoy-client/dispatch-session-directory`) for the session id live now, where the
+   * update-answered marker goes (`./update-answered-marker`). A throw is reported, as a failed
+   * write is. */
+  readonly sessionStateDirectory: () => string
+  /** Reports a marker that could not be written, one line. */
+  readonly warn: (line: string) => void
+  /** Told the id of the wait a `declare_wait` recorded, which the phase reminder keeps as the
+   * session's standing wait (`waitDeclared`, `./legion-phase-hook`). */
+  readonly waitDeclared?: (id: string) => void | Promise<void>
+}
+
 /** Runs one call of the `legion` tool, as executeLegionTool does, and tells the host once a
  * `ready_for_update` it ran answered the pod's update message: the worker then waits for its
- * process to be replaced, so the `Stop` of the turn it answered in blocks nothing
- * (`updateAnswered`, `./legion-phase-hook`). A completion and a look's report tell the host
+ * process to be replaced, so the `Stop` of the turn it answered in blocks nothing, the phase
+ * reminder's (`hooks.updateAnswered`) nor the turn-end stale-ask check's, which the marker in the
+ * session's Dispatch state directory keeps quiet (`markUpdateAnswered`). A marker that could not
+ * be written is reported and costs the answer nothing: the worst it leaves is one reminder of old
+ * asks in a turn the pod's replacement ends. A completion and a look's report tell the host
  * nothing: the reminder asks the daemon what the claim owes. A refusal throws before any hook. */
 export async function answerLegionTool(
   runtime: LegionToolRuntime,
   args: Record<string, unknown>,
-  hooks: { readonly updateAnswered: () => void | Promise<void> },
+  hooks: LegionToolHooks,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const answer = await executeLegionTool(runtime, args, signal)
-  if (args["op"] === "ready_for_update") await hooks.updateAnswered()
+  const answer = await executeLegionTool(
+    {
+      ...runtime,
+      ...(hooks.waitDeclared === undefined ? {} : { onWaitDeclared: hooks.waitDeclared }),
+    },
+    args,
+    signal,
+  )
+  if (args["op"] === "ready_for_update") {
+    try {
+      markUpdateAnswered(hooks.sessionStateDirectory())
+    } catch (error) {
+      hooks.warn(
+        `legion: could not mark ready_for_update answered for the turn-end stale-ask check — ${messageFor(error)}`,
+      )
+    }
+    await hooks.updateAnswered()
+  }
   return answer
 }

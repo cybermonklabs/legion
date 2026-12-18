@@ -10,11 +10,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/runner"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
@@ -37,6 +40,17 @@ func TestMissingGitIsAPrerequisiteError(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", root)
 	command(t, root, []string{"validate"}, 1, "", "models: missing prerequisite: git is not on PATH\n")
+}
+
+// cpus prints the count run gives each fuzz target as its workers and its GOMAXPROCS, which a
+// script that fuzzes by hand passes on (packages/envoy/scripts/airlock-check.sh). The count is set
+// to one Go's own count never gives, so a cpus that printed that count fails on any box.
+func TestCPUsPrintsTheRunnersCount(t *testing.T) {
+	previous := runner.CPUs
+	runner.CPUs = max(runtime.NumCPU(), runtime.GOMAXPROCS(0)) + 3
+	t.Cleanup(func() { runner.CPUs = previous })
+	command(t, t.TempDir(), []string{"cpus"}, 0, strconv.Itoa(runner.CPUs)+"\n", "")
+	command(t, t.TempDir(), []string{"cpus", "extra"}, 2, "", "models: unknown command \"extra\" for \"models cpus\"\n")
 }
 
 func TestToolsRefusesGroupWritableDirectory(t *testing.T) {
@@ -120,16 +134,35 @@ func TestListingAndToolsCommands(t *testing.T) {
 	}
 }
 
-func TestReadsReportsWrongModelShapeAsManifestError(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, manifest.Path)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// reads prints each model's paths with their roles, sorted by path, as the
+// models command reads them; a manifest of no model prints an empty object.
+func TestReadsPrintsEachModelsInputsAsJSON(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
+	root := runRepo(t, catalog)
+	patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n-module lock { invariant mutex = true }\n+module lock { invariant mutex = false }\n"
+	if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"schema": 1, "models": [{"id":"fixture", "dir":"tests/models/fixture", "code":true}]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	command(t, root, []string{"reads"}, 2, "", "manifest: models[0] (fixture): expected an array of code paths\n")
+	const want = `{
+  "lock": [
+    {
+      "path": "model",
+      "role": "model directory"
+    },
+    {
+      "path": "model/fault.patch",
+      "role": "fault patch"
+    },
+    {
+      "path": "model/lock.qnt",
+      "role": "fault patch target"
+    }
+  ]
+}
+`
+	command(t, root, []string{"reads"}, 0, want, "")
+	command(t, runRepo(t, `{"schema":1,"models":[]}`), []string{"reads"}, 0, "{}\n", "")
+	command(t, runRepo(t, `[]`), []string{"reads"}, 2, "", "manifest: expected an object\n")
 }
 
 func TestUsageErrorsExitTwo(t *testing.T) {
@@ -138,7 +171,7 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		want string
 	}{
 		{[]string{}, "command"}, {[]string{"misspelled"}, "misspelled"}, {[]string{"validate", "extra"}, "extra"}, {[]string{"list", "--unknown"}, "--unknown"},
-		{[]string{"--x=1", "validate"}, "--x"},
+		{[]string{"--x=1", "validate"}, "--x"}, {[]string{"reads", "extra"}, "extra"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := execute(t.TempDir(), row.args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), row.want) {
@@ -177,6 +210,43 @@ func runRepo(t *testing.T, catalog string) string {
 func TestRunRequiresModelsOrAll(t *testing.T) {
 	root := runRepo(t, `{"schema":1,"models":[]}`)
 	command(t, root, []string{"run", "--depth", "ci"}, 2, "", "run: name one or more models or use --all\n")
+}
+
+// Manifest validation refuses a Go test whose module is under a symbolic
+// link, so select and run exit 2, naming the module and the link, before
+// they select anything. The same module named where it lies selects.
+func TestSelectAndRunRefuseAGoTestModuleUnderALink(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"properties":[{"name":"mutex","kind":"hold"}]`,
+		`"properties":[{"name":"mutex","kind":"hold"},{"name":"agrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"{module}","package":"checks","run":"^TestReplay$"}]`, 1)
+	for _, module := range []string{"pk/mod", "real/mod"} {
+		t.Run(module, func(t *testing.T) {
+			root := runRepo(t, strings.Replace(catalog, "{module}", module, 1))
+			for name, content := range map[string]string{"real/mod/go.mod": "module example.com/mod\ngo 1.23\n", "real/mod/checks/check_test.go": "package checks\n"} {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink("real", filepath.Join(root, "pk")); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"select", "--depth", "ci"}, {"run", "lock", "--depth", "ci", "--stage", "go-tests"}} {
+				var stdout, stderr bytes.Buffer
+				code := execute(root, args, &stdout, &stderr)
+				if module == "real/mod" {
+					if args[0] == "select" && (code != 0 || !strings.Contains(stdout.String(), `"id":"lock"`)) {
+						t.Errorf("%v under no link = (%d, %q, %q), want the matrix", args, code, stdout.String(), stderr.String())
+					}
+					continue
+				}
+				if want := "go_tests[0].module: Go module pk/mod is under the symbolic link pk"; code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), want) {
+					t.Errorf("%v = (%d, %q, %q), want exit 2 naming %q", args, code, stdout.String(), stderr.String(), want)
+				}
+			}
+		})
+	}
 }
 
 func TestRunAllOnEmptyManifest(t *testing.T) {
@@ -445,7 +515,7 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 		{"tests/models/other/x.qnt", 0},
 		{"unrelated.txt", 0},
 	} {
-		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+		if got := selection.Changed(t.Context(), root, models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
 	}
@@ -475,7 +545,7 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 	for link, target := range map[string]string{
 		"inputs/data": "../shared/data", "linked": "shared",
 		"inputs/chain": "../shared/current", "shared/current": "v1",
-		"inputs/dotted": "../shared/latest/../data.txt", "shared/latest": "v2/sub", // shared/v2/data.txt
+		"inputs/dotted": "../shared/latest/../data.txt", "shared/latest": "v2/sub",
 	} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
@@ -504,7 +574,7 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 		{"shared/v2/data.txt", 1},
 		{"shared/data.txt", 0}, // Where `..` would lead if it were applied before the link.
 	} {
-		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+		if got := selection.Changed(t.Context(), root, models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
 	}
@@ -547,7 +617,7 @@ func TestChangedSinceSelectsTheTargetOfASymlinkInsideANamedDirectory(t *testing.
 		{"deep/other.txt", 0},
 		{".git/linked/x", 0},
 	} {
-		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+		if got := selection.Changed(t.Context(), root, models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
 	}

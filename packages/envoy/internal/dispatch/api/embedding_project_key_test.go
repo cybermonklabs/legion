@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -101,7 +102,7 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 // that has had both migrations applied under an earlier release's writes. The rows are
 // unlabelled here the only way a test can make them so - the column is set back to null - and
 // the pass is then run as the boot runs it (store.FillEmbeddingProjectKeys,
-// cmd/dispatch/main.go).
+// cmd/dispatch/startup_store_loops.go).
 //
 // What it holds: the pass labels every row it can, in batches whose number is the rows over
 // store.EmbeddingProjectKeyBatch, it records itself finished, and a second run of it reads the
@@ -169,8 +170,8 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 var fillClockStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // anotherFillTry moves the fill's clock to its next try, once the try before it has armed its
-// wait: the loop waits embeddingProjectKeyFillRetry, jittered, between two tries, and that wait
-// is the only timer armed on this clock, so moving to it is one more try and costs no wall clock.
+// wait: runLeasedFill waits the fill's retry, jittered, between two tries, and that wait is the
+// only timer armed on this clock, so moving to it is one more try and costs no wall clock.
 func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	armed := fake.AwaitArmed(t, "the fill's wait before its next try", 1)
@@ -230,7 +231,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	// The holder stands in its pass until this is called, and a failure above it calls it too:
 	// a test that left that goroutine standing would hold the package's whole binary open.
 	releaseHolder := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseHolder)
+	testcleanup.Add(t, releaseHolder)
 	held := make(chan bool, 1)
 	go func() {
 		held <- duty.Exclusive(ctx, nil, dyingLeases, embeddingProjectKeyFillLease, time.Time{}, 0, func(context.Context) {

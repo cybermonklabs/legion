@@ -170,15 +170,16 @@ revision:
   call's error and keeps the replace open. Otherwise its candidate, if the server holds it, is
   published (adopted). If not, once the operation is 2 s old (`Config.SettleAge`), the candidate is
   retired and a fresh one is created at the saved start. A call that creates nothing (`Resolve`,
-  `Delete`, `Cleanup`) retires the candidate and closes the operation instead, but closes a
-  convert's replace of the fixed name only once that name is gone: with a saved start it deletes
-  the fixed name first, a failed delete being the call's error with the replace kept open; with no
-  saved start it leaves the replace open for a call that creates.
+  `Select` with no create, `Delete`, `Cleanup`) retires the candidate and closes the operation
+  instead, but closes a convert's replace of the fixed name only once that name is gone: with a
+  saved start it deletes the fixed name first, a failed delete being the call's error with the
+  replace kept open; with no saved start it leaves the replace open for a call that creates.
 - **Adoption.** A candidate this call did not see created (Step 0, or a create whose answer was
   lost) is published only when it is as the family creates it (`ErrUnexpectedConsumer` otherwise,
   naming it, and the operation stays open):
-  - its start is the one the operation reserved: the native policy of a native first create, else
-    a start by sequence no later than the saved start;
+  - its start is the one the operation reserved: the native policy of a native create (a first
+    create, or a missing current under `Config.NativeMissingCurrent`), else a start by sequence no
+    later than the saved start;
   - every setting no update changes is as the family's create gives it (`Config.Adopt`;
     `bus.Client.ConsumerAdoptable` compares the server's own answer with the family's whole create
     configuration). That means explicit acks, no start time, instant replay, the stream's storage,
@@ -197,9 +198,10 @@ revision:
   Every setting an update changes is then written back to the family's create (the filters, max
   batch, headers only, ack wait and the others; `bus.CorrectedConfig`), in place, before anything is
   delivered. A read of the candidate that fails is returned as itself, not as a refusal.
-- **Create** (no current): the start is the record's `start`, else the family's first-create
-  rule, and for a session key with no record no later than the cutover boundary B. The call
-  reserves the operation and the start in one conditional write, creates the candidate once, then
+- **Create** (no current): the start is the record's `start`, or the caller's own start
+  (`CreateRequest.Lower`) when that is lower, else the family's first-create rule, and for a
+  session key with no record no later than the cutover boundary B. The call reserves the
+  operation and the start in one conditional write, creates the candidate once, then
   publishes it. `Config.NativeFirstCreate` keeps a family's native first create (the daemon's
   deliver policy new, and the listener's own durable's, as its fixed-mode create) for a logical
   name that never existed. The listener's durable saves the sequence after the stream's last at
@@ -218,7 +220,27 @@ revision:
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the
-  server's other consumers and never uses a first-create rule.
+  server's other consumers and never uses a first-create rule, except in two cases. An `Ensure`
+  given the caller's own start (`CreateRequest.Lower`) creates it at the start by sequence the
+  family's first-create rule answers for that start, as the family's fixed-mode create starts a
+  missing consumer at the caller's start, and saves that start, so a create lost before its
+  publish is made again at it: a session that registers with a resume point on the stream's
+  identity comes back at the sequence after that point, lowered to its resume record's floor plus
+  one when that is lower, whether that is above or below the start the record proves. Under
+  `Config.NativeMissingCurrent`, `Ensure` creates it by the family's first-create rule when that
+  rule answers a native start, and saves the start it answers, as a first create does. The
+  listener's own durable sets it, so a durable the server removed (an outside delete, its 7-day
+  inactivity removal, a hub move) is created again at deliver policy new, as its fixed-mode create
+  is, with the sequence after the stream's last at the reservation saved; a create lost before its
+  publish is made again by start sequence at that start. `Select` with a create, and every other
+  `Ensure` (a session's with no resume point among them), keep the start the record proves.
+  `SelectExisting` creates no missing current: it runs Step 0 with its create, as `Select` does,
+  so an open create's or replace's candidate the server does not hold is still created at the
+  saved start, and then marks a current the server does not hold `Missing`, as `Select` with no
+  create does. The session family's relay restart (`bus.SessionConsumers.RestartAtFloor`) calls
+  it, so a restart whose record names a current the server no longer holds, with no operation
+  open, creates nothing and is answered `bus.ErrSessionConsumerNotFound`, as the fixed mode's
+  restart is with no pending start; the session's next registration creates it.
 - **A start inside the stream:** a family that sets `Config.StartWithin` (Dispatch's durables,
   which read the stream's ends there) has every start by sequence moved inside the stream before
   the record saves it: a create's (the saved start, a replay start, a first-create rule's start by
@@ -284,7 +306,7 @@ the consumer with no stored state clamps a start past its own last stream sequen
 sequence plus one (2.10.29's server/consumer.go, `selectStartingSeqNo`), so a replica that had not
 yet stored the stream's last messages when it created the consumer redelivers from its own last
 sequence plus one once it leads the consumer. That is redelivery, never loss, and it comes to
-fixed and fresh names alike. nats-server 2.15.1 and 2.15.3, the hubs' versions, clamp only a
+fixed and fresh names alike. nats-server 2.15.4, the hub's version, as 2.15.1 and 2.15.3 before it, clamps only a
 consumer created with no start sequence, so they do not redeliver so; the forced-order rows on
 2.10.29 wait for every copy to store the stream's last message before each such create. And a hub
 whose only fresh-mode listeners are edge listeners never leaves replay mode after a recovery: only
@@ -316,3 +338,20 @@ no call of this package reads another consumer to guess a start.
   (`KVStore.EndReplay`); an edge listener's does not, since its grant writes no sentinel.
 - **A malformed sentinel:** the operator rewrites it. Until then the fresh mode refuses every call,
   and the fixed mode reads again rather than run fixed names over a marker it cannot read.
+
+## Forced-order tests
+
+`packages/envoy/scripts/forced-order.sh -C packages/envoy -server <version> ./consumernames`
+runs the held-write tests on hooked nats-server 2.10.29; with no `-server` it runs them on the version the module links, 2.15.4.
+Consumer leadership alone is not a pull-readiness barrier: the exact pull-subject subscription
+must reach the client's server, whereas the JetStream service-import wildcard matches without
+serving a pull.
+The tests check every fetch's asynchronous batch error before judging its deliveries.
+`TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription` withholds the incoming routed
+subscription while consumer info still names a leader, then requires delivery after release.
+`TestForcedOrderFetchHelpersReportBatchErrors` makes the server reject each helper's batch and
+requires the failure to identify the error, test and server version.
+Each wait sends a consumer read again when no server answers it: nats-server 2.15.1 answers a
+consumer info from no member while the consumer's new group elects its leader, and nats.go sends
+a request once. `TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers` drops the
+readiness wait's first read and requires the wait to read again.

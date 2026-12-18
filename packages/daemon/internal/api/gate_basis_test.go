@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -37,11 +38,9 @@ const (
 
 	rSpec         = "a2080000-0000-4000-8000-000000000001"
 	rVerification = "a2080000-0000-4000-8000-000000000002"
-	rDecisions    = "a2080000-0000-4000-8000-000000000003"
 	rDiagram      = "a2080000-0000-4000-8000-000000000004"
 	pSpec         = "b1500000-0000-4000-8000-000000000001"
 	pVerification = "b1500000-0000-4000-8000-000000000002"
-	pDecisions    = "b1500000-0000-4000-8000-000000000003"
 	gSpec         = "c1200000-0000-4000-8000-000000000001"
 	sSpec         = "d1600000-0000-4000-8000-000000000001"
 )
@@ -96,12 +95,11 @@ func basisReason(n int) string {
 // basisWorld is the Dispatch every basis case starts from, the one k2's negative control names: P
 // carries legion and is in progress; its primary document marks requirement blocks p1 to p3 and
 // p:4, whose id a reference percent-encodes, and a person approved its latest version 3; its
-// Verification document holds a person's approval of its latest version 2 and its decisions
-// document marks a requirement block d1. R, at version 4 of its primary document, holds no review
-// and no requirement block, lists a diagram file beside its documents, and its Verification
-// document's one check serves P2. G is above nobody until a case makes it P's parent, and S, R's
-// sibling under P, marks requirement block s1. seq is R's event sequence, which a case sets apart
-// so that each registration that records is its own fact.
+// Verification document holds a person's approval of its latest version 2. R, at version 4 of its
+// primary document, holds no review and no requirement block, lists a diagram file beside its
+// documents, and its Verification document's one check serves P2. G is above nobody until a case
+// makes it P's parent, and S, R's sibling under P, marks requirement block s1. seq is R's event
+// sequence, which a case sets apart so that each registration that records is its own fact.
 func basisWorld(seq int64) statusRecorder {
 	p := basisP
 	return statusRecorder{
@@ -109,24 +107,22 @@ func basisWorld(seq int64) statusRecorder {
 			basisR: {Key: basisR, LastSeq: seq, Parent: &p, Status: "in_progress", Labels: []string{"legion"},
 				PrimaryArtifactID: rSpec, VerificationArtifactID: rVerification},
 			basisP: {Key: basisP, LastSeq: 40, Status: "in_progress", Labels: []string{"Legion"},
-				PrimaryArtifactID: pSpec, VerificationArtifactID: pVerification, DecisionsArtifactID: pDecisions},
+				PrimaryArtifactID: pSpec, VerificationArtifactID: pVerification},
 			basisG: {Key: basisG, LastSeq: 50, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: gSpec},
 			basisS: {Key: basisS, LastSeq: 60, Parent: &p, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: sSpec},
 		},
 		documents: map[string]string{
-			rSpec: basisR, rVerification: basisR, rDecisions: basisR, rDiagram: basisR,
-			pSpec: basisP, pVerification: basisP, pDecisions: basisP, gSpec: basisG, sSpec: basisS,
+			rSpec: basisR, rVerification: basisR, rDiagram: basisR,
+			pSpec: basisP, pVerification: basisP, gSpec: basisG, sSpec: basisS,
 		},
 		approvals: map[string]dispatch.Approval{
 			rSpec:         {State: "draft", LatestVersion: 4},
-			rVerification: {State: "draft", LatestVersion: 2, Role: dispatch.ArtifactRoleVerification, Slug: dispatch.VerificationSlug},
-			rDecisions:    {State: "draft", LatestVersion: 1, Role: dispatch.ArtifactRoleDecisions, Slug: dispatch.DecisionsSlug},
+			rVerification: {State: "draft", LatestVersion: 2, Role: dispatch.ArtifactRoleVerification},
 			pSpec:         {State: "approved", LatestVersion: 3, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt},
 			pVerification: {State: "approved", LatestVersion: 2, Version: new(2), By: basisAlice, Seq: 22, At: basisApprovedAt,
-				Role: dispatch.ArtifactRoleVerification, Slug: dispatch.VerificationSlug},
-			pDecisions: {State: "draft", LatestVersion: 1, Role: dispatch.ArtifactRoleDecisions, Slug: dispatch.DecisionsSlug},
-			gSpec:      {State: "draft", LatestVersion: 5},
-			sSpec:      {State: "approved", LatestVersion: 1, Version: new(1), By: basisAlice, Seq: 61, At: basisApprovedAt},
+				Role: dispatch.ArtifactRoleVerification},
+			gSpec: {State: "draft", LatestVersion: 5},
+			sSpec: {State: "approved", LatestVersion: 1, Version: new(1), By: basisAlice, Seq: 61, At: basisApprovedAt},
 		},
 		reviews: map[string][]dispatch.Review{
 			pSpec:         {{Version: 3, State: "approved", Actor: basisAlice, At: basisApprovedAt}},
@@ -136,12 +132,10 @@ func basisWorld(seq int64) statusRecorder {
 		versions: map[string]map[int]string{
 			pSpec:         {3: requirementBlocks("p1", "p2", "p3", "p:4")},
 			pVerification: {2: checkBlockOf("pk1", "dispatch://LEGION-150/spec#b-p1")},
-			pDecisions:    {1: requirementBlocks("d1")},
 			gSpec:         {5: requirementBlocks("g1", "g2")},
 			sSpec:         {1: requirementBlocks("s1")},
 			rSpec:         {4: rViewSpec},
 			rVerification: {2: checkBlockOf("k1", p2)},
-			rDecisions:    {1: "# Decisions\n\nNone yet.\n"},
 		},
 		artifacts: map[string][]dispatch.Artifact{
 			basisR: {
@@ -209,21 +203,25 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at, and takes the record
-// away when the test ends.
+// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt),
+// at generation 1, the generation admission records an issue at,
+// and deletes, when the test ends, its issue row, its plan versions with their tasks and steps (on
+// delete cascade) and its runs (step_starts). A branch name its seed assigned (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
-	if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
-			Title: basisP, Phase: at, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("record %s in %s: %v", basisP, at, err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
+		Title: basisP, Generation: 1, Status: "in_progress",
+	}, at)
 	t.Cleanup(func() {
-		if _, err := h.store.Pool().Exec(context.Background(), "delete from issues where key = $1", basisP); err != nil {
-			t.Errorf("take the record of %s away: %v", basisP, err)
+		for _, statement := range []string{
+			"delete from issues where key = $1",
+			"delete from issue_plans where issue = $1",
+			"delete from step_starts where issue = $1",
+		} {
+			if _, err := h.store.Pool().Exec(context.Background(), statement, basisP); err != nil {
+				t.Errorf("take the record of %s away: %v", basisP, err)
+			}
 		}
 	})
 }
@@ -235,8 +233,20 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 // the scratch Dispatch rig holds its own cases to. Each case is the world k2's negative control
 // names with that one case put in, so each refusal comes from its case and not from the world;
 // TestBasisGateOpenings opens the step on that same world.
+//
+// An unapproved root whose basis names P's version approved by a session, or by a person's plan
+// review (kind plan_review), is refused BASIS_NOT_BY_PERSON, whose message names the kind where the
+// kind is the cause, and the daemon logs the one approval it passed over: one
+// NotAPersonsApprovalLine naming P's review, as the ancestor's approval read showed it, and not
+// R's.
 func TestBasisGateRefusals(t *testing.T) {
 	h, facts, statuses, architect := basisHarness(t, nil)
+	// ancestorsLine is the line that names P's version 3 approved by by, of kind, as the read of
+	// the ancestor's approval showed it.
+	ancestorsLine := func(by dispatch.Actor, kind string) []map[string]string {
+		return []map[string]string{{"issue": basisP, "artifact": pSpec, "version": "3", "actor": by.Name(), "review_kind": kind, "read": "ancestor"}}
+	}
+	elsewhere := dispatch.Actor{Kind: "session", ID: "ses-elsewhere"}
 	for index, tc := range []struct {
 		name   string
 		change func(world *statusRecorder, body map[string]any)
@@ -245,6 +255,9 @@ func TestBasisGateRefusals(t *testing.T) {
 		status int
 		code   string
 		says   []string
+		// lines, where set, is every NotAPersonsApprovalLine the call logs, one for each entry,
+		// each holding every field of its entry.
+		lines []map[string]string
 	}{
 		// The call.
 		{name: "a basis with no reason", change: func(_ *statusRecorder, body map[string]any) { delete(body, "reason") },
@@ -358,9 +371,6 @@ func TestBasisGateRefusals(t *testing.T) {
 		{name: "a requirement block in R's Verification document", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(rVerification, 2, checkBlockOf("k1", p2)+":::requirement{#rv1}\nR's own.\n:::\n")
 		}, status: http.StatusConflict, code: "VIEW_HOLDS_REQUIREMENT", says: []string{"Verification document verification-md at version 2 holds requirement block rv1"}},
-		{name: "a requirement block in R's decisions document", change: func(world *statusRecorder, _ map[string]any) {
-			withDecisions(world, ":::requirement{#rd1}\nR's own.\n:::\n")
-		}, status: http.StatusConflict, code: "VIEW_HOLDS_REQUIREMENT", says: []string{"decisions document decisions-md at version 1 holds requirement block rd1"}},
 		{name: "no Verification document on R", change: func(world *statusRecorder, _ map[string]any) {
 			world.artifacts[basisR] = slices.DeleteFunc(slices.Clone(world.artifacts[basisR]), func(a dispatch.Artifact) bool { return a.ID == rVerification })
 		}, status: http.StatusConflict, code: "VIEW_NO_VERIFICATION", says: []string{"no Verification document of LEGION-208"}},
@@ -388,9 +398,9 @@ func TestBasisGateRefusals(t *testing.T) {
 		{name: "one check serving P2 and another serving only a requirement of S", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(rVerification, 2, checkBlockOf("k1", p2)+checkBlockOf("k2", "dispatch://LEGION-160/spec#b-s1"))
 		}, status: http.StatusConflict, code: "VIEW_SERVES_OUTSIDE_BASIS", says: []string{"check k2", "serves dispatch://LEGION-160/spec#b-s1"}},
-		{name: "a check that serves a requirement block of P's decisions document", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/artifact/decisions-md#b-d1"))
-		}, status: http.StatusConflict, code: "VIEW_SERVES_OUTSIDE_BASIS", says: []string{"serves dispatch://LEGION-150/artifact/decisions-md#b-d1"}},
+		{name: "a check that serves a requirement block of another document of P", change: func(world *statusRecorder, _ map[string]any) {
+			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/artifact/notes-md#b-d1"))
+		}, status: http.StatusConflict, code: "VIEW_SERVES_OUTSIDE_BASIS", says: []string{"serves dispatch://LEGION-150/artifact/notes-md#b-d1"}},
 		{name: "P's live text past its approved version: a check serving P5, which only the live text holds", change: func(world *statusRecorder, _ map[string]any) {
 			liveTextPastApproval(world)
 			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/spec#b-p5"))
@@ -403,6 +413,21 @@ func TestBasisGateRefusals(t *testing.T) {
 		{name: "a failed read of R's documents", change: func(world *statusRecorder, _ map[string]any) {
 			world.artifactFails = map[string]error{basisR: errors.New("connection reset")}
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"the documents of LEGION-208"}},
+
+		// Who approved P's version: R holds no review, and the basis names P's latest version 3,
+		// which Dispatch shows approved by one that is no person.
+		{name: "an unapproved root on P's version approved by a session", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 3, Version: new(3), By: elsewhere, Seq: 21, At: basisApprovedAt,
+				Kind: new("person"), CarryKnown: true}
+			world.reviews[pSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: elsewhere, At: basisApprovedAt, Kind: new("person"), CarryKnown: true}}
+		}, status: http.StatusConflict, code: "BASIS_NOT_BY_PERSON", says: []string{"given by session:ses-elsewhere, not by a person"},
+			lines: ancestorsLine(elsewhere, "person")},
+		{name: "an unapproved root on P's version approved by a person's plan review", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 3, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt,
+				Kind: new("plan_review"), CarryKnown: true}
+			world.reviews[pSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice, At: basisApprovedAt, Kind: new("plan_review"), CarryKnown: true}}
+		}, status: http.StatusConflict, code: "BASIS_NOT_BY_PERSON", says: []string{"plan_review"},
+			lines: ancestorsLine(basisAlice, "plan_review")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			*statuses = basisWorld(int64(100 + index))
@@ -419,7 +444,11 @@ func TestBasisGateRefusals(t *testing.T) {
 			if kept == nil {
 				t.Fatalf("%s is not recorded, so its record cannot be held to the refusal", basisR)
 			}
+			logged := h.serverLog.Len()
 			refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", body, nil), tc.status, tc.code)
+			if tc.lines != nil {
+				assertNotAPersonsLines(t, h.serverLog.String()[logged:], tc.lines)
+			}
 			for _, want := range tc.says {
 				if !strings.Contains(refusal, want) {
 					t.Errorf("refusal = %q, want it naming %q", refusal, want)
@@ -455,13 +484,6 @@ func gUnderP(world *statusRecorder) {
 	world.approvals[gSpec] = dispatch.Approval{State: "approved", LatestVersion: 5, Version: new(5), By: basisAlice, Seq: 51, At: basisApprovedAt}
 	world.reviews[gSpec] = []dispatch.Review{{Version: 5, State: "approved", Actor: basisAlice, At: basisApprovedAt}}
 	world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-120/spec#b-g1"))
-}
-
-// withDecisions gives R a decisions document holding markdown at version 1.
-func withDecisions(world *statusRecorder, markdown string) {
-	world.artifacts[basisR] = append(slices.Clone(world.artifacts[basisR]),
-		dispatch.Artifact{ID: rDecisions, Slug: dispatch.DecisionsSlug, Kind: "doc", Role: dispatch.ArtifactRoleDecisions, LatestVersion: 1})
-	world.withVersion(rDecisions, 1, markdown)
 }
 
 func setStatus(world *statusRecorder, key, status string) {
@@ -587,7 +609,7 @@ func TestBasisGateOpenings(t *testing.T) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
 			if tc.id != "" {
-				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d%s", basisR, rSpec, seq, tc.id))
+				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d%s", basisR, treeGeneration, rSpec, seq, tc.id))
 			}
 		})
 	}
@@ -597,10 +619,10 @@ func TestBasisGateOpenings(t *testing.T) {
 // sequence seq by `by`, the architect's live claim: R's document at version 4 on P's approved
 // version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by alice; R's one
 // check serves P2; the view fact names P; and the fact carries the claim that made the call
-// (api's gateRegister).
+// (api's gateRegister) and R's generation, treeGeneration.
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-		Since: record.EventMark{Seq: seq}, By: by.token,
+		Since: record.EventMark{Seq: seq}, By: by.token, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pSpec, Version: 3, Approval: record.EventMark{Seq: 21, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: by.session},
 		ViewOf: basisP}
@@ -619,7 +641,7 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 		t.Fatalf("register the criteria step on P's Verification document = %d: %s", recorder.Code, recorder.Body)
 	}
 	want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepCriteria, ArtifactID: rVerification, Version: 2, DispatchVersion: 2,
-		Since: record.EventMark{Seq: 300}, By: architect.token,
+		Since: record.EventMark{Seq: 300}, By: architect.token, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pVerification, Version: 2, Approval: record.EventMark{Seq: 22, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: architect.session}}
 	if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
@@ -634,47 +656,6 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 	if got := facts.recorded(); len(got) != 1 {
 		t.Fatalf("the refused criteria registration applied %#v, want nothing more recorded", got[1:])
 	}
-}
-
-// A deployment that gates the decisions step takes, as its basis, P's decisions document a person
-// approved: the step's document of the ancestor, as stepDocument binds one, on which R registers
-// its own decisions document. R's checks are held to the requirement blocks of P's primary
-// document at its latest version, as for the criteria step, and a registration of the decisions
-// step reads no view fact. P's primary document named for the decisions step is another step's
-// document, refused as one, and records nothing.
-func TestTheDecisionsStepsBasisGateIsTheAncestorsDecisionsDocument(t *testing.T) {
-	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec})
-	*statuses = basisWorld(301)
-	withDecisions(statuses, "# Decisions\n\nNone yet.\n")
-	statuses.approvals[pDecisions] = dispatch.Approval{State: "approved", LatestVersion: 1, Version: new(1), By: basisAlice, Seq: 23, At: basisApprovedAt,
-		Role: dispatch.ArtifactRoleDecisions, Slug: dispatch.DecisionsSlug}
-	statuses.reviews[pDecisions] = []dispatch.Review{{Version: 1, State: "approved", Actor: basisAlice, At: basisApprovedAt}}
-	body := basisBody(architect.grant(t))
-	body["step"], body["artifactId"], body["version"], body["basisArtifactId"], body["basisVersion"] = "decisions", rDecisions, 1, pDecisions, 1
-	if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", body, nil); recorder.Code != http.StatusOK {
-		t.Fatalf("register the decisions step on P's decisions document = %d: %s", recorder.Code, recorder.Body)
-	}
-	want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepDecisions, ArtifactID: rDecisions, Version: 1, DispatchVersion: 1,
-		Since: record.EventMark{Seq: 301}, By: architect.token,
-		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pDecisions, Version: 1, Approval: record.EventMark{Seq: 23, At: basisApprovedAt},
-			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: architect.session}}
-	if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-		t.Fatalf("decisions registration facts = %#v, want %#v", got, want)
-	}
-	t.Logf("the decisions step of %s registered on version 1 of %s's decisions document, approved by %s", basisR, basisP, want.Basis.Approver)
-
-	body = basisBody(architect.grant(t))
-	body["step"], body["artifactId"], body["version"] = "decisions", rDecisions, 1
-	refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", body, nil), http.StatusConflict, "GATE_STEP_DOCUMENT_MISMATCH")
-	for _, named := range []string{pSpec, "decisions step's document of LEGION-150"} {
-		if !strings.Contains(refusal, named) {
-			t.Errorf("refusal = %q, want it naming %q", refusal, named)
-		}
-	}
-	if got := facts.recorded(); len(got) != 1 {
-		t.Fatalf("the refused decisions registration applied %#v, want nothing more recorded", got[1:])
-	}
-	t.Logf("P's primary document named for the decisions step: %s", refusal)
 }
 
 // Every registration of the spec step records the view fact (R4), with a basis or without: the
@@ -725,11 +706,11 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			}
 			got := facts.recorded()[before:]
 			want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token}
+				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token, Generation: treeGeneration}
 			if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
-			id := fmt.Sprintf("gate:%s:0:spec:%s:4:%d", basisR, rSpec, seq)
+			id := fmt.Sprintf("gate:%s:%d:spec:%s:4:%d", basisR, treeGeneration, rSpec, seq)
 			if tc.viewOf != "" {
 				id += ":view-of:" + tc.viewOf
 			}
@@ -800,8 +781,9 @@ func pendingP(world *statusRecorder) {
 
 // basisEngineHarness serves the routes over world with the daemon's workflow deciding each fact
 // they apply, beside the recorder of every fact, and holds R as a recorded tree root of generation
-// 1, the run a pending basis's seed names, with its live architect. seam, nil for none, is the
-// route's GateRegistrationRead.
+// 1 (seedTree, at treeGeneration), the run a pending basis's seed names, with its live architect.
+// seam, nil for none, is the route's GateRegistrationRead. The server logs to the harness's
+// serverLog, which a test reads.
 func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.Context, string)) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -812,12 +794,9 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Steps: steps, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam,
+		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, basisR)
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set generation = 1 where key = $1", basisR); err != nil {
-		t.Fatalf("record %s at generation 1: %v", basisR, err)
-	}
 	return h, facts, newLiveClaim(t, h, basisR, claim.RoleArchitect)
 }
 

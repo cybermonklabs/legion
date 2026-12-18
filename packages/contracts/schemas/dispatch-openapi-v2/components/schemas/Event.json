@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "notify": {
+      "type": "boolean"
+    },
+    "payload": {},
+    "project": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "trees": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "artifact_id",
+    "project",
+    "seq",
+    "type",
+    "actor",
+    "notify",
+    "created_at",
+    "payload"
+  ],
+  "type": "object"
+}

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -15,7 +16,7 @@ import (
 )
 
 // publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
-// for Publish to "<subject>"` (nats-server v2.10.29 client.go:4947-4951), which it reports on the
+// for Publish to "<subject>"` (nats-server v2.15.1 client.go:5906), which it reports on the
 // connection and never in the publish's own answer. The server writes the subject with %q, as it
 // writes the names of a refused subscription (subscriptionRefusal), so it is matched as a whole
 // Go-quoted string, escapes included, and unquoted before it is recorded: a subject holding a
@@ -231,8 +232,11 @@ func (c *Client) signalRefusal() {
 
 // clearPublishDenials drops every recorded violation, because they were the previous session's:
 // the grant the server applies to the session a reconnect opened is its own, and a publish on it
-// is answered by it. Its caller holds c.mu, where it learns of the reconnect (onReconnect) or
-// installs the constructor's connection (install), where the record is still empty.
+// is answered by it. Its caller holds c.mu: countConnectionEvent, where it learns of the reconnect
+// on nats.go's callback goroutine (queueReconnect), before the event's work (onReconnect) is
+// queued, or install, where it installs the constructor's connection and the record holds at most
+// what the stream's ensure on it left unread (recordPublishDenial records for the connection being
+// installed too).
 func (c *Client) clearPublishDenials() {
 	clear(c.deniedPublishes)
 }
@@ -262,10 +266,10 @@ func deniedPublishError(subject string, violation error) error {
 //
 // The lookup reads the copy rather than Conn, so it sees the connection a client had or the one it
 // has, never a half-installed one, and takes no client's lock (c.mu). A client can hold that lock
-// while it waits for nats.go's connection lock: Close closes Conn under it, and the reconnect
-// callback (onReconnect) reads the connection's reconnect count under it. A lookup that read Conn
-// under the client's lock (Connection) would wait there for nats.go while it holds liveClientsMu,
-// and every other lookup, of any connection, would wait behind it, the first window pin of each new
+// while it waits for nats.go's connection lock: Close closes Conn under it, and Drain reads the
+// connection's reconnect count under it. A lookup that read Conn under the client's lock
+// (Connection) would wait there for nats.go while it holds liveClientsMu, and every other lookup,
+// of any connection, would wait behind it, the first window pin of each new
 // connection among them (lifeOf looks its clock up, clockOwning).
 //
 // Nothing takes liveClientsMu while holding a client's own lock, and nothing waits for nats.go
@@ -352,10 +356,9 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // goroutine, a channel and two closures, under a microsecond, which is why it serves the requests
 // of a start and the other requests made once in a while (readsRefusals, the KeyValue handle's
 // Status and stream reads, and a watch's create through refusedByRecord, watchRefused); the reads
-// and writes of a key made on every request the bus serves take refusedAfter, which costs nothing
-// when the server answers. The signal is taken and the time read before send, because
-// deniedPublish takes only a violation recorded at or after the moment the caller's own message
-// went out and send's message goes out after this.
+// and writes of a key made on every request the bus serves take refusedAfter. The signal and
+// time are read before send so deniedPublish can find only violations recorded at or after this
+// caller began sending.
 //
 // The caller names owner, found once for the many requests it makes (readsRefusals and the
 // KeyValue handle look it up with clientOwning); the client's own JetStream context and stream
@@ -366,7 +369,7 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 	if owner == nil {
 		return send()
 	}
-	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil)
+	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
 }
 
 // refusedByRecord is refusedBy for a send whose refusal denied reads out of owner's record, given
@@ -375,7 +378,7 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 // when it is not nil, takes the answer of a send a refusal answered first, once that send returns
 // it without an error: an answer that holds something, such as a watcher, is let go there rather
 // than dropped with nobody holding it. owner is not nil.
-func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T)) (T, error) {
+func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T), subjects ...string) (T, error) {
 	signal := owner.refusalSignal()
 	sentAt := time.Now()
 	type answer struct {
@@ -394,13 +397,21 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 				// The refusal can be recorded after the send's wait ran out, nats.go handing the
 				// server's report over on another goroutine, so the record is read once more.
 				if denial := denied(sentAt); denial != nil {
+					owner.backOffBucketRefusal(denial)
 					return got.value, denial
 				}
+			} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
+				owner.clearBucketRefusals(subjects)
 			}
 			return got.value, got.err
 		case <-signal:
 			signal = owner.refusalSignal()
-			if denial := denied(sentAt); denial != nil {
+			denial := denied(sentAt)
+			if read := owner.signalledRecordRead; read != nil {
+				read(denial)
+			}
+			if denial != nil {
+				owner.backOffBucketRefusal(denial)
 				if release != nil {
 					go func() {
 						if got := <-answered; got.err == nil {
@@ -418,10 +429,9 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 // refusedAfter is send, made on the caller's goroutine, with the server's refusal of one of the
 // subjects in place of its answer when the server left it unanswered and owner's record holds that
 // refusal (deniedPublishOf): the reads and writes of a key the bus makes on every request it
-// serves (KeyValue's Get, Put and the rest, GetFromLeader), which this keeps exactly as fast as a
-// send made without it. A refused one waits out its own wait, as it always has, and then names the
-// refusal where it named only the silence. subjects is called only then, so a send the server
-// answers builds no subject either. owner nil sends as send does.
+// serves (KeyValue's Get, Put and the rest, GetFromLeader). A refused one waits out its own wait
+// and names the refusal where it named only the silence. An answered send builds no subject
+// unless a bucket refusal has been logged. owner nil sends as send does.
 func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
@@ -432,6 +442,8 @@ func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T
 		if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
 			return value, denial
 		}
+	} else if owner.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
+		owner.clearBucketRefusals(subjects())
 	}
 	return value, err
 }

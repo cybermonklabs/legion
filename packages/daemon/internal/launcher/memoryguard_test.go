@@ -48,9 +48,10 @@ var inMicroVMStage = func(t *testing.T) bool {
 const (
 	guardMiB = uint64(1) << 20
 	guardGiB = uint64(1) << 30
-	// guardLimit is the fake container's limit: at the default act share of 85% its mark is
-	// 3481.6 MiB, and at the default floor of 10% the floor is 409.6 MiB. guardHigh is a reading
-	// at the mark and guardLow one well below it.
+	// guardLimit is the fake container's limit: at an issue pod's default act share of 75% its
+	// mark is 3072 MiB and its band starts at 2662.4 MiB, at the controller pod's of 85% its mark
+	// is 3481.6 MiB, and at the default floor of 10% the floor is 409.6 MiB. guardHigh is a reading
+	// at the mark of either and guardLow one well below both.
 	guardLimit   = 4 * guardGiB
 	guardHigh    = 3600 * guardMiB
 	guardLow     = guardGiB
@@ -831,8 +832,15 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 // was killed twice with the guard able to end nothing: the classifier then spared every direct
 // child of the shim. The warm-up is told by its command, the image's `codegraph` script under its
 // shell before the script's exec and its bundled node on codegraph.js after it, never by an
-// agent's argument that only names the CodeGraph plugin. It stays the role's, and a session
-// process like every direct child of the shim, for the naming of a kill.
+// agent's argument that only names the CodeGraph plugin, nor by a model the agent is started on
+// whose base name is codegraph.js: a deployment's role names its model, which the agent's command
+// line carries after `--model`, and the loader takes such a model. It stays the role's, and a
+// session process like every direct child of the shim, for the naming of a kill.
+//
+// Each warm-up and every process under it are a set marked with that warm-up's pid. The
+// reviewer's shim can warm its clone and an adopted working copy at once, as two separate sets.
+// Agents, renewers and helpers carry no mark. A `codegraph` command started by the agent is the
+// role's work and carries no mark either.
 func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
@@ -840,9 +848,14 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	const omp = "/opt/omp/bin/omp"
 	const node = "/opt/codegraph/node"
 	const script = "/opt/codegraph/bin/codegraph"
+	const codegraphJS = "/opt/codegraph/lib/dist/bin/codegraph.js"
 	const (
 		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
+		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = 736, 737, 738, 739
 		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
+		adoptedWarmUp, adoptedWarmUpGit                                      = 744, 745
+		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
+		checkerNamespace                                                     = "pid:[4026532300]"
 	)
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
@@ -851,14 +864,25 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/node_modules/@bopstack/pi-codegraph"}, ns: testerNamespace, anon: 3 * guardGiB},
 		guardProcess{pid: testerHelper, ppid: testerAgent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
-		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace, anon: 523 * guardMiB},
+		guardProcess{pid: testerRenewer, ppid: testerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
+		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", codegraphJS, "index"}, ns: testerNamespace, anon: 523 * guardMiB},
 		guardProcess{pid: warmUpGit, ppid: warmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
+		guardProcess{pid: warmUpGitChild, ppid: warmUpGit, exe: "/usr/bin/git", args: []string{"git", "submodule--helper"}, ns: testerNamespace},
+		// Two of the agent's own commands: CodeGraph's shell form and its node form.
+		guardProcess{pid: agentCodegraph, ppid: testerAgent, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "query", "Guard"}, ns: testerNamespace},
+		guardProcess{pid: agentCodegraphNode, ppid: testerAgent, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "query", "Guard"}, ns: testerNamespace, anon: 200 * guardMiB},
 		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
 		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
+		// The warm-up of a working copy the reviewer's shim adopted, beside the first.
+		guardProcess{pid: adoptedWarmUp, ppid: reviewerShim, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "index"}, ns: reviewerNamespace, anon: 300 * guardMiB},
+		guardProcess{pid: adoptedWarmUpGit, ppid: adoptedWarmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: reviewerNamespace},
+		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
+		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
+		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
 	)
-	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}}
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}, {role: "checker", child: &child{pid: checkerInit}}}
 	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
@@ -867,10 +891,17 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	}{
 		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
 		{testerHelper, memoryguard.Class{Role: "tester", Protected: true}, "an Oh My Pi helper"},
-		{warmUp, memoryguard.Class{Role: "tester", Session: true}, "the warm-up, node on codegraph.js"},
-		{warmUpGit, memoryguard.Class{Role: "tester"}, "a process the warm-up started"},
+		{testerRenewer, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the secrets renewer, the shim's child"},
+		{warmUp, memoryguard.Class{Role: "tester", Session: true, WarmUp: warmUp}, "the warm-up, node on codegraph.js"},
+		{warmUpGit, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a process the warm-up started"},
+		{warmUpGitChild, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a grandchild of the warm-up"},
+		{agentCodegraph, memoryguard.Class{Role: "tester"}, "the agent's own codegraph command"},
+		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
 		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
-		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true}, "the warm-up, the codegraph script under its shell"},
+		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: warmUpShell}, "the warm-up, the codegraph script under its shell"},
+		{adoptedWarmUp, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: adoptedWarmUp}, "a second warm-up under the reviewer's shim, a set of its own"},
+		{adoptedWarmUpGit, memoryguard.Class{Role: "reviewer", WarmUp: adoptedWarmUp}, "a process the second warm-up started"},
+		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
 	} {
 		if got := classes[tc.pid]; got != tc.want {
 			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
@@ -1026,16 +1057,18 @@ func memoryGuardAck(act, floor, wait, interval int) shimwire.LauncherHelloAck {
 	}}
 }
 
-// defaultsAck is an acknowledgement that carries the settings an issue pod's guard starts with.
+// defaultsAck is an acknowledgement that carries the settings an issue pod's guard starts with,
+// which the daemon sends issue pods by default: an act share of 75.
 func defaultsAck() shimwire.LauncherHelloAck {
-	return memoryGuardAck(shimwire.MemoryGuardActDefault, shimwire.MemoryGuardFloorDefault,
+	return memoryGuardAck(shimwire.MemoryGuardIssueActDefault, shimwire.MemoryGuardFloorDefault,
 		shimwire.MemoryGuardWaitDefault, shimwire.MemoryGuardIntervalDefault)
 }
 
 // controllerDefaultsAck is an acknowledgement that carries the settings the controller pod's guard
-// starts with, which the daemon sends the controller's pod by default: a wait of 1 second.
+// starts with in the single-role form, which the daemon sends the controller's pod by default: an
+// act share of 85 and a wait of 1 second.
 func controllerDefaultsAck() shimwire.LauncherHelloAck {
-	return memoryGuardAck(shimwire.MemoryGuardActDefault, shimwire.MemoryGuardFloorDefault,
+	return memoryGuardAck(shimwire.MemoryGuardControllerActDefault, shimwire.MemoryGuardFloorDefault,
 		shimwire.MemoryGuardControllerWaitDefault, shimwire.MemoryGuardIntervalDefault)
 }
 
@@ -1051,9 +1084,11 @@ func guardLines(log *lockedBuffer, what string) []string {
 	return lines
 }
 
-// Before any acknowledgement the pod's guard runs at the defaults; each role's acknowledgement
-// hands it the daemon's settings through the wire's own encoder and decoder, and the newest one
-// is what it runs by, changed in place: one line for each change and no second start line.
+// Before any acknowledgement the pod's guard runs at the defaults, an issue pod's: an act share of
+// 75, as an issue pod's guard (memoryguard.Config.IssuePod), so a reading of 74% of the limit ends
+// nothing and one of 76% ends a process; each role's acknowledgement hands it the daemon's settings
+// through the wire's own encoder and decoder, and the newest one is what it runs by, changed in
+// place: one line for each change and no second start line.
 func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleetDialedOf), which parallel
 	// tests read.
@@ -1064,19 +1099,26 @@ func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.
 		guardProcess{pid: held, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "held.py"}, anon: 800 * guardMiB},
 	)
 	rig := useGuardPod(t, pod, nil)
+	asked := askedGuard(t)
 	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second}, "tester", "reviewer")
 	rig.started()
-	defaults := memoryguard.Defaults()
-	want := fmt.Sprintf("launcher: memory guard: started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d",
-		defaults.ActPercent, defaults.FloorPercent, defaults.Wait, defaults.Interval, guardLimit, guardLow)
+	if cfg := asked(); cfg.Start != memoryguard.Defaults() || !cfg.IssuePod {
+		t.Fatalf("the issue pod's launcher built its guard to start at %+v, as an issue pod's %t; want the defaults %+v, as an issue pod's", cfg.Start, cfg.IssuePod, memoryguard.Defaults())
+	}
+	want := fmt.Sprintf("launcher: memory guard: started act_percent=75 floor_percent=10 wait=5s interval=100ms limit=%d reading=%d", guardLimit, guardLow)
 	if got := guardLines(f.stderr, "started "); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the guard's start lines are %q, want %q", got, want)
 	}
-	// At the defaults the guard acts at 85% of the limit, with no acknowledgement yet.
-	pod.setAnon(guardLimit / 100 * 86)
+	// At the defaults the guard acts at 75% of the limit, with no acknowledgement yet.
+	pod.setAnon(guardLimit / 100 * 74)
+	rig.tick()
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("before any acknowledgement the guard killed %v at 74%% of the limit, want nothing below the defaults' mark; its log:\n%s", kills, rig.log())
+	}
+	pod.setAnon(guardLimit / 100 * 76)
 	rig.tick()
 	if kills := rig.signal.kills(); !slices.Equal(kills, []int{early}) {
-		t.Fatalf("before any acknowledgement the guard killed %v at 86%% of the limit, want %d by the defaults; its log:\n%s", kills, early, rig.log())
+		t.Fatalf("before any acknowledgement the guard killed %v at 76%% of the limit, want %d by the defaults; its log:\n%s", kills, early, rig.log())
 	}
 	pod.setAnon(guardLow)
 	rig.tick()
@@ -1412,15 +1454,26 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		m.openMemoryReports(shimwire.NewWriter(conn), true)
+		m.openMemoryReports(shimwire.NewWriter(conn), true, false)
 	}()
+	// The held write is let go once, by the case below or by the cleanup on a way out before it,
+	// and the cleanup waits for the sender to return, so no sender outlives the case held.
+	release := sync.OnceFunc(func() { close(conn.release) })
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-sent:
+		case <-time.After(cleanupBeforeDeadline(t)):
+			t.Error("the role's sender did not return after the case let its held write go, by the teardown's bound")
+		}
+	})
 	select {
 	case <-conn.writing:
 	case <-time.After(testwait.Remaining(t)):
 		t.Fatal("the role's sender never began to write the oldest report")
 	}
 	m.queueMemoryKill(report(maxWaitingMemoryKills + 1))
-	close(conn.release)
+	release()
 	select {
 	case <-sent:
 	case <-time.After(testwait.Remaining(t)):
@@ -1609,6 +1662,35 @@ func askedGuest(t *testing.T) func() memoryguard.GuestConfig {
 		default:
 			t.Fatal("the launcher built no guest watch")
 			return memoryguard.GuestConfig{}
+		}
+	}
+}
+
+// askedGuard is askedGuest for the memory guard: every guard a launcher builds from here to the
+// test's end is built as the test's newMemoryGuard already builds it (useGuardPod), and the
+// function it answers answers the configuration the launcher asked for, its own Start and
+// IssuePod among it, failing the test where the launcher built none, or a second.
+func askedGuard(t *testing.T) func() memoryguard.Config {
+	t.Helper()
+	asked := make(chan memoryguard.Config, 1)
+	built := newMemoryGuard
+	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
+		select {
+		case asked <- cfg:
+		default:
+			t.Error("the launcher built a second memory guard")
+		}
+		return built(cfg)
+	}
+	t.Cleanup(func() { newMemoryGuard = built })
+	return func() memoryguard.Config {
+		t.Helper()
+		select {
+		case cfg := <-asked:
+			return cfg
+		default:
+			t.Fatal("the launcher built no memory guard")
+			return memoryguard.Config{}
 		}
 	}
 }
@@ -2466,12 +2548,13 @@ type guardEnded struct {
 	lessParent  uint64
 }
 
-// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order.
+// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order, from their
+// fields before the executable, whose name may hold any text (guardEndedFields).
 func guardEndedLines(log *lockedBuffer) []guardEnded {
 	var out []guardEnded
 	for _, line := range guardLines(log, "ended ") {
 		var e guardEnded
-		for _, field := range strings.Fields(strings.TrimPrefix(line, "launcher: memory guard: ended ")) {
+		for _, field := range guardEndedFields(line) {
 			key, value, _ := strings.Cut(field, "=")
 			switch key {
 			case "pid":
@@ -3140,13 +3223,20 @@ func TestControllerPodMemoryGuardRanksANewProcessThatRunsAProgramOfItsOwnByItsWh
 // read of the processes new to the stay, "" where it wrote no such line.
 func guardNewRead(log *lockedBuffer, pid int) string {
 	for _, line := range guardLines(log, fmt.Sprintf("ended pid=%d ", pid)) {
-		for _, field := range strings.Fields(line) {
+		for _, field := range guardEndedFields(line) {
 			if value, ok := strings.CutPrefix(field, "new_read="); ok {
 				return value
 			}
 		}
 	}
 	return ""
+}
+
+// guardEndedFields are the fields of the guard's ended line before its executable: the name comes
+// last and quoted and may hold any text, a field's among it.
+func guardEndedFields(line string) []string {
+	before, _, _ := strings.Cut(strings.TrimPrefix(line, "launcher: memory guard: ended "), ` executable="`)
+	return strings.Fields(before)
 }
 
 // In the controller's tree, the reading at the mark reads again the executable and arguments of a
@@ -3675,10 +3765,11 @@ func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.
 }
 
 // Before any acknowledgement the controller pod's guard runs at its own defaults, those of an issue
-// pod's but a wait of 1 second after a kill (memoryguard.ControllerDefaults), which its start line
-// says. An acknowledgement at 70% with the controller pod's other defaults, through the wire's own
-// encoder and decoder, is taken in place: one settings line and no second start line, and the
-// report of the kill made before it goes on its connection. After the connection drops, the next
+// pod's but an act share of 85, where an issue pod's is 75, and a wait of 1 second after a kill
+// (memoryguard.ControllerDefaults), which its start line says. An acknowledgement at 70% with the
+// controller pod's other defaults, through the wire's own encoder and decoder, is taken in place:
+// one settings line and no second start line, and the report of the kill made before it goes on
+// its connection. After the connection drops, the next
 // acknowledgement's other numbers are taken in place too, with no second start line, and the
 // hour's window keeps the start it took at the guard's first reading.
 func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
@@ -3699,9 +3790,9 @@ func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSetting
 		t.Fatalf("the guard's start lines are %q, want %q", got, started)
 	}
 	controller := memoryguard.Defaults()
-	controller.Wait = time.Second
+	controller.ActPercent, controller.Wait = 85, time.Second
 	if got := memoryguard.ControllerDefaults(); got != controller {
-		t.Fatalf("the controller pod's defaults are %+v, want an issue pod's with a wait of 1s, %+v", got, controller)
+		t.Fatalf("the controller pod's defaults are %+v, want an issue pod's with an act share of 85 and a wait of 1s, %+v", got, controller)
 	}
 	kill := func(what string, reading uint64, want ...int) {
 		t.Helper()
@@ -3774,8 +3865,8 @@ func TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings(t *te
 	}
 }
 
-// The pids of TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings: the
-// controller's generation under a role-init of its own, in the roles-dir form.
+// The pids of rolesDirControllerTree: the controller's generation under a role-init of its own, in
+// the roles-dir form.
 const (
 	rolesDirCtlInit = 1680 + iota
 	rolesDirCtlShim
@@ -3783,6 +3874,139 @@ const (
 	rolesDirCtlKernel
 	rolesDirCtlCommand
 )
+
+// rolesDirControllerTree is the controller's pod in the launcher's roles-dir form: the launcher,
+// the controller's role-init under it, its shim and Oh My Pi, and the Python kernel and the shell
+// command that Oh My Pi started, each of those two smaller than each of the first three.
+func rolesDirControllerTree(t *testing.T) *guardPod {
+	t.Helper()
+	exe := launcherExe(t)
+	launcher := os.Getpid()
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: rolesDirCtlInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "controller"}, anon: 1900 * guardMiB},
+		guardProcess{pid: rolesDirCtlShim, ppid: rolesDirCtlInit, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon", "--", controllerOmp}, anon: 1800 * guardMiB},
+		guardProcess{pid: rolesDirCtlOmp, ppid: rolesDirCtlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 1700 * guardMiB},
+		guardProcess{pid: rolesDirCtlKernel, ppid: rolesDirCtlOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-u", "/tmp/omp-python-kernel.py"}, anon: 900 * guardMiB},
+		guardProcess{pid: rolesDirCtlCommand, ppid: rolesDirCtlOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make -j8"}, anon: 800 * guardMiB},
+	)
+	return pod
+}
+
+// rolesDirController is the roles-dir form for the controller alone, built as Run builds it
+// (newManagers) from a roles directory that holds the controller's launcher token, token, with the
+// controller's generation of rolesDirControllerTree running: its role-init is the manager's child.
+// Its launcher dials connect, and its lines go to the log it answers.
+func rolesDirController(t *testing.T, token, connect string) (Config, []*manager, *pidGuard, *lockedBuffer) {
+	t.Helper()
+	rolesDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rolesDir, "controller", RoleLauncherDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rolesDir, "controller", RoleLauncherDir, LauncherTokenFile), []byte(token+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	stderr := &lockedBuffer{}
+	cfg := Config{
+		Connect: connect, Sandbox: "legion-legion-controller", PodUID: "pod-1",
+		RolesDir: rolesDir, Roles: []string{"controller"}, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second,
+	}
+	pids := &pidGuard{}
+	managers, err := newManagers(cfg, pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := managers[0]
+	m.mu.Lock()
+	m.child = &child{generation: 1, pid: rolesDirCtlInit}
+	m.mu.Unlock()
+	return cfg, managers, pids, stderr
+}
+
+// The controller's pod starts its guard at the controller pod's act share, not an issue pod's, in
+// either of the launcher's forms, since the pod's kind is told by its role and not by the form.
+// Before any hello, the single-role form's guard starts at an act share of 85 and a wait of 1 s
+// (memoryguard.ControllerDefaults), and the guard of the roles-dir form whose one role is the
+// controller, the form under a session writer audience, at an act share of 85 and a wait of 5 s
+// (memoryguard.ControllerRolesDirStart), each with the floor of 10 and the interval of 100 ms, and
+// neither as an issue pod's guard (memoryguard.Config.IssuePod), which their start lines say. A
+// reading of 80% of the limit, above an issue pod's mark and below the controller's, ends nothing
+// in either; one of 86% ends the Python kernel, so the guard does act.
+func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) {
+	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
+	// launcher reads to tell whether it is the container's first process.
+	for _, tc := range []struct {
+		name   string
+		start  memoryguard.Settings
+		wait   string
+		kernel int
+		// pod is the form's controller pod, where the largest process the guard may end is its
+		// Python kernel.
+		pod func(t *testing.T) *guardPod
+		// serve runs the form's guard until the test's end, with no connection, so no hello is
+		// sent and no acknowledgement comes, and answers the log its lines go to.
+		serve func(t *testing.T) *lockedBuffer
+	}{
+		{
+			name:   "the single-role form",
+			start:  memoryguard.Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond},
+			wait:   "1s",
+			kernel: ctlKernel,
+			pod: func(t *testing.T) *guardPod {
+				return controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlKernel: 900 * guardMiB})
+			},
+			serve: func(t *testing.T) *lockedBuffer {
+				m, log := controllerManager()
+				serveControllerGuard(t, m, &pidGuard{})
+				return log
+			},
+		},
+		{
+			name:   "the roles-dir form of the controller's role",
+			start:  memoryguard.Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond},
+			wait:   "5s",
+			kernel: rolesDirCtlKernel,
+			pod:    rolesDirControllerTree,
+			serve: func(t *testing.T) *lockedBuffer {
+				// Its launcher dials no daemon here: the test serves no connection of the role.
+				cfg, managers, pids, stderr := rolesDirController(t, ownToken("launcher-token-controller"), "tcp://127.0.0.1:1")
+				ctx, cancel := context.WithCancel(context.Background())
+				guarded := serveMemoryGuard(ctx, cfg, managers, pids)
+				t.Cleanup(func() {
+					cancel()
+					testwait.Receive(t, "the memory guard's return after its context ended", guarded)
+				})
+				return stderr
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := tc.pod(t)
+			rig := useGuardPod(t, pod, nil)
+			asked := askedGuard(t)
+			log := tc.serve(t)
+			rig.started()
+			if cfg := asked(); cfg.Start != tc.start || cfg.IssuePod {
+				t.Fatalf("the controller's launcher built its guard to start at %+v, as an issue pod's %t; want %+v, as no issue pod's", cfg.Start, cfg.IssuePod, tc.start)
+			}
+			started := fmt.Sprintf("launcher: memory guard: started act_percent=85 floor_percent=10 wait=%s interval=100ms limit=%d reading=%d", tc.wait, guardLimit, guardLow)
+			if got := guardLines(log, "started "); !slices.Equal(got, []string{started}) {
+				t.Fatalf("the guard's start lines are %q, want %q", got, started)
+			}
+			pod.setAnon(guardLimit / 100 * 80)
+			rig.tick()
+			if kills := rig.signal.kills(); len(kills) != 0 {
+				t.Fatalf("before any hello the guard killed %v at 80%% of the limit, want nothing below the controller's mark of 85%%; its log:\n%s", kills, rig.log())
+			}
+			pod.setAnon(guardLimit / 100 * 86)
+			rig.tick()
+			if kills := rig.signal.kills(); !slices.Equal(kills, []int{tc.kernel}) {
+				t.Fatalf("before any hello the guard killed %v at 86%% of the limit, want the Python kernel %d; its log:\n%s", kills, tc.kernel, rig.log())
+			}
+		})
+	}
+}
 
 // Where the session database names a writer audience the controller's pod runs the launcher's
 // roles-dir form, and the controller's generation runs under a role-init of its own. In gVisor
@@ -3798,44 +4022,12 @@ const (
 func TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	exe := launcherExe(t)
-	launcher := os.Getpid()
-	pod := newGuardPod(t)
-	pod.addLauncher(exe, 0)
-	pod.add(
-		guardProcess{pid: rolesDirCtlInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "controller"}, anon: 1900 * guardMiB},
-		guardProcess{pid: rolesDirCtlShim, ppid: rolesDirCtlInit, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon", "--", controllerOmp}, anon: 1800 * guardMiB},
-		guardProcess{pid: rolesDirCtlOmp, ppid: rolesDirCtlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 1700 * guardMiB},
-		guardProcess{pid: rolesDirCtlKernel, ppid: rolesDirCtlOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-u", "/tmp/omp-python-kernel.py"}, anon: 900 * guardMiB},
-		guardProcess{pid: rolesDirCtlCommand, ppid: rolesDirCtlOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make -j8"}, anon: 800 * guardMiB},
-	)
+	pod := rolesDirControllerTree(t)
 	rig := useGuardPod(t, pod, nil)
-
-	// The roles-dir form for the controller alone, built as Run builds it (newManagers), with the
-	// controller's generation running: its role-init is the manager's child.
-	rolesDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(rolesDir, "controller", RoleLauncherDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	token := ownToken("launcher-token-controller")
-	if err := os.WriteFile(filepath.Join(rolesDir, "controller", RoleLauncherDir, LauncherTokenFile), []byte(token+"\n"), 0o400); err != nil {
-		t.Fatal(err)
-	}
 	listener := listenForLauncher(t, token)
-	stderr := &lockedBuffer{}
-	cfg := Config{
-		Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-controller", PodUID: "pod-1",
-		RolesDir: rolesDir, Roles: []string{"controller"}, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second,
-	}
-	pids := &pidGuard{}
-	managers, err := newManagers(cfg, pids)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg, managers, pids, stderr := rolesDirController(t, token, "tcp://"+listener.Addr().String())
 	m := managers[0]
-	m.mu.Lock()
-	m.child = &child{generation: 1, pid: rolesDirCtlInit}
-	m.mu.Unlock()
 	// The guard and the controller's connection, as Run's roles-dir branch serves them. The
 	// connection is served once (serve, not serveUntil), so its end stops no generation: this one
 	// is no process of the test's.
@@ -3956,15 +4148,28 @@ func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn
 // first, up to its hello, and the launcher's log.
 func waitingKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
 	t.Helper()
+	cfg, tokens := issueRolesConfig(t, microVM, "tester")
+	return servedKillReport(t, tokens[0], cfg, report)
+}
+
+// issueRolesConfig is the configuration an issue pod's launcher of roles is run with, in the
+// roles-dir form, whether the pod is a microVM's or not, over a roles directory that holds each
+// role's launcher token, one of the test's own (ownToken): the configuration, and the tokens in
+// the order of roles.
+func issueRolesConfig(t *testing.T, microVM bool, roles ...string) (Config, []string) {
+	t.Helper()
 	rolesDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(rolesDir, "tester", RoleLauncherDir), 0o755); err != nil {
-		t.Fatal(err)
+	tokens := make([]string, len(roles))
+	for i, role := range roles {
+		if err := os.MkdirAll(filepath.Join(rolesDir, role, RoleLauncherDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tokens[i] = ownToken("launcher-token-" + role)
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(tokens[i]+"\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
 	}
-	token := ownToken("launcher-token-tester")
-	if err := os.WriteFile(filepath.Join(rolesDir, "tester", RoleLauncherDir, LauncherTokenFile), []byte(token+"\n"), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	return servedKillReport(t, token, Config{Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: []string{"tester"}, MicroVM: microVM}, report)
+	return Config{Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: roles, MicroVM: microVM}, tokens
 }
 
 // waitingControllerKillReport is waitingKillReport for the controller pod's one role: the
@@ -3977,10 +4182,20 @@ func waitingControllerKillReport(t *testing.T, microVM bool, report shimwire.Lau
 	}, report)
 }
 
-// servedKillReport is the rest of waitingKillReport and waitingControllerKillReport: it builds
-// cfg's first manager, with a daemon end that takes its hello under token, the pod, the log and the
-// stop grace every such test's is given, queues report on it and serves it until the test's end.
+// servedKillReport is the rest of waitingKillReport and waitingControllerKillReport: it serves
+// cfg's first manager with report queued on it (servedManager), and answers the daemon's end of
+// its first connection, up to its hello, and the launcher's log.
 func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+	t.Helper()
+	_, listener, stderr := servedManager(t, token, cfg, report)
+	return acceptRole(t, listener), stderr
+}
+
+// servedManager builds cfg's first manager, with a daemon end that takes its hello under token,
+// the pod, the log and the stop grace every such test's is given, queues reports on it and serves
+// its connections until the test's end (serveUntil), dialling again after each one ends: it
+// answers the manager, the daemon end and the launcher's log.
+func servedManager(t *testing.T, token string, cfg Config, reports ...shimwire.LauncherMemoryKill) (*manager, *daemonEnd, *lockedBuffer) {
 	t.Helper()
 	listener := listenForLauncher(t, token)
 	stderr := &lockedBuffer{}
@@ -3990,7 +4205,9 @@ func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.La
 		t.Fatal(err)
 	}
 	m := managers[0]
-	m.queueMemoryKill(report)
+	for _, report := range reports {
+		m.queueMemoryKill(report)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan struct{})
 	go func() {
@@ -4005,7 +4222,7 @@ func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.La
 			t.Errorf("the %s's manager did not return after its context ended; its log: %s", m.role, stderr.String())
 		}
 	})
-	return acceptRole(t, listener), stderr
+	return m, listener, stderr
 }
 
 // A microVM pod's launcher opens its kill reports on a connection whose acknowledgement carries
@@ -4205,9 +4422,9 @@ func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testin
 	f.role("reviewer").noMemoryKill("after the kernel killed the tester's process and one of no role, the reviewer's connection")
 	f.role("tester").noMemoryKill("after its one report, the tester's connection")
 	ended := []string{off,
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			testers, 900*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			outside, 200*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
 	}
 	if got := guardLines(f.stderr, ""); !slices.Equal(got, ended) {

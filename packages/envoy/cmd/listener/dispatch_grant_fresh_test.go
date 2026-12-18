@@ -207,7 +207,7 @@ func startDispatchGrantHub(t *testing.T) *dispatchGrantHub {
 	// (jetstream's DefaultTimeout), which one server's stream create overran at a box load of 2,500.
 	create, cancelCreate := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancelCreate()
-	records, err := consumernames.CreateSessionBucket(create, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
+	records, err := consumernames.CreateSessionBucket(create, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
@@ -245,8 +245,8 @@ func TestTwoWritersOnDispatchsGrantRaceOnTheListenersRecord(t *testing.T) {
 	hub := startDispatchGrantHub(t)
 	ctx := t.Context()
 	key := consumernames.DurableKey(bus.ListenerDurable(hub.machine))
-	first := consumernames.NewKVStore(consumernames.ConnRequester{Conn: hub.connect(t, "dispatch")})
-	second := consumernames.NewKVStore(consumernames.ConnRequester{Conn: hub.connect(t, "dispatch")})
+	first := consumernames.NewKVStore(bus.ConnRequester{Conn: hub.connect(t, "dispatch")})
+	second := consumernames.NewKVStore(bus.ConnRequester{Conn: hub.connect(t, "dispatch")})
 	if _, err := first.Write(ctx, key, consumernames.Record{Start: 1}, 0); err != nil {
 		t.Fatalf("the first write on Dispatch's grant: %v", err)
 	}

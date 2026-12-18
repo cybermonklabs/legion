@@ -58,7 +58,7 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		t.Fatalf("reconcile: %v", err)
 	}
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := fake.AdoptWorkingCopy(ctx, locator, identity); err != nil {
+	if err := fake.AdoptWorkingCopy(ctx, locator, identity, "legion/LEGION-208.d"); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 
@@ -95,8 +95,8 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		calls[6].Known[1].Claim != suspended || calls[6].Known[1].Locator != nil {
 		t.Errorf("reconcile recorded known %+v", calls[6].Known)
 	}
-	if calls[7].Identity != identity {
-		t.Errorf("adopt recorded identity %+v, want %+v", calls[7].Identity, identity)
+	if calls[7].Identity != identity || calls[7].Branch != "legion/LEGION-208.d" {
+		t.Errorf("adopt recorded identity %+v and branch %q, want %+v and legion/LEGION-208.d", calls[7].Identity, calls[7].Branch, identity)
 	}
 	if of := fake.CallsOf("Release"); len(of) != 2 || of[1].Released.Claim != suspended {
 		t.Errorf("CallsOf(Release): %+v", of)
@@ -478,10 +478,10 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	ctx := context.Background()
 	conn := NewConn()
 
-	if err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
+	if _, err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
-	if err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
+	if _, err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
 	prompts := conn.Prompts()
@@ -505,7 +505,7 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	}
 
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := conn.AdoptWorkingCopy(ctx, identity, 30*time.Second); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, identity, "", 30*time.Second); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 	adoptions := conn.Adoptions()
@@ -521,13 +521,13 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	}
 
 	conn.RefusePrompt("the agent is busy")
-	err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
+	_, err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
 	if !errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatalf("a scripted refusal: got %v, want one wrapping runtime.ErrPromptRefused", err)
 	}
 	lost := errors.New("connection reset")
 	conn.FailPrompt(lost)
-	err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
+	_, err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
 	if !errors.Is(err, lost) || errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatalf("a scripted transport failure: got %v, want %v and no refusal", err, lost)
 	}

@@ -165,6 +165,7 @@ func childVar(stdout, name string) (string, bool) {
 // placeholder as its password, and the trust bundle, and with no machine identity of its own to
 // trade.
 func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
+	t.Parallel()
 	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
 	stdout, stderr, exit := runResultGrant(t, broker)
 	if exit != 0 {
@@ -235,6 +236,7 @@ func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 // got the token it answered), and its command gets neither variable of that request, with which
 // it could ask GitHub for the run's token and trade it again.
 func TestResultGrantsCommandGetsNoOIDCRequest(t *testing.T) {
+	t.Parallel()
 	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
 	stdout, stderr, exit := runResultGrant(t, broker)
 	if exit != 0 {
@@ -258,6 +260,7 @@ func TestResultGrantsCommandGetsNoOIDCRequest(t *testing.T) {
 // own environment, so a git it runs gets no OIDC token request either. The command here is a shell
 // that runs `git`, and the git first on PATH prints its environment.
 func TestAGitTheCommandRunsGetsNoOIDCRequest(t *testing.T) {
+	t.Parallel()
 	bin := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec env\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -284,6 +287,7 @@ func TestAGitTheCommandRunsGetsNoOIDCRequest(t *testing.T) {
 // The exec form's child, a command of the job's own that may ask GitHub for a token, keeps both
 // variables as the job set them.
 func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
+	t.Parallel()
 	request := []string{
 		cipherclient.ActionsIDTokenRequestURLVar + "=https://runner.example.test/idtoken?api-version=2.0",
 		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken,
@@ -306,6 +310,7 @@ func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 // more under a `*.` entry, so `evilexample.test` is not under `*.example.test`, and
 // `dispatch.example.test` is, which runs.
 func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, dispatchURL, host string
 		bound                   []string
@@ -331,6 +336,7 @@ func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 // TestResultGrantMasksThePlaceholderInAGitHubJob: in a GitHub job the placeholder is the proxy's
 // password, which a proxy's error can quote, so the first thing printed masks it in the job's log.
 func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
+	t.Parallel()
 	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
 	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
 	if exit != 0 || !strings.HasPrefix(stdout, "::add-mask::"+resultPlaceholder+"\n") {
@@ -342,6 +348,7 @@ func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
 // runs, and result-grant exits 1. The refusal quotes the run's token it was sent, as a broker's
 // error may, and the line printed holds [redacted] in its place and never the token.
 func TestABrokerRefusalRunsNothing(t *testing.T) {
+	t.Parallel()
 	broker := startResultBroker(t, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token"})
 	stdout, stderr, exit := runResultGrant(t, broker)
 	if exit != 1 || strings.Contains(stdout, "PATH=") || !strings.Contains(stderr, "invalid_request") {

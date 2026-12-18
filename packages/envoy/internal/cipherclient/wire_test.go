@@ -12,7 +12,6 @@ package cipherclient
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -41,6 +40,8 @@ var tokenFieldNames = map[string]string{
 	"Expiry":              "expires_in",
 	"CredentialID":        "credential_id",
 	"CredentialExpiresAt": "credential_expires_at",
+	"Scope":               "scope",
+	"ApproveRequest":      "approve_request",
 }
 
 // corpusFields is the fields of Token both corpus checks range over: every one but renewsAt, which
@@ -134,12 +135,12 @@ func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 				Actor:     corpusActor(t, exchange.Actor),
 				Session:   exchange.Session,
 				Projects:  exchange.Projects,
-				// The entry's own form says whether this trade declines the launcher
-				// credential, and the scope and the cut it asks for, so the one place the corpus
-				// states them is the form it asserts.
+				// The entry's own form sets these options, so the corpus states them only
+				// in the form it asserts.
 				NoLauncherCredential: exchange.Form[oauthwire.FormLauncherCredential] == oauthwire.FormLauncherCredentialDeclined,
 				Scope:                exchange.Form["scope"],
 				AsOf:                 exchange.Form[oauthwire.FormAsOf],
+				ApproveRequest:       exchange.Form[oauthwire.FormApprove] == "true",
 			})
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -160,6 +161,45 @@ func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 				checkRefusal(t, exchange, token, err)
 			default:
 				t.Fatalf("the corpus entry's expect.outcome is %q, and this suite knows accept and refuse", exchange.Expect.Outcome)
+			}
+		})
+	}
+}
+
+func TestTheClientRefusesAMalformedApproveRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		request map[string]any
+		want    string
+	}{
+		{"missing state", map[string]any{}, "approve_request.state"},
+		{"unknown state", map[string]any{"state": "unknown"}, "approve_request.state"},
+		{"invalid expiry", map[string]any{"state": "pending", "expires_at": "tomorrow"}, "approve_request.expires_at"},
+		{"empty expiry", map[string]any{"state": "pending", "expires_at": ""}, "approve_request.expires_at"},
+		{"null expiry", map[string]any{"state": "pending", "expires_at": nil}, "approve_request.expires_at"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
+				return http.StatusOK, map[string]any{
+					"access_token":    "<broker-access-token>",
+					"token_type":      "DPoP",
+					"expires_in":      3600,
+					"approve_request": row.request,
+				}
+			})
+			client, err := New(Config{
+				BrokerURL: broker.Address(),
+				Key:       testKey(t),
+				Subject:   &scriptedSource{token: "person.google.identity.token", tokenType: oauthwire.SubjectTokenTypePerson},
+				HTTP:      &http.Client{Transport: ownTransport(t)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := client.Token(context.Background())
+			if token != nil || err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Errorf("Token returned token=%t, error=%v, want no token and a refusal naming %s", token != nil, err, row.want)
 			}
 		})
 	}
@@ -345,7 +385,7 @@ func checkToken(t *testing.T, exchange corpusExchange, token *Token) {
 		if !read {
 			continue
 		}
-		if fmt.Sprint(value) != fmt.Sprint(want) {
+		if !reflect.DeepEqual(value, want) {
 			t.Errorf("the client read %s as %v, want %v", name, value, want)
 		}
 	}
@@ -365,13 +405,33 @@ func tokenAsCorpus(t *testing.T, token *Token) map[string]any {
 		got := value.FieldByIndex(field.Index).Interface()
 		switch name {
 		case "expires_in":
-			read[name] = int(math.Round(time.Until(got.(time.Time)).Seconds()))
+			read[name] = math.Round(time.Until(got.(time.Time)).Seconds())
 		case "credential_expires_at":
 			at := got.(time.Time)
 			if at.IsZero() {
 				continue
 			}
 			read[name] = at.UTC().Format(time.RFC3339)
+		case "scope":
+			if got != "" {
+				read[name] = got
+			}
+		case "approve_request":
+			request := got.(*ApproveRequest)
+			if request == nil {
+				continue
+			}
+			fields := map[string]any{"state": request.State}
+			if request.Code != "" {
+				fields["code"] = request.Code
+			}
+			if !request.ExpiresAt.IsZero() {
+				fields["expires_at"] = request.ExpiresAt.UTC().Format(time.RFC3339Nano)
+			}
+			if request.VerificationURI != "" {
+				fields["verification_uri"] = request.VerificationURI
+			}
+			read[name] = fields
 		default:
 			read[name] = got
 		}
@@ -414,9 +474,8 @@ func asRefused(err error, target **RefusedError) bool {
 	return false
 }
 
-// TestTheCorpusNamesEveryFieldAClientReads is the other direction of the same rule, checked
-// without a stub broker: every field corpusFields answers is named in the corpus, so neither
-// client can read a member of an answer that the other knows nothing about.
+// TestTheCorpusNamesEveryFieldAClientReads checks that the fields in Token and expect.token
+// match across the corpus, so neither client reads a field that the other knows nothing about.
 func TestTheCorpusNamesEveryFieldAClientReads(t *testing.T) {
 	t.Parallel()
 	read := readCorpus(t)
@@ -426,15 +485,16 @@ func TestTheCorpusNamesEveryFieldAClientReads(t *testing.T) {
 			named[name] = true
 		}
 	}
+	clientNames := make([]string, 0, len(tokenFieldNames))
 	for _, field := range corpusFields() {
 		name, inMap := tokenFieldNames[field.Name]
 		if !inMap {
 			t.Fatalf("Token.%s is in no corpus entry's expect.token: add it to testdata/wire.json and to tokenFieldNames", field.Name)
 		}
-		if !named[name] {
-			t.Errorf("no corpus entry names %q in its expect.token, so the TypeScript client is held to nothing about it", name)
-		}
+		clientNames = append(clientNames, name)
 	}
+	slices.Sort(clientNames)
+	checkNames(t, "the token fields the client reads", keysOf(named), clientNames)
 }
 
 // keysOf is the sorted names of a map, whatever its value type.

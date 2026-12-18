@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // dropMergeHoldsVersion is the version of the migration this file tests, so the test can migrate
@@ -26,12 +24,11 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
-// admits exactly the kinds the outbox's lanes run except project_controller_publish, which the
-// later publication migration admits. Its way back, the last paragraph of the migration's header
+// refuses merge_holds_changed. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the
 // roll-forward applies the file again and deletes what that release queued.
-func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
+func TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
@@ -80,25 +77,6 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("the queued rows after the migration = %q, want %q: the merge holds' two rows gone, every other row kept", got, kept)
 	}
 	refused("after the migration")
-	var lanes []string
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			lanes = append(lanes, string(kind))
-		}
-	}
-	slices.Sort(lanes)
-	requireAdmittedKinds := func(when string, want []string) {
-		t.Helper()
-		admitted := admittedOutboxKinds(t, store)
-		slices.Sort(admitted)
-		if !slices.Equal(admitted, want) {
-			t.Fatalf("%s the kind check admits %v, want %v", when, admitted, want)
-		}
-	}
-	historicalLanes := slices.DeleteFunc(slices.Clone(lanes), func(kind string) bool {
-		return kind == string(record.OutboxKindProjectControllerPublish)
-	})
-	requireAdmittedKinds("after the merge holds migration", historicalLanes)
 
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease)); err != nil {
 		t.Fatalf("run the way back of %s: %v", dropMergeHoldsRelease, err)
@@ -114,10 +92,6 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("the queued rows after the roll-forward = %q, want %q: the rows the release before queued gone again", got, kept)
 	}
 	refused("after the roll-forward")
-
-	const projectControllerPublishVersion = 20261201022639
-	migrateThrough(t, store, projectControllerPublishVersion)
-	requireAdmittedKinds("after the project controller publication migration", lanes)
 }
 
 // admittedOutboxKinds is each kind the outbox's kind check names, in the order

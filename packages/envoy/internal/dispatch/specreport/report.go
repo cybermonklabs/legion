@@ -1,4 +1,4 @@
-// Package specreport reads a CI job's go test report for the checks of the spec files: which
+// Package specreport reads a CI job's report for go and models checks of the spec files: which
 // checks of a tree the job runs, the outcome of each one's test in the report (PlanReports), and
 // which of those outcomes get a result (Recorded). The reporter, cmd/ci-report, plans by it, and
 // so does any other reader of a job's report, by the one rule. It reads nothing of GitHub, of
@@ -15,7 +15,7 @@ import (
 // its test's selector, the outcome, what the test wrote, and why the outcome is what it is when
 // that is not plain. Outcome is the test's own pass, fail, skip or could_not_run when the report
 // holds one run of the test (specgraph.TestOutcome); absent when it holds none, or when the
-// check's runner writes no go test report; two_tests when it holds two or more runs of the test.
+// check uses a runner other than go or models; two_tests when it holds two or more runs of the test.
 // A run of a package that go test replayed from its test cache keeps the outcome go test
 // replayed, and is recorded as a run is: a build tool's reuse of an unchanged run of the test
 // counts as a run at the commit (The Spec R48).
@@ -41,7 +41,7 @@ func Recorded(outcome string) bool {
 
 // PlanReports is what the reporter does for each check of tree that the job runs: each program
 // check whose test part names job, in the tree's order, with the outcome of its test in ran, the
-// job's go test report as specgraph.ReadGoTestJSON reads it. specgraph.MatchTests decides which
+// job's report as specgraph.ReadGoTestJSON reads it. specgraph.MatchTests decides which
 // entries of ran are the check's test, the one rule the reporter and Dispatch's reading of the
 // files share. A check of another job is not planned, since only the job its test part names
 // writes its result.
@@ -52,8 +52,8 @@ func PlanReports(tree specgraph.Tree, job string, ran []specgraph.TestOutcome) [
 			continue
 		}
 		p := Planned{Check: check.ID, Test: check.Test.Selector}
-		if check.Test.Runner != "go" {
-			p.Outcome, p.Why = outcomeAbsent, "the reporter reads go test reports only; this check's runner is "+check.Test.Runner
+		if check.Test.Runner != "go" && check.Test.Runner != "models" {
+			p.Outcome, p.Why = outcomeAbsent, "the reporter reads reports for go and models only; this check's runner is "+check.Test.Runner
 			planned = append(planned, p)
 			continue
 		}
@@ -72,7 +72,11 @@ func PlanReports(tree specgraph.Tree, job string, ran []specgraph.TestOutcome) [
 			case "skip":
 				p.Why = "the test skipped at this commit"
 			case "could_not_run":
-				p.Why = "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends"
+				if check.Test.Runner == "models" {
+					p.Why = "the report gives the property no one end: the run did not decide it, or the report gives it two ends"
+				} else {
+					p.Why = "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends"
+				}
 			}
 		}
 		planned = append(planned, p)

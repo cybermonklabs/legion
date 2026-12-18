@@ -1,20 +1,9 @@
-// The two JetStream reads and the one write a stage proof makes of a stream it does not own: whether
-// the stream carries a subject, the durable consumers of a project, and the deletion of the run's
-// own durable consumers at teardown. It reads what the stream holds and never publishes. Beside
-// them, the two steps a proof of Envoy's fresh consumer naming mode (ENVOY_CONSUMER_NAMES=fresh)
-// takes on its own throwaway server: the selection bucket made as the operator's create-bucket
-// makes it, and a session's current consumer read from its selection record.
+// The two steps a proof of Envoy's fresh consumer naming mode (ENVOY_CONSUMER_NAMES=fresh) takes on
+// its own throwaway server, which asks for no credential: the selection bucket made as the
+// operator's create-bucket makes it, and a session's current consumer read from its selection
+// record. packages/envoy/scripts/e2e-local.sh imports both, and scripts/e2e/envoy-session-delivery.sh
+// runs them as commands.
 //
-//   bun scripts/e2e/lib/nats-stream.ts last <nats-url> <stream> <subject-filter> <seconds>
-//     prints {"subject","time","seq"} of the newest message on the filter (wildcards allowed), read
-//     through one ordered consumer delivery that starts at the stream's last matching message; exits
-//     1 when the stream holds none within <seconds>
-//   bun scripts/e2e/lib/nats-stream.ts consumers <nats-url> <stream> <name-prefix>
-//     prints one {"name","filters","pending"} line per durable consumer whose name starts with the
-//     prefix
-//   bun scripts/e2e/lib/nats-stream.ts delete <nats-url> <stream> <name>
-//     deletes one durable consumer and prints "deleted"; one that does not exist is already gone:
-//     it prints "absent" and exits 0 too, so a caller says which it was
 //   bun scripts/e2e/lib/nats-stream.ts session-bucket <nats-url> <stream> <seconds>
 //     waits up to <seconds> for <stream> to exist, then makes the session consumers' selection
 //     bucket and its sentinel (createSessionBucket) and prints the sentinel's JSON
@@ -22,23 +11,17 @@
 //     prints the consumer the session's selection record names now (readCurrent), or an empty
 //     line when it names none
 import {
-  type ConsumerMessages,
   connect,
-  DeliverPolicy,
   type NatsConnection,
   type NatsError,
   StorageType,
   type StoredMsg,
   type StreamInfo,
 } from "nats";
-import type { NatsSeed } from "../../../packages/envoy-client/src/envoy-settings";
-import { messageFor } from "../../../packages/envoy-client/src/errors";
-import { natsAuthOptions } from "../../../packages/envoy-client/src/nats-auth";
 import {
   natsDialFailure,
   natsServersForLog,
 } from "../../../packages/envoy-client/src/nats-connection";
-import { operatorNatsSeed } from "./operator-nats-seed";
 
 function refuse(message: string): never {
   process.stderr.write(`nats-stream: ${message}\n`);
@@ -161,161 +144,41 @@ export async function readCurrent(nc: NatsConnection, sessionId: string): Promis
   return current;
 }
 
-export interface LastMessage {
-  subject: string;
-  time: string;
-  seq: number;
-}
-
-export interface LastRead {
-  message: LastMessage | undefined;
-  timedOut: boolean;
-}
-
-export async function readLast(
-  nc: NatsConnection,
-  stream: string,
-  subjectFilter: string,
-  seconds: number
-): Promise<LastRead> {
-  const timeoutMilliseconds = Math.ceil(seconds * 1000);
-  let stopTimer = () => {};
-  const deadline = new Promise<undefined>((resolve) => {
-    const timer = setTimeout(resolve, timeoutMilliseconds);
-    stopTimer = () => clearTimeout(timer);
-  });
-  let messages: ConsumerMessages | undefined;
-  const nextMessage = nc
-    .jetstream()
-    .consumers.get(stream, {
-      filterSubjects: [subjectFilter],
-      deliver_policy: DeliverPolicy.Last,
-    })
-    .then(async (consumer) => {
-      messages = await consumer.fetch({
-        max_messages: 1,
-        expires: Math.max(1000, timeoutMilliseconds),
-      });
-      for await (const message of messages) return message;
-      return undefined;
-    });
-  try {
-    const result = await Promise.race([nextMessage, deadline]);
-    if (result === undefined) {
-      if (messages) {
-        await messages.close();
-        await nextMessage.catch(() => undefined);
-      } else {
-        void nc.close();
-        void nextMessage.catch(() => undefined);
-      }
-      return { message: undefined, timedOut: true };
-    }
-    return result
-      ? {
-          message: {
-            subject: result.subject,
-            time: new Date(result.info.timestampNanos / 1e6).toISOString(),
-            seq: result.seq,
-          },
-          timedOut: false,
-        }
-      : { message: undefined, timedOut: false };
-  } finally {
-    stopTimer();
-  }
-}
-
 const usage =
-  "usage: last|consumers|delete|session-bucket <nats-url> <stream> <subject-filter|name-prefix|name|seconds> [seconds], or current <nats-url> <session-id>";
+  "usage: session-bucket <nats-url> <stream> <seconds>, or current <nats-url> <session-id>";
 
 async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
-  // current takes the session id alone, where every other command takes a stream and an argument,
-  // so its operands are read on their own and no name holds two kinds of value.
-  if (argv[0] === "current") {
-    const [, url, sessionId] = argv;
-    if (!url || !sessionId) refuse(usage);
+  const [command, url, operand, seconds] = process.argv.slice(2);
+  if (command === "current") {
+    if (!url || !operand) refuse(usage);
     await withConnection(url, async (nc) => {
-      process.stdout.write(`${await readCurrent(nc, sessionId)}\n`);
+      process.stdout.write(`${await readCurrent(nc, operand)}\n`);
     });
-    return;
+  } else if (command === "session-bucket") {
+    if (!url || !operand || !seconds) refuse(usage);
+    const wait = Number(seconds);
+    if (!Number.isFinite(wait) || wait <= 0)
+      refuse(`seconds must be a positive number, not ${seconds}`);
+    await withConnection(url, async (nc) => {
+      process.stdout.write(`${JSON.stringify(await createSessionBucket(nc, operand, wait))}\n`);
+    });
+  } else {
+    refuse(command ? `unknown command ${command}` : usage);
   }
-  const [command, url, stream, argument, extra] = argv;
-  if (!command || !url || !stream || !argument) refuse(usage);
-  await withConnection(url, async (nc) => {
-    if (command === "last") {
-      const seconds = Number(extra ?? "10");
-      if (!Number.isFinite(seconds) || seconds <= 0)
-        refuse(`seconds must be a positive number, not ${extra}`);
-      const result = await readLast(nc, stream, argument, seconds);
-      if (!result.message) {
-        process.stderr.write(`nats-stream: stream ${stream} holds no message on ${argument}\n`);
-        process.exitCode = 1;
-        if (result.timedOut) {
-          void nc.close();
-          process.exit(1);
-        }
-      } else {
-        process.stdout.write(`${JSON.stringify(result.message)}\n`);
-      }
-    } else if (command === "consumers") {
-      const jsm = await nc.jetstreamManager();
-      for await (const info of jsm.consumers.list(stream)) {
-        if (!info.name.startsWith(argument)) continue;
-        const filters =
-          info.config.filter_subjects ??
-          (info.config.filter_subject ? [info.config.filter_subject] : []);
-        process.stdout.write(
-          `${JSON.stringify({ name: info.name, filters, pending: info.num_pending })}\n`
-        );
-      }
-    } else if (command === "delete") {
-      const jsm = await nc.jetstreamManager();
-      try {
-        await jsm.consumers.delete(stream, argument);
-        process.stdout.write("deleted\n");
-      } catch (error) {
-        if (!String(error).includes("consumer not found")) throw error;
-        process.stdout.write("absent\n");
-      }
-    } else if (command === "session-bucket") {
-      const seconds = Number(argument);
-      if (!Number.isFinite(seconds) || seconds <= 0)
-        refuse(`seconds must be a positive number, not ${argument}`);
-      const state = await createSessionBucket(nc, stream, seconds);
-      process.stdout.write(`${JSON.stringify(state)}\n`);
-    } else {
-      refuse(`unknown command ${command}`);
-    }
-  });
 }
 
-// withConnection connects to url as the operator's nkey user when the server requires one, runs
-// run on the connection and closes it.
+// withConnection connects to url, a throwaway server that asks for no credential, runs run on the
+// connection and closes it.
 async function withConnection(
   url: string,
   run: (nc: NatsConnection) => Promise<void>
 ): Promise<void> {
-  // Production NATS: the operator's nkey user, when the server requires one, as a command run from
-  // the operator's shell resolves it (operator-nats-seed.ts).
-  let seed: NatsSeed | undefined;
-  try {
-    seed = await operatorNatsSeed(url, "<nats-url>", process.env, process.cwd());
-  } catch (error) {
-    refuse(messageFor(error));
-  }
   // A failed connect is named, and nats.js's own error left uncaught would print the URL it was
   // given, a credential in it included (a malformed URL's `input`): the line names the server by
   // its argument and the reason as a log may (natsDialFailure), and the error goes no further.
   let nc: NatsConnection;
   try {
-    nc = await connect({
-      servers: url,
-      timeout: 10_000,
-      name: "legion-e2e-nats-stream",
-      ...natsAuthOptions(seed === undefined ? { kind: "none" } : { kind: "seed", seed }),
-    });
+    nc = await connect({ servers: url, timeout: 10_000, name: "legion-e2e-nats-stream" });
   } catch (error) {
     process.stderr.write(
       `nats-stream: ${natsDialFailure(natsServersForLog("<nats-url>", 1), error)}\n`

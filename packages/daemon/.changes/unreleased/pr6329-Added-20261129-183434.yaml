@@ -6,7 +6,6 @@ body: |-
   A read that fails records nothing and logs `sandbox runtime: could not read the pod an act of the daemon's is about to end; its end is not recorded as the daemon's own` at warning level.
   Those reads make a launch try's bound (`sandbox.Runtime.LaunchBound`) 2 minutes longer: about 6 h 7 min 11 s at the defaults (was 6 h 5 min 11 s), and 6 h 12 min 11 s with `keep_volume`.
   The runtime also marks a death of the pod's own memory or disk use with its cause and numbers: the `roles` container's memory limit when it ended `OOMKilled`, the disk limit of an `Evicted` end with no `DisruptionTarget` condition, and the container, use and request of a node-pressure eviction over its request.
-  The supervisor does not act on the reading or the cause yet: every end is relaunched and charged as before, and the reading reaches a role only as words at the end of the death's account (`lastDeathCause`).
 time: 2026-11-29T18:34:34.057695022Z
 custom:
     Issue: pr6329

@@ -71,8 +71,9 @@ const runBudget = 35 * time.Second
 // the 35 runBudget gives leave the run 5 seconds after the worst case, a Dispatch phase and an ask
 // read that each spend their whole bound and a model call that then times out. In those 5 seconds
 // the run reads the request's state (JudgeRequestState), and an approval makes its reads of
-// Dispatch before its transaction (ApplyJudgeDecision) under requests.JudgeDispatch, which ends
-// them requests.JudgeRowReserve before the run does, then its transaction. The request.judged row
+// Dispatch before its transaction (ApplyJudgeDecision) under the same bound, which the machine
+// arms on its own clock (requests.Machine's decisionReads) and which ends them
+// requests.JudgeRowReserve before the run does, then its transaction. The request.judged row
 // is written on a context of its own (Runner.write), so neither a slow Dispatch at the decision
 // nor the run's own deadline can leave a run that asked the model without its row: the one
 // outcome the audit trail exists to prevent.
@@ -219,8 +220,9 @@ type Options struct {
 	// (Runner.ask), each model call's modelBound and its one retry's pause (Model.Ask, through
 	// agentloop.Request.Clock), and the deadline the run's request.judged row is written under
 	// (rowContext). The decision's own reads of Dispatch before its transaction
-	// (ApplyJudgeDecision) run under requests.JudgeDispatch on the wall clock, which the machine
-	// arms (requests.Machine's decisionReads). A nil Clock is the wall clock.
+	// (ApplyJudgeDecision) run under the same bound on the machine's own clock, which the machine
+	// arms (requests.Machine's decisionReads, on requests.Machine.Clock). A nil Clock is the wall
+	// clock.
 	Clock clock.Clock
 }
 

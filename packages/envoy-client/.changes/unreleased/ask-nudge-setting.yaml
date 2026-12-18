@@ -1,0 +1,3 @@
+kind: Added
+body: Read askNudge.enabled and AskGate's switch through one section parser with unchanged AskGate diagnostics. Invalid askNudge settings leave its file switch on. CheckoutEnvoyConfig.askNudgeError records ignored checkout settings for the session's startup notice, not Dispatch CLI output.
+time: 2026-12-05T01:27:47Z

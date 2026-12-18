@@ -3,6 +3,7 @@ package requests
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -54,7 +54,7 @@ func (s slowStore) Read(ctx context.Context, source string, options secretstore.
 // fake clock starts at the wall clock's present, so it and the real deadline of the release's
 // context agree at the start; the test ends long before that real deadline.
 func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	retag(t, machine, requestTypeSecret("BOUNDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	fake := clocktest.New(time.Now())
@@ -92,7 +92,7 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 	}
 	reads := &atomic.Int64{}
 	machine.Secrets = slowStore{Reader: machine.Secrets, clock: fake, took: 5 * time.Second, reads: reads}
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(machine)
 	ctx, cancel := context.WithDeadline(t.Context(), start.Add(wire.ReleaseDeadline))
 	defer cancel()
 	release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
@@ -121,11 +121,11 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 			t.Fatalf("a wait of %v began at %v, too late for it and an attempt to end by the release's bound of %v", wait[1], wait[0], wire.ReleaseDeadline)
 		}
 	}
-	if n := strings.Count(logged.String(), MintFailedMessage); n != 1 {
-		t.Fatalf("the log holds %d %q lines; want 1:\n%s", n, MintFailedMessage, logged)
+	if lines := loggedLines(t, capture, MintFailedMessage); len(lines) != 1 || lines[0].level != slog.LevelError {
+		t.Fatalf("the log holds\n%s\nwant one %q line at ERROR", loggedText(capture), MintFailedMessage)
 	}
-	if want := "ERROR " + MintFailedMessage + " name=BOUNDED_LOGIN type=google-login class=upstream attempts=2 error="; !strings.Contains(logged.String(), want) {
-		t.Fatalf("the log holds %q; want a line holding %q", logged, want)
+	if want := MintFailedMessage + " name=BOUNDED_LOGIN type=google-login class=upstream attempts=2 error="; !strings.Contains(loggedText(capture), want) {
+		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
 	recorder := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))

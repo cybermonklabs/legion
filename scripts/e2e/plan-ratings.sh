@@ -23,9 +23,9 @@
 #     400 PLAN_RATING_REQUIRED, with the issue still in retro; control: the same completion with
 #     planRating 4 and a reason moves the issue to merging. The fourth issue goes no further, so
 #     the read by project lists the three alone.
-# Each issue's line also ends in `on set model <n> off 0 unknown 1`: `<n>` counts its records that
-# name an agent, less the merge. The merge counts as unknown, since its agent never registers and
-# no read of its calls is answered.
+# Each issue's line also holds `on set model <n> off 0 unknown 1` before its count of fixes: `<n>`
+# counts its records that name an agent, less the merge. The merge counts as unknown, since its
+# agent never registers and no read of its calls is answered.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
@@ -37,8 +37,8 @@
 # create) and drops it on exit. That server must be this machine's: prerequisites reads the DSN
 # with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. This script starts no
-# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`. PLAN_RATINGS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
+# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the one built
+# at packages/envoy's pin. PLAN_RATINGS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
 # or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
 # deployed Dispatch. A run takes about a minute with a warm Go build cache and up to five minutes

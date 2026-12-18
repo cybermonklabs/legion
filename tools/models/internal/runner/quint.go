@@ -25,13 +25,19 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
 	files := []string{filepath.Clean(m.Quint.Main)}
-	for _, stage := range []*manifest.Search{depth.Simulate, depth.Exhaustive} {
-		if stage != nil && stage.Main != "" {
-			file := filepath.Clean(stage.Main)
-			if !slices.Contains(files, file) {
-				files = append(files, file)
-			}
+	add := func(main string) {
+		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
+			files = append(files, file)
 		}
+	}
+	for _, stage := range []*manifest.Search{depth.Simulate, depth.Exhaustive} {
+		if stage != nil {
+			add(stage.Main)
+		}
+	}
+	if depth.Faults != nil {
+		// A type error in the fault module fails here, not as NORESULT on each of its faults.
+		add(depth.Faults.Main)
 	}
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]

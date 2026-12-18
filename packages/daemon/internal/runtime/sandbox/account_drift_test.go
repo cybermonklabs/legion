@@ -56,8 +56,8 @@ func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(
 	for name, tc := range map[string]struct {
 		spec     func(*testing.T) runtime.SpawnSpec
 		session  string
-		account  string            // the account the restarted daemon is configured with
-		stored   func(*corev1.Pod) // what the stored pod is edited to run as before the restart
+		account  string
+		stored   func(*corev1.Pod)
 		plugins  *runtime.PluginInstall
 		replaced bool
 	}{
@@ -182,7 +182,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 func TestALaunchHoldsTheControllersPodToTheControllersOwnServiceAccount(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		stored   func(*corev1.Pod) // what the stored pod is edited to run as before the restart
+		stored   func(*corev1.Pod)
 		replaced bool
 	}{
 		"a pod on the controller's account":                        {onAccount(controllerAccount), false},
@@ -225,7 +225,7 @@ func TestALaunchHoldsTheControllersPodToTheControllersOwnServiceAccount(t *testi
 func TestTheBootReconciliationHoldsTheControllersPodToTheControllersOwnServiceAccount(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		runs   string // the account the controller's stored pod runs as
+		runs   string
 		warned bool
 	}{
 		"the controller's pod on pod.service_account": {otherAccount, true},

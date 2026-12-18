@@ -96,7 +96,7 @@ func startIntakeNamed(t *testing.T, rig *intakeRig, naming delivery.IntakeNaming
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := StartIntake(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{testnats.URL(t)}, bus.WithName(name))
-	}, rig.database.Pool, rig.leases, nil, naming)
+	}, rig.database.Pool, rig.leases, nil, StateReaders{}, naming)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intake: %v", err)

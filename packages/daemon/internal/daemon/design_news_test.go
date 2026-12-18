@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,8 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -39,17 +43,25 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 // changeSetDispatch is a Dispatch that answers the two reads the reconcile of a tree's news makes,
 // and records each: what changed between two versions (answer, which defaults to one section and
 // one requirement changed) and the version approved before one (before, which refuses by default,
-// so a case that does not expect the review history read fails if it is made). It shows every
-// document's approval standing, as the read before a merger's start asks it
-// (designGateStandsInDispatch), so the record's gate alone holds the merger here. Every other call
-// reaches the nil Client it embeds.
+// so a case that does not expect the review history read fails if it is made), beside the
+// approved reviews that are no person's which that read passed over (passed, nil where a case sets
+// none). It shows every document's approval standing, as the read before a merger's start asks it
+// (designGateStandsInDispatch), so the record's gate alone holds the merger here. It serves no
+// stored Dispatch event, so a read-back through it fails t (IssueEvent), which a rig that hands
+// the fake to a consumer sets. Every other call reaches the nil Client it embeds.
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex
 	answer  func(pair record.VersionPair) (dispatch.ArtifactChanges, error)
 	before  func(artifact string, version int) (int, error)
+	passed  []dispatch.Review
 	changes []record.VersionPair
 	history []int
+	t       testing.TB
+}
+
+func (d *changeSetDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "changeSetDispatch", key, id)
 }
 
 func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
@@ -65,14 +77,15 @@ func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, 
 		Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 }
 
-func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, error) {
+func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, []dispatch.Review, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.history = append(d.history, version)
 	if d.before == nil {
-		return 0, errors.New("this case reads no review history")
+		return 0, nil, errors.New("this case reads no review history")
 	}
-	return d.before(artifact, version)
+	approved, err := d.before(artifact, version)
+	return approved, d.passed, err
 }
 
 func (d *changeSetDispatch) Approval(ctx context.Context, artifact string) (dispatch.Approval, error) {
@@ -103,10 +116,11 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 	r := &newsReconcileRig{t: t, ctx: context.Background(), pool: pool, records: records, client: client, sup: sup, rt: rt}
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, dispatch: client,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + reconcileRoot}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + reconcileRoot}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	openTree(t, pool, "LEGION", reconcileRoot)
 	// The root stands in reviewing until a case records it where it needs it: its gate row needs
@@ -142,8 +156,17 @@ func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Iss
 
 // told records that issue's audience took version of the spec, replacing whatever the row held
 // (the rig's default for the architect among it), where a raise would keep the greater; a negative
-// version is a row that knows no version of it.
+// version is a row that knows no version of it. A holder row it writes is the issue's own record
+// (record.DesignTold.Agent ""), which every agent of the issue with no record of its own reads and
+// writes.
 func (r *newsReconcileRig) told(issue string, audience record.DesignAudience, version int) {
+	r.t.Helper()
+	r.toldAgent(issue, audience, "", version)
+}
+
+// toldAgent records that agent's record of issue's audience took version of the spec, as told
+// does for the issue's own record.
+func (r *newsReconcileRig) toldAgent(issue string, audience record.DesignAudience, agent claim.Agent, version int) {
 	r.t.Helper()
 	versions := map[record.DesignStep]int{}
 	if version >= 0 {
@@ -154,28 +177,28 @@ func (r *newsReconcileRig) told(issue string, audience record.DesignAudience, ve
 		r.t.Fatal(err)
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-			values ($1, $2, $3, false, now()) on conflict (issue, audience) do update set versions = excluded.versions`,
-			issue, string(audience), encoded)
+		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
+			values ($1, $2, $3, $4, false, now()) on conflict (issue, audience, agent) do update set versions = excluded.versions`,
+			issue, string(audience), string(agent), encoded)
 		return err
 	})
 }
 
-// owesOpening records that the opening is owed to issue's audience.
+// owesOpening records that the opening is owed to issue's audience, on the issue's own record.
 func (r *newsReconcileRig) owesOpening(issue string, audience record.DesignAudience) {
 	r.t.Helper()
-	r.inTx(func(tx pgx.Tx) error { return r.records.SettleOpening(r.ctx, tx, issue, audience, true) })
+	r.inTx(func(tx pgx.Tx) error { return r.records.SettleOpening(r.ctx, tx, issue, audience, "", true) })
 }
 
-// holder records role as the holder of issue's phase at entry 1, and its claim as the record holds
-// it: in state, suspended by by when it is suspended, and given entry given.
+// holder records role as the holder of issue's phase at entry 1, a phase worker's raised on the
+// run of its phase (seedEntryRun), and its claim as the record holds it: in state, suspended by by
+// when it is suspended, and given entry given.
 func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	r.inTx(func(tx pgx.Tx) error {
 		if role != claim.RoleArchitect {
-			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue, Role: role, Claim: token, Entry: 1,
-				EntryTask: "Work the phase.", EntryRaisedAt: time.Now().UTC()}); err != nil {
+			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue, Role: role, Claim: token}); err != nil {
 				return err
 			}
 		}
@@ -183,6 +206,12 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
 			values ($1, 'legion', $2, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 1, 0, 0, 0, 0, $6, $7)`,
 			string(token), reconcileRoot, issue, string(role), string(state), given, string(by))
+		if err != nil {
+			return err
+		}
+		if role != claim.RoleArchitect {
+			_, err = recordtest.SeedEntry(r.ctx, tx, r.records, issue, role, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
+		}
 		return err
 	})
 	return token
@@ -245,20 +274,26 @@ func (r *newsReconcileRig) historyUnread(question record.DesignHistoryQuestion) 
 	return unread, held
 }
 
-// toldOf is issue's audience row as the record holds it, the zero row where there is none.
+// toldOf is issue's audience row as the record holds it, the zero row where there is none: for the
+// holder audience the issue's own record (record.DesignTold.Agent ""), which every agent of the
+// issue with no record of its own reads and writes.
 func (r *newsReconcileRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
 	r.t.Helper()
-	var found record.DesignTold
+	return r.recordOf(issue, audience, "")
+}
+
+// recordOf is agent's record of issue's audience as every reader reads it (record.ToldRow over
+// record.Store.TreeTold): its own row, the issue's own record where it has none, and the zero row
+// where there is neither.
+func (r *newsReconcileRig) recordOf(issue string, audience record.DesignAudience, agent claim.Agent) record.DesignTold {
+	r.t.Helper()
+	var rows []record.DesignTold
 	r.inTx(func(tx pgx.Tx) error {
-		rows, err := r.records.TreeTold(r.ctx, tx, reconcileRoot)
-		for _, row := range rows {
-			if row.Issue == issue && row.Audience == audience {
-				found = row
-			}
-		}
+		var err error
+		rows, err = r.records.TreeTold(r.ctx, tx, reconcileRoot)
 		return err
 	})
-	return found
+	return record.ToldRow(rows, issue, audience, agent)
 }
 
 // newsStarts is every news-only start the outbox holds (record.SuperviseRequest.News), oldest first,
@@ -523,7 +558,7 @@ func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	}
 }
 
-// A change of decision blocks alone tells nobody anything of the work: each holder's told version,
+// A change of ask blocks alone tells nobody anything of the work: each holder's told version,
 // and the root architect's, rises straight to the approved one, and nothing is sent. The one
 // exception is a holder owed the opening (the gate closed on that version, the holder was told so,
 // and a person approved it later): it is owed a task with the opening and the words that nothing its
@@ -551,7 +586,7 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 
 	for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
 		if took, _ := r.toldOf(reconcileRoot, audience).Took(record.DesignStepSpec); took != 5 {
-			t.Fatalf("%s's %s took %d after a decision-only change, want it raised to 5", reconcileRoot, audience, took)
+			t.Fatalf("%s's %s took %d after an ask-only change, want it raised to 5", reconcileRoot, audience, took)
 		}
 	}
 	if took, _ := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); took != 4 {
@@ -578,7 +613,7 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 }
 
 // A version that holds the same text as the version each holder took tells nobody anything of the
-// work, as a decision-only one does: the record keeps the pair as unchanged, each holder's told
+// work, as an ask-only one does: the record keeps the pair as unchanged, each holder's told
 // version and the root architect's rise straight to the approved one, and no task is sent, though
 // both holders are in a turn and the claim of each would take one. The control is the same tree
 // answered with a changed section: the pair is not unchanged, nothing rises, and each holder and
@@ -687,6 +722,52 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 			}
 		})
 	}
+
+	// The told row that knows no version is a member's, not the root's: the reconcile logs each
+	// approval that is no person's that the history read passed over,
+	// naming the tree and the document and no issue, since neither the question nor Dispatch's
+	// review list names one, and the member's row takes the person's version.
+	t.Run("a member's row, past approvals that are no person's", func(t *testing.T) {
+		r := newNewsReconcileRig(t)
+		logs := &syncBuffer{}
+		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+		r.member(reconcileRoot, "", phase.Reviewing)
+		r.member(reconcileChild, reconcileRoot, phase.Implementing)
+		r.told(reconcileRoot, record.AudienceHolder, 4)
+		r.told(reconcileChild, record.AudienceHolder, -1)
+		r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+		r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+		r.client.before = func(artifact string, version int) (int, error) {
+			if artifact != reconcileDoc || version != 5 {
+				return 0, fmt.Errorf("asked the history of %s before %d, want %s before 5", artifact, version, reconcileDoc)
+			}
+			return 3, nil
+		}
+		r.client.passed = []dispatch.Review{
+			{Version: 4, State: "approved", Actor: dispatch.Actor{Kind: "session", ID: "session-architect"}, Kind: new("person"), CarryKnown: true},
+			{Version: 2, State: "approved", Actor: dispatch.Actor{Kind: "github_app", ID: "legion-implement"}, Kind: new("person"), CarryKnown: true},
+		}
+
+		if err := r.reconcile(0); err != nil {
+			t.Fatalf("reconcile the tree's news: %v", err)
+		}
+
+		if took, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); !known || took != 3 {
+			t.Fatalf("the member's told version = %d (known %t), want 3 written from the review history", took, known)
+		}
+		lines := loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine)
+		var named []string
+		for _, line := range lines {
+			if _, issue := line["issue"]; issue || line["read"] != "design_news" || line["tree"] != reconcileRoot || line["artifact"] != reconcileDoc {
+				t.Fatalf("line %q = %v, want read design_news, tree %s, artifact %s and no issue", intake.NotAPersonsApprovalLine, line, reconcileRoot, reconcileDoc)
+			}
+			named = append(named, fmt.Sprintf("v%v %v", line["version"], line["actor"]))
+		}
+		slices.Sort(named)
+		if want := []string{"v2 github_app:legion-implement", "v4 session:session-architect"}; !slices.Equal(named, want) {
+			t.Fatalf("lines %q name %v, want one for each review passed over, %v", intake.NotAPersonsApprovalLine, named, want)
+		}
+	})
 }
 
 // A phase start carries the news its role is owed, read from the record when the start runs: the
@@ -794,6 +875,9 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 
 	root.Phase = phase.Reviewing
 	putOutboxIssue(t, r.pool, r.records, root)
+	// The reviewer's entry into reviewing raises entry 1 on the run the seed opened there, as the
+	// workflow's enter does: the entry its claim was given.
+	seedEntryRun(t, r.pool, reconcileRoot, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("run the news-only start once the member stands in reviewing: %v", err)
 	}
@@ -857,10 +941,10 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 			LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true}); err != nil {
 			return err
 		}
-		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {
+		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {
 			return err
 		}
-		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now())
 	})
 	sweeper := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
 		log: quietLogger()}

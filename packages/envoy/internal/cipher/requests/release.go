@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"runtime"
 	"runtime/debug"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -33,15 +33,18 @@ import (
 
 // MintMessage is logged, at INFO, once for each credential the broker mints for a grant: each
 // token a minter makes on a release (one for each slot of its value, so one for each account of a
-// GitHub App's installations), and each access token the proxy gets at an exchange
-// (internal/cipher/proxy). Its fields are enrollment=, grant=, secret=, way= (mint, exchange),
+// GitHub App's installations), each token a release is served of its scope (scope_tokens.go),
+// and each access token the proxy gets at an exchange (internal/cipher/proxy). Its fields are
+// enrollment=, grant=, secret=, way= (mint, exchange), on a release's line reason= (release-minted
+// for a token the release minted, release-cache for its scope's token another release minted),
 // type= (the secret's type), slot= (which of the name's values: a GitHub account's slot, or
 // "value"), what the release minted it from where it knows it (mintedFrom): app= (the GitHub
 // App's id) and account= (the GitHub account of the slot, or the service account the token was
-// minted as), the repositories= of that account and the permissions= the mint asked for, and
-// sha256=, the hex SHA-256 of the credential. No field holds the credential or any part of it: the
-// hash is what a scan of a pod's files compares against, to tell a minted token that reached the
-// pod.
+// minted as), the repositories= of that account and the permissions= the mint asked for (none of
+// the three for a name whose github.value is app, whose JSON Web Token has no account, repository
+// or permission), and sha256=, the hex SHA-256 of the credential. No field holds the credential
+// or any part of it: the hash is what a scan of a pod's files compares against, to tell a minted
+// token that reached the pod, and the grants a scope's token was served all name its one hash.
 const MintMessage = "broker: a token was minted for a call"
 
 // mintedFrom is what a release minted a value from, as its MintMessage lines name it: the GitHub
@@ -50,20 +53,27 @@ const MintMessage = "broker: a token was minted for a call"
 // value's service_account, which its minter mints for only where it is the deployment's binding of
 // the secret), or the one GitHub account a scope of one account mints for; and the repositories and
 // permissions of the GitHub scope the mint asked for (gitHubScope), the request's target's where it
-// named one. None of it is a credential: the stored value's key and every token stay out of it.
+// named one. A scope whose value is githubname.ValueApp gives no account, repository or permission:
+// the App's JSON Web Token has none, whatever the profile names. None of it is a credential: the
+// stored value's key and every token stay out of it. scope is whether the value is a scope's token
+// (scope_tokens.go), which the release minted or was served, and so one other releases hand out
+// too, which no give-back takes (giveBack).
 type mintedFrom struct {
 	app, account string
 	repositories []string
 	permissions  map[string]string
+	scope        scopeUse
 }
 
 // mintedFromOf is what a release of secretType minted from value, the stored value its minter was
 // given, under scope, the GitHub scope it asked for (nil for a type of no GitHub scope). The value
 // is read for its two fields that name no credential and no other: the minter has decoded it
-// whole already, so a field it lacks names nothing.
+// whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
+// leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
+// none.
 func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFrom {
 	var from mintedFrom
-	if scope != nil {
+	if scope != nil && scope.Value != githubname.ValueApp {
 		from.repositories, from.permissions = scope.Repositories, scope.Permissions
 		if len(scope.Accounts) == 1 {
 			from.account = scope.Accounts[0]
@@ -88,21 +98,26 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 
 // logMinted writes one MintMessage line for each slot of a value a minter made for name (its
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
-// with what the release minted it from: a GitHub account's slot names that account, and the
-// repositories of it alone, since each account's token names its own repositories.
-func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
+// with why the release holds it, minted or served its scope's token, and what the release minted
+// it from: a GitHub account's slot names that account, and the repositories of it alone, since
+// each account's token names its own repositories.
+func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
 		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
 	}
 	from := released.from
+	reason := "release-minted"
+	if from.scope == scopeServed {
+		reason = "release-cache"
+	}
 	var permissions string
 	for _, permission := range slices.Sorted(maps.Keys(from.permissions)) {
 		permissions = strings.TrimSpace(permissions + " " + permission + ":" + from.permissions[permission])
 	}
 	for _, slot := range split.slots() {
 		sum := sha256.Sum256([]byte(split.values[slot]))
-		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "type", released.secretType, "slot", slot}
+		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "reason", reason, "type", released.secretType, "slot", slot}
 		account := from.account
 		if owner, ok := strings.CutPrefix(slot, SlotGitHubPrefix); ok {
 			account = owner
@@ -125,7 +140,7 @@ func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 		if permissions != "" {
 			fields = append(fields, "permissions", permissions)
 		}
-		slog.Info(MintMessage, append(fields, "sha256", hex.EncodeToString(sum[:]))...)
+		m.logger().Info(MintMessage, append(fields, "sha256", hex.EncodeToString(sum[:]))...)
 	}
 }
 
@@ -235,10 +250,9 @@ type releasedName struct {
 	// what it mints again before, the second what says how to spend them.
 	expires    time.Time
 	secretType string
-	// gitHubValue is the github.value of the GitHub profile the name is served as
-	// (githubname.ValueInstallations or githubname.ValueToken), "" for any other name: with the
-	// type, what says how the value takes apart into slots (airlockSplitOf), and what the value
-	// is to a give-back (GiveBack).
+	// gitHubValue is the GitHub profile's value form (installations, token or app), empty for
+	// any other name. It tells the airlock how to split and spend the value and GiveBack
+	// whether there are installation tokens to revoke.
 	gitHubValue string
 	// leftOut is, for a github-app profile, each entry the cut of its permissions to what an
 	// installation holds left out, by account (secrets.Minted.LeftOut); nil for any other name
@@ -255,12 +269,13 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
 // airlock alone — in the grant's own name order, and takes the split of each name the airlock
-// holds back. Once every value is read, each stored one is checked against the policy as it
-// stands then (recheckStoredSources), so a retag that lands during the reads never releases
-// what the secret stores once it is a type. A read that fails after it minted a value for an
-// earlier name, or for this one, hands that value to nobody, so it starts each such value's
-// give-back (giveBack) before it answers the failure; the give-back runs in the background, and a
-// broker that stops first cuts it short and leaves the token to lapse.
+// holds back, which of a value-token GitHub profile is served its scope's token (release). Once
+// every value is read, each stored one is checked against the policy as it stands then
+// (recheckStoredSources), so a retag that lands during the reads never releases what the secret
+// stores once it is a type. A read that fails after it minted a value for an earlier name, or for
+// this one, hands that value to nobody, so it starts each such value's give-back (giveBack) before
+// it answers the failure; the give-back runs in the background, and a broker that stops first
+// cuts it short and leaves the token to lapse.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
@@ -296,7 +311,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
+		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, checked.repositories, entry != nil)
 		if err != nil {
 			return nil, err
 		}
@@ -313,7 +328,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			}
 		}
 		if _, _, mintedType, _ := policy.ParseTypeSource(g.source); mintedType {
-			logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
+			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
 	}
 	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
@@ -322,8 +337,8 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 	return read, nil
 }
 
-// gitHubValueOf is the github.value of the GitHub profile served is, "" for a name that is no
-// GitHub profile.
+// gitHubValueOf is the served profile's github.value, including app, or empty for a name
+// with no GitHub profile.
 func gitHubValueOf(served policy.Secret) string {
 	if served.Profile == nil || served.Profile.GitHub == nil {
 		return ""
@@ -334,12 +349,14 @@ func gitHubValueOf(served policy.Secret) string {
 // giveBack hands each value in read that a type's minter made back to that type's upstream
 // (Machine.GiveBacks), with the value form of the GitHub profile it was minted for
 // (gitHubValue), for a release that minted it and hands it to nobody: one that failed, or a
-// name the airlock holds back, whose session gets placeholders (heldBack). A stored value, and a
-// value of a type with no GiveBack, is left as it is. It runs in the background, detached from
-// ctx, and the release answers at once: nothing the release answers depends on it, and a
-// give-back that waited on GitHub, up to its bound for each installation of each value, could
-// hold a session's release past the time its client gives the call. Each GiveBack bounds its own
-// revokes; one a stopping broker cuts short leaves its token to lapse, as before the give-back.
+// name the airlock holds back, whose session gets placeholders (heldBack). A stored value, a
+// value of a type with no GiveBack, and a scope's token (mintedFrom.scope), which other releases
+// of its scope hand out, are left as they are: a release that fails while it holds its scope's
+// token revokes nothing another grant spends. It runs in the background, detached from ctx, and
+// the release answers at once: nothing the release answers depends on it, and a give-back that
+// waited on GitHub, up to its bound for each installation of each value, could hold a session's
+// release past the time its client gives the call. Each GiveBack bounds its own revokes; one a
+// stopping broker cuts short leaves its token to lapse.
 // A GiveBack that panics leaves its value to lapse too, logged (recoverGiveBack), and the
 // give-back goes on to the next value: net/http recovers a panic only on a handler's own
 // goroutine, so one here would end the broker.
@@ -350,7 +367,7 @@ func (m *Machine) giveBack(ctx context.Context, read []releasedName) {
 	}
 	var back []minted
 	for _, released := range read {
-		if giveBack := m.GiveBacks[released.secretType]; giveBack != nil && released.value != "" {
+		if giveBack := m.GiveBacks[released.secretType]; giveBack != nil && released.value != "" && released.from.scope == scopeUnused {
 			back = append(back, minted{giveBack, released.name, released.value, released.gitHubValue})
 		}
 	}
@@ -363,7 +380,7 @@ func (m *Machine) giveBack(ctx context.Context, read []releasedName) {
 		defer m.givingBack.Done()
 		for _, each := range back {
 			func() {
-				defer recoverGiveBack(each.name)
+				defer m.recoverGiveBack(each.name)
 				each.giveBack(detached, each.name, each.value, each.form)
 			}()
 		}
@@ -378,9 +395,9 @@ const giveBackPanickedMessage = "broker: a give-back of a minted value panicked;
 
 // recoverGiveBack, deferred directly around one value's GiveBack (giveBack), logs a panic there
 // (giveBackPanickedMessage) and lets the give-back go on to the next value.
-func recoverGiveBack(name string) {
+func (m *Machine) recoverGiveBack(name string) {
 	if p := recover(); p != nil {
-		slog.Error(giveBackPanickedMessage, "name", name, "error", panicText(p), "stack", string(debug.Stack()))
+		m.logger().Error(giveBackPanickedMessage, "name", name, "error", panicText(p), "stack", string(debug.Stack()))
 	}
 }
 
@@ -394,13 +411,15 @@ func panicText(p any) string {
 	return fmt.Sprintf("a panic of type %T", p)
 }
 
-// heldBack is the names in read the airlock holds back. A session's release reads or mints each
-// one's value only to learn the slots it hands placeholders for, and the proxy reads or mints a
-// value of its own when it first carries one (AirlockValues), so nobody holds the value read here.
+// heldBack is the names in read the airlock holds back whose value nobody holds: a session's
+// release reads or mints each one's value only to learn the slots it hands placeholders for, and
+// the proxy reads or mints a value of its own when it first carries one (AirlockValues). A scope's
+// token (mintedFrom.scope) is not among them, since every release of its scope, the proxy's
+// among them, is served it.
 func heldBack(read []releasedName) []releasedName {
 	var held []releasedName
 	for _, released := range read {
-		if released.behindAirlock() {
+		if released.behindAirlock() && released.from.scope == scopeUnused {
 			held = append(held, released)
 		}
 	}
@@ -474,6 +493,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	slog.Info(ReleasedMessage, attrs...)
+	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
 }

@@ -56,13 +56,17 @@ refuse_leftovers() {
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
   ticks=$(getconf CLK_TCK)
-  while read -r name; do
-    owner=${name##*-}
-    case $owner in '' | *[!0-9]*) continue ;; esac
-    created=$(docker inspect -f '{{.Created}}' "$name" 2>/dev/null) || continue
-    since=$((($(date -d "$created" +%s) - boot) * ticks))
-    leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
-  done < <(docker ps -a --filter "name=^$prefix-" --format '{{.Names}}')
+  # A host with no docker (a Legion pod) has no container to leave: the listing is not run there,
+  # where its failure in the substitution would fire a caller's ERR trap (`set -E`) as a FAIL line.
+  if command -v docker >/dev/null; then
+    while read -r name; do
+      owner=${name##*-}
+      case $owner in '' | *[!0-9]*) continue ;; esac
+      created=$(docker inspect -f '{{.Created}}' "$name" 2>/dev/null) || continue
+      since=$((($(date -d "$created" +%s) - boot) * ticks))
+      leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
+    done < <(docker ps -a --filter "name=^$prefix-" --format '{{.Names}}')
+  fi
   entries=("$proc"/[0-9]*)
   [ -e "${entries[0]}" ] || {
     fail "refuse_leftovers: $proc lists no process, so whether an earlier $prefix run left processes running was not read"

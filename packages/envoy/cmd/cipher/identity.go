@@ -123,10 +123,10 @@ func helperSocket() (sock string, named bool) {
 
 // approveURL is AGENT_SECRETS_APPROVE_URL, Dispatch's origin, without the slashes it ends in (the
 // same cipherclient.WithoutTrailingSlashes every other address here is read by): the base of the
-// machine-login page (/credentials/machine) where `machine login` sends a person to type its code
-// (machine.go). That page is the only thing this setting names: a pending secret request names
-// the page on the secrets broker its own answer carries as approve_url, and reads nothing from
-// here. Empty when unset.
+// machine-login page (/credentials/machine), where `machine login` and `login --approve` send
+// the person to enter the code. A pending secret request instead names the page on the secrets
+// broker that its own answer carries as approve_url, and reads nothing from here. Empty when
+// unset.
 func approveURL() string {
 	return cipherclient.WithoutTrailingSlashes(os.Getenv("AGENT_SECRETS_APPROVE_URL"))
 }

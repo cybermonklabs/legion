@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -456,7 +457,7 @@ func (s *awsStore) Describe(ctx context.Context, name string) (Description, erro
 		return Description{}, err
 	}
 	if out.DeletedDate != nil {
-		return Description{Exists: true, ScheduledForDeletion: true, DeletionDate: pythonDate(*out.DeletedDate, deletionZone)}, nil
+		return Description{Exists: true, ScheduledForDeletion: true, DeletionDate: pythonDate(*out.DeletedDate, time.Local)}, nil
 	}
 	d := Description{Exists: true}
 	// AWS caps a secret's staging labels at 20 across its versions, so this map, unpaginated, is

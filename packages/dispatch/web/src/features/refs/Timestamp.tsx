@@ -69,6 +69,18 @@ export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
+/** The containers a `<Timestamp>` can draw its short form under (`TimestampProps.shortUnder`),
+ *  each with the classes that show one form and take the other out of the page - `hidden` is
+ *  `display: none`, so a screen reader reads the drawn form alone. Written whole, since Tailwind
+ *  generates only the class strings it finds in the source. */
+const SHORT_FORM_UNDER = {
+  /** An ask body under 32rem (`@container/ask-body`, `AskHeader.tsx`'s `CardAskHeader`). */
+  "ask-body": {
+    long: "@max-[32rem]/ask-body:hidden",
+    short: "hidden @max-[32rem]/ask-body:inline",
+  },
+} as const;
+
 export interface TimestampProps {
   at: string;
   className?: string;
@@ -82,13 +94,24 @@ export interface TimestampProps {
    *  host follows the tick (`useRelativeTimeTick`) and hands each render's reading to both, so the
    *  two say the same thing. Absent, the timestamp follows the tick and reads the clock itself. */
   now?: number;
+  /** Draws the relative age in its short form (`relativeTimeLabel`'s `short`) where the named
+   *  container is narrow, and in its long form elsewhere: both forms are in the one `<time>`,
+   *  and the container query shows one of them, so the shared tick keeps both current. Under a
+   *  minute, where both forms say "just now", it is drawn once. */
+  shortUnder?: keyof typeof SHORT_FORM_UNDER;
 }
 
 /** Renders a relative time ("4 minutes ago") that keeps itself current - or, handed `now`, that
  * the host handing it keeps current - with the absolute value available on hover (`title`) and to
  * assistive tech (`datetime`). Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page)
  * it carries no `title`, and with `exact` it says the instant in words instead. */
-export function Timestamp({ at, className, exact = false, now }: TimestampProps): ReactNode {
+export function Timestamp({
+  at,
+  className,
+  exact = false,
+  now,
+  shortUnder,
+}: TimestampProps): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   useRelativeTimeTick(now === undefined);
@@ -107,6 +130,9 @@ export function Timestamp({ at, className, exact = false, now }: TimestampProps)
       </time>
     );
   }
+  const reading = now ?? Date.now();
+  const long = relativeTimeLabel(date, reading);
+  const short = shortUnder === undefined ? long : relativeTimeLabel(date, reading, "short");
   return (
     <time
       className={shownClassName}
@@ -114,7 +140,18 @@ export function Timestamp({ at, className, exact = false, now }: TimestampProps)
       title={tooltips ? date.toLocaleString() : undefined}
       {...page?.authorText}
     >
-      {relativeTimeLabel(date, now ?? Date.now())}
+      {shortUnder === undefined || short === long ? (
+        long
+      ) : (
+        <>
+          <span className={SHORT_FORM_UNDER[shortUnder].long} data-time-form="long">
+            {long}
+          </span>
+          <span className={SHORT_FORM_UNDER[shortUnder].short} data-time-form="short">
+            {short}
+          </span>
+        </>
+      )}
       {exact && !tooltips ? ` (${exactTimeLabel(date)})` : null}
     </time>
   );

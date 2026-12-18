@@ -1,3 +1,5 @@
+/** @stack real each pick is read back from the stored record, whose text and resolved name the
+ *  server writes, and the party rows drive the fake registry and the fake Envoy listener */
 import { searchResponse } from "../web/src/__tests__/search-fixture";
 import { agentFilter, openAgentFilter } from "./agents";
 import {
@@ -27,6 +29,8 @@ import {
   COMPONENT_REFERENCE,
   COMPONENT_REPO,
   COMPONENT_TITLE,
+  expectIssueReference,
+  type NamedIssue,
   PERSON_LOGIN,
   PERSON_REFERENCE,
   REFERENCE_AGENT_TITLE,
@@ -37,7 +41,7 @@ import {
   SESSION_TITLE,
   seedReferenceWorld,
 } from "./reference-surfaces";
-import { searchPath } from "./search";
+import { searchable, searchPath } from "./search";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -48,7 +52,8 @@ import { asUser } from "./users";
  *
  * For each of the thirteen kinds the spec names the picker inserts that kind's address, the
  * comment the reader sends holds exactly what was picked, and every reference in the stored
- * record reads as its node's name and opens that node's own page. A block of a document, a part
+ * record reads as its node's name - an issue as its status mark and its key, its title in its
+ * accessible name - and opens that node's own page. A block of a document, a part
  * of an ask, a block of a comment and a block of a message are reached by opening the node that
  * holds them (the row's **Blocks**, or ArrowRight on it), and from a hit of the whole search that
  * names the block. A document of an agent's
@@ -111,9 +116,12 @@ interface Kind {
   /** The address the stored text names, where the pick wrote a mention rather than the address
    *  itself: a party's words are `@` and its name, and the reference is inside the link. */
   readonly names?: string;
-  /** What the stored reference reads as: the node's own name, a post's citation, `@` and the
-   *  name for a party. */
+  /** What the stored reference reads as: an issue's key, the node's own name, a post's citation,
+   *  `@` and the name for a party. */
   readonly reads: string;
+  /** The issue an issue's reference names, which it draws as its status mark and its key, its
+   *  title in its accessible name. */
+  readonly issue?: NamedIssue;
   /** The page it opens, from the address the pick wrote. An empty path is no link at all. */
   readonly opens: (address: string) => string;
 }
@@ -134,10 +142,14 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
 }) => {
   test.setTimeout(180_000);
   const world = await seedReferenceWorld();
-  await createProjectDocument("CORE", {
-    content: "# Glossary\n\nThe cache glossary.\n",
-    name: "glossary.md",
-  });
+  const glossary = (
+    await createProjectDocument("CORE", {
+      content: "# Glossary\n\nThe cache glossary.\n",
+      name: "glossary.md",
+    })
+  ).artifact;
+  // `[[glossary` finds the document by its words, so it is searchable before the row types them.
+  await searchable("glossary", "document", glossary.id);
   await uploadAgentPicture(SESSION_ID);
   const target = world.target.key;
   const agentDocument = `dispatch://agent/${SESSION_ID}/artifact/${AGENT_SLUG}`;
@@ -148,10 +160,11 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
   // conversation is reached from the agent's row, because that is how they are reached.
   const kinds: readonly Kind[] = [
     {
+      issue: world.target,
       kind: "issue",
       opens: () => `/issues/${target}`,
       query: "[[warm",
-      reads: `${target} Warm the cache`,
+      reads: target,
       row: /^Warm the cache/,
       writes: `dispatch://${target}`,
     },
@@ -369,6 +382,9 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
         continue;
       }
       await expect(link, `${kind.kind}: reads as its node's name`).toHaveText(kind.reads);
+      if (kind.issue !== undefined) {
+        await expectIssueReference(link, kind.issue);
+      }
       await expect(link, `${kind.kind}: opens its node`).toHaveAttribute("href", path);
     }
 
@@ -554,6 +570,10 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
   ).artifact;
   const paragraph = await blockId(failover.id, "The failover runbook step.");
   const documentAddress = `dispatch://CORE/artifact/${failover.slug}`;
+  // `[[failover` and `[[ledger` find the two documents by their words, so each is searchable
+  // before the row types them.
+  await searchable("failover", "document", failover.id);
+  await searchable("ledger", "document", ledger.id);
   const named = Promise.withResolvers<void>();
   const alice = await asUser(browser, "alice");
 

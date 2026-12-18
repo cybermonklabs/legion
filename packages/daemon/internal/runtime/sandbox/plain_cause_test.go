@@ -104,11 +104,44 @@ func TestPlainCauseAnEvictionWithNoDisruptionTargetIsMarkedWithTheCauseItsMessag
 	})
 }
 
+// A disk-limit eviction of an issue pod carries whether that limit counted the pod's test
+// database, as the ended pod's own spec holds it (dispatch://INFRA-1117 R11): it did where the
+// pod keeps its `testpg` volume in an emptyDir, whether the kubelet's message gives the limit or
+// the pod's spec does, and it did not where `testpg` is a generic ephemeral volume, a disk of the
+// pod's own (runtime.kubernetes.test_postgres_disk), or where the pod runs no test database. The
+// role homes emptyDir every issue pod holds counts for nothing here: only the test database's
+// volume is read.
+func TestPGDiskADiskLimitEvictionCarriesWhetherTheLimitCountedTheTestDatabase(t *testing.T) {
+	t.Parallel()
+	const podLimit = "Pod ephemeral local storage usage exceeds the total limit of containers 10Gi. "
+	roleHomes := corev1.Volume{Name: roleHomesVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+	inEmptyDir := corev1.Volume{Name: testPGVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+	onItsOwnDisk := corev1.Volume{Name: testPGVolume, VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{
+		VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")}},
+		}},
+	}}}
+	checkSelfEvictions(t, []selfEviction{
+		{name: "the test database in an emptyDir", message: podLimit, volumes: []corev1.Volume{roleHomes, inEmptyDir},
+			want: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: bytesOf("10Gi"), TestDatabaseCounted: true}},
+		{name: "the test database in an emptyDir, the limit read from the spec",
+			message: `Container roles exceeded its local ephemeral storage limit "unreadable". `, volumes: []corev1.Volume{roleHomes, inEmptyDir},
+			want: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: bytesOf("80Gi"), TestDatabaseCounted: true}},
+		{name: "the test database on a disk of its own", message: podLimit, volumes: []corev1.Volume{roleHomes, onItsOwnDisk},
+			want: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: bytesOf("10Gi")}},
+		{name: "no test database", message: podLimit, volumes: []corev1.Volume{roleHomes},
+			want: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: bytesOf("10Gi")}},
+	})
+}
+
 // selfEviction is one `Evicted` end with no DisruptionTarget condition of the tester's pod: the
-// kubelet's message, the cause the pod's death carries and, where the case names them, the words
-// the end's record holds.
+// kubelet's message, the volumes the pod's spec holds beside the one every pod of the rig has
+// (podObject), the cause the pod's death carries and, where the case names them, the words the
+// end's record holds.
 type selfEviction struct {
 	name, message string
+	volumes       []corev1.Volume
 	want          runtime.DeathCause
 	words         string
 }
@@ -128,7 +161,10 @@ func checkSelfEvictions(t *testing.T, cases []selfEviction) {
 				g := reservedIssuePod(t, rolesReservation())
 				status := endedPodStatus(evictedReason)
 				status.Message = tc.message
-				g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) { p.Status = status })
+				g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) {
+					p.Spec.Volumes = append(p.Spec.Volumes, tc.volumes...)
+					p.Status = status
+				})
 				if end := g.awaitEndReadingRecord(recorded); tc.words != "" && end.words != tc.words {
 					t.Fatalf("read the end in the words %q, want %q", end.words, tc.words)
 				}

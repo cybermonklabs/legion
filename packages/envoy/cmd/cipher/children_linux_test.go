@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,6 +20,7 @@ const childSignalHelper = "AGENT_SECRETS_CHILD_SIGNAL_HELPER"
 // `op` stand-in through runChild, a script whose child names itself in the pid file and holds its
 // output, and never answers. It prints RETURNED should runChild return.
 func TestChildSignalHelper(t *testing.T) {
+	// Not parallel: in its child run it changes the process's signal handling (runChild, watchSignalsWhileChildRuns, signal.Notify)
 	pidFile := os.Getenv(childSignalHelper)
 	if pidFile == "" {
 		t.Skip("subprocess helper")
@@ -40,6 +40,7 @@ func TestChildSignalHelper(t *testing.T) {
 // child runs - here an `op` stand-in, not gcloud - ends it by SIGINT and kills the child's whole
 // group, the grandchild that held its output among them.
 func TestASignalKillsAnyRunningChildsGroup(t *testing.T) {
+	t.Parallel()
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	t.Cleanup(func() { child.CleanUp(t) })
 	cmd := exec.Command("env", "--default-signal=INT", os.Args[0], "-test.run=^TestChildSignalHelper$", "-test.count=1")
@@ -52,17 +53,19 @@ func TestASignalKillsAnyRunningChildsGroup(t *testing.T) {
 	waited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(waited) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-waited })
-	seen := testwait.Holds(testwait.Bounded(t, 30*time.Second, time.Second), testwait.Poll, func() bool {
+	testwait.Until(t, "the stand-in's child to name its pid and run (the pid it named, 0 for none)", func() (int, bool) {
+		select {
+		case <-waited:
+			t.Fatalf("agent-secrets ended before the stand-in's child was seen running; the helper said %q", out.String())
+		default:
+		}
 		pid := child.Pid()
 		if pid == 0 {
-			return false
+			return 0, false
 		}
 		running, err := child.Runs(pid)
-		return err == nil && running
+		return pid, err == nil && running
 	})
-	if !seen {
-		t.Fatalf("the stand-in's child was never seen running; the helper said %q", out.String())
-	}
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
 	}

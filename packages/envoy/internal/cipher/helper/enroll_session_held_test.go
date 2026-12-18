@@ -97,19 +97,21 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 		delete(f.heldSessions, heldName)
 	}}
 	// The server's own timers — the enroll retry's ladder above all — run on this, so the row
-	// fires each wait rather than waiting it out. The Broker keeps the wall clock: its login
-	// and refresh are the fake broker's real HTTP.
+	// fires each wait rather than waiting it out. The Broker runs on a fake of its own, apart
+	// from this one: the row fires its login's first token poll there, and moves it for nothing
+	// else.
 	fake := clocktest.New(time.Now())
 	srv := &Server{
 		Registry: NewRegistry(filepath.Join(t.TempDir(), "sessions.json")),
 		Broker: &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"),
-			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, SignIns: signIns},
+			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, SignIns: signIns, Clock: clocktest.New(time.Now())},
 		Hostname: "testhost", PeerOf: PeerOf, Log: log, MinRenew: time.Second, Clock: fake,
 	}
 	t.Cleanup(srv.Broker.Close)
 	if _, err := srv.Broker.Login(context.Background(), "testhost"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
+	fireFirstPoll(t, srv.Broker)
 	waitFor(t, func() bool { return srv.Broker.LoginStatus().State == "issued" })
 
 	key, err := proof.NewKey()

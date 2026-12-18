@@ -47,13 +47,13 @@ test("a new refusal of one read while another answers in the same draw raises th
 // The count is kept during render, so a view drawn again with nothing changed - a render of its
 // own, or one its parent asked for - counts no refusal twice.
 test("the count stays the same on a second draw of the same state", () => {
-  const reads = [lineRead("decisions", 2, true)];
+  const reads = [lineRead("issue-decisions", 2, true)];
   const line = drawLine(reads);
   try {
     expect(line.count()).toBe(2);
     line.draw(reads);
     expect(line.count(), "a draw of the same reads counted again").toBe(2);
-    line.draw([lineRead("decisions", 2, true)]);
+    line.draw([lineRead("issue-decisions", 2, true)]);
     expect(line.count(), "a draw of the same state counted again").toBe(2);
   } finally {
     line.unmount();

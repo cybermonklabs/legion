@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every answer the server writes carries X-Content-Type-Options: nosniff, whichever mount wrote
@@ -25,7 +27,7 @@ func TestEveryAnswerOfTheServerRefusesContentSniffing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
-	handler := dispatchHandler(router, metrics.New(), database, nil, nil, nil, "", nil, issuers{}, nil, consumernames.ModeFixed)
+	handler := dispatchHandler(router, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, consumernames.ModeFixed)
 	const person = "alice@example.com"
 	for _, row := range []struct {
 		name    string

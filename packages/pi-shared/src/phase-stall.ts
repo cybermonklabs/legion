@@ -175,9 +175,8 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * and the merger it follows a kept refusal of their completion, and for a check's report and the
  * retro after a close the case does not occur (dispatch://INFRA-2746 R4).
  *
- * The opening names the work, and the last sentence is the needle the live proofs match
- * (`scripts/e2e/stage3-4b13b-acceptance.sh`, `scripts/e2e/stage4b-sandbox-tree.sh`,
- * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
+ * The opening names the work, and the last sentence is the needle the live proof matches
+ * (`scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
  * dispatch://INFRA-2040's to change. This is the one copy, read by both hosts: the Claude Code
  * bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220)
  * until the bridge became pure transport. */
@@ -223,6 +222,11 @@ export function reminderText(lastAssistantText: string, work: string): string {
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL + reminder : reminder;
 }
 
+/** A text-shaped call still needs correction during a declared wait, without a completion ask. */
+export function quietReminderText(lastAssistantText: string): string | undefined {
+  return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL.trimEnd() : undefined;
+}
+
 /**
  * The next state, and whether the settle has earned a reminder. The count moves only on
  * `reminded`, which the host applies once it has actually put the reminder in front of the worker,
@@ -251,9 +255,10 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // reminder. Reminding such a session at once only buys another refusal, which is what left
       // the implementer of dispatch://INFRA-264 reminded for ever; the runner arms a delayed one
       // instead, and a claim the daemon has failed by then is reminded of nothing. The daemon
-      // fails one at once for a refusal whose status cannot clear, or that Oh My Pi classes as
-      // OpenAI's cyber-policy refusal (`cyber_policy`, whatever the status), of a prompt's turn or
-      // of a reminder's own, which it judges from the turn-outcome report since no prompt ran it,
+      // fails one at once for a refusal whose status cannot clear, of a prompt's turn or of a
+      // reminder's own (which it judges from the turn-outcome report, since no prompt ran it),
+      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which ends only its own
+      // turn whatever the status (`classifyProviderError` in the daemon's supervise package),
       // and never for any other refusal, however long the run: at six in a row the daemon sends
       // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
       // daemon says to whom).
@@ -351,9 +356,9 @@ export function assistantRanTool(message: unknown): boolean {
 
 /** The provider's refusal of the turn an assistant message ended, or undefined when that message
  * is not one: Oh My Pi stops such a reply with `error` and words it in `errorMessage`
- * (`AssistantMessage` in `src/omp-host.d.ts`; `packages/pi-envoy/extensions/askgate/askgate.ts`
- * reads the same pair). A refusal the host could not word still has to read as a refusal, so the
- * stop reason alone stands in for the words. Claude Code never comes here: its own `StopFailure`
+ * (`AssistantMessage` in `packages/ai/src/types.ts` of cybermonklabs/oh-my-pi). A refusal the
+ * host could not word still has to read as a refusal, so the stop reason alone stands in for the
+ * words. Claude Code never comes here: its own `StopFailure`
  * hook is what says a turn ended on an API error, and hands the error text with it. */
 export function assistantRefusal(message: unknown): string | undefined {
   if (typeof message !== "object" || message === null) return undefined;
@@ -428,6 +433,11 @@ function lastPhaseStallData(branch: readonly unknown[]): object | undefined {
  * keeps: a file and a transcript written on every settle hold no more than the notice can use. */
 export const LAST_MESSAGE_LIMIT = 500;
 
+export interface WaitNewsReport {
+  readonly waitId: string;
+  readonly deliveryKey?: string;
+}
+
 /** What one recorded entry carries. The machine never reads `reported`, `reportKey` and
  * `lastMessage`, and each host persists them its own way — the Oh My Pi transcript entry, the
  * Claude Code state file — but they ride the same record, so a relaunch mid-run neither repeats an
@@ -441,6 +451,8 @@ export interface PhaseStallEntry {
   /** The head (`LAST_MESSAGE_LIMIT`) of what the worker said as its last turn settled; absent
    * while it has said nothing, and in a record an earlier build wrote. */
   readonly lastMessage?: string;
+  readonly waitId?: string;
+  readonly unsentNews?: readonly WaitNewsReport[];
 }
 
 /** Whether the architect has already been told about the run of reminders one record belongs to,
@@ -468,12 +480,39 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
     "lastMessage" in data && typeof data.lastMessage === "string"
       ? data.lastMessage.slice(0, LAST_MESSAGE_LIMIT)
       : "";
+  const waitId =
+    "waitId" in data && typeof data.waitId === "string" && data.waitId !== ""
+      ? data.waitId
+      : undefined;
+  const unsentNews: WaitNewsReport[] = [];
+  if ("unsentNews" in data && Array.isArray(data.unsentNews)) {
+    for (const report of data.unsentNews) {
+      if (
+        typeof report !== "object" ||
+        report === null ||
+        !("waitId" in report) ||
+        typeof report.waitId !== "string" ||
+        report.waitId === ""
+      )
+        continue;
+      const deliveryKey =
+        "deliveryKey" in report && typeof report.deliveryKey === "string"
+          ? report.deliveryKey
+          : undefined;
+      unsentNews.push({
+        waitId: report.waitId,
+        ...(deliveryKey === undefined ? {} : { deliveryKey }),
+      });
+    }
+  }
   return {
     state: stall.state,
     count: stall.count,
     reported: report.reported,
     ...(report.reportKey === undefined ? {} : { reportKey: report.reportKey }),
     ...(lastMessage === "" ? {} : { lastMessage }),
+    ...(waitId === undefined ? {} : { waitId }),
+    ...(unsentNews.length === 0 ? {} : { unsentNews }),
   };
 }
 

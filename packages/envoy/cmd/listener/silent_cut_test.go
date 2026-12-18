@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +18,18 @@ import (
 const silentCutBound = 5 * time.Second
 
 // disconnectLine finds the bus lifecycle record for exactly the named client. A close without
-// an error is not evidence that the listener detected the loss of a connection.
+// an error is not evidence that the listener detected the loss of a connection. The listener
+// leaves internal/bus on the default logger, which writes the name as a `name=...` field, and
+// the listener's main client's name carries the pod's instance after a space, which slog's text
+// handler quotes, so the field is matched whole, quoted where slog quotes it.
 func disconnectLine(output, name string) string {
+	field := "name=" + name
+	if strings.ContainsRune(name, ' ') {
+		field = "name=" + strconv.Quote(name)
+	}
 	for line := range strings.SplitSeq(output, "\n") {
 		if _, fields, ok := strings.Cut(line, " INFO envoy nats disconnected "); ok &&
-			slices.Contains(strings.Fields(fields), "name="+name) && strings.Contains(fields, " error=") {
+			strings.Contains(" "+fields+" ", " "+field+" ") && strings.Contains(fields, " error=") {
 			return line
 		}
 	}
@@ -39,15 +46,16 @@ func disconnectLine(output, name string) string {
 // nothing.
 func TestTheListenersNATSClientReportsASilentCutWithinSeconds(t *testing.T) {
 	t.Parallel()
+	const instance = "silent-cut-pod"
 	server, uri := testnats.Start(t)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "silent-cut", "TZ=UTC")
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "silent-cut", "TZ=UTC", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
 	// Sample the child's clock immediately before freezing the hub. Its HTTP Date and the
 	// default slog text timestamp both have second precision. Reject the boundary second too:
 	// rounding must not make a disconnect at or after five seconds pass.
 	beforeCut := silentCutProbeDate(t, listener)
-	_, _, line := freezeUntilTheClientReportsTheCut(t, server, listener)
+	_, _, line := freezeUntilTheClientReportsTheCut(t, server, listener, instance)
 	stamp, _, _ := strings.Cut(line, " INFO ")
 	disconnectedAt, err := time.Parse("2006/01/02 15:04:05", stamp)
 	if err != nil {
@@ -82,10 +90,10 @@ func silentCutProbeDate(t *testing.T, listener *listenerProcess) time.Time {
 	return date
 }
 
-// freezeUntilTheClientReportsTheCut freezes the hub under a healthy listener and waits for
-// its main client's disconnect record. It returns that record, the thaw, and a reader that
-// excludes lines already logged before the freeze.
-func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, listener *listenerProcess) (thaw func(), output func() string, disconnect string) {
+// freezeUntilTheClientReportsTheCut freezes the hub under a healthy listener running as instance
+// and waits for its main client's disconnect record. It returns that record, the thaw, and a
+// reader that excludes lines already logged before the freeze.
+func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, listener *listenerProcess, instance string) (thaw func(), output func() string, disconnect string) {
 	t.Helper()
 	logged := len(listener.Output.String())
 	output = func() string { return listener.Output.String()[logged:] }
@@ -93,10 +101,11 @@ func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, li
 	// Cleanups run last-in first-out, so this thaw precedes the server's shutdown. Thawing twice
 	// is harmless, so a caller may run it itself.
 	t.Cleanup(thaw)
-	const fact = "the listener's main NATS client (name=envoy) to log its disconnect during the silent cut"
+	name := "envoy-listener " + instance
+	fact := "the listener's main NATS client (" + name + ") to log its disconnect during the silent cut"
 	testwait.Until(t, fact, func() (string, bool) {
 		logged := output()
-		disconnect = disconnectLine(logged, "envoy")
+		disconnect = disconnectLine(logged, name)
 		if disconnect != "" {
 			return "", true
 		}

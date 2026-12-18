@@ -45,7 +45,7 @@ func tradeSignIn(ctx context.Context, svc *Service, person string, account store
 		return thumbprint, err
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: raceMachine, Account: account, EndUnrecorded: true,
 	}, google.PersonSubject(person, raceMachine, thumbprint)); err != nil {
 		return thumbprint, err

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"maps"
 	"net/http"
@@ -20,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // brokerRig is a listener's /v1 as a deployment runs it, with every piece of the broker-token
@@ -47,47 +47,60 @@ type brokerRig struct {
 	routes *http.ServeMux
 	broker *ciphertokentest.StubBroker
 	caller *ciphertokentest.Caller
-	logs   *bytes.Buffer
+	logs   *logtest.Buffer
 }
 
 // newBrokerRig opens the stores on one bus, opens the spent-proof bucket through the very call
 // main makes, and mounts /v1 behind apiAuth with no bearer configured: an open listener, which
 // is what a dev box and the dev stack run, so the session binding below is proved where it has
-// to hold rather than behind a bearer that already keeps strangers out.
+// to hold rather than behind a bearer that already keeps strangers out. Its interest and session
+// registries, its Legion agent registry store and its spent-proof bucket take the time left to the
+// shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait, and
+// its routes' and consumer calls' bounds (holdRouteBounds) and its delivery configuration's bounds
+// (holdDeliveryBounds) are held for the same reason.
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
-	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	return newBrokerRigWith(t)
+}
+
+// newBrokerRigWith is newBrokerRig with options on the bus client its stores are opened on
+// (setupPublishTestClient).
+func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
+	t.Helper()
+	client := setupPublishTestClient(t, options...)
+	ctx := testwait.Context(t)
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
-	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err := registry.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("warm the interest and role claim caches: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := sessions.WaitForCacheReady(ready); err != nil {
+	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	// The rig mounts every v1 route, so it needs the delivery the real listener always carries:
-	// the roles/set handler drains the role's kept message through it (runKeptRoleDrain), and the
+	// the roles/set handler drains the role's kept message through it (runTakenRoleDrain), and the
 	// registration route gives the session its own consumer through the session-consumer
 	// connection, a listener without which refuses every registration (consumer_error). It
 	// needs the Legion agent registry too, which the /v1/legion/agents routes read: main always
 	// hands them one (openLegionAgentRegistry), so they read it with no nil check of their own.
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	deps := withRoleClaimDrain(t, &listenerDeps{
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
 		client:       client,
 		registry:     registry,
 		sessions:     sessions,
 		consumers:    setupSessionConsumers(t, client),
 		legionAgents: newLegionAgentRegistry(agents),
-	})
+	}))
+	holdDeliveryBounds(deps.delivery)
 
 	broker := ciphertokentest.NewStubBroker(t)
 	accountFile := filepath.Join(t.TempDir(), "account-token")
@@ -99,11 +112,11 @@ func newBrokerRig(t *testing.T) *brokerRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, "test-machine", logger)
@@ -241,7 +254,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 		if answer.Code != http.StatusUnauthorized {
 			t.Fatalf("a revoked token: status = %d, want 401; body = %s", answer.Code, answer.Body.String())
 		}
-		if _, err := rig.deps.registry.Get(context.Background(), bound); err != nil {
+		if _, err := rig.deps.registry.Get(testwait.Context(t), bound); err != nil {
 			t.Fatalf("read %s's interests after the refusal: %v", bound, err)
 		}
 	})
@@ -282,7 +295,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 			t.Fatalf("DELETE /v1/interests/%s under a token naming %s: status = %d, want 403; body = %s",
 				other, bound, refused.Code, refused.Body.String())
 		}
-		if _, err := rig.deps.registry.Get(context.Background(), other); err != nil {
+		if _, err := rig.deps.registry.Get(testwait.Context(t), other); err != nil {
 			t.Fatalf("read %s's interests after the refusal: %v", other, err)
 		}
 		own := rig.call(t, rig.handler, http.MethodDelete, token, "/v1/interests/"+bound, "")
@@ -298,7 +311,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 			t.Fatalf("DELETE /v1/sessions/%s under a token naming %s: status = %d, want 403; body = %s",
 				other, bound, refused.Code, refused.Body.String())
 		}
-		if _, err := rig.deps.sessions.Refresh(context.Background(), other); err != nil {
+		if _, err := rig.deps.sessions.Refresh(testwait.Context(t), other); err != nil {
 			t.Fatalf("%s's registration after the refusal: %v", other, err)
 		}
 		// The Claude Code /clear handoff's own shape: the client instance id of the process
@@ -377,11 +390,11 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 	agents := rig.deps.legionAgents.store()
 	for _, session := range []string{bound, other} {
-		if _, err := agents.Get(context.Background(), session); !errors.Is(err, legionagents.ErrNotFound) {
+		if _, err := agents.Get(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Fatalf("after the refusals the registry read of %s answered %v, want no entry", session, err)
 		}
 	}
-	if _, found, err := agents.Project(context.Background(), "infra"); err != nil || found {
+	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || found {
 		t.Fatalf("after the refusals the project infra's record is found %t (%v), want none", found, err)
 	}
 
@@ -396,14 +409,14 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 			t.Fatalf("%s under the daemon's bearer: status = %d, body = %s; want 200", write.name, answer.Code, answer.Body.String())
 		}
 	}
-	if _, found, err := agents.Project(context.Background(), "infra"); err != nil || !found {
+	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found {
 		t.Fatalf("after the daemon's writes the project infra's record is found %t (%v), want it stored", found, err)
 	}
 }
 
 // v1RoutePatterns is how many patterns registerV1Routes registers today, each of which the walk
 // below must visit at least once.
-const v1RoutePatterns = 18
+const v1RoutePatterns = 19
 
 // walkSession is where a walk request's path or body names the session its token names.
 const walkSession = "<session>"
@@ -429,6 +442,7 @@ var v1Walk = []struct {
 	{http.MethodPost, "/v1/interests/unsubscribe", "/v1/interests/unsubscribe",
 		`{"session_id":"<session>","topics":["notifications.github.rig"]}`},
 	{http.MethodPost, "/v1/roles/set", "/v1/roles/set", `{"session_id":"<session>","role":"rig-walk-role"}`},
+	{http.MethodPost, "/v1/roles/set-if-holder", "/v1/roles/set-if-holder", `{"session_id":"<session>","role":"rig-walk-role","if_holder_session_id":"<session>"}`},
 	{http.MethodGet, "/v1/roles/rig-walk-role", "/v1/roles/", ""},
 	{http.MethodGet, "/v1/registry/<session>", "/v1/registry/", ""},
 	{http.MethodGet, "/v1/legion/agents?issue=INFRA-3825", "/v1/legion/agents", ""},
@@ -571,7 +585,9 @@ func TestAPIAuthRefusesANarrowedTokenOfEveryKindOnEveryV1Route(t *testing.T) {
 		named           = "ses_rig_named"
 		namedToken      = "access-token-of-a-named-project"
 	)
-	answers := ciphertokentest.NarrowedAnswers(t, rig.caller.JKT(), narrowedSession, time.Now().Add(time.Hour).Unix())
+	// The answers expire at a fixed moment past any run of this row, so each is live wherever the
+	// verifier's clock stands and the row reads no clock to name it.
+	answers := ciphertokentest.NarrowedAnswers(t, rig.caller.JKT(), narrowedSession, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Unix())
 	var refused []walkToken
 	for _, kind := range slices.Sorted(maps.Keys(answers)) {
 		token := "access-token-narrowed-from-a-" + kind
@@ -605,8 +621,10 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 		return spentProofs{kv: kv}
 	}
 	first, second := open(), open()
-	ctx := context.Background()
-	expiry := time.Now().Add(time.Minute)
+	ctx := testwait.Context(t)
+	// The bucket's TTL decides how long a spent proof is kept, and spentProofs reads no expiry of
+	// the proof's own, so any moment stands for it.
+	expiry := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 
 	used, err := first.CheckAndSetDPoPProofUsed(ctx, "jti-rig-1", "jkt", "", "POST", "http://127.0.0.1:9020/v1/messages/send", expiry)
 	if err != nil || used {
@@ -669,7 +687,7 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Authorization", "DPoP some-access-token")
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})},
+	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})},
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).
 		ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable {

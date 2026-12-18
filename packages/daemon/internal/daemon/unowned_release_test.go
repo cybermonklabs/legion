@@ -82,17 +82,14 @@ func (r *idleRig) releaseMark(t *testing.T) (kind, role string) {
 // and the task a claim still holds are read back.
 func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := r.st.Claims(context.Background())
+	c, found, err := r.st.ReadClaim(context.Background(), token)
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
 	}
-	t.Fatalf("no stored claim for %s", token)
-	return supervise.Claim{}
+	return c
 }
 
 // awaitedWake leaves the issue what an earlier release of its pod left behind: the backstop that
@@ -105,9 +102,9 @@ func (r *idleRig) awaitedWake(t *testing.T) {
 		values ('legion', $1, 'implementer', now() + interval '55 minutes')`, r.issue.Key); err != nil {
 		t.Fatalf("arm the earlier release's backstop: %v", err)
 	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at)
-		values (0, 'legion', $1, 'implementer', $2, now())`,
-		r.issue.Key, pods.WakeChecks); err != nil {
+	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+		values (0, 'legion', $1, 'implementer', $3, $2, now())`,
+		r.issue.Key, pods.WakeChecks, string(r.token)); err != nil {
 		t.Fatalf("seed the open resume the earlier release's wake left: %v", err)
 	}
 }
@@ -689,9 +686,10 @@ func TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone(t *testing.T) {
 	}
 }
 
-// issueSandboxSecrets are the seven Secrets an issue's Sandbox owns, named as the sandbox runtime
-// names them: the provisioning Secret `<sandbox>-boot` (secretName) and the Secret
-// `<sandbox>-<role>-boot` of each of the issue's six roles (roleSecretName).
+// issueSandboxSecrets are the Secrets an issue's Sandbox owns under a deployment that defines no
+// role of its own, named as the sandbox runtime names them: the provisioning Secret
+// `<sandbox>-boot` (secretName) and the Secret `<sandbox>-<role>-boot` of each of Legion's six
+// roles (roleSecretName).
 func issueSandboxSecrets(sandbox string) []string {
 	secrets := []string{sandbox + "-boot"}
 	for _, role := range claim.Roles {
@@ -787,7 +785,7 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 				hold, marked, queued, workflow.IdleHoldUnownedSandboxGone)
 		}
 	}
-	// recordedAfterDeletes fails the test unless writes delete each of the seven Secrets of the
+	// recordedAfterDeletes fails the test unless writes delete each of the Secrets of the
 	// Sandbox name, each delete answered status, and then write the release's record, answered OK,
 	// once and after the last delete.
 	recordedAfterDeletes := func(t *testing.T, writes []apiWrite, name string, status int) {
@@ -843,9 +841,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		keptReleased(t, writes.api, name)
 		holds(t, rig, rt)
 
-		// The issue's next launch keeps the Sandbox. The test API runs no controller, so the
-		// launch fails at its wait for the new pod, once it has written its Secrets and its
-		// Running patch, and it sets the Sandbox Suspended again.
+		// The issue's next launch keeps the Sandbox. The controller acknowledges suspension but
+		// creates no pod. The launch fails at its wait for the new pod, once it has written its
+		// Secrets and its Running patch, and it sets the Sandbox Suspended again.
 		prompt := filepath.Join(t.TempDir(), "role.md")
 		if err := os.WriteFile(prompt, []byte("You are the role.\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -855,11 +853,13 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = rig.token, "legion", rig.issue.Tree, rig.issue.Key, claim.RoleImplementer
-		spec.Generation, spec.BootToken = 2, "boot-"+string(rig.token)+"-g2"
+		spec.Generation, spec.BootToken, spec.PhaseCommits = 2, "boot-"+string(rig.token)+"-g2", builtinCommits(claim.RoleImplementer)
 		from = writes.count()
+		stopController := writes.api.runSuspensionOnly(t)
 		if _, err := rt.Spawn(ctx, spec); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 			t.Fatalf("the launch = %v, want it to fail at its wait for the new pod", err)
 		}
+		stopController()
 		launch := writes.since(from)
 		removed := slices.IndexFunc(launch, func(w apiWrite) bool { return w.removesRecord(name) })
 		written := slices.IndexFunc(launch, func(w apiWrite) bool { return w.resource == "secrets" })

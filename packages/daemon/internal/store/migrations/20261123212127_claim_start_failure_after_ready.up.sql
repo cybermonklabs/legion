@@ -21,6 +21,9 @@
 -- There is no down file: migrations here are forward-only, and the column keeps its type and its
 -- readers. An earlier release reads an empty column as no start failure recorded, as it reads a
 -- claim that never failed a start, so a rollback needs nothing put back.
+--
+-- It carries no way back: an earlier release reads an empty column as no start failure recorded, so
+-- a rollback needs nothing put back.
 update claims
 set last_start_failure = ''
 where state in ('ready', 'working', 'idle')

@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
@@ -24,6 +23,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
 import { askQuery, blockQuery } from "./reference-target";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /**
@@ -323,7 +323,7 @@ function body(markdown: string, client: QueryClient = freshClient(), source?: Te
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <MarkdownBody markdown={markdown} source={source} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} source={source} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -452,12 +452,19 @@ test("a link whose words its author wrote keeps them once the comment it names h
   }
 });
 
-test("an issue's and a document's address read as their titles", async () => {
+test("an issue's address reads as its status mark and its key, its title in its name, and a document's as its title", async () => {
   const notes = "dispatch://CORE-1/artifact/notes-md";
   const view = body(`See dispatch://CORE-1 and ${notes}.`);
   try {
-    await waitFor(() =>
-      expect(view.container.textContent).toBe("See CORE-1 Replay the mirror and notes.md.")
+    const issue = await within(view.container).findByRole("link", {
+      name: "CORE-1, In progress, Replay the mirror",
+    });
+    const mark = issue.querySelector("svg[data-status-glyph]");
+    expect(mark).toHaveAttribute("aria-label", "In progress");
+    expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+    expect(issue.textContent?.trim()).toBe("CORE-1");
+    expect(view.container.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "See CORE-1 and notes.md."
     );
     expect(within(view.container).getByRole("link", { name: "notes.md" })).toBeTruthy();
   } finally {

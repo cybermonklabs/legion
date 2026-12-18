@@ -102,14 +102,11 @@ export interface ViewRestore {
 }
 
 /**
- * Times a live view coming back, in the page's own clock rather than the test driver's: install
- * it before the press that opens the view, then read it once the view is in front.
- *
+ * Times a live view coming back in the browser's clock. Install this before opening the view.
  * The first stamp is the first `pointerdown` the page sees after this is installed, taken in the
- * capture phase so it is before any handler of the press runs. The last is the first mutation
- * in which `sessionID`'s view is the one in front with a turn drawn in it, which is the
- * conversation restored. The reader throws while either is missing, so a row never reads a time
- * for something that did not happen.
+ * capture phase before any handler of the press. The last is the first mutation in which
+ * `sessionID`'s view is in front and the requested turn is drawn (any turn if omitted).
+ * The reader throws while either stamp is missing.
  *
  * Between them it stamps the two moments that divide that wait into its three parts, by what
  * the page's one live socket sends and reads: the subscribe frame naming this session going
@@ -121,84 +118,89 @@ export interface ViewRestore {
  */
 export async function watchViewRestore(
   page: Page,
-  sessionID: string
+  sessionID: string,
+  messageId?: string
 ): Promise<() => Promise<ViewRestore>> {
-  await page.evaluate((id) => {
-    const stamps: NonNullable<Window["__dispatchViewRestore"]> = {
-      pressedAt: null,
-      replayAt: null,
-      restoredAt: null,
-      subscribedAt: null,
-    };
-    window.__dispatchViewRestore = stamps;
-    window.addEventListener(
-      "pointerdown",
-      () => {
-        stamps.pressedAt = performance.now();
-      },
-      { capture: true, once: true }
-    );
-
-    // The replay of the subscription the subscribe below names, read where the socket's handler
-    // reads it. Installed only once that subscribe has gone out, so nothing else is on this
-    // path, and taken off again by the frame it waited for.
-    let watchForReplay: (sub: string) => void = () => {};
-    const message = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
-    const readData = message?.get;
-    if (message !== undefined && readData !== undefined) {
-      watchForReplay = (sub) => {
-        Object.defineProperty(MessageEvent.prototype, "data", {
-          ...message,
-          get(this: MessageEvent) {
-            const payload: unknown = readData.call(this);
-            if (
-              typeof payload === "string" &&
-              payload.includes(`"sub":"${sub}"`) &&
-              payload.includes('"event":"replay"')
-            ) {
-              stamps.replayAt = performance.now();
-              Object.defineProperty(MessageEvent.prototype, "data", message);
-            }
-            return payload;
-          },
-        });
+  await page.evaluate(
+    ({ id, messageId }) => {
+      const stamps: NonNullable<Window["__dispatchViewRestore"]> = {
+        pressedAt: null,
+        replayAt: null,
+        restoredAt: null,
+        subscribedAt: null,
       };
-    }
+      window.__dispatchViewRestore = stamps;
+      window.addEventListener(
+        "pointerdown",
+        () => {
+          stamps.pressedAt = performance.now();
+        },
+        { capture: true, once: true }
+      );
 
-    // The subscribe frame that watches this session again (`api/live-socket.ts`'s
-    // `subscribeFrame`), which is the whole of the re-subscribe the page does.
-    const send = WebSocket.prototype.send;
-    WebSocket.prototype.send = function (
-      this: WebSocket,
-      payload: Parameters<WebSocket["send"]>[0]
-    ) {
-      if (
-        typeof payload === "string" &&
-        payload.includes('"kind":"agent"') &&
-        payload.includes(`"session_id":"${id}"`)
-      ) {
-        stamps.subscribedAt = performance.now();
-        WebSocket.prototype.send = send;
-        const sent: unknown = JSON.parse(payload);
-        const sub =
-          typeof sent === "object" && sent !== null && "sub" in sent ? sent.sub : undefined;
-        if (typeof sub === "string") watchForReplay(sub);
+      // The replay of the subscription the subscribe below names, read where the socket's handler
+      // reads it. Installed only once that subscribe has gone out, so nothing else is on this
+      // path, and taken off again by the frame it waited for.
+      let watchForReplay: (sub: string) => void = () => {};
+      const message = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
+      const readData = message?.get;
+      if (message !== undefined && readData !== undefined) {
+        watchForReplay = (sub) => {
+          Object.defineProperty(MessageEvent.prototype, "data", {
+            ...message,
+            get(this: MessageEvent) {
+              const payload: unknown = readData.call(this);
+              if (
+                typeof payload === "string" &&
+                payload.includes(`"sub":"${sub}"`) &&
+                payload.includes('"event":"replay"')
+              ) {
+                stamps.replayAt = performance.now();
+                Object.defineProperty(MessageEvent.prototype, "data", message);
+              }
+              return payload;
+            },
+          });
+        };
       }
-      send.call(this, payload);
-    };
 
-    // The view in front, with a turn drawn in it (`AgentThread` gives each turn its
-    // `data-message-id`): the conversation restored, rather than the box it goes in.
-    const restored =
-      `[data-testid="agent-live-view"][data-session-id="${id}"][data-front="true"] ` +
-      `[data-message-id]`;
-    const observer = new MutationObserver(() => {
-      if (stamps.restoredAt !== null || document.querySelector(restored) === null) return;
-      stamps.restoredAt = performance.now();
-      observer.disconnect();
-    });
-    observer.observe(document, { attributes: true, childList: true, subtree: true });
-  }, sessionID);
+      // The subscribe frame that watches this session again (`api/live-socket.ts`'s
+      // `subscribeFrame`), which is the whole of the re-subscribe the page does.
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (
+        this: WebSocket,
+        payload: Parameters<WebSocket["send"]>[0]
+      ) {
+        if (
+          typeof payload === "string" &&
+          payload.includes('"kind":"agent"') &&
+          payload.includes(`"session_id":"${id}"`)
+        ) {
+          stamps.subscribedAt = performance.now();
+          WebSocket.prototype.send = send;
+          const sent: unknown = JSON.parse(payload);
+          const sub =
+            typeof sent === "object" && sent !== null && "sub" in sent ? sent.sub : undefined;
+          if (typeof sub === "string") watchForReplay(sub);
+        }
+        send.call(this, payload);
+      };
+
+      // AgentThread gives each drawn turn its own `data-message-id`.
+      const restored =
+        `[data-testid="agent-live-view"][data-session-id="${id}"][data-front="true"] ` +
+        (messageId === undefined
+          ? "[data-message-id]"
+          : `[data-message-id="${CSS.escape(messageId)}"]`);
+      const observer = new MutationObserver(() => {
+        if (stamps.restoredAt !== null || document.querySelector(restored) === null) return;
+        stamps.restoredAt = performance.now();
+        observer.disconnect();
+      });
+      observer.observe(document, { attributes: true, childList: true, subtree: true });
+    },
+    { id: sessionID, messageId }
+  );
   return () =>
     page.evaluate(() => {
       const stamps = window.__dispatchViewRestore;

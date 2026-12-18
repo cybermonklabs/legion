@@ -40,6 +40,7 @@ func unkeyedTrustDigest(environ []string, caPEM string) string {
 // the digits a plain hash of the same trust gives. The wgetrc lines are checked to hold the
 // planted password first, so the plain hash is one a guess of that password would reproduce.
 func TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess(t *testing.T) {
+	t.Parallel()
 	wgetrc, secrets := inheritedWgetrc(t)
 	environ := []string{"XDG_RUNTIME_DIR=" + t.TempDir(), wgetrc}
 	release := testRelease("AIRLOCK_ME", []string{"api.example.com"}, nil)
@@ -79,6 +80,7 @@ func TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess(t *testing.T) {
 // go, which a zero byte between the two inputs does not tell apart. The control: the same pair
 // takes the same name.
 func TestProxyTrustDirNameTellsTheBundleFromTheWgetrc(t *testing.T) {
+	t.Parallel()
 	key := bytes.Repeat([]byte{0x5a}, proxyTrustKeyLen)
 	for _, pair := range [][2][2]string{
 		{{"ab", "c"}, {"a", "bc"}},
@@ -99,6 +101,7 @@ func TestProxyTrustDirNameTellsTheBundleFromTheWgetrc(t *testing.T) {
 // root with no key gets one this user alone can read, which names the same trust otherwise than
 // another root's key does: the name follows the key, not the trust alone.
 func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
+	t.Parallel()
 	release := testRelease("AIRLOCK_ME", nil, nil)
 	planted := bytes.Repeat([]byte{0x5a}, proxyTrustKeyLen)
 	runtimeDir := t.TempDir()
@@ -156,6 +159,7 @@ func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 // rule is checkAirlockRoot's, so the controls, a 32-byte file of mode 0600 and one of mode 0400,
 // are used.
 func TestProxyTrustDirKeyRefusesAKeyItDidNotWrite(t *testing.T) {
+	t.Parallel()
 	good := bytes.Repeat([]byte{0x5a}, proxyTrustKeyLen)
 	elsewhere := writeLoginFile(t, "key", string(good))
 	for _, row := range []struct {
@@ -234,6 +238,7 @@ func writeKey(data []byte, perm os.FileMode) func(t *testing.T, path string) {
 // the control, the same file owned by this user, is used. The owner is one a test cannot make,
 // so fileOwner stands it in for the key file alone.
 func TestProxyTrustDirKeyRefusesAKeyAnotherUserOwns(t *testing.T) {
+	// Not parallel: swaps fileOwner
 	stranger := os.Getuid() + 4242
 	for _, row := range []struct {
 		name    string
@@ -283,6 +288,7 @@ func TestProxyTrustDirKeyRefusesAKeyAnotherUserOwns(t *testing.T) {
 // reason and the way out, and leaves no key, no temporary key and no grant directory behind.
 // proxyTrustKeyLink stands the file system in.
 func TestProxyTrustDirKeyNamesTheReasonWhereTheRootTakesNoHardLink(t *testing.T) {
+	// Not parallel: swaps proxyTrustKeyLink
 	for _, row := range []struct {
 		name string
 		err  error
@@ -321,6 +327,7 @@ func TestProxyTrustDirKeyNamesTheReasonWhereTheRootTakesNoHardLink(t *testing.T)
 // a build can take, as it does a build directory, and leaves a young one, which may be a run in
 // flight, the key itself, and a file it does not recognize.
 func TestTidyAirlockDirsSweepsAKeyLeftOverByAKilledRun(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	now := time.Now()
 	long := now.Add(-2 * airlockBuildLifetime)

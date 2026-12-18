@@ -1,9 +1,11 @@
-/** The Inbox's reading of an open approval on the layout layer's stress seed (`e2e/layout-seed.ts`),
- *  read for one fact the layout rule's own rows (`e2e/layout-rule.stub.e2e.ts`) do not read: from
- *  the moment the reader opens the approval until its document's text is drawn, the pane's content
- *  never grows shorter, so nothing above a reader's place in it moves (point 6 of "Layout" in
- *  `web/src/AGENTS.md`). The row reads what the page draws from its answers, so it runs against its
- *  recording (packages/dispatch/README.md, "The stubbed layer"); re-record after a change to the
+/** @stack stub
+ *  The Inbox's reading of an open approval on the layout layer's stress seed
+ *  (`e2e/layout-seed.ts`), read for one fact the layout rule's own rows
+ *  (`e2e/layout-rule.stub.e2e.ts`) do not read: from the moment the reader opens the approval
+ *  until its document's text is drawn, the pane's content never grows shorter, so nothing
+ *  above a reader's place in it moves (point 6 of "Layout" in `web/src/AGENTS.md`). The row
+ *  reads what the page draws from its answers, so it runs against its recording
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record after a change to the
  *  stress layer or to what the page reads: `bun run e2e:stub:record -- inbox-approval-layout.stub`. */
 import { expect, type Page } from "@playwright/test";
 
@@ -113,8 +115,9 @@ async function framesDrawn(page: Page, count: number): Promise<void> {
   }, count);
 }
 
-/** The box under the request's question, which holds the skeleton and then the document. */
-const BOX = '[data-testid="pane-approval-question"] + *';
+/** The box under the request's question and its replies, which holds the skeleton and then the
+ *  document. */
+const BOX = "[data-approval-held]";
 
 /** The box's height once ten frames have laid out and observed each change of its width, in two
  *  steps: `window`, at the open width and after the reader resizes the window to each of

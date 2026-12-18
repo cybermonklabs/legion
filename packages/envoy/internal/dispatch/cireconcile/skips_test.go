@@ -14,7 +14,7 @@ import (
 // gave up on, so every later pass would read GitHub in full and record nothing until a restart.
 func TestNoBucketYetNoPass(t *testing.T) {
 	t.Parallel()
-	h := newHarnessBeforeTheListener(t, reviewerAppID)
+	h := newHarnessBeforeTheListener(t, verdictAppID)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
@@ -45,7 +45,9 @@ func TestNoBucketYetNoPass(t *testing.T) {
 		t.Fatalf("a pass that bound no writer stamped the head read at %s", read)
 	}
 
-	// The listener boots and makes the bucket, as it does on its own clock.
+	// The listener boots and the bucket arrives with it, on its own clock: its store makes the
+	// bucket here on a fixture's connection (startListener), as `envoy-infra buckets` makes a
+	// deployment's before its listener starts.
 	h.startListener()
 	settlements := h.subscribe()
 

@@ -82,6 +82,7 @@ func withSettings(environ []string, more ...string) []string {
 // store that holds one of the two still gets the bundle. A release with no root that parses is no
 // root the store trusts.
 func TestProxyRootsTrustedOnlyWhenTheStoreHoldsEveryRoot(t *testing.T) {
+	t.Parallel()
 	newRoot, oldRoot := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test old authority")
 	settings := proxyStoreSettings(t, writeLoginFile(t, "settings.pem", oldRoot+newRoot))
 	for _, row := range []struct {
@@ -119,6 +120,7 @@ func TestProxyRootsTrustedOnlyWhenTheStoreHoldsEveryRoot(t *testing.T) {
 // fails every HTTPS request. UV_SYSTEM_CERTS is on as uv reads it: 1, t, true, y, yes or on in
 // any case (uv 0.13.5).
 func TestProxyRootsTrustedOnlyWhereEveryClientReadsTheStore(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	file := writeLoginFile(t, "system.pem", root)
@@ -167,6 +169,7 @@ func TestProxyRootsTrustedOnlyWhereEveryClientReadsTheStore(t *testing.T) {
 // it naming a file that holds the root, git never reads that gitconfig's value, and the bundle is
 // skipped.
 func TestProxyRootsTrustedLeavesGitsConfigToGitSSLCAInfo(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -195,6 +198,7 @@ func TestProxyRootsTrustedLeavesGitsConfigToGitSSLCAInfo(t *testing.T) {
 // whatever this process finds under it: a trust variable, WGETRC, SYSTEM_WGETRC, a HOME whose
 // .wgetrc wget would read, or a wgetrc's ca_directory.
 func TestProxyRootsTrustedCountsNoRelativePath(t *testing.T) {
+	// Not parallel: t.Chdir; swaps systemWgetrcFile
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -248,6 +252,7 @@ func TestProxyRootsTrustedCountsNoRelativePath(t *testing.T) {
 // GIT_SSL_CAINFO is the empty CA file git then reads, which fails every HTTPS request. Any
 // SSL_CERT_DIR at all gets the bundle (the rows at the end say why).
 func TestProxyRootsTrustedReadsTheTrustVariablesTheCommandHas(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	without := writeLoginFile(t, "private.pem", other)
@@ -307,6 +312,7 @@ func TestProxyRootsTrustedReadsTheTrustVariablesTheCommandHas(t *testing.T) {
 // nothing away; and a wgetrc or a directory this process cannot read is one it cannot vouch for.
 // wget ignores case, '_' and '-' in a command's name, and skips a line that opens with '#'.
 func TestProxyRootsTrustedReadsTheWgetrcTheCommandHas(t *testing.T) {
+	t.Parallel()
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -352,6 +358,7 @@ func TestProxyRootsTrustedReadsTheWgetrcTheCommandHas(t *testing.T) {
 // otherwise, and then the user's: the file WGETRC names, or ~/.wgetrc when WGETRC is unset or
 // empty. A later ca_directory wins over an earlier one (measured with wget 1.25.0 and 1.21.4).
 func TestProxyRootsTrustedReadsWgetsStartupFilesInWgetsOrder(t *testing.T) {
+	// Not parallel: swaps systemWgetrcFile
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -398,6 +405,7 @@ func TestProxyRootsTrustedReadsWgetsStartupFilesInWgetsOrder(t *testing.T) {
 // $HOME/.wgetrc when HOME is set, even empty (wget joins the two with '/', so an empty HOME reads
 // /.wgetrc), and the password database's home only when HOME is unset.
 func TestHomeWgetrcIsTheFileWgetReads(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		environ []string
@@ -424,6 +432,7 @@ func TestHomeWgetrcIsTheFileWgetReads(t *testing.T) {
 // proxyCertDirMaxBytes in all, is one this cannot vouch for. A subdirectory adds nothing, and a
 // file over the bound is skipped.
 func TestProxyRootsTrustedReadsACertificateDirectoryInBounds(t *testing.T) {
+	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -503,6 +512,7 @@ func useSystemTrustFiles(t *testing.T, paths ...string) {
 // wget read it: a missing one is passed over, and one that is there but cannot be read is a store
 // that trusts nothing, not a reason to read the next.
 func TestPrepareAirlockLeavesTheTrustAloneWhereTheSystemStoreHoldsTheRoot(t *testing.T) {
+	// Not parallel: swaps systemTrustFiles (useSystemTrustFiles)
 	newRoot, oldRoot, private := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test old authority"), proxyTestRoot(t, "test private authority")
 	withoutRoot := writeLoginFile(t, "private.pem", private)
 	withRoot := writeLoginFile(t, "private-and-root.pem", private+newRoot)

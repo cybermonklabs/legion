@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -30,7 +31,7 @@ import (
 func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	var started, refusing atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !started.Load() {
@@ -44,7 +45,7 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(listener.Close)
-	send := func(attempt githubapptest.Attempt) int {
+	send := func(attempt githubtest.Attempt) int {
 		req, err := http.NewRequest(http.MethodPost, listener.URL+"/webhook/github", bytes.NewReader(attempt.Payload))
 		if err != nil {
 			t.Fatalf("build delivery: %v", err)
@@ -59,8 +60,8 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 		_ = resp.Body.Close()
 		return resp.StatusCode
 	}
-	key, pemText := githubapptest.Key(t)
-	github := githubapptest.NewWebhook(t, &key.PublicKey, "Iv1.integration", send)
+	key, pemText := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.integration", send)
 
 	review := []byte(`{
 		"action": "submitted",
@@ -69,21 +70,21 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 		"review": {"state": "approved", "body": "ship it", "commit_id": "abcdef1234567890abcdef1234567890abcdef12", "user": {"login": "reviewer"}},
 		"sender": {"login": "reviewer", "type": "User"}
 	}`)
-	whileStarting := githubapptest.Attempt{GUID: "delivery-while-starting", Event: "pull_request_review", Payload: review}
+	whileStarting := githubtest.Attempt{GUID: "delivery-while-starting", Event: "pull_request_review", Payload: review}
 	if code := send(whileStarting); code != http.StatusServiceUnavailable {
 		t.Fatalf("delivery while starting answered %d, want 503", code)
 	}
 	refused := github.Record(whileStarting, "submitted", 7, http.StatusServiceUnavailable, time.Now().Add(-3*time.Minute))
 
 	started.Store(true)
-	tooLate := githubapptest.Attempt{GUID: "delivery-too-late", Event: "pull_request_review", Payload: review}
+	tooLate := githubtest.Attempt{GUID: "delivery-too-late", Event: "pull_request_review", Payload: review}
 	if code := send(tooLate); code != http.StatusOK {
 		t.Fatalf("delivery after start answered %d, want 200", code)
 	}
 	late := github.Record(tooLate, "submitted", 7, http.StatusGatewayTimeout, time.Now().Add(-2*time.Minute))
 
 	refusing.Store(true)
-	unreadable := githubapptest.Attempt{GUID: "delivery-refused", Event: "pull_request_review", Payload: review}
+	unreadable := githubtest.Attempt{GUID: "delivery-refused", Event: "pull_request_review", Payload: review}
 	if code := send(unreadable); code != http.StatusBadRequest {
 		t.Fatalf("delivery to the refusing build answered %d, want 400", code)
 	}
@@ -98,7 +99,7 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	sweeper := &redeliver.Sweeper{GitHub: client, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("sweep: %v", err)

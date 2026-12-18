@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// postWriteEventTypes are the nine event types a write of a comment or a message appends, the
-// ones a reader of the feed most often leaves out.
+// postWriteEventTypes are event types a write of a comment or a message appends, including
+// receipts a reader of the feed may leave out along with the posts.
 var postWriteEventTypes = []string{
 	"comment.created", "comment.edited", "comment.deleted", "comment.answered",
 	"message.created", "message.edited", "message.deleted", "message.answered", "message.accepted",
+	"message.withdrawn",
 }
 
 // pagedEvent is the part of an event a feed answers that these tests compare: which event it is,
@@ -86,9 +87,9 @@ func pagedEventsOf(appended ...model.Event) []pagedEvent {
 	return page
 }
 
-// Each type exclude_types names is gone from the issue's feed, one type, two or all nine a post's
-// writes append, and every other event stays where it was. A blank exclude_types is no filter:
-// the answer is the whole feed's, byte for byte.
+// Each type exclude_types names is gone from the issue's feed, whether it names one, two or
+// every post and receipt type in the fixture. Every other event stays where it was.
+// A blank exclude_types is no filter: the answer is the whole feed's, byte for byte.
 func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

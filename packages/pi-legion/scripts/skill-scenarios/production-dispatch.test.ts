@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   checkoutAbove,
@@ -115,6 +116,7 @@ test("a read is one GET with the bearer and nothing else", async () => {
   expect(sent[0]?.url.toString()).toBe("http://dispatch.test/api/v1/issues/ACME-1/comments");
   expect(sent[0]?.init.method).toBe("GET");
   expect(sent[0]?.init.body).toBeUndefined();
+  expect(sent[0]?.init.redirect).toBe("manual");
   expect(sent[0]?.init.headers).toEqual({
     Accept: "application/json",
     Authorization: `Bearer ${DISPATCH_TOKEN}`,
@@ -161,6 +163,63 @@ test("a 429 or a 5xx is read again, and another status fails naming the read", a
   await expect(missing.issue("ACME-9")).rejects.toThrow(
     "GET /api/v1/issues/ACME-9 answered 404 NOT_FOUND: issue not found"
   );
+});
+
+test("a redirect is refused once without sending a request to its destination", async () => {
+  const requests: string[] = [];
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      requests.push(pathname);
+      if (pathname === "/redirected") return json([]);
+      return Response.redirect(new URL("/redirected", request.url).toString(), 302);
+    },
+  });
+  const waits: number[] = [];
+  try {
+    const dispatch = new ProductionDispatch(
+      { ...credentials, url: server.url.origin },
+      fetch,
+      async (ms) => {
+        waits.push(ms);
+      }
+    );
+    const refusal = await dispatch.issues().catch((error: unknown) => error);
+    expect(requests).toEqual(["/api/v1/issues"]);
+    expect(waits).toEqual([]);
+    expect(refusal).toEqual(
+      new Error("GET /api/v1/issues answered 302; redirects are not followed")
+    );
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a redirect body is cancelled without reading or retrying it", async () => {
+  let cancelled = false;
+  let read = false;
+  const body = new ReadableStream(
+    {
+      pull(controller) {
+        read = true;
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  const { fetch, sent } = fakeFetch(() => new Response(body, { status: 307 }));
+  const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
+  await expect(dispatch.issues()).rejects.toThrow(
+    "GET /api/v1/issues answered 307; redirects are not followed"
+  );
+  expect(cancelled).toBe(true);
+  expect(read).toBe(false);
+  expect(sent).toHaveLength(1);
 });
 
 // An outage (`@legion/contracts/http-status`: a 5xx, a 408 or a 429) is no answer about the read:

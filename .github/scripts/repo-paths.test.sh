@@ -14,7 +14,7 @@
 # case, so what is tested is what a workflow step gets.
 #
 # Run from anywhere: .github/scripts/repo-paths.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:repo_paths_test, in a test leg of ci.yaml.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -25,9 +25,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# paths <repository> [key]: runs the script under test with GITHUB_REPOSITORY set to <repository>,
-# or with it removed from the environment when <repository> is the word `unset`. Leaves its stdout
-# in `out`, its stderr in `err` and its exit code in `rc`. Not a subshell, so all three survive.
 paths() {
   local repository="$1"
   shift
@@ -42,7 +39,6 @@ paths() {
   err=$(cat "$work/stderr")
 }
 
-# value_of <key>: the value `out`'s `key=value` line carries, empty when there is no such line.
 value_of() {
   local line
   line=$(grep -m1 -- "^$1=" <<< "$out") || true

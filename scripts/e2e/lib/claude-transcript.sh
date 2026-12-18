@@ -1,11 +1,9 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables below are the caller's (listed below)
 # What a Claude Code backend proof reads in its implementer's transcript: Claude Code's own session
-# JSONL, one entry per line, that the implementer's generation writes as it works. Shared by
-# claude-backend-tmux.sh, whose transcript is a file on the devbox, and claude-backend-sandbox.sh,
-# whose transcript is a file on the implementer pod's own disk. Each judges the same entries; only
-# the way it reads the file's bytes is its own.
+# JSONL, one entry per line, that the implementer's generation writes as it works. Used by
+# claude-backend-tmux.sh, whose transcript is a file on the devbox.
 #
-# Sourced after lib/workflow.sh (both callers source both), whose wait_for_phase, role_handoff,
+# Sourced after lib/workflow.sh, whose wait_for_phase, role_handoff,
 # assert_round_handoff, assert_handoff_record and smoke_commit_files the functions below call. The
 # caller sets (beside note and fail):
 #   issue         the proof's issue, whose implementer handoff implementer_handoff reads
@@ -117,7 +115,7 @@ assert_implementer_handoff() {
   assert_handoff_record "$issue" implementer implementing 0
   files=$(smoke_commit_files "$commit") || exit 1
   ! grep -q '^\.legion/' <<<"$files" || fail "the implementer's commit $commit changes files under .legion/, where no handoff goes now: $(tr '\n' ' ' <<<"$files")"
-  open_prs=$(gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq length) ||
+  open_prs=$(gh pr list -R "$repo" --state open --head "legion/$issue" --json number --jq length) ||
     fail "could not list the open pull requests on $repo branch legion/$issue"
   [ "$open_prs" = 1 ] || fail "$repo has $open_prs open pull requests on legion/$issue at the implementer's completion, want exactly 1"
   legion_handoff_in || fail "the transcript $transcript holds no successful legion handoff_complete call"
