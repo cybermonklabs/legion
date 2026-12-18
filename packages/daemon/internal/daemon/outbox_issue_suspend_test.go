@@ -1238,7 +1238,9 @@ func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.Supe
 // look is the one start an issue out of the workflow still runs — and this arrangement is the
 // one that fence alone governs. The role the check records comes back in the stand-in runtime,
 // the claim records the row as its newest start, and the issue is still done when the look is
-// running: a look runs behind the close rather than reopening the issue.
+// running: a look runs behind the close rather than reopening the issue. The implementer's claim
+// is queued over the session it kept, so the look's start provisions its workspace before it
+// relaunches it (outbox's supervise), as every start of such a claim does.
 func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1253,7 +1255,10 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := queuedImplementer(t, sup, root)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
+		}}}
 
 	row := checkStart(t, root, 1)
 	if err := runner.execute(ctx, row); err != nil {

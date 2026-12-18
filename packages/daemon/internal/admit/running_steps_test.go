@@ -382,7 +382,7 @@ func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 	}
 	tester, reviewer := agentToken(t, member, "tester"), agentToken(t, member, "reviewer")
 	putClaimRow(t, pool, rmRoot, member, tester, claim.RoleTester, 1, "working")
-	putClaimRow(t, pool, rmRoot, member, reviewer, claim.RoleReviewer, 1, "suspended")
+	putClaimRow(t, pool, rmRoot, member, reviewer, claim.RoleReviewer, 1, "queued")
 	inTx(t, pool, func(tx pgx.Tx) {
 		current := issue(t, pool, member)
 		steps, err := admission.readSteps(t.Context(), tx, []record.Issue{current})

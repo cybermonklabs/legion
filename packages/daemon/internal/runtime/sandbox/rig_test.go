@@ -371,14 +371,14 @@ func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 // fakeStore is the runtime's durable state, in memory: every tree is live (its lifecycle open)
 // unless closed says its cleanup confirmed, a claim of an issue runs a process only when running
 // names it, in the tree it names, an issue's Sandbox belongs to a tree only when homes names it
-// (to none otherwise), and a claim is stored unretired only when unretired names it. The store's
+// (to none otherwise), and a claim is stored live only when live names it. The store's
 // own rule for a Sandbox's home is held by its tests (store.IssueSandboxHome); here a test sets it.
 type fakeStore struct {
 	mu        sync.Mutex
 	closed    map[string]bool
 	running   map[string]runningClaim
 	homes     map[string]string
-	unretired map[claim.Token]bool
+	live      map[claim.Token]bool
 	claims    []supervise.Claim
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
@@ -425,7 +425,7 @@ type runningClaim struct{ tree, claim string }
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
-		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		live: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
 	}
 }
 
@@ -460,10 +460,10 @@ func (s *fakeStore) plan(issue string, agents map[claim.Agent]claim.Role) {
 	s.agents[issue] = agents
 }
 
-func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
+func (s *fakeStore) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.unretired[token], nil
+	return s.live[token], nil
 }
 
 func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
@@ -488,19 +488,19 @@ func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.C
 	return c, found, nil
 }
 
-// admit records token's claim as stored and unretired, as the supervisor writes it before its
-// launch begins (supervise.Machine.launchAfter).
+// admit records token's claim as stored and live, as the supervisor writes it before its launch
+// begins (supervise.Machine.launchAfter).
 func (s *fakeStore) admit(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unretired[token] = true
+	s.live[token] = true
 }
 
-// retire records token's claim as retired.
-func (s *fakeStore) retire(token claim.Token) {
+// forget records token's claim as gone from the store.
+func (s *fakeStore) forget(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.unretired, token)
+	delete(s.live, token)
 }
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {

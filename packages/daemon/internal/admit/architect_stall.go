@@ -308,7 +308,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 // stood so more than workflow.NoTurnBound since the moment the arm counts it from
 // (tookNothingSince): while the claim's agent is up to take a prompt, the later of when a task of
 // that entry was first queued to the claim and that agent's last ready; for a task no let-go took
-// back, held by a claim that is queued, failed or retired, when that task was first queued;
+// back, held by a claim that is queued or failed, when that task was first queued;
 // and in every case no earlier than the end of the project's latest pause (floor). While the
 // claim's agent is not up, which is where a launch the wake pacing has parked stands, it counts
 // nothing. The pause keeps such a task unsent (supervise's sendPending), and stops at its ready
@@ -393,7 +393,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 // confirming it raises the arm. A task first queued while the agent was up is counted from that
 // queueing, and one queued before a relaunch is counted from the relaunched agent's ready.
 //
-// In launch_uncertain, launching, shim_connected and registered a launch is under way and no
+// In launching, shim_connected and registered a launch is under way and no
 // agent is up to take a prompt yet, so the task counts nothing. A launch the wake pacing has
 // parked stands there (supervise's waitOnMachine persists the claim launching), and the pacing
 // lets launches out at its rate (worker_wakes_per_minute, 8 by default, one every 7.5 seconds).
@@ -410,11 +410,11 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 // QueuedAt, clears its confirmation and marks it, and the task waits for the relaunch to
 // send it again, whose ready counts it again. The mark is never cleared, so a task a later refusal
 // takes back again is still counted from that ready, which is then the later moment anyway. In
-// a queued, a failed or a retired claim such a task counts nothing: none of them has a process,
-// and no start reaches it without a launch, whose ready counts it again or, for a failed or a
-// retired claim, the second arm's reading.
+// a queued or a failed claim such a task counts nothing: neither has a process,
+// and no start reaches it without a launch, whose ready counts it again or, for a failed
+// claim, the second arm's reading.
 //
-// A task no let-go took back, held by a queued, failed or retired claim, is counted from the
+// A task no let-go took back, held by a queued or failed claim, is counted from the
 // first queueing of its entry: no turn ever confirmed it, so the architect took nothing of it,
 // and a failed claim that holds it raises the second arm beside this one. A queued claim runs no
 // process and no launch of it is under way, which is where every end of a session leaves a claim
@@ -455,8 +455,13 @@ func firstQueued(held record.RoleClaim) time.Time {
 
 // architectClaimUnreachable is the second arm: the root is in the workflow, no start of its run is
 // the daemon's next move for its architect (workflow.ArchitectRelaunchOf), and either its
-// architect's claim is failed or retired, or the root holds no architect claim at all while the
-// work of its entry has stood more than workflow.NoTurnBound. It answers what the record
+// architect's claim is failed, or the root holds no architect claim at all while the work of its
+// entry has stood more than workflow.NoTurnBound. A queued claim with a session — its session
+// ended, kept, still holding its role — is reachable: a message to it queues an ordinary start of
+// its run (workflow's wakeRow), which wakes it (Main's ruling on INFRA-3570, 2026-12-18). So the
+// arm names such a claim only once that wake has failed: a start of its run has run against it and
+// ended without success, refused or unable to start (workflow.RelaunchFailing); a launch that fails
+// after its spawn leaves the claim failed, which the failed case reads. It answers what the record
 // says, and "" for a root it does not read. Both stretches of time it reads, a queued start's age
 // and the time the work of the entry has stood, are counted from no earlier than the end of the
 // project's latest pause (floor): the pause held every start, so none of them could run while it
@@ -464,13 +469,14 @@ func firstQueued(held record.RoleClaim) time.Time {
 //
 // workflow.ArchitectRelaunchOf decides which start of the run is the daemon's next move, and the
 // pass's own start (sent) is one too. The arm waits while such a start stands because the
-// outbox's start of a failed or a retired claim relaunches it, on the session it kept, or a new
+// outbox's start of a failed or a queued claim relaunches it, on the session it kept, or a new
 // one once supervise's Machine.forgetSession has dropped that (an architect's start asks for no
 // new session): a
 // controller woken for that claim would take `fresh_session`, which discards the session that
 // start resumes, and the mark the wake writes would leave a real failure later in the run waking
-// nobody. Every re-admission of a closed tree makes that shape, since the linger's end retires the
-// architect's claim and the promotion queues its start in the same pass that reads this arm. A
+// nobody. Every re-admission of a closed tree makes that shape, since the linger's end ends the
+// architect's session, leaving its claim queued, and the promotion queues its start in the same
+// pass that reads this arm. A
 // claim whose start has run against it and failed, or whose start has stood owed past the bound,
 // is the failure no further send cures, which R7's second arm names (the architect's reading of R7
 // at dispatch://INFRA-2614, measured by its tester on the whole daemon).
@@ -480,21 +486,21 @@ func firstQueued(held record.RoleClaim) time.Time {
 // The daemon queues no start of its architect while it waits, since the sweep's reach leaves such
 // a root out (workflow.ArchitectAtWork), and the answer to the wait queues the next one
 // (workflow.Engine.ResumeAwaitedRoot), which the outbox runs against a failed claim with a retry
-// and against a retired one with its workspace provisioned again and a retry. Until that answer
+// and against a queued one with its workspace provisioned again and a relaunch. Until that answer
 // no send cures the claim, so the controller is told the tree has no architect that can run while
 // it waits.
 //
 // That wake spends the arm's one mark for the root's run (record.Store.TellArchitectsStalled keys
 // it by issue, tree, generation and arm), and the answer starts no new run: the resume raises the
 // architect's entry and not the root's generation. So when the start the answer queues runs
-// against the claim and leaves it failed or retired (workflow.RelaunchFailing), the arm holds
+// against the claim and leaves it failed or queued (workflow.RelaunchFailing), the arm holds
 // again and wakes nobody, as R7's once per root and generation says. The state still lists it
 // (ArchitectStallArms reads no mark).
 //
 // The reason of a claim says which case holds: the start of its run has run against it and left
-// it failed or retired, or no start of its run queued inside the bound waits to relaunch it. A
-// root with no claim has no start that ran against a claim, so its reason says only that no start
-// queued inside the bound waits to create one.
+// it failed or queued, or no start of its run queued inside the bound waits to relaunch a failed
+// one. A root with no claim has no start that ran against a claim, so its reason says only that no
+// start queued inside the bound waits to create one.
 //
 // run is the reading the pass made before its sends, so where the pass itself wrote the start of
 // a root with no claim (sent) the wake still stands — a root with no claim that long is stalled
@@ -505,11 +511,13 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 		return ""
 	}
 	held := run.Claim
-	if held != nil && held.State != supervise.StateFailed {
+	reachable := held != nil && held.State == supervise.StateQueued && held.Session != ""
+	if held != nil && held.State != supervise.StateFailed && !reachable {
 		return ""
 	}
 	relaunch := workflow.ArchitectRelaunchOf(run, root, floor.at, now)
-	if relaunch == workflow.RelaunchNext {
+	if relaunch == workflow.RelaunchNext || (reachable && relaunch != workflow.RelaunchFailing) {
+		// A queued claim a message wakes is reached unless its wake's start has failed.
 		return ""
 	}
 	var waits string

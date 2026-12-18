@@ -81,7 +81,7 @@ const pauseRigReason = "the model provider is refusing every request"
 // runtime: whether the runtime still holds an issue's Sandbox, the read of a pod's workspace (the
 // embedded fake's WorkspaceWork), and the issue-level teardowns, a release's (ReleaseIssue) and a
 // close's (SuspendIssue), whose every deletion it records. IssuePod and IssueKeepsVolume are the
-// embedded fake's.
+// embedded fake's. A test may hold the next stop of a claim's process in the runtime (gateStop).
 type pauseRuntime struct {
 	*fake.Runtime
 	clock *waveClock
@@ -92,15 +92,60 @@ type pauseRuntime struct {
 	// deleted is every issue whose pod a teardown deleted, in order. The workspace reads a release
 	// asked for are the embedded fake's (WorkspaceWork), which answers no work.
 	deleted []string
+	// stopGates is each claim whose next stop of its process (Suspend) the runtime holds until the
+	// test lets it go on (gateStop).
+	stopGates map[claim.Token]*stopGate
+}
+
+// stopGate is one held stop of a claim's process: entered is closed once the stop has reached the
+// runtime, and the stop goes on once release is closed.
+type stopGate struct {
+	entered, release chan struct{}
+	once             sync.Once
 }
 
 func newPauseRuntime(clock *waveClock) *pauseRuntime {
-	rt := &pauseRuntime{Runtime: fake.NewRuntime(), clock: clock, sandboxes: map[string]bool{}}
+	rt := &pauseRuntime{Runtime: fake.NewRuntime(), clock: clock, sandboxes: map[string]bool{},
+		stopGates: map[claim.Token]*stopGate{}}
 	// A pods runtime provisions each claim's workspace itself, so the daemon clones and fetches
 	// nothing for a launch, as the Sandbox runtime does.
 	rt.InPod = true
 	rt.Now = clock.Now
 	return rt
+}
+
+// gateStop holds the runtime's next stop of token's process (Suspend) until release is called,
+// as supervise's gatedRuntime holds one, so the test can keep an end's runtime call running
+// across a moment it chooses: a decision that ends the claim's session holds its machine for as
+// long. It answers a channel closed once that stop has reached the runtime, and the release, which
+// the test's end calls too.
+func (r *pauseRuntime) gateStop(t *testing.T, token claim.Token) (entered <-chan struct{}, release func()) {
+	t.Helper()
+	gate := &stopGate{entered: make(chan struct{}), release: make(chan struct{})}
+	r.mu.Lock()
+	r.stopGates[token] = gate
+	r.mu.Unlock()
+	release = func() { gate.once.Do(func() { close(gate.release) }) }
+	t.Cleanup(release)
+	return gate.entered, release
+}
+
+// Suspend is the embedded fake's stop, held first where the test gated the claim's next stop
+// (gateStop).
+func (r *pauseRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	r.mu.Lock()
+	gate := r.stopGates[loc.Claim]
+	delete(r.stopGates, loc.Claim)
+	r.mu.Unlock()
+	if gate != nil {
+		close(gate.entered)
+		select {
+		case <-gate.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.Runtime.Suspend(ctx, loc)
 }
 
 // Spawn and Resume record the launch once the embedded fake has answered, so the fake's own
@@ -750,16 +795,40 @@ func (r *pauseDaemonRig) awaitPasses() {
 	time.Sleep(2 * pauseRigTick)
 }
 
-// awaitFullSweep waits until one whole pass of the daemon's sweep has run since the call
-// (supervision.reconcileOrphans, which decides the update rounds): two more passes have begun,
-// each with its runtime's ReconcileOrphans, and passes run one after another, so the first of them
-// read the clock after the call and has ended. A check that the sweep replaced
-// nothing reads what that pass did not do.
+// awaitFullSweep waits until one whole pass of the daemon's orphan sweep has run since the call
+// (supervision.reconcileOrphans, which makes no update round's decision): two more passes have
+// begun, each with its runtime's ReconcileOrphans, and passes run one after another, so the first
+// of them read the clock after the call and has ended. A check that the sweep launched nothing
+// reads what that pass did not do. A check of what the update rounds did not do waits for
+// awaitFullPodUpdateWalk instead.
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
 	before := len(r.rt.CallsOf("ReconcileOrphans"))
 	r.eventually("a whole pass of the daemon's sweep after this moment", func() bool {
 		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+2
+	})
+}
+
+// awaitFullPodUpdateWalk waits until one whole walk of the daemon's pod-update scheduler has run
+// since the call, with every replacement it started ended (schedulePodUpdates): of two walks the
+// scheduler logged complete after the call, the second began after the call, and each logs how
+// many replacements are active once it has started them, so zero on the last one means every
+// replacement those walks started has finished its record and posted its ends. A check that the
+// walk replaced nothing reads what that walk did not do.
+func (r *pauseDaemonRig) awaitFullPodUpdateWalk() {
+	r.t.Helper()
+	since := r.mark()
+	r.eventually("a whole pod-update walk after this moment with no replacement running", func() bool {
+		walks, settled := 0, false
+		for _, line := range r.linesAfter(since, "supervise: pod update scheduling pass completed") {
+			if line["mode"] != "walk" {
+				continue
+			}
+			walks++
+			active, ok := line["activeReplacements"].(float64)
+			settled = ok && active == 0
+		}
+		return walks >= 2 && settled
 	})
 }
 

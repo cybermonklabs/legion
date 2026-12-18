@@ -132,18 +132,24 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 }
 
 // A second pause whose stop of the returning role its resume cancels (R4 of
-// dispatch://INFRA-3759). The first pause stops the idle role, whose session reads gone, and a
-// role message is held for it. After the first resume the row's publish is answered gone, the
-// listener reports the role's wake, and the wake pacing makes the role's launch. The second pause
-// begins before that launch is ready, so its stop of the role waits for the ready, and the second
-// resume comes first and ends that stop `cancelled`: the role's newest stop, which stopped
-// nothing. The row runs again before the role is ready, its publish answered gone once more, and
-// is still owed to the role under the first pause's stop, so the message reaches the role once,
-// once the role is ready and holds its topic.
+// dispatch://INFRA-3759). The first pause ends the idle role's session, whose session reads gone,
+// and a role message is held for it. After the first resume the row's publish is answered gone,
+// the listener reports the role's wake, and the wake pacing makes the role's launch. The second
+// pause begins before that launch is ready, and its end of the role stops the launch under way
+// (supervise's endSession); the rig holds that end in its runtime call, the runtime's stop of the
+// launched process (pauseRuntime.gateStop), until the second resume has run. That resume cancels
+// the second pause's stop, the role's newest stop, and its start pass reads the claim still
+// launching. The end lands after the resume, leaving the claim queued, and the stop's
+// row applies the resume's pass again for it (pauseStop, resumeAfterALateEnd), which starts the
+// role once more at the wake pacing. The row runs again before the role is ready, its publish
+// answered gone once more, and is still owed to the role under the first pause's stop, so the
+// message reaches the role once, once its second launch is ready and holds its topic.
 //
-// The negative control is store.StoppedByAPause reading the claim's newest stop whatever its end:
-// the cancelled stop answers no pause, the row's attempt after the second resume ends it
-// undelivered, and the test fails where it reads the row after that attempt.
+// The negative controls: store.StoppedByAPause reading the claim's newest stop whatever its end,
+// where the cancelled stop answers no pause, the row's attempt after the second resume ends it
+// undelivered, and the test fails where it reads the row after that attempt; and pauseStop
+// without its resume after a late end, where the claim stands queued with no start and the test
+// fails where it waits for the role's second launch.
 func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -171,24 +177,31 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 		c := r.claim(worker)
 		return c.State == supervise.StateLaunching && c.Locator != nil
 	})
+	firstLaunches := len(r.rt.launches())
+	// The second pause's end of the launch is held in its runtime call, the runtime's stop of the
+	// launched process, until the second resume has run (gateStop): the end lands after the resume.
+	stopEntered, releaseStop := r.rt.gateStop(t, worker)
 
 	second := r.pauseProject()
 	stopsEnded := func(end string) int {
 		return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and coalesce(ended_as, '') = $3`,
 			second.ID, string(worker), end)
 	}
-	testwait.Eventually(t, "the second pause's stop of the launching implementer, open until its ready", func() bool { return stopsEnded("") == 1 })
+	testwait.Eventually(t, "the second pause's stop of the launching implementer, open while its end's runtime call runs", func() bool { return stopsEnded("") == 1 })
+	testwait.Receive(t, "the second pause's end of the launch to reach the runtime's stop", stopEntered)
 	if n := r.makeDue(record.OutboxKindRoleMessage, issue); n != 1 {
 		t.Fatalf("%d role message rows of %s made due while the second pause stands, want the held one", n, issue)
 	}
 	if c := r.claim(worker); c.State != supervise.StateLaunching {
-		t.Fatalf("the implementer is %s while the second pause stands, want its launch still waiting for its ready", c.State)
+		t.Fatalf("the implementer is %s while the second pause stands, want its launch still shown while the end's runtime call runs", c.State)
 	}
 	held := attempts()
 	r.resumeProject()
 	if cancelled := stopsEnded(string(store.PauseStopCancelled)); cancelled != 1 {
 		t.Fatalf("the second resume cancelled %d stops of the implementer, want the second pause's one open stop", cancelled)
 	}
+	// The resume's start pass has run and read the claim launching; the end lands now.
+	releaseStop()
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's attempt after the second resume, the implementer not ready yet", func() bool {
 		n := attempts()
 		return n == -1 || n > held
@@ -197,8 +210,14 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 		t.Fatalf("the held role message's row ended at its attempt after the second resume, with %d publishes taken for the role; want it still owed to the role under the first pause's stop: the second pause's cancelled stop stopped nothing",
 			len(r.envoy.publishedTo(worker)))
 	}
-	r.ready(worker)
-	r.envoy.hold(worker)
+	// The second pause's end of the launch has landed, leaving the claim queued, and the late end's
+	// resume pass starts it again: the wake pacing makes its second launch.
+	r.runPacing(firstLaunches, 1, func(launch waveLaunch) {
+		if launch.claim == worker {
+			r.ready(worker)
+			r.envoy.hold(worker)
+		}
+	}, func(api.State) {})
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	time.Sleep(time.Second)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {

@@ -482,6 +482,25 @@ func TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot(t *testi
 			t.Fatal("the controller's launch under an operator's pause posted no stop for the pause")
 		}
 	})
+	// The controller's launches take no place in the wake pacing (gatePaces), and the one an
+	// operator's pause held is no exception: the resume lets it out unpaced, so it runs at once and
+	// leaves the burst to the role's launch behind it. A let-out that joined the pacing would take
+	// that burst, and the role's launch would wait a whole interval of the rate for the controller.
+	t.Run("the resume of an operator's pause lets the controller's launch out unpaced", func(t *testing.T) {
+		h, flag := pauseHarness(t, controller, pacedDeps(wakeRate))
+		flag.setByOperator(7)
+		h.must(RequestSpawn{Claim: h.token})
+		h.wantStarts(h.token, 0)
+
+		flag.set(0)
+		h.must(ResumePause{Claim: h.token, Pause: 7})
+		h.wantStarts(h.token, 1)
+		h.wantWakeLine(h.token, "paced=false")
+
+		role := h.machineFor(endedClaim(secondToken))
+		h.mustPostTo(role, RequestSpawn{Claim: secondToken})
+		h.wantStarts(secondToken, 1)
+	})
 }
 
 // No task leaves for a role but the controller while the project is paused (decision 8): the

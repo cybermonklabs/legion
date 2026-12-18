@@ -208,12 +208,13 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	requireDueAt(t, held[0], ended.Add(time.Hour), "the message")
 }
 
-// A role whose claim failed or was retired has no session coming back for it, so its prompt ends
-// at its first refusal, inside the hour, with the message on the issue naming that end. The control
-// is the base, which finishes the row with no message.
+// A role whose claim failed has no session coming back for it (record.ClaimEnded), so its prompt
+// ends at its first refusal, inside the hour, with the message on the issue naming that end. A
+// queued claim, whose session ended and was kept, holds its role and is relaunched, so it is not
+// such a role. The control is the base, which finishes the row with no message.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateQueued} {
+	for _, state := range []supervise.ClaimState{supervise.StateFailed} {
 		t.Run(string(state), func(t *testing.T) {
 			runner, sup, pool, _, _ := unheldHookRunner(t)
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),

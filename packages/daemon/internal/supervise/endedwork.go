@@ -329,8 +329,8 @@ type ActivityReport struct {
 // keeps the session relaunches a stopped agent on the session its claim records — the
 // operator's (`legion claims retry`: RequestAskedRetry for an architect or a worker whose issue
 // works no phase of its role, and the workflow's start of that phase, below, for a worker in its
-// phase), the controller keeper's retry of a retired controller (daemon's controllerKeeper.keep,
-// RequestRetry) and the workflow's start of a retired worker's phase (daemon's
+// phase), the controller keeper's retry of a failed controller (daemon's controllerKeeper.keep,
+// RequestRetry) and the workflow's start of a queued worker's phase (daemon's
 // outbox.supervise, RequestRetry) — and that session's next turn reads what the stop ended
 // (dispatch://INFRA-3276 R3). endDisplaced and endFromOutside are the two causes of a process
 // found gone through no fault of its own, which recordDisplaced records, and they say who ended

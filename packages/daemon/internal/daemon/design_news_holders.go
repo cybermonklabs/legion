@@ -22,7 +22,7 @@ import (
 // (record.HoldsUntakenTask, the reconcile's other guard). A claim the start reaches that holds such
 // a task gets no start until a turn takes it, so its news waits for that turn
 // (workflow.NewsWaitsForTask). Otherwise by the next start of its phase: a claim behind its phase's
-// current entry, owed that entry's start, no claim at all, or one that retired or failed, since
+// current entry, owed that entry's start, no claim at all, or one that is queued or failed, since
 // the start that brings its agent back carries the news.
 func holderTold(run record.RoleRun, role claim.Role, entry int64) workflow.NewsState {
 	switch {

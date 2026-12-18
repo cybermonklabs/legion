@@ -351,7 +351,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // or beside the merge, runs in the agent of the task's last step of the type implementation, and a
 // claim that records another agent's session begins a session of its own for it. The outbox fences
 // it on the run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds),
-// resumes a suspended claim, relaunches a retired one in its kept session and creates one that
+// resumes a suspended claim, relaunches a queued one in its kept session and creates one that
 // never launched. The start of the retro beside the merge of a run with plan rows names, as the
 // merger's start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose
 // text the send reads by it (the daemon's taskText, SentTask), and that task's branch where it is
@@ -875,7 +875,7 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
-// issue, so its claim is closed (retired, its session kept), by a row naming its role, unless it
+// issue, so its claim is closed (queued, its session kept), by a row naming its role, unless it
 // is the claim one of the issue's open production checks runs its looks on (checkWorker: the claim
 // of the run of the check's role on the check's task at its generation, else the role's own), the
 // claim the check's close stops (closeCheck). A check with no worker spares no claim. The pod goes
@@ -1009,7 +1009,7 @@ func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, roo
 // takes a retro's wake: the wake's start is queued (the outbox drops it once the hour has passed:
 // RetroWakeStands), or a claim that runs holds the wake's task, which the send drops after the
 // hour unless a turn took it, and the claim then holds it until that turn ends. An architect whose
-// claim runs nothing (queued, its session ended, retired or failed, or with no claim at all) has
+// claim runs nothing (queued with its session ended, failed, or with no claim at all) has
 // nothing to stop, and its pod went with the act that stopped it. A turn that runs another task is
 // not cut either: the daemon's end of a claim in a turn changes nothing and is asked again
 // (supervise.ErrInTurn), and the IssueSuspend waits for the process (store.IssueSuspension).
@@ -1060,7 +1060,7 @@ func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.
 // closes either. The close is not written now. The retro's agent publishes its finding to the root
 // architect's role topic and reports a moment later, and the wake the listener reports for that
 // finding, within the hour it keeps the message, brings the root architect back in the lifecycle the
-// retro ran in (retroWake, P6): a close written at the report would retire the architect and
+// retro ran in (retroWake, P6): a close written at the report would end the architect's session and
 // reserve the lifecycle's cleanup before that wake came, and the wake would then reopen the
 // lifecycle with nothing left to close it. So the end queues that close due once the hour has passed
 // (closeAfterRetros), which writes it then unless a retro of the tree is open again. A tree with a
@@ -1092,8 +1092,8 @@ func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root recor
 // issue whose retro was open at the deadline, which the linger's end did not close, and those of an
 // issue whose retro, owed after the deadline, relaunched its agent and provisioned its workspace
 // again in the lifecycle it reopened — and the root, where a retro's wake brought its architect back
-// since the linger's end retired it, or where the tree's cleanup is not reserved yet
-// (rootCloseOwed): a tree_close of each role of each of them, which retires those claims and
+// since the linger's end ended its session, or where the tree's cleanup is not reserved yet
+// (rootCloseOwed): a tree_close of each role of each of them, which ends those claims' sessions and
 // reserves the lifecycle's cleanup (store's ReserveWorkflowTreeCleanup), and the removal of each
 // one's workspace (closeTreeRows). A retro of the tree open again is left to close the tree
 // itself when it ends, and a close queued for an end that a later one followed is left to the
@@ -1161,7 +1161,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 // the tree reserves it (internal/daemon's reservedTreeClose), while each issue whose retro ended
 // since the deadline may have left the tree by now: a child's todo re-admits it into a tree of its
 // own, and the tree's members no longer name it. The root's rows are the ones the tree holds for
-// certain, and a tree_close of a claim the linger's end already retired changes nothing of it.
+// certain, and a tree_close of a claim whose session the linger's end already ended changes nothing of it.
 func (e *Engine) rootCloseOwed(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
 	back, err := e.architectBack(ctx, tx, root)
 	if err != nil || back {

@@ -1196,10 +1196,11 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 	}
 }
 
-// The orphan sweep is told of every claim that is not retired, each with its locator or none. A
-// tree's root whose agent exited, which leaves it suspended, and a failed claim keep their tokens in the
-// known set with no locator; a retired claim leaves it. A runtime that deletes what no known claim owns — a sandbox's
-// Sandboxes, each issue's volume with them — therefore never deletes a claim that can still resume.
+// The orphan sweep is told of every live claim, each with its locator or none. A tree's root whose
+// agent exited, which leaves it queued with its session kept, and a failed claim keep their tokens
+// in the known set with no locator; a claim stopped whose issue is then done is over and leaves it.
+// A runtime that deletes what no known claim owns — a sandbox's Sandboxes, each issue's volume with
+// them — therefore never deletes a claim that can still resume.
 func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1239,9 +1240,19 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 			t.Fatalf("%s is %s with locator %+v, want %s with none", token, c.State, c.Locator, want)
 		}
 	}
+	// The stopped reviewer's issue is done: the claim is over, and no live read names it.
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Pool().Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-3', 'LEGION-1', 'LEGION', 'a closed child', 'done', 1, 'done', 'C', 1)`); err != nil {
+		t.Fatalf("close the stopped reviewer's issue: %v", err)
+	}
 	sweeps := len(rt.CallsOf("ReconcileOrphans"))
 
-	testwait.Eventually(t, "a sweep that knows the suspended root and the failed claim and not the retired one", func() bool {
+	testwait.Eventually(t, "a sweep that knows the queued root and the failed claim and not the over one", func() bool {
 		for _, call := range rt.CallsOf("ReconcileOrphans")[sweeps:] {
 			locators := map[claim.Token]*runtime.Locator{}
 			for _, known := range call.Known {

@@ -22,7 +22,7 @@ const (
 	// PauseStopTakenOver: something else stopped the role first: a park, a close, a linger, an
 	// operator, an earlier pause's late stop or an idle release (EndPauseStop).
 	PauseStopTakenOver PauseStopEnd = "taken_over"
-	// PauseStopFailed: the claim failed or retired.
+	// PauseStopFailed: the claim failed.
 	PauseStopFailed PauseStopEnd = "failed"
 	// PauseStopCancelled: the resume ended the pause while the stop was still open.
 	PauseStopCancelled PauseStopEnd = "cancelled"
@@ -101,7 +101,7 @@ func validPauseStopClaim(stop PauseStopClaim) error {
 // EndPauseStop ends pause's open stop of token at at as end and answers whether one was open. The
 // `pause_stop` executor ends each stop this way: `stopped` where the pause ended the role's session
 // or it stood queued with nothing to stop, `taken_over` where something else stopped it first,
-// `failed` where it failed or retired; the resume ends the open ones `cancelled`.
+// `failed` where it failed; the resume ends the open ones `cancelled`.
 func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token, end PauseStopEnd, at time.Time) (bool, error) {
 	switch end {
 	case PauseStopStopped, PauseStopTakenOver, PauseStopFailed, PauseStopCancelled:

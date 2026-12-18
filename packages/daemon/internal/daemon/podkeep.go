@@ -98,7 +98,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // wait (waitBegan): a read made before every such wait began was made for nothing that waits now,
 // and no round has asked the roles to push for them, so the walk opens the round, whose own read
 // keeps the pod again or replaces it (pods.IdleDecline.CheckedSince). group is the issue's claims as the
-// sweep read them (podUpdateGroups, which leaves the retired out: they run nothing that could
+// sweep read them (podUpdateGroups, which leaves out the claims that are over: they run nothing that could
 // change the workspace). The walk asks it only where nothing but a start or a claim that waits on
 // the pod would open a round over it (reconcileIssuePodUpdate); no row is no keep.
 func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since, now time.Time) (pods.IdleDecline, bool, error) {

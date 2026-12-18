@@ -48,7 +48,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
-		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
+		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed",
 		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

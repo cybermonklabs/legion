@@ -465,7 +465,7 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 }
 
 // UnownedPodRelease decides whether an issue's pod may be released because no claim of the issue
-// can use it. It exists because an issue every claim of which has failed, been retired or been
+// can use it. It exists because an issue every claim of which has failed, had its session ended or been
 // suspended still holds
 // its Kubernetes pod and the pod's reservation (2 CPU and 8 GiB at the defaults), with nobody in
 // it: a claim in any of those three states runs no process (pods.IdleClaim.Live), so no role is

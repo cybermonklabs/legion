@@ -20,8 +20,8 @@ import (
 )
 
 // planSeed is the rows the store's plan rows read beside pgplan.ClaimsFixture: LEGION-44, a child
-// of LEGION-5 that left the workflow done, its claims stopped (the issue suspension, the left
-// pods); a second child, in the workflow, whose claims the daemon suspended, with an unowned
+// of LEGION-5 that left the workflow done, its claims over (the issue suspension, the left pods);
+// a second child, in the workflow, whose claims' sessions the daemon ended, with an unowned
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
 // candidate of each probe; a project pause; a confirmed pending delivery of planIssue's
 // implementer (the put back of a retaken confirmation); and the plan of the issue the fixture
@@ -41,10 +41,10 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'queued', 0, 0, 0, 0),
-	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'retired', 0, 0, 0, 0),
+	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'queued', 0, 0, 0, 0),
 	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'queued', 0, 0, 0, 0),
 	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'queued', 0, 0, 0, 0),
-	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'retired', 0, 0, 0, 0),
+	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'queued', 0, 0, 0, 0),
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', 0, 0, 0, 0);
 insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind) values
 	('legion', 'LEGION-45', 1, 5, 0, '', 1, 10, 'unowned');
@@ -84,15 +84,16 @@ analyze plan_steps`
 const (
 	// planTable is every claim of the table.
 	planTable = pgplan.FixtureLegion + pgplan.FixtureOther + 6
-	// planLive is the live claims of project legion.
-	planLive = pgplan.FixtureLive + 4
-	// planTreeLive is the live claims of the tree LEGION-5: its four issues' twenty, LEGION-44's
-	// suspended implementer and LEGION-45's two.
-	planTreeLive = 23
-	// planTreeClaims is every claim of the tree LEGION-5: its 23 live ones and LEGION-44's retired
-	// tester. A read that names the tree beside the issue or the session may read through
+	// planLive is the live claims of project legion: the fixture's, LEGION-45's two and LEGION-47's
+	// failed one; the queued claims of the done LEGION-44 and LEGION-46 are over.
+	planLive = pgplan.FixtureLive + 3
+	// planTreeLive is the live claims of the tree LEGION-5: its four issues' twenty and LEGION-45's
+	// two.
+	planTreeLive = 22
+	// planTreeClaims is every claim of the tree LEGION-5: its 22 live ones and LEGION-44's two over
+	// ones. A read that names the tree beside the issue or the session may read through
 	// claims_tree, which holds the tree's claims and no more.
-	planTreeClaims = planTreeLive + 1
+	planTreeClaims = planTreeLive + 2
 	// planProbed is the claims of every issue an issues row names, which a probe of the issues
 	// rows reads at most: LEGION-1 to LEGION-40's 200, and LEGION-41 to LEGION-47's ten.
 	planProbed = 210
@@ -430,8 +431,8 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.ClaimStep(ctx, planToken)
 			return err
 		}),
-		one("internal/store Store.ClaimUnretired 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ClaimUnretired(ctx, planToken)
+		one("internal/store Store.ClaimLive 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.ClaimLive(ctx, planToken)
 			return err
 		}),
 		one("internal/store Store.ClaimOfProjectTx 1", byToken(), func(ctx context.Context, f *planFixture) error {

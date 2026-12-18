@@ -464,42 +464,60 @@ func TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd(t *testing.T) {
 	}
 }
 
-// A start of an issue that left the workflow, reaching a claim stored for the issue before the start
-// ran, retires that claim, which no
-// start has run against (supervise.Claim.Unstarted), as a tree close retires it
-// (retireUnstartedOfLeftIssue), and finishes without acting. It exercises
-// store.StandsForUnstartedClaim's read of the issue and its tree root with both rows locked for share.
-func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
+// A queued claim of an issue that has left the workflow does not start: its issue done, the
+// workflow's start of the claim finishes without acting (the outbox's fence on
+// record.OutOfWorkflow), the runtime launches nothing, and the claim stays queued with its session
+// kept, its row over (claims.over: queued, of an issue out of the workflow for good), so no live
+// read names it. Once the issue is back in the workflow, as a re-admission puts it, the claim is
+// live again and the same start resumes its session. The fault, the control: without the fence the
+// start of the done issue resumes the claim.
+func TestAQueuedClaimOfALeftIssueStartsOnlyOnceItsIssueIsBack(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	token := mustClaimToken(t, issue.Key, claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatalf("create the claim: %v", err)
+	r := newAgentStartRig(t, true)
+	// The rig's machines persist to a fake store; the claim's row is written to the database too,
+	// where the over mark is kept.
+	st, ok := r.runner.trees.(*store.Store)
+	if !ok {
+		t.Fatalf("the rig's tree store is %T, want *store.Store", r.runner.trees)
 	}
-	if !machine.Claim().Unstarted() {
-		t.Fatalf("the fresh claim is not unstarted: %+v", machine.Claim())
+	if err := st.PutClaim(r.ctx, r.machine.Claim()); err != nil {
+		t.Fatalf("write the claim's row: %v", err)
 	}
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
-		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		}}}
-	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Phase: phase.Implementing,
-		Entry: 3, Task: "Build the manual.", Generation: 1, Agent: earlierAgent}, time.Now())
-	row.ID = 90
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("the start of the issue that left the workflow = %v, want it finished without acting", err)
+	over := func() bool {
+		t.Helper()
+		var over bool
+		if err := r.runner.pool.QueryRow(r.ctx, `select over from claims where token = $1`, string(r.token)).Scan(&over); err != nil {
+			t.Fatalf("read the claim's over mark: %v", err)
+		}
+		return over
 	}
-	if got := machine.Claim(); got.State != supervise.StateQueued {
-		t.Fatalf("the unstarted claim of the issue that left the workflow is %s, want retired", got.State)
+	spawns, resumes := r.launches()
+	left := r.issue
+	left.Status = "done"
+	putOutboxIssue(t, r.runner.pool, r.runner.records, left)
+	if !over() {
+		t.Fatal("the queued claim of the done issue is not over, want it out of the live reads")
+	}
+	if err := r.runner.execute(r.ctx, r.start(81, earlierAgent, 1)); err != nil {
+		t.Fatalf("the start of the done issue = %v, want it finished without acting", err)
+	}
+	if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes {
+		t.Fatalf("the start of the done issue made %d spawns and %d resumes, want none", nowSpawns-spawns, nowResumes-resumes)
+	}
+	if c := r.machine.Claim(); c.State != supervise.StateQueued || c.Session != "ses-earlier" {
+		t.Fatalf("after the start of the done issue the claim is %s in session %q, want queued with ses-earlier kept", c.State, c.Session)
+	}
+
+	putOutboxIssue(t, r.runner.pool, r.runner.records, r.issue)
+	if over() {
+		t.Fatal("the claim of the issue back in the workflow is still over, want it live again")
+	}
+	if err := r.runner.execute(r.ctx, r.start(82, earlierAgent, 1)); err != nil {
+		t.Fatalf("the start of the issue back in the workflow = %v, want it to resume the claim", err)
+	}
+	if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes+1 {
+		t.Fatalf("the start of the issue back in the workflow made %d spawns and %d resumes, want its session resumed once",
+			nowSpawns-spawns, nowResumes-resumes)
 	}
 }
 
@@ -645,70 +663,6 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 				t.Fatalf("after acting the claim is %+v, want it brought back", c)
 			}
 		})
-	}
-}
-
-// retireUnstartedOfLeftIssue leaves the claim the issue's open retro after a close names alone,
-// while it retires every other unstarted claim of the left issue: StandsForUnstartedClaim does not
-// count the retro, so an issue standing for nothing but its retro reads as left; retiring the
-// retro's own claim here would make the retro's start relaunch it from Retired, which is waste, not
-// loss. The retro's claim is the token its record names (record.OpenRetroOfIssue, RunRetro.Agent).
-// The fault, the control: without the skip the retro's claim is retired; that the tester's plain
-// unstarted claim is retired shows the skip is the retro's alone.
-func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	retroToken := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	otherToken := mustClaimToken(t, issue.Key, claim.RoleTester)
-	retro, _, err := sup.Create(ctx, supervise.Claim{Token: retroToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatalf("create the retro claim: %v", err)
-	}
-	other, _, err := sup.Create(ctx, supervise.Claim{Token: otherToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatalf("create the other claim: %v", err)
-	}
-	if !retro.Claim().Unstarted() || !other.Claim().Unstarted() {
-		t.Fatalf("the claims are not both unstarted: retro=%s other=%s", retro.Claim().State, other.Claim().State)
-	}
-	// Open a retro after the close on the issue's run, naming the implementer's claim as its agent.
-	started := time.Now().UTC().Truncate(time.Microsecond)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
-			return err
-		}
-		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, started); err != nil {
-			return err
-		}
-		return records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0)
-	}); err != nil {
-		t.Fatalf("open the retro after the close: %v", err)
-	}
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
-		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		}}}
-	// A workflow start of another role of the left issue runs retireUnstartedOfLeftIssue.
-	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Phase: phase.Reviewing,
-		Entry: 1, Task: "Review.", Generation: 1, Agent: earlierAgent}, time.Now())
-	row.ID = 90
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("the reviewer start of the left issue = %v, want it finished without acting", err)
-	}
-	if c := retro.Claim(); c.State == supervise.StateQueued {
-		t.Fatalf("the retro's unstarted claim was retired, want it left alone")
-	}
-	if c := other.Claim(); c.State != supervise.StateQueued {
-		t.Fatalf("the plain unstarted claim is %s, want it retired", c.State)
 	}
 }
 

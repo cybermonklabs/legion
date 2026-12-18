@@ -35,7 +35,7 @@ const ControllerStartMessage = "Legion controller start: read your open records 
 // the controller role's lane could start its own turn first.
 const ControllerStartCommand = "/legion-controller-start"
 
-// The waits before a failed or retired controller is retried: the first (plan.controllerRetry,
+// The waits before a failed controller is retried: the first (plan.controllerRetry,
 // controllerRetryFirst unless a test replaces it), then doubled at each retry that fails again, up
 // to the last. A controller that reaches ready resets them.
 const (
@@ -50,8 +50,8 @@ const (
 // SessionRun, dispatch://INFRA-2045 R1), and a daemon-driven relaunch of a session older than
 // `controller_session_max_age_hours` starts a fresh one too (supervise's replaceAgedSession, R3).
 // What the machine leaves to its caller is the keeper's: the claim is created when the store holds
-// none, launched while queued, resumed when suspended, and, when its budget ran out (failed) or its
-// agent ended it (retired), retried with fresh budgets after a wait that doubles while it keeps
+// none, launched while queued, as it stands once its agent ended its session, and, when its
+// budget ran out (failed), retried with fresh budgets after a wait that doubles while it keeps
 // failing, whatever failed it. At each ready it sends ControllerStartMessage and confirms the
 // record of the generation whose ready it was (confirm).
 // At each look of a working controller it ends a turn open longer than turnBound (TurnPastBound,
@@ -71,9 +71,9 @@ type controllerKeeper struct {
 	ctx context.Context
 	log *slog.Logger
 	now func() time.Time
-	// retryFirst is the first wait before a failed or retired controller is retried.
+	// retryFirst is the first wait before a failed controller is retried.
 	retryFirst time.Duration
-	// retryAt is when a failed or retired controller is next retried, zero while none is waiting,
+	// retryAt is when a failed controller is next retried, zero while none is waiting,
 	// and backoff the wait that set it.
 	retryAt time.Time
 	backoff time.Duration
@@ -271,7 +271,7 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 
 // leaveHeld ends a held episode (keep, held): the one reset of what a refused retry recorded,
 // called at each way out of it — a request admitted, a refusal of another cause, and the claim in
-// any state but failed or retired, running or not — so the next refused retry is written again,
+// any state but failed, running or not — so the next refused retry is written again,
 // and no later retry's Warn names a reason that is no longer the claim's.
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
