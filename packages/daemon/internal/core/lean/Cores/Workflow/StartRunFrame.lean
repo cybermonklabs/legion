@@ -537,18 +537,18 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
       · exact Rf.rejoinAttester hy
       · exact hy
 
-/-- The settle's start pass enters each started task at its first place, after its `start_task`, and writes no open
-run. -/
+/-- The settle's start pass asks each started task's join, after its `start_task` and the moots of the starts still
+owed to it, and writes no open run. -/
 theorem Rf.startReady {st : Stepping} (h : Rf X G st) : Rf X G (startReady st) := by
   unfold Workflow.startReady
   split
   · exact h
   refine foldl_mem_inv _ _ _ (Rf X G) h fun t _ b hb => ?_
-  unfold startOne
+  unfold startOne startedTask startJoin
   dsimp only
   split
   · exact hb
-  · exact Rf.enter hb
+  · repeat' rf_step
 
 /-! ## Every event -/
 

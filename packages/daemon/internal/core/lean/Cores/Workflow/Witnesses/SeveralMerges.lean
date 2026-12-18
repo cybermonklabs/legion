@@ -19,8 +19,10 @@ request (`a`'s #1, `b`'s #2), as `plan.Merging` gives a plan with two top-level 
 - `each_merger_completion_its_own`: both merges' merger completions owed: each is taken and judges the close.
 - `start_after_input_merge`: `c` needs `a`, which merges by itself, and does not attest it; `d` needs `a` and attests
   it. With `a` at its merge's gate after its last step's pass, its passed head recorded as every gate's is, a settle
-  starts `d` alone (`start_task`), with Pass 0 (a first start is a start, not a return: LEGION's decision with CHECK,
-  2026-12-18 15:28Z); once `a`'s work is on main, a settle starts `c`.
+  starts `d` alone: its `start_task` and its join, `d` at place 1 waiting for that join, Pass 0, owed nothing (a first
+  start is a start, not a return: LEGION's decision with CHECK, 2026-12-18 15:28Z; and a start asks the task's join:
+  LEGION's rule of 2026-12-18, agreed with the coordinator); once `a`'s work is on main, a settle starts `c` the same
+  way.
 -/
 
 namespace Workflow.Witnesses.SeveralMerges
@@ -204,10 +206,27 @@ def startsOut (aOnMain' : Bool) : State × List Effect := step (starts aOnMain')
 def started (effs : List Effect) : List String :=
   (effs.filter (·.kind == EffectStartTask)).map (·.step.task)
 
+/-- The joins a start asks: of a task at place 1, with no reason, not carried. -/
+def startJoins (effs : List Effect) : List String :=
+  (effs.filter fun f => f.kind == EffectJoin && f.join.place == 1 && f.join.reason == "" && !f.join.carried).map
+    (·.join.task)
+
+/-- No task is owed its step by the settle that starts it: the start owes nothing (LEGION's rule of 2026-12-18, agreed
+with the coordinator); the join's end starts the step. -/
+def owesStep (effs : List Effect) (id : String) : Bool :=
+  effs.any fun f => (f.kind == EffectOweTask || f.kind == EffectAwaitAgent) && f.owe.task == id
+
+/-- `d` starts with its `start_task` and its join, at place 1, waiting for that join, Pass 0, its attempt 1, and owed
+nothing; `c` waits at place 0 while `a`'s work is not on main, and starts the same way once it is. -/
 theorem start_after_input_merge :
-    started (startsOut false).2 = ["d"] ∧ (taskIn (startsOut false).1 "c").«at» = 0 ∧
-    (taskIn (startsOut false).1 "d").«at» = 1 ∧ (taskIn (startsOut false).1 "d").pass = 0 ∧
-    "c" ∈ started (startsOut true).2 ∧ (taskIn (startsOut true).1 "c").«at» = 1 := by
+    started (startsOut false).2 = ["d"] ∧ startJoins (startsOut false).2 = ["d"] ∧
+    owesStep (startsOut false).2 "d" = false ∧ (taskIn (startsOut false).1 "c").«at» = 0 ∧
+    (taskIn (startsOut false).1 "d").«at» = 1 ∧ (taskIn (startsOut false).1 "d").state = TaskRunning ∧
+    (taskIn (startsOut false).1 "d").wait = WaitJoin ∧ (taskIn (startsOut false).1 "d").pass = 0 ∧
+    (taskIn (startsOut false).1 "d").joinAttempt = 1 ∧
+    "c" ∈ started (startsOut true).2 ∧ "c" ∈ startJoins (startsOut true).2 ∧ owesStep (startsOut true).2 "c" = false ∧
+    (taskIn (startsOut true).1 "c").«at» = 1 ∧ (taskIn (startsOut true).1 "c").wait = WaitJoin ∧
+    (taskIn (startsOut true).1 "c").pass = 0 := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.SeveralMerges.first_merge_ends_its_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/

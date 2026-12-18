@@ -14,7 +14,8 @@ with Pass 1 and the rejoin's reason, and no `start_task` was asked.
 `firstStartCase head`: on a plan that attests, `a` merges by itself and waits at its merge's gate after its
 implementation passed, its passed head `head`; `d` needs `a`, attests it (its one step reviews), and waits for its needs.
 
-- `starts`: the copy starts `d` by its `start_task`, at place 1 with Pass 0, and asks no join with the rejoin's reason.
+- `starts`: the copy starts `d` by its `start_task` and its join (no reason), at place 1 waiting for that join, with
+  Pass 0, and asks no join with the rejoin's reason.
 - `refutes`: the plant (the copy's settle with the rejoin clause as before the decision, unguarded) fails the
   statement: it rejoins `d` with Pass 1 and the rejoin's reason, and asks no `start_task`.
 - `control`: where `a` carries no passed head, so `d`'s join is not ready and no clause rejoins it, the plant and the
@@ -84,16 +85,20 @@ def plant (s : State) (at_ : Core.Time) : State × List Effect :=
 
 def taskIn (s : State) (id : String) : Task := (taskOf s.tasks id).1
 
-/-- The statement, at `a`'s gate with its passed head recorded: the settle starts `d` by its `start_task`, books no
-return (Pass 0) and asks no join with the rejoin's reason. -/
+/-- The statement, at `a`'s gate with its passed head recorded: the settle starts `d` by its `start_task` and asks
+its join with no reason (a start asks the task's join: LEGION's rule of 2026-12-18, agreed with the coordinator),
+books no return (Pass 0) and asks no join with the rejoin's reason. -/
 def FirstStartIsAStart (f : State → Core.Time → State × List Effect) : Prop :=
   (f (firstStartCase "ha") 100).2.any (fun g => g.kind == EffectStartTask && g.step.task == "d") = true ∧
+  (f (firstStartCase "ha") 100).2.any
+    (fun g => g.kind == EffectJoin && g.join.task == "d" && g.join.place == 1 && g.join.reason == "") = true ∧
   (taskIn (f (firstStartCase "ha") 100).1 "d").pass = 0 ∧
   (f (firstStartCase "ha") 100).2.any
     (fun g => g.kind == EffectJoin && g.join.task == "d" && g.join.reason == rejoinReason) = false
 
 theorem starts :
-    FirstStartIsAStart settle ∧ (taskIn (settle (firstStartCase "ha") 100).1 "d").«at» = 1 := by
+    FirstStartIsAStart settle ∧ (taskIn (settle (firstStartCase "ha") 100).1 "d").«at» = 1 ∧
+      (taskIn (settle (firstStartCase "ha") 100).1 "d").wait = WaitJoin := by
   unfold FirstStartIsAStart
   decide +kernel
 

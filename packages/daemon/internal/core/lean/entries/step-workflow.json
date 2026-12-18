@@ -75,7 +75,8 @@
       "Cores.Workflow.Faults.GatedInputJoin",
       "Cores.Workflow.Faults.ReturnedWait",
       "Cores.Workflow.Faults.MergerAgentFree",
-      "Cores.Workflow.Faults.FirstStartRejoin"
+      "Cores.Workflow.Faults.FirstStartRejoin",
+      "Cores.Workflow.Faults.OwingStart"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5355,6 +5356,36 @@
       "test": "TestLean_StartRules_startReady_starts"
     },
     {
+      "name": "Workflow.StartRules.start_asks_join",
+      "module": "Cores.Workflow.StartRules",
+      "test": "TestLean_StartRules_start_asks_join"
+    },
+    {
+      "name": "Workflow.Faults.OwingStart.holds",
+      "module": "Cores.Workflow.Faults.OwingStart",
+      "test": "TestLean_Faults_OwingStart_holds"
+    },
+    {
+      "name": "Workflow.Faults.OwingStart.copy_asks_join",
+      "module": "Cores.Workflow.Faults.OwingStart",
+      "test": "TestLean_Faults_OwingStart_copy_asks_join"
+    },
+    {
+      "name": "Workflow.Faults.OwingStart.copy_withdraws_stale",
+      "module": "Cores.Workflow.Faults.OwingStart",
+      "test": "TestLean_Faults_OwingStart_copy_withdraws_stale"
+    },
+    {
+      "name": "Workflow.Faults.OwingStart.owes",
+      "module": "Cores.Workflow.Faults.OwingStart",
+      "test": "TestLean_Faults_OwingStart_owes"
+    },
+    {
+      "name": "Workflow.Faults.OwingStart.control",
+      "module": "Cores.Workflow.Faults.OwingStart",
+      "test": "TestLean_Faults_OwingStart_control"
+    },
+    {
       "name": "Workflow.SeveralMergesRules.take_verifies_iff",
       "module": "Cores.Workflow.SeveralMergesRules",
       "test": "TestLean_SeveralMergesRules_take_verifies_iff"
@@ -7042,6 +7073,14 @@
       "refutes": "Workflow.Faults.FirstStartRejoin.starts",
       "witness": "Workflow.Faults.FirstStartRejoin.refutes",
       "test": "TestLean_Faults_FirstStartRejoin_refutes"
+    },
+    {
+      "id": "core-start-owes-entry",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OwingStart",
+      "refutes": "Workflow.Faults.OwingStart.holds",
+      "witness": "Workflow.Faults.OwingStart.refutes",
+      "test": "TestLean_Faults_OwingStart_refutes"
     }
   ]
 }

@@ -790,23 +790,19 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
         · exact KeepsDone.rejoinAttester hp
         · exact hp
 
-/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2) enters each started task, not done, at its
-first place, and makes none done. -/
+/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2, and of 2026-12-18 agreed with the
+coordinator) puts each started task, running and so not done, at its first place waiting for its join, and makes none
+done. -/
 theorem KeepsDone.startReady {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (startReady x) := by
   unfold Workflow.startReady
   split
   · exact h
   refine foldl_mem_inv _ _ _ (KeepsDone a) h fun t _ b hb => ?_
-  unfold startOne
+  unfold startOne startedTask startJoin
   dsimp only
   split
   · exact hb
-  · have he := KeepsDone.emit (f := startEffect x.s t) hb
-    have hput : KeepsDone a { (Workflow.emit b (startEffect x.s t)).2 with
-        s.tasks := putTask (Workflow.emit b (startEffect x.s t)).2.s.tasks (taskIndex b.s.tasks t.id).1
-          { b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default with «at» := 1 } } :=
-      KeepsDone.put he rfl rfl rfl (TaskOK.congr (hb.task _) rfl rfl)
-    exact KeepsDone.enter hput (EnterOK.congr (KeepsDone.fresh_id hb t.id) rfl rfl)
+  · repeat' kd_step
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :

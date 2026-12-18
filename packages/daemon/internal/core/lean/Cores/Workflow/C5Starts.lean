@@ -863,18 +863,18 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
       · exact KeepsStarts.rejoinAttester hp
       · exact hp
 
-/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2): a `start_task`, then the entry of the
-task's first place. -/
+/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2, and of 2026-12-18 agreed with the
+coordinator): a `start_task`, the moots of the starts still owed to the task, and its join. -/
 theorem KeepsStarts.startReady {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (startReady x) := by
   unfold Workflow.startReady
   split
   · exact h
   refine foldl_mem_inv _ _ _ (KeepsStarts a) h fun t _ b hb => ?_
-  unfold startOne
+  unfold startOne startedTask startJoin
   dsimp only
   split
   · exact hb
-  · exact KeepsStarts.enter (KeepsStarts.mk (KeepsStarts.emit hb) rfl rfl rfl)
+  · repeat' keeps_step
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its

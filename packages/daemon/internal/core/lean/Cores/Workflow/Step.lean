@@ -941,7 +941,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   return st
 
 /-- Go's `EffectStartTask`: the runner prepares `step`'s task for its first step (the engine's start of a ready task:
-its branch), before the entry of that step, which the same step makes. -/
+its branch), before the join the same step asks of that task. -/
 def EffectStartTask : EffectKind := "start_task"
 
 /-- The `start_task` of `t`, its first place's role and claim read in `s0`. -/
@@ -951,17 +951,34 @@ def startEffect (s0 : State) (t : Task) : Effect :=
     step := { (default : StepRecord) with
       task := t.id, place := 1, role := (stepAt t 1).1.role, claim := claimOf s0 t 1 } }
 
+/-- The join a start asks of `u`, the started task at place 1, standing at `«from»` before: its attempt, its first
+step's role and phase, no reason (a start, not a rejoin), not carried. -/
+def startJoin (u : Task) («from» : Phase) : Effect :=
+  { (default : Effect) with
+    kind := EffectJoin
+    join := { task := u.id, attempt := u.joinAttempt, role := (stepAt u 1).1.role, place := 1,
+              phase := (stepAt u 1).1.phase, «from», reason := "", carried := false } }
+
+/-- The task a start leaves: `cur` at place 1, running, waiting for its join, its join attempt raised; its Pass and
+everything else as it was. -/
+def startedTask (cur : Task) : Task :=
+  { cur with «at» := 1, state := TaskRunning, wait := WaitJoin, joinAttempt := cur.joinAttempt + 1 }
+
 /-- Go's start of one task in `startReady`'s loop: where `t` may start in `s0`, the state the pass begins with
-(`startsReady`), the runner is asked to prepare it (`start_task`), and its task as the stepping holds it moves into its
-first place, which it enters as a move's next place is entered (`enter`): a core move, as LEGION's plan
-p-several-merges (v98, 2026-12-18 01:54Z) has it. -/
+(`startsReady`), the runner is asked to prepare it (`start_task`), every start still owed to its task is withdrawn as
+superseded (as a rejoin withdraws them; in a state the daemon writes a task before its first step is owed none), its
+task as the stepping holds it is put at its first place, running and waiting for its join, and that join is asked
+(LEGION's rule of 2026-12-18, agreed with the coordinator: the engine starts a task with needs through its join,
+`workflow/line.go:531-545` and `:616`, `effects_starts.go:138`). The start owes nothing: the join's end starts the
+step, as for every join. It is a start, not a rejoin: no rejoin reason, no Pass + 1. -/
 def startOne (s0 : State) (st : Stepping) (t : Task) : Stepping :=
   if !startsReady s0 t || !(taskIndex st.s.tasks t.id).2 then st
   else
     let ti := (taskIndex st.s.tasks t.id).1
-    let u := { st.s.tasks.getD ti default with «at» := 1 }
+    let cur := st.s.tasks.getD ti default
     let st := (emit st (startEffect s0 t)).2
-    enter { st with s.tasks := putTask st.s.tasks ti u } u false default "" default
+    let st := mootOwed st (fun o => o.task == cur.id) Core.EntrySuperseded
+    (emit { st with s.tasks := putTask st.s.tasks ti (startedTask cur) } (startJoin (startedTask cur) (standing cur))).2
 
 /-- Go's `startReady` (`settle.go`), the settle's last pass: each task of the state the pass begins with that waits
 for its needs and may start (`startsReady`: each need ready as `needReady` reads it, LEGION's rule of 2026-12-17

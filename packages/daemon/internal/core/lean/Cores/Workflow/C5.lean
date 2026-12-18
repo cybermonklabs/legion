@@ -180,9 +180,11 @@ def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
 /-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe or a
 held start of its place and role, where the event enters that task at that place (`MergeEntered`) and that role is
 the role of the input task's step there (`C5Frames.RoleNamed`); a join of it, at an event that runs the settle pass
-(`C5Frames.JoinedByEvent`); a taken merge of its place and role at a merging step of that role, or a merge into the
-issue base of it, each where the event enters it there; its attestation wait at its place and role
-(`AttestWaitCause`); or the end of its run at a settle. No step stops a task (`NoStop`). -/
+(`C5Frames.JoinedByEvent`) or at a `Settle` that starts it (`C5Frames.StartJoinedByEvent`: the start withdraws the
+starts still owed to the task, LEGION's rule of 2026-12-18 agreed with the coordinator); a taken merge of its place
+and role at a merging step of that role, or a merge into the issue base of it, each where the event enters it there;
+its attestation wait at its place and role (`AttestWaitCause`); or the end of its run at a settle. No step stops a
+task (`NoStop`). -/
 def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
@@ -191,7 +193,8 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
        ((∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
            g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
            C5Frames.RoleNamed s o.task o.place o.role ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+         g.kind = EffectJoin ∧ g.join.task = o.task ∧
+           (C5Frames.JoinedByEvent s e o.task ∨ C5Frames.StartJoinedByEvent s e o.task)) ∨
         MergeTakeCause s effs o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o) ∨
@@ -1577,7 +1580,8 @@ def Answered (s : State) (e : Event) (by_ : Core.Withdrawal) (tail : List Effect
       ((∃ g ∈ tail, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
           g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
           C5Frames.RoleNamed s o.task o.place o.role ∨
-        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+        g.kind = EffectJoin ∧ g.join.task = o.task ∧
+          (C5Frames.JoinedByEvent s e o.task ∨ C5Frames.StartJoinedByEvent s e o.task)) ∨
         MergeTakeCause s tail o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o) ∨
@@ -2110,7 +2114,7 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
     case hw =>
       intro o _ hmo
       exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
-        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩⟩⟩
+        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, Or.inl (by rw [beq_iff_eq.mp hmo]; exact hj)⟩⟩⟩
     case hlines =>
       simp only [emit_eq, mootOwed_eq]
       exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
@@ -2432,7 +2436,7 @@ theorem input_entered {input : Task} (hrep : e.kind = EventReport ∧ Taken s e.
       ⟨ha, original, ho, hid, (lastImplementation_line hline).symm⟩
     rcases hrep with hrep | hs
     · exact Or.inl ⟨hrep.1, hrep.2, Or.inr (Or.inl hE)⟩
-    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr (Or.inl hE))⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr hE)⟩)))
 
 /-- A task written at the first index of its id, which it keeps, stands there. -/
 theorem stands_put' {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l (l.getD i default).id = (i, true))
@@ -3599,8 +3603,9 @@ theorem taskIndex_found_self {l : List Task} {id : String} (h : (taskIndex l id)
   rw [(C5Frames.taskIndex_found h).2.2]
   exact Prod.ext rfl h
 
-/-- A `Settle`'s starts (LEGION's rule of 2026-12-17 23:11Z, item 2): each a quiet `start_task`, then the entry of
-the task's first place, the task one of the input, entered by the `Settle` (`C5Frames.StartPlaceEntry`). -/
+/-- A `Settle`'s starts (LEGION's rule of 2026-12-17 23:11Z, item 2, and of 2026-12-18 agreed with the coordinator):
+each a quiet `start_task`, then the moots of the starts still owed to the task, answered by the task's join, the task
+one of the input (`C5Frames.StartJoinedByEvent`). The start owes nothing. -/
 theorem Ok.startReady {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) : Ok s e A (startReady st) := by
   unfold Workflow.startReady
   split
@@ -3614,22 +3619,43 @@ theorem Ok.startReady {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSett
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hr
     obtain ⟨hready, hf⟩ := hr
     have hline := startsReady_line hready
-    have hfound := taskIndex_found_self hf
     have hid := (C5Frames.taskIndex_found hf).2.2
-    generalize (taskIndex b.s.tasks t.id).1 = ti at hfound hid ⊢
-    generalize hu : b.s.tasks.getD ti default = u at hfound hid ⊢
-    have hlu : C5Frames.Linked s u := hu ▸ C5Frames.linked_getD hb.lines ti
+    generalize (taskIndex b.s.tasks t.id).1 = ti at hid ⊢
     have hb' := ok_emit' (f := startEffect st.s t) hb (by show quietKind EffectStartTask = true; decide)
-    refine Ok.enter (ok_update hb' (C5Frames.lines_putTask hb'.lines (C5Frames.linked_of_fields hlu rfl rfl)))
-      (C5Frames.linked_of_fields hlu rfl rfl) ?_ ?_
-    · intro _
+    have hj : C5Frames.StartJoinedByEvent s e (b.s.tasks.getD ti default).id := by
+      refine ⟨he, ?_⟩
       rcases h.lines t ht with ⟨hl0, -⟩ | ⟨original, ho, hid', -⟩
       · exact absurd hl0 hline
-      · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inr (Or.inr ⟨rfl, original, ho, hid'.trans hid.symm⟩))⟩)))
-    · intro _
-      have hfound' : taskIndex (emit b (startEffect st.s t)).2.s.tasks ({ u with «at» := 1 } : Task).id = (ti, true) :=
-        hfound
-      exact ⟨ti, stands_put hfound' (by show (b.s.tasks.getD ti default).id = _; rw [hu])⟩
+      · exact ⟨original, ho, hid'.trans hid.symm⟩
+    refine ok_of_block (m := fun o => o.task == (b.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
+      (tail := [?j]) hb' ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
+        (by simpa only [emit_eq, mootOwed_eq] using hb'.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
+    case heff =>
+      simp only [emit_eq, mootOwed_eq, List.append_assoc]
+      rfl
+    case hi => simp only [emit_eq, mootOwed_eq, hb.issue]
+    case ho => simp only [emit_eq, mootOwed_eq, hb.owner]
+    case ha => simp only [emit_eq, mootOwed_eq, hb.applied]
+    case howed =>
+      intro o hoo
+      simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
+      exact Or.inl hoo.1
+    case hp =>
+      exact paired_cons_plain (show EffectJoin ≠ EffectOpen by decide)
+        (expects_none (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
+          (show EffectJoin ≠ EffectAwaitAgent by decide)) trivial
+    case hk =>
+      intro f hf
+      simp only [List.mem_singleton] at hf
+      subst hf
+      exact ⟨show EffectJoin ≠ EffectClose by decide, show EffectJoin ≠ EffectMoot by decide⟩
+    case hw =>
+      intro o _ hmo
+      exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
+        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, Or.inr (by rw [beq_iff_eq.mp hmo]; exact hj)⟩⟩⟩
+    case hlines =>
+      simp only [emit_eq, mootOwed_eq]
+      exact C5Frames.lines_putTask hb.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl)
 
 /-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
 made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/

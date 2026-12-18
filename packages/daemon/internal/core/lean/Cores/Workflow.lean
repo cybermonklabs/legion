@@ -135,6 +135,7 @@ import Cores.Workflow.Faults.GatedInputJoin
 import Cores.Workflow.Faults.ReturnedWait
 import Cores.Workflow.Faults.MergerAgentFree
 import Cores.Workflow.Faults.FirstStartRejoin
+import Cores.Workflow.Faults.OwingStart
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -346,24 +346,28 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
-/-- The settle's start pass keeps the invariant: each task it starts is entered at its first place as a move's next
-place is entered (`enter_keeps`), after a `start_task`. -/
+/-- A started task waits for its join, and every start owed to it is withdrawn: no live start (LEGION's rule of
+2026-12-18, agreed with the coordinator). -/
+theorem start_calm (s0 : State) (b : Stepping) (t : Task) : Calm b.s (startOne s0 b t).s := by
+  unfold startOne startedTask
+  dsimp only
+  split
+  · exact Calm.refl _
+  · rw [mootOwed_eq]
+    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
+    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+    · exact absurd hw waitJoin_ne
+    · have hf := (List.mem_filter.1 ho).2
+      simp [hot] at hf
+
+/-- The settle's start pass keeps the invariant: each task it starts waits for its join, with no start owed to it
+(`start_calm`), after a `start_task`. -/
 theorem startReady_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (startReady st).s := by
   unfold startReady
   split
   · exact h
   refine foldl_mem_inv _ _ _ (fun q : Stepping => AgentInv q.s) h fun t _ b hb => ?_
-  show AgentInv (startOne st.s b t).s
-  unfold startOne
-  dsimp only
-  split
-  · exact hb
-  · rename_i hr
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hr
-    have hlt : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length := (C5Frames.taskIndex_found hr.2).1
-    have he : AgentInv (emit b (startEffect st.s t)).2.s := by rw [emit_eq]; exact hb
-    exact (enter_keeps (B := (emit b (startEffect st.s t)).2) (by rw [emit_eq]) (by rw [emit_eq]; exact hlt)
-      false default "" default he).1
+  exact calm_keeps (start_calm st.s b t) hb
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
 release of held retros, the join of the carried joins, the return pass and the start pass, in that order. -/
