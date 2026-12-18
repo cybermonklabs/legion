@@ -1438,7 +1438,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
             ],
         unknown > 0 || seed.known.length === 0
           ? `${head} UNKNOWN, no row read is over it, but the seed calls of ${plural(unknown, "row")} are not known`
-          : undefined,
+          : figures.blobless.length > 0
+            ? `${head} UNKNOWN, no row read is over it, but ${figures.blobless.join(", ")} left no blob report, so the seed calls of its rows are not known`
+            : undefined,
         `${head} met, no row sends more than ${limit} requests before its first page`
       )
     );
@@ -1458,7 +1460,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
             ],
         unknown > 0 || seed.known.length === 0
           ? `${head} UNKNOWN, no two rows read share a seed, but the seed calls of ${plural(unknown, "row")} are not known`
-          : undefined,
+          : figures.blobless.length > 0
+            ? `${head} UNKNOWN, no two rows read share a seed, but ${figures.blobless.join(", ")} left no blob report, so the seed calls of its rows are not known`
+            : undefined,
         `${head} met, no two rows of one spec and project send the same seed calls and open the same first page`
       )
     );

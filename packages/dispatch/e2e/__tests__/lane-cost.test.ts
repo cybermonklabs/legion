@@ -104,7 +104,9 @@ function layRecords(dir: string): void {
   }
 }
 
-beforeAll(() => layRecords(shared));
+// Laying the records out zips each blob report; on a loaded machine that outlasts the hook's
+// default of five seconds, which would fail a run whose rows all passed.
+beforeAll(() => layRecords(shared), 60_000);
 
 /** A fresh copy of the records, after `edit` changed it. */
 function records(edit: (dir: string) => void): string {
@@ -600,6 +602,34 @@ test("a record with no blob report makes the figures UNKNOWN, with a report or w
     expect(out.join("\n")).not.toContain("budget --budget 18: met");
     expect({ extra, status }).toEqual({ extra, status: 2 });
   }
+  // The rows with seed calls are in the two records that lost their blob reports: no seed budget
+  // may say met over the stubbed rows that are left.
+  const noSeedBlobs = records((copy) => {
+    for (const target of [
+      [1, "e2e_full_shard_1"],
+      [2, "e2e_chromium_alone"],
+    ] as const) {
+      rmSync(join(recordOf(copy, target[0], target[1]), "test.outputs", "blob-report"), {
+        recursive: true,
+      });
+    }
+  });
+  const seeds = run([
+    "--population",
+    population,
+    "--requests",
+    noSeedBlobs,
+    "--seed-requests",
+    "2",
+    "--no-duplicate-seeds",
+  ]);
+  expect(seeds.err).toEqual(
+    expect.arrayContaining([
+      `budget --seed-requests 2: UNKNOWN, no row read is over it, but ${alone}, ${shard1} left no blob report, so the seed calls of its rows are not known`,
+      `budget --no-duplicate-seeds: UNKNOWN, no two rows read share a seed, but ${alone}, ${shard1} left no blob report, so the seed calls of its rows are not known`,
+    ])
+  );
+  expect(seeds.status).toBe(2);
 });
 
 // A merged report built from fewer blob reports than the run left (a leg whose artifact did not
