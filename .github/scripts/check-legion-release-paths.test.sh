@@ -43,6 +43,7 @@ fixture() {
     "$root/packages/envoy/used" "$root/packages/envoy/deep" "$root/packages/envoy/unused"
   ln -s "$check_script" "$root/.github/scripts/check-legion-release-paths.sh"
   ln -s "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
+  ln -s "$script_dir/fetch-history.sh" "$root/.github/scripts/fetch-history.sh"
   ln -s "$script_dir/release-build-legion.sh" "$root/.github/scripts/release-build-legion.sh"
   printf 'module github.com/example/daemon\n\ngo 1.22\n\nrequire github.com/example/envoy v0.0.0\n\nreplace github.com/example/envoy => ../envoy\n' \
     > "$root/packages/daemon/go.mod"
@@ -454,7 +455,9 @@ run_check "$root"
 check "the history fetch and a command on its line: exits 1" "$(is "$status" 1)"
 check "names the step" "$(contains "$out" "$main_named")"
 root=$(fixture history-fetch-next-line)
-version_job=$(main_job "$history_fetch" "echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\$GITHUB_ENV\"") release "$root" "$covering"
+# A second line whose every word is a tag prefix, which the word rule admits: the newline itself
+# refuses the step.
+version_job=$(main_job "$history_fetch" "bash x.sh") release "$root" "$covering"
 run_check "$root"
 check "the history fetch and a command on the next line: exits 1" "$(is "$status" 1)"
 check "names the step" "$(contains "$out" "$main_named")"
@@ -467,6 +470,38 @@ rm "$root/.github/scripts/release-push.sh"
 chmod +x "$root/.github/scripts/release-push.sh"
 run_check "$root"
 check "the history fetch while release-push.sh names \$GITHUB_ENV: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+# The step's own env, shell and working-directory, as the main-test cases check them: each takes
+# the step out of the bash the check reads, or puts a startup file in its way.
+root=$(fixture history-fetch-env)
+job=$(main_job "$history_fetch")
+version_job="${job/      - name: Main only/      - name: Main only
+        env:
+          BASH_ENV: x.sh}" release "$root" "$covering"
+run_check "$root"
+check "the history fetch with an env of its own: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture history-fetch-shell)
+version_job="${job/      - name: Main only/      - name: Main only
+        shell: bash}" release "$root" "$covering"
+run_check "$root"
+check "the history fetch with a shell of its own: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture history-fetch-working-directory)
+version_job="${job/      - name: Main only/      - name: Main only
+        working-directory: packages}" release "$root" "$covering"
+run_check "$root"
+check "the history fetch with a working-directory of its own: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture history-fetch-env-writing-fetch)
+version_job=$(main_job "$history_fetch") release "$root" "$covering"
+# A fetch-history.sh that names the step environment: release-push.sh runs it, so the check reads
+# it too.
+rm "$root/.github/scripts/fetch-history.sh"
+{ cat "$script_dir/fetch-history.sh"; echo '# : >> "$GITHUB_ENV"'; } > "$root/.github/scripts/fetch-history.sh"
+chmod +x "$root/.github/scripts/fetch-history.sh"
+run_check "$root"
+check "the history fetch while fetch-history.sh names \$GITHUB_ENV: exits 1" "$(is "$status" 1)"
 check "names the step" "$(contains "$out" "$main_named")"
 
 root=$(fixture step-two)

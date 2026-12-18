@@ -846,7 +846,7 @@ check "history: the pkg-v tags, no other-v tag, origin/main on HEAD and no other
     "pkg-v1.0.1 pkg-v1.0.2 |$(git -C "$hs/c" rev-parse HEAD)|refs/remotes/origin/main ")"
 history_run 'pkg v'
 check "history: a prefix of more than letters, digits, '.', '_' and '-' is refused by name, as version refuses it" \
-  "$(is "$rc|$(contains "$out" "^::error::release-push.sh history: tag prefix pkg\\\\ v holds more than letters, digits")" '1|true')"
+  "$(is "$rc|$(contains "$out" "^::error::fetch-history.sh: tag prefix pkg\\\\ v holds more than letters, digits")" '1|true')"
 # In a fresh one-commit clone, which any fetch would unshallow.
 git clone -q --depth 1 --no-tags "file://$hs/origin.git" "$hs/opt"
 set +e
@@ -854,7 +854,7 @@ out=$(cd "$hs/opt" && PATH="$hs_stubs:$PATH" "$release_push" history pkg-v --mai
 rc=$?
 set -e
 check "history: an option after a prefix is refused by name before any fetch" \
-  "$(is "$rc|$(contains "$out" "^::error::release-push.sh history: --main-tip is no tag prefix: --main-tip, the one option, comes first")|$(git -C "$hs/opt" rev-parse --is-shallow-repository)" '1|true|true')"
+  "$(is "$rc|$(contains "$out" "^::error::fetch-history.sh: --main-tip is no tag prefix: --main-tip, the one option, comes first")|$(git -C "$hs/opt" rev-parse --is-shallow-repository)" '1|true|true')"
 # --main-tip, for a job that reads main as it is now: origin/main is main's tip, which has moved on.
 change "$hs/a" packages/pkg/three "fix: three"
 git -C "$hs/a" push -q origin main
@@ -862,9 +862,16 @@ history_run --main-tip pkg-v
 check "history --main-tip: exits 0, origin/main on main's tip and HEAD where it was" \
   "$(is "$rc|$(git -C "$hs/c" rev-parse refs/remotes/origin/main)|$(git -C "$hs/c" rev-list --count HEAD)" "0|$(git -C "$hs/a" rev-parse HEAD)|3")"
 git -C "$hs/c" remote set-url origin "file://$hs/missing.git"
+# A stand-in sleep, so the two waits of 5 s between the attempts pass at once.
+hs_fast="$hs/fast"
+mkdir -p "$hs_fast"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$hs_fast/sleep"
+chmod +x "$hs_fast/sleep"
+hs_path="$hs_fast:$hs_stubs"
 history_run other-v
+hs_path=$hs_stubs
 check "history: a fetch that fails three times is an error naming it, after three attempts, killing nothing" \
-  "$(is "$rc|$(grep -c '^attempt [123]: fetching HEAD.s history and the other-v\* tags failed' <<<"$out")|$(contains "$out" '^::error::release-push.sh history: three attempts at fetching HEAD.s history and the other-v\* tags failed')|$([ -e "$hs_stubs/calls" ] && echo killed || echo none)" '1|3|true|none')"
+  "$(is "$rc|$(grep -c '^attempt [123]: fetching HEAD.s history and the other-v\* tags failed' <<<"$out")|$(contains "$out" '^::error::fetch-history.sh: three attempts at fetching HEAD.s history and the other-v\* tags failed')|$([ -e "$hs_stubs/calls" ] && echo killed || echo none)" '1|3|true|none')"
 # Two attempts that run out of time (a stand-in timeout exits 124, then 137, as the real one does
 # when its time or its kill grace ends), then the real fetch: after each of the two, every git and
 # remote helper is killed and the lock files go, so the third attempt can take the shallow lock.
@@ -895,7 +902,7 @@ hs_path="$hs_stuck:$hs_stubs"
 history_run pkg-v
 hs_path=$hs_stubs
 check "history: git that outlives its kill for 30 s fails the command by name, after the first attempt alone" \
-  "$(is "$rc|$(contains "$out" '^::error::release-push.sh history: git or its remote helper still ran 30 s after it was killed')|$(grep -c '^attempt [123]: fetching' <<<"$out")" '1|true|1')"
+  "$(is "$rc|$(contains "$out" '^::error::fetch-history.sh: git or its remote helper still ran 30 s after it was killed')|$(grep -c '^attempt [123]: fetching' <<<"$out")" '1|true|1')"
 
 echo
 echo "Case: one publish job releases two packages from the run's commit"

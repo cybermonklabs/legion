@@ -24,10 +24,9 @@ def ci_run_targets():
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
-            "fetch-main-history.sh",
+            ":fetch_main_history",
             "leg-evidence.sh",
             "leg-failed-targets.sh",
-            "release-push.sh",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
@@ -93,9 +92,8 @@ def ci_run_targets():
         name = "postgres_service_settings_test",
         src = "postgres-service-settings.test.sh",
         data = [
-            "fetch-main-history.sh",
+            ":fetch_main_history",
             "postgres-service-settings.sh",
-            "release-push.sh",
             "test-lib.sh",
         ],
     )
@@ -152,8 +150,7 @@ def ci_run_targets():
         src = "edited-migrations-base.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-main-history.sh",
-            "release-push.sh",
+            ":fetch_main_history",
             "test-lib.sh",
         ],
     )
@@ -177,8 +174,7 @@ def ci_run_targets():
         name = "fetch_main_history_test",
         src = "fetch-main-history.test.sh",
         data = [
-            "fetch-main-history.sh",
-            "release-push.sh",
+            ":fetch_main_history",
             "test-lib.sh",
         ],
     )
@@ -240,8 +236,7 @@ def ci_run_targets():
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-main-history.sh",
-            "release-push.sh",
+            ":fetch_main_history",
             "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",

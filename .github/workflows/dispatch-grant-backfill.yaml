@@ -61,7 +61,6 @@ jobs:
     outputs:
       count: ${{ steps.list.outputs.count }}
     steps:
-      # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

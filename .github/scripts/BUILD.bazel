@@ -73,6 +73,17 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# What a target needs to run fetch-main-history.sh: the script and the one it runs with exec.
+# Every target whose job or fixture fetches the history holds this in its data.
+filegroup(
+    name = "fetch_main_history",
+    srcs = [
+        "fetch-history.sh",
+        "fetch-main-history.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "reads_dispatch_harness",
     # dispatch's pull-request-lane test reads each shard lane's project selection.
@@ -111,8 +122,6 @@ exports_files(
         "leg_selection.py",
         "merge-group-entries.sh",
         "postgres-service-settings.sh",
-        # fetch-main-history.sh runs it, so a target that runs that script names both.
-        "release-push.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-lib.sh",

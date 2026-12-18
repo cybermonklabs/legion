@@ -130,11 +130,14 @@ LINE = f'{COMMAND} >> "$GITHUB_OUTPUT"'
 MAIN_TEST = '[ "$GITHUB_REF" = refs/heads/main ]'
 # The fetch of the run's history and its release tags (release-push.sh's `history`, run through
 # the checkout's own copy as release.yaml writes it), with words that are tag prefixes alone. It
-# writes nothing a later step reads while release-push.sh names neither $GITHUB_ENV nor
-# $GITHUB_PATH, which this check reads the script for.
+# writes nothing a later step reads while neither release-push.sh nor the fetch-history.sh it runs
+# names $GITHUB_ENV or $GITHUB_PATH, which this check reads both scripts for. The job's and the
+# workflow's env reach git and the other programs that fetch runs, so a `PATH` or a `GIT_*` of
+# theirs could still put code of the checkout in its way; whoever writes those can write
+# LEGION_VERSION_ARGS itself, which this check reads straight from the workflow.
 HISTORY = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history'
 TAG_PREFIX = re.compile(r"[A-Za-z0-9._-]+")
-SCRIPT = Path(".github/scripts/release-push.sh")
+SCRIPTS = (Path(".github/scripts/release-push.sh"), Path(".github/scripts/fetch-history.sh"))
 ENV_WRITE = re.compile(r"GITHUB_ENV|GITHUB_PATH|github\.env|github\.path")
 # The names through which bash or sh reads a startup file or its options from the environment.
 STARTUP = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
@@ -193,21 +196,21 @@ def main_test(earlier: dict) -> bool:
 
 
 try:
-    script_writes_env = bool(ENV_WRITE.search(SCRIPT.read_text(encoding="utf-8")))
+    scripts_write_env = any(ENV_WRITE.search(script.read_text(encoding="utf-8")) for script in SCRIPTS)
 except OSError:
-    script_writes_env = True
+    scripts_write_env = True
 
 
 def history_fetch(earlier: dict) -> bool:
     """Whether a step before the version step runs HISTORY alone, with tag prefixes as its only
-    words, in bash, with no env, shell or working-directory of its own, while release-push.sh
-    writes nothing to $GITHUB_ENV or $GITHUB_PATH."""
+    words, in bash, with no env, shell or working-directory of its own, while neither
+    release-push.sh nor fetch-history.sh writes to $GITHUB_ENV or $GITHUB_PATH."""
     run = str(earlier.get("run", "")).strip()
     if run != HISTORY and not run.startswith(HISTORY + " "):
         return False
     words = run[len(HISTORY):].split()
     return (all(TAG_PREFIX.fullmatch(word) for word in words) and "\n" not in run
-            and plain(earlier) and not script_writes_env)
+            and plain(earlier) and not scripts_write_env)
 
 
 problems = []
