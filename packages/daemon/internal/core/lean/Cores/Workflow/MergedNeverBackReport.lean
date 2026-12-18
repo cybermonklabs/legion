@@ -18,21 +18,29 @@ open MergedNeverBack
 namespace MergedNeverBack
 
 /-- What the statement reads of a step's output: a stepping whose state it is, which the walk reached from the
-input. -/
+input with each task on main that the step's settle rejoined rejoined in the reference (`RejoinRef`, LEGION 2026-12-18
+20:16Z). -/
 def MOut (s : State) (out : State × List Effect) : Prop :=
-  ∃ x : Stepping, out.1 = x.s ∧ KeepsMerged { s, effects := [], «at» := 0 } x
+  ∃ x : Stepping, ∃ r : List Task, out.1 = x.s ∧ RejoinRef s.tasks r ∧
+    KeepsMerged { s := { s with tasks := r }, effects := [], «at» := 0 } x
 
 theorem mout_same {s : State} (hN : (s.tasks.map (·.id)).Nodup) (E : List Effect) : MOut s (s, E) :=
-  ⟨{ s, effects := E, «at» := 0 }, rfl, KeepsMerged.refl _ hN⟩
+  ⟨{ s, effects := E, «at» := 0 }, s.tasks, rfl, RejoinRef.refl _, (KeepsMerged.refl _ hN).ref rfl⟩
 
 theorem mout_keeps {s : State} {t : Core.Time} {X : Stepping} (h : KeepsMerged { s, effects := [], «at» := t } X) :
     MOut s (X.s, X.effects) :=
-  ⟨X, rfl, h⟩
+  ⟨X, s.tasks, rfl, RejoinRef.refl _, h.ref rfl⟩
+
+/-- An output the walk reached from a reference with some tasks on main rejoined. -/
+theorem mout_keepsR {s : State} {t : Core.Time} {X : Stepping} {r : List Task} (hr : RejoinRef s.tasks r)
+    (h : KeepsMerged (withTasks { s, effects := [], «at» := t } r) X) : MOut s (X.s, X.effects) :=
+  ⟨X, r, rfl, hr, h.ref rfl⟩
 
 /-- An output whose state keeps the input's tasks. -/
 theorem mout_state {s : State} (hN : (s.tasks.map (·.id)).Nodup) (S : State) (E : List Effect)
     (hS : S.tasks = s.tasks) : MOut s (S, E) :=
-  ⟨{ s := S, effects := E, «at» := 0 }, rfl, KeepsMerged.mk (KeepsMerged.refl { s, effects := [], «at» := 0 } hN) hS⟩
+  ⟨{ s := S, effects := E, «at» := 0 }, s.tasks, rfl, RejoinRef.refl _,
+    (KeepsMerged.mk (KeepsMerged.refl { s, effects := [], «at» := 0 } hN) hS).ref rfl⟩
 
 /-- The task an agent's wait readies runs. -/
 theorem agentWaitReady_running {s : State} {i : Nat} (h : agentWaitReady s i = true) :
@@ -419,14 +427,16 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
     · rw [hw]; exact mout_refuse hk
   · obtain ⟨st, hR, hout⟩ := report_mfinishes (t := t) h
     rw [hout]
-    exact mout_keeps (KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2)
+    obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
+    exact mout_keepsR hr hk
 
 /-- A `Settle`, from a state whose tasks meet the rows' contract: the attestations settle, the runs over end, each
 retro held for children is released or held again, the carried joins are asked, and the last pass returns. -/
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
   unfold settle
-  exact mout_keeps (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
-    (KeepsMerged.endOverRuns (KeepsMerged.settleAttestations (KeepsMerged.refl _ hc.1) hc.2.2)))))
+  obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
+  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
+    (KeepsMerged.endOverRuns hk))))
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by
