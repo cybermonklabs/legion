@@ -197,9 +197,12 @@ fi
 
 if [ -n "$BJ_BUILD" ]; then
   mkdir -p "$OUT/build"
+  # cquery names each output from the execution root, which is not the checkout (the checkout has
+  # no bazel-out link under --config=ci).
   # shellcheck disable=SC2086
-  bazel build --config=ci $BJ_BUILD && bazel cquery --config=ci --output=files $BJ_BUILD 2> /dev/null > "$W/build.txt" \
-    && while read -r file; do cp -L "$file" "$OUT/build/"; done < "$W/build.txt" \
+  bazel build --config=ci $BJ_BUILD && root=$(bazel info --config=ci execution_root 2> /dev/null) \
+    && bazel cquery --config=ci --output=files $BJ_BUILD 2> /dev/null > "$W/build.txt" && [ -s "$W/build.txt" ] \
+    && (while read -r file; do cp -L "$root/$file" "$OUT/build/" || exit 1; done < "$W/build.txt") \
     || echo "BJ-BUILD-FAILED $BJ_BUILD"
 fi
 
