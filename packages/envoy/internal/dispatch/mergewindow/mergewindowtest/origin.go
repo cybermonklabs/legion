@@ -1,8 +1,9 @@
 // Package mergewindowtest holds the merge window's real-git fixtures.
 //
 // A package whose tests make origins (NewOrigin, NewHarness) runs them through Main (or Run),
-// which builds testdata/origin.sh's origin once for the test binary, so each test copies it
-// rather than running the script again:
+// under which the first test that makes one builds testdata/origin.sh's origin for the test
+// binary, and each test copies it rather than running the script again; NewOrigin and Clone fail a
+// test of a binary whose TestMain runs neither:
 //
 //	func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 package mergewindowtest
@@ -41,27 +42,18 @@ type Origin struct {
 }
 
 // NewOrigin gives the test an origin of its own: the fixture shared with the script-verdict
-// generator, testdata/origin.sh's commit graph. Where Run built the test binary's origin, it
-// copies that origin's server tree byte for byte into a directory of the test's and shares its
-// named commits; Run packed the server's repository, so the copy is a few files. Where none was
-// built, it runs the script into that directory. testdata/origin.sh clears every GIT_ variable it
-// inherits and gives each git it runs no global or system configuration, so the caller's git
-// settings reach none of it.
+// generator, testdata/origin.sh's commit graph. It copies the server tree of the test binary's
+// origin (requireTemplate) byte for byte into a directory of the test's and shares its named
+// commits; buildTemplate packed the server's repository, so the copy is a few files.
+// testdata/origin.sh clears every GIT_ variable it inherits and gives each git it runs no global or
+// system configuration, so the caller's git settings reach none of it.
 func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
-	o := &Origin{root: t.TempDir(), home: t.TempDir()}
-	if template == nil {
-		shas, err := buildOrigin(o.root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		o.shas = shas
-	} else {
-		// The template's server holds no symbolic link: Serve makes each one, in the test's copy.
-		if err := os.CopyFS(filepath.Join(o.root, "server"), os.DirFS(filepath.Join(template.dir, "server"))); err != nil {
-			t.Fatalf("copy the template origin: %v", err)
-		}
-		o.shas = template.shas
+	built := requireTemplate(t)
+	o := &Origin{root: t.TempDir(), home: t.TempDir(), shas: built.shas}
+	// The template's server holds no symbolic link: Serve makes each one, in the test's copy.
+	if err := os.CopyFS(filepath.Join(o.root, "server"), os.DirFS(filepath.Join(built.dir, "server"))); err != nil {
+		t.Fatalf("copy the template origin: %v", err)
 	}
 	o.held = make(map[string]bool, len(o.shas))
 	for _, sha := range o.shas {
@@ -71,8 +63,8 @@ func NewOrigin(t testing.TB) *Origin {
 }
 
 // originScript is testdata/origin.sh's path, found from this file's own, as a test's runfiles
-// hold it under Bazel (testcheckout.Runfile). It answers an error rather than failing a test,
-// since Run calls it before any test runs.
+// hold it under Bazel (testcheckout.Runfile). It answers an error rather than failing a test, which
+// requireTemplate does with the error.
 func originScript() (string, error) {
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
@@ -133,20 +125,14 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 }
 
 // Clone gives the test a worktree with every named fixture commit and every commit Commit or Push
-// put on the origin before the call. Where Run built the test binary's origin, it copies the
-// template's clone into a directory of the test's, points the copy's origin remote at this origin
-// and fetches its fixture refs (fetchFixtures), which brings what the test put there; where none
-// was built, it clones the origin.
+// put on the origin before the call: it copies the clone of the test binary's origin into a
+// directory of the test's, points the copy's origin remote at this origin and fetches its fixture
+// refs (fetchFixtures), which brings what the test put there.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
+	built := requireTemplate(t)
 	work := filepath.Join(t.TempDir(), "work")
-	if template == nil {
-		if err := o.clone(t.Context(), work); err != nil {
-			t.Fatal(err)
-		}
-		return work
-	}
-	if err := os.CopyFS(work, os.DirFS(filepath.Join(template.dir, "work"))); err != nil {
+	if err := os.CopyFS(work, os.DirFS(filepath.Join(built.dir, "work"))); err != nil {
 		t.Fatalf("copy the template clone: %v", err)
 	}
 	o.Git(t, work, "config", "remote.origin.url", o.URL()+"/o/r.git")

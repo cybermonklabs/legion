@@ -22,9 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// TestMain silences the default logger and builds the origin each test's copies
+// (mergewindowtest.Main).
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	os.Exit(m.Run())
+	os.Exit(mergewindowtest.Main(m))
 }
 
 var hexSHARe = regexp.MustCompile(`[0-9a-fA-F]{40}`)

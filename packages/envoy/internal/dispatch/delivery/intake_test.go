@@ -6,11 +6,9 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,15 +129,6 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	to.awaitingSettings.Store(from.awaitingSettings.Load())
 	to.settingsWaiting.Store(from.settingsWaiting.Load())
 	return to
-}
-
-// TestMain sets the package's default -parallel, and removes the NATS server the package's tests
-// share (testnats.Main) and the databases their pools are cloned on (storetest.Run).
-func TestMain(m *testing.M) {
-	if err := flag.Set("test.parallel", strconv.Itoa(deliveryTestParallelism)); err != nil {
-		panic("set this package's default -parallel: " + err.Error())
-	}
-	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
 }
 
 // deliveryTestPool returns the pool of a database of the test's own, with the test's context:
