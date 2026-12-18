@@ -929,10 +929,11 @@ func TestBiomeRealFixingOneEffectAndBreakingAnotherIsNewAndFixed(t *testing.T) {
 
 // TestBiomeRealEditingAnEffectsDependenciesKeepsItsFindings: a change that edits only the long
 // callback's dependency array, beside a second clean callback of its name, leaves its function
-// where it was, so its findings are unchanged, whatever the edit does to the array. The array is
-// the detail that tells two callbacks of one name apart, and a head finding is another callback's
-// only where its detail is one of the base's callbacks of that name (diag's another), which is the
-// control here: the trade, where the long callback is fixed and the [second] one turns long.
+// where it was, so its findings are unchanged, whatever the edit does to the array, the sibling's
+// own dependencies among the values it can take. The array is the detail that tells two callbacks
+// of one name apart, and a head finding is another callback's only where each side holds a
+// callback of the other's detail (diag's another), which is the control here: the trade, where the
+// long callback is fixed, keeping its [first] at the head, and the [second] one turns long.
 func TestBiomeRealEditingAnEffectsDependenciesKeepsItsFindings(t *testing.T) {
 	r := biomeInstalled(t)
 	long := func(arguments string) string {
@@ -946,6 +947,7 @@ func TestBiomeRealEditingAnEffectsDependenciesKeepsItsFindings(t *testing.T) {
 		{"a dependency replaced", ", [a, b]", ", [c]"},
 		{"the dependencies added", "", ", [a]"},
 		{"the dependencies removed", ", [a]", ""},
+		{"the sibling's dependencies taken", ", [first]", ", [second]"},
 	} {
 		delta, before, after := biomeCompare(t, r, biomeEffects(long(c.base), clean), biomeEffects(long(c.head), clean))
 		if got := biomeCounts(delta); got != [3]int{0, 0, 3} {
@@ -957,6 +959,33 @@ func TestBiomeRealEditingAnEffectsDependenciesKeepsItsFindings(t *testing.T) {
 		biomeEffects("  useEffect(() => 0, [first]);\n", long(", [second]")))
 	if got := biomeCounts(traded); got != [3]int{2, 2, 1} {
 		t.Fatalf("the trade reads %v, want [2 2 1]", got)
+	}
+}
+
+// TestBiomeRealExchangingTwoCallbacksDependenciesReadsAsTheTrade: a change that exchanges two
+// callbacks' dependency arrays and moves their bodies with them is the one case the comparison
+// cannot tell from a trade, where one callback is fixed and the other of its name turns too long:
+// each side then holds a callback of the other's detail, and the diff maps each body into the
+// other's place. It reads as the trade, two fixed findings and two new ones, which is the safe
+// direction; ci-job-lint.md names it.
+func TestBiomeRealExchangingTwoCallbacksDependenciesReadsAsTheTrade(t *testing.T) {
+	r := biomeInstalled(t)
+	long := func(arguments string) string {
+		return biomeHeavy("  ", "useEffect((): number =>", arguments+");", false)
+	}
+	const cleanFirst = "  useEffect(() => 0, [first]);\n"
+	const cleanSecond = "  useEffect(() => 0, [second]);\n"
+	// The long callback keeps its body and takes [second]; the clean one takes [first].
+	delta, before, after := biomeCompare(t, r, biomeEffects(long(", [first]"), cleanSecond),
+		biomeEffects(long(", [second]"), cleanFirst))
+	if got := biomeCounts(delta); got != [3]int{2, 2, 1} {
+		t.Fatalf("the exchange reads %v, want the trade's [2 2 1]; before %+v; after %+v", got, before, after)
+	}
+	// The control: the same edit with the sibling's dependencies left alone, which nothing at the
+	// head stands for, keeps the long callback's findings.
+	kept, _, _ := biomeCompare(t, r, biomeEffects(long(", [first]"), cleanSecond), biomeEffects(long(", [second]"), cleanSecond))
+	if got := biomeCounts(kept); got != [3]int{0, 0, 3} {
+		t.Fatalf("taking the sibling's dependencies reads %v, want [0 0 3]", got)
 	}
 }
 

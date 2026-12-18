@@ -162,16 +162,17 @@ func track(base, head []Finding, bs, hs []int, lines LineMap, matchedBase, match
 
 // another reports whether a head finding is of another of the things its anchor names than the
 // base finding is. A Detail tells those things apart, and a change may edit it, so a difference
-// alone says nothing: a hook's dependency array goes from "[first]" to "[first, extra]" on the
-// callback that was there all along. What says the head finding is another's is its Detail being
-// one its side did not bring: where the base file holds a thing of that Detail, or the head file
-// holds one of the base finding's, the two findings are of two things, whatever their lines say.
+// alone says nothing: a hook's dependency array goes from "[first]" to "[first, extra]", or to a
+// sibling's "[second]", on the callback that was there all along. What says the head finding is
+// another's is the two findings' Details standing for two things of both sides: the base file
+// holds a thing of the head finding's Detail, and the head file holds one of the base finding's.
 // So a change that fixes the "[first]" callback while the "[second]" one of its name turns too
 // long is a fixed finding and a new one, which the lines alone read as one callback moved, the
-// two bodies being the same text.
+// two bodies being the same text; where the "[first]" callback is gone from the head, nothing of
+// the head stands for it, and its finding followed its lines into the callback that holds them.
 func another(base, head Finding) bool {
 	if base.Detail == head.Detail {
 		return false
 	}
-	return slices.Contains(base.Siblings, head.Detail) || slices.Contains(head.Siblings, base.Detail)
+	return slices.Contains(base.Siblings, head.Detail) && slices.Contains(head.Siblings, base.Detail)
 }
