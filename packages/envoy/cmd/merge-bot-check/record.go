@@ -31,7 +31,6 @@ type workflowRun struct {
 	TriggeringActor *runActor `json:"triggering_actor,omitempty"`
 }
 
-// runActor is a GitHub user as a workflow run names it: its login and its id.
 type runActor struct {
 	Login string `json:"login"`
 	ID    int64  `json:"id"`

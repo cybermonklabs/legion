@@ -26,8 +26,6 @@ const (
 // trajectory-s-legion-implementer[bot].
 var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
 
-// checkRunActor fails a run that an identity other than stagingBot started, and reads UNKNOWN
-// when the record lacks the identity's login or id.
 func checkRunActor(out *result, run int64, field string, actor *runActor) {
 	if actor == nil || actor.Login == "" || actor.ID <= 0 {
 		out.unread("run %d %s is missing or unreadable", run, field)
