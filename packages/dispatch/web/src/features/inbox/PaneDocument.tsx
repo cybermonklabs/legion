@@ -1038,8 +1038,9 @@ function earlyDecisionOf(
  * while it is marked or owed, whenever it was read, and when it lands while that read is still
  * owed: a read already out when the event came lands composed before it, and its success clears
  * the mark, as it does after a second event that came while a read was out and marked nothing
- * more. It stays superseded until the owed read, or one after it, lands; a read that fails leaves
- * the query marked (TanStack marks a failed fetch invalidated).
+ * more. It stays superseded until a read begun after the event lands - the one owed, or the
+ * column's own -, whose answer settles the event's debt; a read that fails leaves the query marked
+ * (TanStack marks a failed fetch invalidated).
  */
 function useSupersededAnswer(queryKey: QueryKey): boolean {
   const client = useQueryClient();
@@ -1251,6 +1252,21 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     superseded && !(visit.item === item && visit.drawn) && keptFooter === undefined
       ? undefined
       : readiness.data;
+  // An early form waiting on that newer answer reads it itself, at once, rather than when the
+  // second the scheduler holds its own read to ends: a read begun after the change settles the
+  // change's debt as it lands (`owesRefresh`). Not once a read has failed, which ends the early
+  // stage instead, nor where the block drew its own card first.
+  const readsAgain =
+    decision !== undefined &&
+    readiness.data !== undefined &&
+    readinessAnswer === undefined &&
+    !readiness.isError &&
+    readiness.fetchStatus === "idle" &&
+    lateItem !== item;
+  const { refetch } = readiness;
+  useEffect(() => {
+    if (readsAgain) void refetch({ cancelRefetch: false });
+  }, [readsAgain, refetch]);
   // A retired document whose disposition and block the readiness gives is drawn with no room,
   // so nothing it draws waits for the settle that keeps a held key from opening rooms.
   const roomFree =

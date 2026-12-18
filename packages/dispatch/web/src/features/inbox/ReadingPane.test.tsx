@@ -27,7 +27,11 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { type EventsHandlers, liveSocketFor } from "../../api/live-socket";
 import { inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import type {
   Agent,
   Anchor,
@@ -5880,6 +5884,88 @@ test("a decision whose readiness read owed after a version fails draws nothing o
     view.unmount();
     readiness.mockRestore();
     retirement.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A pressed decision's readiness read can still be out when the feed hears a change of its block,
+// and lands composed before it. The column sends the read again itself, at once: it reads what was
+// committed after the change, so its answer completes the open, with no wait for the second the
+// scheduler holds its own read to, and the batch's refresh then sends nothing more.
+test("a decision whose readiness read is out when the feed hears its block's version completes its open on its own read sent after the version, before the scheduler's interval", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk();
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  // The page's feed records when each read begins from before the column reads anything.
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  const sentAt = Date.now();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await tick(0);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent(String(version.id), version));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", {
+      each: () => act(() => jest.advanceTimersByTime(1)),
+    });
+    expect(Date.now() - sentAt).toBeLessThan(MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    expect(
+      view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+    ).toHaveTextContent("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
     asks.mockRestore();
   }
 });

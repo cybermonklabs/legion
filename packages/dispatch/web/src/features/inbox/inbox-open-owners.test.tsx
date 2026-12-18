@@ -682,13 +682,15 @@ test(
 
 /** The block a malformed decision's early form draws the content of (`BlockContent`). */
 function malformedBlock(): ProseMirrorNode {
+  const parsed = loadedEngine()?.parse(
+    ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n"
+  );
+  if (parsed === undefined) throw new Error("the engine parsed nothing");
   let found: ProseMirrorNode | undefined;
-  loadedEngine()
-    ?.parse(":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n")
-    .descendants((node) => {
-      if (found === undefined && node.type.name === "ask") found = node;
-      return found === undefined;
-    });
+  parsed.descendants((node) => {
+    if (found === undefined && node.type.name === "ask") found = node;
+    return found === undefined;
+  });
   if (found === undefined) throw new Error("the engine parsed no question block");
   return found;
 }
