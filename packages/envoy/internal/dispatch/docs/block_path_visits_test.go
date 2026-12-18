@@ -50,8 +50,9 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	// The host build and the visit-site parser must read that same source tree.
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
-	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
-	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-tags", "testhooks", "-o", binary,
+	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build. It
+	// selects the build tags this test binary was built with (testcheckout.Tags).
+	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-tags", testcheckout.Tags, "-o", binary,
 		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
 	if out, err := build.CombinedOutput(); err != nil {

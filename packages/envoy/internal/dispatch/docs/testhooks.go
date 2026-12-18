@@ -316,45 +316,54 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	return s.roomFailure(artifactID)
 }
 
-// AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner
-// lock - its issue's, for an issue's document - and before it reads the room. Tests in package
-// api hold a settlement there to race an issue's close against it. It is set before the service
-// settles anything, since a settlement reads it unlocked.
-func (s *Service) AfterSettleLockForTest(hook func(room string)) {
-	s.afterSettleLock = hook
-}
-
 // SettlementApplicationName is the application_name a settlement's transaction shows in
 // pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
 // name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
-// AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
-// queued that version, past its last check of the room's generation and before its write phase
-// (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
-// abandons the settlement.
-func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
-	s.afterSettleVersionWrite = hook
+// documentRenders is the record a test installs over every rendering of a document tree this
+// package makes, in place of a hook field on Service: the renders are made by the package's
+// render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
+// test, finds it nil and does nothing else, so no production path changes. One test at a time
+// holds it, as the hook fields on Service are held, and clears it in a cleanup (testcleanup.Add).
+var documentRenders atomic.Pointer[renderRecord]
+
+// renderRecord is what the renderings a test watches produced: the markdown of each, in the
+// order the renders finished. It is the markdown and not a count alone because what a write
+// costs is which documents it rendered and not only how many times it rendered one: a write
+// that renders the text it was given twice costs the same count as one that renders the
+// document it replaces and then that text. A document's writes render on the request's
+// goroutine and its room renders on the room's, so the lock is held for every record.
+type renderRecord struct {
+	mu       sync.Mutex
+	markdown []string
 }
 
-// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
-// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
-// settlement there until the room's own append has landed, which that settlement's lock would
-// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
-// reads it unlocked.
-func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
-	s.beforeSettleStart = hook
+func (r *renderRecord) record(markdown string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markdown = append(r.markdown, markdown)
 }
 
-// ResumeOwedSettlementsForTest runs one pass of the settlement resumption
-// (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
-// pending-settlement row is at least age old, those no pass has tried first, as
-// RunSettlementResumption's pass does once a minute under its lease. Tests in package api run it
-// with age 0 to settle a document that nothing else settles, whether or not its issue is closed.
-func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Duration) error {
-	return s.resumeOwedSettlements(ctx, age)
+// rendered is the markdown of every rendering recorded so far, a copy the caller may read while
+// later renders are recorded.
+func (r *renderRecord) rendered() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.markdown)
+}
+
+// countDocumentRender records one rendering of a document tree, and the markdown that rendering
+// produced, on the record a test installed. It runs after the render, so what it records is what
+// the render answered - the empty string for a render that failed, which is a rendering made all
+// the same. Every rendering of a whole document goes through one of its callers, so what a read
+// or a write costs in renderings is what it records. A rendering of a tree derived from a
+// document - the versions an approval carry compares with their ask attributes taken off
+// (carryVerdict), a single block (renderBlock) - is not one of them.
+func countDocumentRender(markdown string) {
+	if record := documentRenders.Load(); record != nil {
+		record.record(markdown)
+	}
 }
 
 // IdleForTest waits until the service runs no document work a caller could measure a request
@@ -458,29 +467,6 @@ func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 	return time.Now().Add(left).Before(deadline)
 }
 
-// AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
-// validator reads and the renderer refuses: a callout with no block id, whose directive line has
-// no id to write. A crafted client can write it; the live editor gives every block an id. Tests
-// here and in package api build that history with it, while no room holds the document.
-func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store.Store, artifactID string) error {
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment(fragmentName)
-	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
-		Type:     "callout",
-		Attrs:    pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note"}},
-		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
-	}}}
-	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
-		return pmdoc.Update(transaction, fragment, tree)
-	}); err != nil {
-		return fmt.Errorf("write render-only violation: %w", err)
-	}
-	if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
-		return fmt.Errorf("persist render-only violation: %w", err)
-	}
-	return nil
-}
-
 // AppendStoredChangeForTest appends to artifactID's stored history the update change makes to
 // its stored document: the update a crafted document websocket client can send, written below
 // pmdoc.Update's validation while no room holds the document.
@@ -520,20 +506,6 @@ func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID st
 	return pmdoc.Read(doc.GetXmlFragment(fragmentName))
 }
 
-// appendSchemaInvalidUpdate persists the element a crafted client can write, which the tree
-// reader refuses.
-func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artifactID string) error {
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment(fragmentName)
-	doc.Transact(func(transaction *crdt.Transaction) {
-		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
-	})
-	if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
-		return fmt.Errorf("append crafted document update: %w", err)
-	}
-	return nil
-}
-
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
 // memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
@@ -551,12 +523,6 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 		return 0, err
 	}
 	return read.weight, nil
-}
-
-// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
-// including builds that reuse a rendering or refuse the tree.
-func (s *Service) ResidentReadBuildsForTest() int64 {
-	return int64(s.renderPaths.residentReadBuilds.Load())
 }
 
 // OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
@@ -610,32 +576,6 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
-// OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
-// has read the commit position and before it copies the document. nil clears it.
-func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
-	if hook == nil {
-		s.commitHooks.afterForkPointPosition.Store(nil)
-		return
-	}
-	s.commitHooks.afterForkPointPosition.Store(&hook)
-}
-
-// OnReadPointDrainForTest sets the hook atPoint runs after its live-document read has returned and
-// before its drain under deliver. nil clears it.
-func (s *Service) OnReadPointDrainForTest(hook func(room string)) {
-	if hook == nil {
-		s.commitHooks.beforeReadPointDrain.Store(nil)
-		return
-	}
-	s.commitHooks.beforeReadPointDrain.Store(&hook)
-}
-
-// NoteReusedForTest is the service-wide count of commits whose note took its write's published
-// rendering (renderPathCounts.noteReused).
-func (s *Service) NoteReusedForTest() int64 {
-	return int64(s.renderPaths.noteReused.Load())
-}
-
 // ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
 // keeps a document tree, and whether that entry records holdsAsk.
 func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
@@ -670,69 +610,25 @@ func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
 	return hasBase, nil
 }
 
-// ResidentReadJoinsForTest counts resident reads that waited for a build of their generation.
-func (s *Service) ResidentReadJoinsForTest() int64 {
-	return int64(s.renderPaths.residentReadJoins.Load())
-}
-
-// OnResidentBuildForTest sets the hook residentRead runs on the build's leader after it has taken
-// its snapshot inside the live-document read and before it installs its entry. nil clears it.
-func (s *Service) OnResidentBuildForTest(hook func(room string)) {
-	if hook == nil {
-		s.commitHooks.beforeResidentBuildPublish.Store(nil)
-		return
-	}
-	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
-}
-
-// documentRenders is the record a test installs over every rendering of a document tree this
-// package makes, in place of a hook field on Service: the renders are made by the package's
-// render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
-// test, finds it nil and does nothing else, so no production path changes. One test at a time
-// holds it, as the hook fields on Service are held, and clears it in a cleanup (testcleanup.Add).
-var documentRenders atomic.Pointer[renderRecord]
-
-// renderRecord is what the renderings a test watches produced: the markdown of each, in the
-// order the renders finished. It is the markdown and not a count alone because what a write
-// costs is which documents it rendered and not only how many times it rendered one: a write
-// that renders the text it was given twice costs the same count as one that renders the
-// document it replaces and then that text. A document's writes render on the request's
-// goroutine and its room renders on the room's, so the lock is held for every record.
-type renderRecord struct {
-	mu       sync.Mutex
-	markdown []string
-}
-
-func (r *renderRecord) record(markdown string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.markdown = append(r.markdown, markdown)
-}
-
-// rendered is the markdown of every rendering recorded so far, a copy the caller may read while
-// later renders are recorded.
-func (r *renderRecord) rendered() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.markdown)
-}
-
-// countDocumentRender records one rendering of a document tree, and the markdown that rendering
-// produced, on the record a test installed. It runs after the render, so what it records is what
-// the render answered - the empty string for a render that failed, which is a rendering made all
-// the same. Every rendering of a whole document goes through one of its callers, so what a read
-// or a write costs in renderings is what it records. A rendering of a tree derived from a
-// document - the versions an approval carry compares with their ask attributes taken off
-// (carryVerdict), a single block (renderBlock) - is not one of them.
-func countDocumentRender(markdown string) {
-	if record := documentRenders.Load(); record != nil {
-		record.record(markdown)
-	}
-}
-
 // RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
 // cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
 func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
+}
+
+// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
+// including builds that reuse a rendering or refuse the tree.
+func (s *Service) ResidentReadBuildsForTest() int64 {
+	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+// OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
+// has read the commit position and before it copies the document. nil clears it.
+func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterForkPointPosition.Store(nil)
+		return
+	}
+	s.commitHooks.afterForkPointPosition.Store(&hook)
 }

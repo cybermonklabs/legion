@@ -80,7 +80,7 @@ func countedWalkBinary(t *testing.T) string {
 		}
 		build.dir = dir
 		binary := filepath.Join(dir, "api.test")
-		out, err := countedWalkOutput(testwait.Context(t), nil, "go", "test", "-c", "-tags", "testhooks", "-o", binary, "-vet=off",
+		out, err := countedWalkOutput(testwait.Context(t), nil, "go", "test", "-c", "-tags", testcheckout.Tags, "-o", binary, "-vet=off",
 			"-covermode=atomic", "-coverpkg="+strings.Join(countedWalkPackages, ","), ".")
 		if err != nil {
 			build.failed = fmt.Sprintf("the build of the counted test binary: %v; its output:\n%s", err, out)

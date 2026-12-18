@@ -260,23 +260,3 @@ var xidNUMABalancingFromFiles = func() bool {
 	}
 	return nodes > 1
 }
-
-// xidMempolicyRefusal asks the kernel whether it refuses the thread hold's memory-policy calls,
-// get_mempolicy then set_mempolicy, the latter putting back the mode the former read, so the
-// calling thread's policy is left as it was. A refusal is EPERM, as a seccomp profile answers
-// without CAP_SYS_NICE, or ENOSYS, as a kernel built without NUMA answers; any other answer is
-// not one. answer names what the kernel answered. The same test of a refusal is written out at
-// each of this file's other reads of one: the restore subtest's two calls, xidLocalPolicy,
-// threadMempolicy, the memory test's own mbind and mappingMempolicy, as the memory hold writes it
-// at its mbind; a change of what counts as a refusal changes every one of them.
-func xidMempolicyRefusal() (refused bool, answer string) {
-	isRefusal := func(errno unix.Errno) bool { return errno == unix.EPERM || errno == unix.ENOSYS }
-	policy, errno := xidGetPolicy(nil, 0)
-	if errno != 0 {
-		return isRefusal(errno), fmt.Sprintf("get_mempolicy answered %v", errno)
-	}
-	if errno = policy.set(); errno != 0 {
-		return isRefusal(errno), fmt.Sprintf("get_mempolicy succeeded, and set_mempolicy of the mode it read answered %v", errno)
-	}
-	return false, "get_mempolicy and set_mempolicy both succeeded"
-}

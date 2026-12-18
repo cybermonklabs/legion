@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -134,6 +135,43 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	}
 	if _, err := versioned.AppendUpdate(ctx, artifactID, update); err != nil {
 		return fmt.Errorf("append crafted link: %w", err)
+	}
+	return nil
+}
+
+// AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
+// validator reads and the renderer refuses: a callout with no block id, whose directive line has
+// no id to write. A crafted client can write it; the live editor gives every block an id. Tests
+// here and in package api build that history with it, while no room holds the document.
+func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store.Store, artifactID string) error {
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment(fragmentName)
+	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
+		Type:     "callout",
+		Attrs:    pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note"}},
+		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
+	}}}
+	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+		return pmdoc.Update(transaction, fragment, tree)
+	}); err != nil {
+		return fmt.Errorf("write render-only violation: %w", err)
+	}
+	if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+		return fmt.Errorf("persist render-only violation: %w", err)
+	}
+	return nil
+}
+
+// appendSchemaInvalidUpdate persists the element a crafted client can write, which the tree
+// reader refuses.
+func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artifactID string) error {
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment(fragmentName)
+	doc.Transact(func(transaction *crdt.Transaction) {
+		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
+	})
+	if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+		return fmt.Errorf("append crafted document update: %w", err)
 	}
 	return nil
 }
