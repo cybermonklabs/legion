@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -154,6 +155,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Project:              p.project,
 		DispatchProject:      cfg.Project,
 		OperatorToken:        p.operatorToken,
+		StateToken:           p.stateToken,
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),
@@ -178,6 +180,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Record:               records,
 		Dispatch:             client,
 		Tokens:               tokens,
+		ProjectRepositories:  p.repositories.liveRepositories,
 		RepositoryVisibility: visibility.read,
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
@@ -245,9 +248,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			return nil
 		}
 		// The report runs beside every other goroutine of this group for as long as it takes, so
-		// it reads under a hold mark of its own (store.ForConcurrentWorker) and its one
+		// it reads under a hold mark of its own (pg.Worker) and its one
 		// transaction refuses nothing but itself a second connection.
-		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
+		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
 		defer cancel()
 		if p.strandedReportContext != nil {
 			report = p.strandedReportContext(report)
@@ -256,6 +259,18 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		if p.strandedReported != nil {
 			p.strandedReported()
 		}
+		return nil
+	})
+	// The indexes of claims build beside the serving API, on a connection of their own
+	// (store.Store.BuildClaimIndexes), never in the boot: a build waits as long as the oldest
+	// snapshot does, hours where one stays open, and the boot has 30 s.
+	group.Go(func() error {
+		select {
+		case <-serverStarted:
+		case <-serving.Done():
+			return nil
+		}
+		buildClaimIndexes(pg.Worker(serving, pg.ClassSupervise), st.BuildClaimIndexes, p.claimIndexRetry, s.log)
 		return nil
 	})
 	group.Go(func() error {
@@ -275,25 +290,25 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
-		// (store.ForConcurrentWorker): a mark they shared would have one loop's open transaction
+		// (pg.Worker): a mark they shared would have one loop's open transaction
 		// refuse the rest their first connection.
-		group.Go(func() error { return workflow.run(store.ForConcurrentWorker(serving)) })
+		group.Go(func() error { return workflow.run(pg.Worker(serving, pg.ClassSupervise)) })
 		// The boot fact runs beside the already-started API server, so a slow census of claims
 		// never delays /healthz. A failure while the
 		// daemon serves is retried (runBooted); only the daemon's stop ends it unapplied.
 		group.Go(func() error {
-			workflow.runBooted(store.ForConcurrentWorker(serving), bootID)
+			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
 			return nil
 		})
 	}
 	if keeper != nil {
 		group.Go(func() error {
-			keeper.run(store.ForConcurrentWorker(serving), p.orphanSweep)
+			keeper.run(pg.Worker(serving, pg.ClassSupervise), p.orphanSweep)
 			return nil
 		})
 	}
 	group.Go(func() error {
-		watchController(store.ForConcurrentWorker(serving), st, cfg, p, s.log)
+		watchController(pg.Worker(serving, pg.ClassSupervise), st, cfg, p, s.log)
 		return nil
 	})
 	return group.Wait()

@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 type observedTurnPool struct {
@@ -31,7 +31,7 @@ type turnTally struct {
 }
 
 func (c *turnTally) OpenFact(ctx context.Context) context.Context {
-	store.OnCommit(ctx, func() { c.observed.Store(c.pool.released.Load()) })
+	pg.OnCommit(ctx, func() { c.observed.Store(c.pool.released.Load()) })
 	return ctx
 }
 

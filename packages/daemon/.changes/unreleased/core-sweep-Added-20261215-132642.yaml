@@ -8,7 +8,7 @@ body: |-
     holds none of them, and a point whose run fails is retried on the outbox's backoff. Store
     migration 20261217003149_core_point_due_index adds `core_point` to the partial index
     `outbox_project_kind_due`, and its way back takes it out again; store migration
-    20261216082504_core_obligations's way back deletes each queued `core_point` row, which an earlier
+    20261217002204_core_obligations's way back deletes each queued `core_point` row, which an earlier
     release cannot decode.
 time: 2026-12-15T13:26:42Z
 custom:

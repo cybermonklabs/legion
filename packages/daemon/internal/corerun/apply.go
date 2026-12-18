@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -26,8 +27,10 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 	}
 	defer release()
 	var result Result[F]
-	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, release)
+	// The transaction takes the fact lock (r.lock serializes the composed fact), which needs a
+	// connection counted in facts (pg.TakeLock), so it opens in that class, as intake.ApplyFact's.
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, release)
 		held, err := r.lock(ctx, tx, subject)
 		if err != nil {
 			return err
@@ -58,7 +61,7 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	if subject == "" || key == "" {
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
 	}
-	if !store.CommitScoped(ctx) {
+	if !pg.CommitScoped(ctx) {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, errApplyInOutsideScope)
 	}
 	held, err := r.lock(ctx, tx, subject)
@@ -77,7 +80,7 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 // holding the pool's next fact; defer also releases on rollback or unknown outcome.
 func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 	noop := func() {}
-	if r.composed == nil || store.CommitScoped(ctx) {
+	if r.composed == nil || pg.CommitScoped(ctx) {
 		return noop, nil
 	}
 	turns, ok := r.pool.(interface {
@@ -128,8 +131,8 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 	}
 	defer release()
 	delivered := false
-	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, release)
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, release)
 		h, err := r.lock(ctx, tx, p.Issue)
 		if err != nil {
 			return err

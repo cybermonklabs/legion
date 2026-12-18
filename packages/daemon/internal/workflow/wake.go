@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -468,10 +469,15 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, e.listenerWakeInRelease(ctx, tx, held, marked, kind, detail, fact)
 	}
 	named, found, err := readNamed(ctx, tx, name)
-	if err != nil || !found {
-		// A followed-topic report can name a session this daemon never held. Leave no
-		// permanent processed mark for a report that did no work here.
-		return intake.Result{Unspent: err == nil && fact.Kind == intake.ListenerWakeFollowed}, err
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !found {
+		if fact.Kind == intake.ListenerWakeRole && fact.Kept {
+			return intake.Result{}, e.firstMessageWake(ctx, tx, claim.Token(fact.Role))
+		}
+		// A followed-topic report can name a session this daemon never held.
+		return intake.Result{Unspent: fact.Kind == intake.ListenerWakeFollowed}, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
@@ -494,7 +500,7 @@ func (e *Engine) markMessage(ctx context.Context, tx pgx.Tx, token claim.Token, 
 		return err
 	}
 	if notify := e.cfg.MessageMarked; notify != nil && !mark.IsZero() {
-		store.OnCommit(ctx, func() { notify(token, mark) })
+		pg.OnCommit(ctx, func() { notify(token, mark) })
 	}
 	return nil
 }

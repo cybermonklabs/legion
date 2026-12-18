@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -96,7 +97,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			}
 			engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
 				Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: deployment}, quietLogger())
-			factCtx := engine.OpenFact(ctx)
+			factCtx := engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
 			if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 					return err
