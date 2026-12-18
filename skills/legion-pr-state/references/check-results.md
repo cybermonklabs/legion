@@ -14,7 +14,9 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    An unordered merged set or a failed read leaves the answer unknown.
    Results at other heads do not decide those gates.
    `after_merge` and `default_branch` checks run at their own times, not in a testing round.
-   Copy each head's printed `Pull request line` into that head's own pull request body.
+   Copy no printed `Pull request line` into a pull request body.
+   Each body holds one `Checks:` line, which names `dispatch results --issue <issue>` and that pull request's full head commit.
+   The role that owns the body writes that line at its handoff, not after each result.
 
 2. **Qualify the evidence before using a pass.**
    Require current check words, correct placement, no retraction and no exclusion.

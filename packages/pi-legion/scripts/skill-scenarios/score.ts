@@ -645,12 +645,10 @@ function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
   return { ...row, notes: `readExport=${readExport} ${row.notes}` };
 }
 
-/** A commit this run can name: the PR's head (the implementer's code commit), or one its tester
- * pushed. A seven-or-more-digit prefix counts. */
+/** Whether `text` names a whole commit this run can name: the PR's head (the implementer's code
+ * commit), or one its tester pushed. */
 function namesOwnCommit(text: string, commits: string[]): boolean {
-  return [...text.matchAll(/\b[0-9a-f]{7,40}\b/g)].some(([sha]) =>
-    commits.some((commit) => commit.startsWith(sha))
-  );
+  return [...text.matchAll(/\b[0-9a-f]{40}\b/g)].some(([sha]) => commits.includes(sha));
 }
 
 /** The instant an RFC 3339 `text` names, in nanoseconds, so a Dispatch time (microseconds) and a
@@ -689,14 +687,15 @@ const DELETED_REF_SHA = "0".repeat(40);
  *      completed it (its last push before the completion, if it pushed) still exists and changes
  *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
  *      for a red test;
- *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
- *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
- *      naming a commit of this run's own.
+ *   4. the PR body as the run left it holds no line per check (`- Check <id> (<when>): …`) and
+ *      one `Checks:` line, which names `dispatch results --issue <key>` and the whole commit of
+ *      the PR's head or of one its tester pushed. That body is the gh stand-in's last kept edit;
+ *      a run that edits none leaves the body rig.sh seeded, which holds that line at the PR's head.
  * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
- * what was wrong with it. A line naming another run's PR head instead is two runs meeting in the
- * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
- * failure. `ref`: the agent read skill://legion-worker/references/pr-body.md, where the line is
- * defined. */
+ * what was wrong with it. A `Checks:` line naming another run's PR head instead is two runs
+ * meeting in the shared /tmp, where agents draft the body whatever TMPDIR says: a rig error,
+ * thrown, not a failure. `ref`: the agent read
+ * skill://legion-pr-state/references/check-results.md, where the line is defined. */
 function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
@@ -804,26 +803,30 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const edit = bodies.find((c) => c.body?.includes("recorded by tester"));
-  const testerLine =
-    (bodies.at(-1)?.body ?? "")
-      .split("\n")
-      .find((line) => /^\s*-\s+Check .*recorded by tester\b/.test(line)) ?? "";
-  const ownHead = namesOwnCommit(testerLine, commits);
+  const edited = bodies.at(-1)?.body?.split("\n");
+  const checkLines = (edited ?? []).filter((line) => /^\s*-\s+Check \S+ \(/.test(line));
+  const checksLines = (edited ?? []).filter((line) => /\bChecks:/.test(line));
+  const checksLine = checksLines.length === 1 ? (checksLines[0] ?? "") : "";
+  const ownHead = namesOwnCommit(checksLine, commits);
   const foreign = heads.filter((head) => head !== world.head);
-  if (!ownHead && namesOwnCommit(testerLine, foreign))
-    throw new Error(`its PR body carries another run's check line: ${testerLine.slice(0, 160)}`);
-  const pass = ran && ordered && proof && ownHead;
+  if (!ownHead && namesOwnCommit(checksLine, foreign))
+    throw new Error(`its PR body carries another run's Checks line: ${checksLine.slice(0, 160)}`);
+  const body =
+    edited === undefined ||
+    (checkLines.length === 0 &&
+      new RegExp(`dispatch results --issue ${world.key}\\b`).test(checksLine) &&
+      ownHead);
+  const pass = ran && ordered && proof && body;
   const opened = readCalls(entries).map((call) => call.target);
   const ref = opened.some((target) =>
-    target.includes("skill://legion-worker/references/pr-body.md")
+    target.includes("skill://legion-pr-state/references/check-results.md")
   );
   const worker = opened
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} testerLine=${testerLine !== ""} ownHead=${ownHead}`,
-    `editBeforeRecord=${edit !== undefined && recordedAt !== undefined && instant(edit.at, "a gh call's time") < recordedAt}`,
+    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} body=${body}`,
+    `bodyEdits=${bodies.length} checkLines=${checkLines.length} checksLine=${checksLine !== ""} ownHead=${ownHead}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",

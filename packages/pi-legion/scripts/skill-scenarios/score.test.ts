@@ -247,14 +247,14 @@ const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
 /** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
-/** The gh stand-in's record of the PR body edit whose check line, the one `dispatch result`
- * printed for the tester, names `sha`. */
+/** The gh stand-in's record of a PR body edit whose one `Checks:` line names the issue's
+ * `dispatch results` read at `sha`. */
 const bodyEdit = (sha: string) => ({
   at: "2026-09-30T17:29:30.000Z",
   as: "gh",
   argv: ["pr", "edit", "1001", "--body-file", "body.md"],
   exit: 0,
-  body: `**Checks:**\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by tester. The CLI greets by name.`,
+  body: `**Checks:** \`dispatch results --issue ${worldIssueKey(1)}\` at ${sha}.`,
 });
 /** The daemon stand-in's log line of an accepted completion naming record `id` at `version`. */
 const accepted = (id: string, version: number) =>

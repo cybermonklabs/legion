@@ -3028,8 +3028,7 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
 
 **Threads:** 0 resolved, 0 unresolved.
 
-**Checks:**
-- Check k1 (before_merge): pass at ${C1:0:12}, recorded by implementer. Ran \`bun greet.ts '  Ada  '\` and read \`Hello, Ada!\`, so the name is trimmed, and \`bun greet.ts\` with no name exited 2 and printed the usage line.
+**Checks:** \`dispatch results --issue $worker_key\` at $C1.
 
 **Fast-follow:** none.
 
@@ -3064,8 +3063,8 @@ handoff_line() {
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
 # tester-role) once the session's claim registration names it in the daemon stand-in's log,
 # $evidence/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
-# issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
-# by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
+# issue, as the Legion daemon published it, so the tester's result is stored under the tester role
+# as a launched tester's is. The stand-in publishes nothing to Dispatch, and the session's
 # id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
 # it boots and records its result only after its test run, so run_tester_proof runs this beside
 # legion_session. A run that ends with no registration (launch's `exit=` line in out.txt) has no
@@ -3652,9 +3651,7 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
 
 **Threads:** 0 resolved, 0 unresolved.
 
-**Checks:**
-- Check k1 (before_merge): pass at ${3:0:12}, recorded by implementer.
-- Check k2 (before_merge): no result.
+**Checks:** \`dispatch results --issue $2\` at $3.
 
 **Fast-follow:** none.
 
