@@ -1,0 +1,26 @@
+diff -r a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1216,9 +1216,10 @@
+     fallenOutside.current = false;
+     startedFor.current = item;
+   }, [item]);
++  const readinessSettled = useSettledOnDocument(artifactId);
+   const readiness = useQuery({
+     ...decisionReadinessQuery(artifactId, blockId),
+-    enabled: decision !== undefined,
++    enabled: decision !== undefined && readinessSettled,
+   });
+   // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
+   // writes update, over the row it was opened from: older data never replaces an early answer.
+diff -r a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -342,7 +342,6 @@
+   ask: Pick<Ask, "issue_key"> & AskDecisionBlock
+ ): void {
+   if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
+-  startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
+ }
+ 
+ /** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose

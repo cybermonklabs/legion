@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1008,7 +1008,6 @@
+   const node = readinessNode(readiness);
+   if (node === undefined) return { kind: retirement === undefined ? "ended" : "unreadable" };
+   if (retirement === "unknown") return { kind: "unreadable" };
+-  if (!ownerRead) return { kind: "waiting" };
+   const served = servedAskOfBlock(
+     [ask],
+     { asks: readiness.ask === null ? [] : [readiness.ask], markdown: "" },
