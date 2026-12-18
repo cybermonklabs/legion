@@ -871,29 +871,29 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 		writer, reason string
 	}{
 		{dispatchEventBy(t, 9701, "", "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "user", ID: " Olga@Example.com"}),
-			"dispatch_events", "person:olga@example.com\t['person:olga@example.com']", 9701, "a person", "their login, folded"},
+			"dispatch_events", "owner=person:olga@example.com parties=person:olga@example.com", 9701, "a person", "their login, folded"},
 		{dispatchEventBy(t, 9702, "", "LEGACY-2", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_no_project"}),
-			"dispatch_events", "session:ses_no_project\t['session:ses_no_project']", 9702, "a session", "its id"},
+			"dispatch_events", "owner=session:ses_no_project parties=session:ses_no_project", 9702, "a session", "its id"},
 		{dispatchEventBy(t, 9703, "", "LEGACY-3", "issue.updated", issue, model.Actor{Kind: "token", Owner: &carol}),
-			"dispatch_events", "person:carol@example.com\t['person:carol@example.com']", 9703, "a personal token", "the person it belongs to"},
+			"dispatch_events", "owner=person:carol@example.com parties=person:carol@example.com", 9703, "a personal token", "the person it belongs to"},
 		{dispatchEventBy(t, 9704, "", "LEGACY-4", "issue.updated", issue, model.Actor{}),
-			"dispatch_events", "\t[]", 9704, "the shared token", "nobody"},
+			"dispatch_events", "owner= parties=", 9704, "the shared token", "nobody"},
 		{dispatchEventBy(t, 9705, "", "LEGACY-5", "issue.updated", issue, model.Actor{Kind: "system", ID: "owner-fallback"}),
-			"dispatch_events", "\t[]", 9705, "a system actor", "nobody"},
+			"dispatch_events", "owner= parties=", 9705, "a system actor", "nobody"},
 		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
-			"dispatch_events", "\t[]", 9706, "a person, on a row of a project", "its project"},
+			"dispatch_events", "owner= parties=", 9706, "a person, on a row of a project", "its project"},
 		{recordUnder("notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded",
 			dispatchRecordBy(t, 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"})),
-			"dispatch_records", "session:ses_record\t['session:ses_record']", 9707, "a session's record of no project", "its id"},
+			"dispatch_records", "owner=session:ses_record parties=session:ses_record", 9707, "a session's record of no project", "its id"},
 		{dispatchRecordBy(t, 9708, "PB", "PB-1", model.Actor{Kind: "session", ID: "ses_record"}),
-			"dispatch_records", "\t[]", 9708, "a session's record of a project", "its project"},
+			"dispatch_records", "owner= parties=", 9708, "a session's record of a project", "its project"},
 	}
 	for _, each := range cases {
 		telemetrytest.Direct(t, store, each.publish)
 	}
 	store.Settle(t)
 	for _, each := range cases {
-		got := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT owner, toString(parties) FROM events.%s WHERE event_id = %d LIMIT 1", each.table, each.id))
+		got := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT format('owner={} parties={}', owner, arrayStringConcat(parties, ',')) FROM events.%s WHERE event_id = %d LIMIT 1", each.table, each.id))
 		if got != each.want {
 			t.Errorf("events.%s's row of event %d, written by %s, holds owner and parties %q, want %q (%s)", each.table, each.id, each.writer, got, each.want, each.reason)
 			continue
