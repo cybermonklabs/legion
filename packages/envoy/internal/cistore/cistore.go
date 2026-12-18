@@ -1917,7 +1917,8 @@ func checkOrder(a, b Check) int {
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
-		strings.Compare(a.Name, b.Name))
+		strings.Compare(a.Name, b.Name),
+		strings.Compare(a.AppID, b.AppID))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:

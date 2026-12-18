@@ -243,6 +243,51 @@ func TestLoadWebhookConfigReadsTheMergeWindowAppID(t *testing.T) {
 	}
 }
 
+// ENVOY_CI_LANE turns the GitHub route's CI lane on: "on" stores each workflow_job delivery on the
+// lane, unset or blank leaves the route as it was, and any other value refuses the start naming
+// the variable and the value, since an operator who wrote one meant a setting.
+func TestLoadWebhookConfigReadsTheCILaneSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		value, err string
+		unset, on  bool
+	}{
+		{unset: true},
+		{value: ""},
+		{value: "  "},
+		{value: "on", on: true},
+		{value: " on ", on: true},
+		{value: "off", err: `ENVOY_CI_LANE "off" is neither on nor unset`},
+		{value: "true", err: `ENVOY_CI_LANE "true" is neither on nor unset`},
+	} {
+		name := fmt.Sprintf("%q", tc.value)
+		if tc.unset {
+			name = "unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			clearEnvoyEnvironment(t)
+			t.Setenv("ENVOY_WEBHOOKS", "github")
+			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
+			if !tc.unset {
+				t.Setenv(CILaneEnvVar, tc.value)
+			}
+			cfg, err := LoadWebhookConfig()
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+			}
+			if cfg.GitHub.CILane != tc.on {
+				t.Fatalf("GitHub.CILane = %t, want %t", cfg.GitHub.CILane, tc.on)
+			}
+		})
+	}
+}
+
 // ENVOY_REVIEWER_APP_ID, the verdict App's former name, is read while ENVOY_VERDICT_APP_ID is unset,
 // and ENVOY_VERDICT_APP_ID wins where both are set. A former value that is no GitHub App id starts
 // the listener, matching no App, with a warning naming it; a value of ENVOY_VERDICT_APP_ID that is

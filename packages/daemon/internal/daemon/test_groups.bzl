@@ -2386,7 +2386,7 @@ GROUPS = [
         "TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound",
         "TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment",
         "TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration",
-        "TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead",
+        "TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImplementation",
         "TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart",
         "TestAnEditedPlanGuidanceReachesTheNextOwnersLaunchWithNoRestart",
         "TestAnEndedClaimRecordsWithNoRoleInScratchDispatch",
