@@ -190,11 +190,11 @@ The selection's spec files are written in one place, the `references)` arm of
 
 Where they run. Each is a target of its own, `//packages/dispatch:e2e_references_shard_<n>`,
 tagged `browser`, `exclusive`, `e2e-lane:references` and `e2e-shard:<n>`. A ready pull request
-selects these shards when the graph reaches them, as it does the pull-request lane's shards; a
-scheduled full run selects all three lanes. Merge groups and trains select the full lane instead of
-the pull-request and references shards, because its projects cover those rows. A manual-main full
-dispatch also excludes those two lanes. A failed reference row fails its leg, and ci-ok's browser
-row accounting reads its rows under the `references` lane
+selects these shards when the graph reaches them, as it does the pull-request lane's shards and
+the full lane's; a scheduled full run selects all three lanes. Merge groups and trains select the
+full lane instead of the pull-request and references shards, because its projects cover those
+rows. A manual-main full dispatch also excludes those two lanes. A failed reference row fails its
+leg, and ci-ok's browser row accounting reads its rows under the `references` lane
 ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). Their stacks make their buckets
 under their own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its
 bucket (e2e/harness-pool.ts). This file's full lane runs none of the reference targets.

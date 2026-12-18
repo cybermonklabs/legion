@@ -904,8 +904,10 @@ _REAL_BROWSER_DATA = [
 ]
 
 # The group targets, two a group: e2e_full_shard_<n> and e2e_pull_request_shard_<n>. Each runs its
-# group with four Playwright workers (cpu:4; exclusive runs it alone in its leg), the full lane in
-# merge groups (merge-group-placement) and the pull-request lane on pull requests
+# group with four Playwright workers (cpu:4; exclusive runs it alone in its leg). The full lane runs
+# wherever the graph reaches it: a pull request whose change reaches the group, as well as every
+# merge group, so a row only the full lane holds fails the pull request before it reaches the
+# queue. The pull-request lane, the `@pr` rows of the same groups, runs on pull requests alone
 # (merge-group-excluded). browser: the browser image's container class. e2e-lane and e2e-shard: the
 # identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
 # job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
@@ -962,7 +964,7 @@ _REAL_BROWSER_DATA = [
             "e2e-shard:%d" % group["number"],
             "exclusive",
             "no-sandbox",
-        ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]),
+        ] + (["merge-group-excluded"] if lane == "pull-request" else []),
         test = ":e2e_group_command",
         tools = [
             "bun",

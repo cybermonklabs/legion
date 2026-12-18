@@ -53,7 +53,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
 Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.
-The pull-request and references browser shards follow the same exclusion; the full browser shards cover those rows on groups.
+The pull-request and references browser shards follow the same exclusion; the full browser shards cover those rows on groups, and on a pull request whose change reaches them.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
 A draft pull request skips `targets` and its dependent test jobs; `ci-ok` runs and fails rather than passing an untested draft.
@@ -80,6 +80,7 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
 A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
+The selection takes the tests that universe names itself (`named_tests`): bazel-diff counts a `test_suite` impacted whenever a test it holds is, and that test is in the universe by its own label, so `tests()`'s expansion of the suite would add only tests the change does not reach, such as the other fifteen full browser shards through `//packages/dispatch:e2e_full_suite`.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
 The selector refuses an impacted file whose lines name no target of this repository, and a change between the base and the head whose impacted targets hold no test; a pull request with no change selects nothing and passes.
@@ -152,7 +153,8 @@ A suite leaves pull requests only when it runs longer than ten minutes (developi
 The table never places a test and no step holds the tag to it: the selector reads the tags alone.
 `merge-group-placement` already keeps a test off pull requests, so a test that carries it needs no `slow`.
 
-The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
+The `merge-group-placement` tag keeps the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
+The full browser shards carry no such tag: a ready pull request selects each one its change reaches, and every group and the daily run select them all, so a row that only the full lane holds fails the pull request before the queue builds a group on it.
 The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.

@@ -116,7 +116,12 @@ FAKE_BAZEL = textwrap.dedent(r'''
         unknown = [label for label in labels if label not in graph]
         if unknown:
             sys.exit(f"ERROR: no such target {unknown[0]}")
-        return [label for label in labels if is_test(label)]
+        # tests() answers a test_suite with every test it holds, through nested suites, as Bazel's does.
+        def expanded(label):
+            if graph[label]["kind"] != "test_suite":
+                return [label]
+            return [test for member in graph[label].get("tests", []) for test in expanded(member)]
+        return [test for label in labels for test in expanded(label) if is_test(test)]
     match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
     tagged = re.fullmatch(r'attr\(tags, "\\b([\w-]+)\\b", tests\((.*)\)\)', text, re.S)
     if match:
@@ -501,22 +506,68 @@ class Routes(unittest.TestCase):
         self.assertNotIn("//a:rig_binary", placed)
         self.assertIn("//a:independent_manual_test", placed)
 
-    def test_a_one_spec_change_keeps_full_browser_shards_for_the_group(self):
+    def test_a_change_that_reaches_full_browser_shards_selects_them_on_a_pull_request(self):
+        # The full browser shards carry no merge-group-placement, as packages/dispatch/BUILD.bazel
+        # tags them, so a pull request whose change reaches them (a Dispatch web file reaches every
+        # group) runs them beside the pull-request lane's shards, each read under its own lane, and
+        # the group runs them too. A change that reaches none selects none, and a test that keeps
+        # merge-group-placement (the two-build work) stays off the pull request.
         full = [f"//packages/dispatch:e2e_full_shard_{i}" for i in range(1, 7)]
         fast = "//packages/dispatch:e2e_pull_request_shard_1"
+        placed = "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"
+        shard = ["browser", "cpu:4", "exclusive", "no-sandbox"]
         fixture = dict(GRAPH)
         for i, label in enumerate(full, 1):
-            fixture[label] = {"kind": "sh_test", "tags": [
-                "browser", "merge-group-placement", "e2e-lane:full", f"e2e-shard:{i}"]}
-        fixture[fast] = {"kind": "sh_test", "tags": ["browser", "e2e-lane:pull-request", "e2e-shard:1"]}
-        # The graph's reverse dependencies for the changed spec may include all shards.
-        impacted = full + [fast]
+            fixture[label] = {"kind": "sh_test", "tags": [*shard, "e2e-lane:full", f"e2e-shard:{i}"],
+                              "data": [E2E_DATA]}
+        fixture[fast] = {"kind": "sh_test", "tags": [*shard, "e2e-lane:pull-request", "e2e-shard:1",
+                                                     "merge-group-excluded"], "data": [E2E_DATA]}
+        impacted = full + [fast, placed]
         pr = Graph(fixture)
         self.assertEqual(pr.select("pull_request", impacted=impacted).returncode, 0, pr.stderr)
-        self.assertEqual(pr.labels("test-browser"), [fast])
+        self.assertEqual(pr.labels("test-browser"), sorted(full + [fast]))
+        self.assertNotIn(placed, pr.labels("test-x86_64"))
+        expected = json.loads((pr.out / "browser-expected.json").read_text())["targets"]
+        self.assertEqual(sorted((item["lane"], item["shard"]) for item in expected),
+                         [("full", i) for i in range(1, 7)] + [("pull-request", 1)])
         group = Graph(fixture)
         self.assertEqual(group.select("group", impacted=impacted, event="merge_group").returncode, 0, group.stderr)
-        self.assertTrue(set(impacted).issubset(group.labels("test-browser")))
+        self.assertTrue(set(full).issubset(group.labels("test-browser")))
+        self.assertNotIn(fast, group.labels("test-browser"))
+        none = Graph(fixture)
+        self.assertEqual(none.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, none.stderr)
+        self.assertSelected(none, ["//a:arm_test"], [], [])
+
+    def test_a_suite_in_the_impacted_set_selects_only_the_tests_the_set_names(self):
+        # bazel-diff counts a test_suite impacted whenever a test it holds is, so a change to one
+        # spec names its full shard, //packages/dispatch:e2e_full_suite and a suite that holds that
+        # suite. tests() expands each suite, through the nested one, to every shard; a pull request
+        # runs only the shard the impacted set names. The group's //... runs every shard as before.
+        full = [f"//packages/dispatch:e2e_full_shard_{i}" for i in range(1, 4)]
+        suite = "//packages/dispatch:e2e_full_suite"
+        outer = "//packages/dispatch:e2e_every_suite"
+        fixture = dict(GRAPH)
+        for i, label in enumerate(full, 1):
+            fixture[label] = {"kind": "sh_test", "tags": ["browser", "exclusive", "e2e-lane:full", f"e2e-shard:{i}"],
+                              "data": [E2E_DATA]}
+        fixture[suite] = {"kind": "test_suite", "tests": full}
+        fixture[outer] = {"kind": "test_suite", "tests": [suite]}
+        pr = Graph(fixture)
+        self.assertEqual(pr.select("pull_request", impacted=[outer, suite, full[1]]).returncode, 0, pr.stderr)
+        self.assertEqual(pr.labels("test-browser"), [full[1]])
+        # The population query names the outer suite, which the fake expands to all three shards.
+        population = next(query for query in pr.queries() if query.startswith("let t = tests(set("))
+        self.assertIn(outer, population)
+        # A change whose impacted set holds the suite alone (a suite's own list edited) reaches no
+        # test through it: such an answer is refused as any set with no test is.
+        alone = Graph(fixture)
+        alone.change("a/a_test.go")
+        self.assertEqual(alone.select("pull_request", impacted=[suite]).returncode, 1, alone.stderr)
+        self.assertIn("UNKNOWN:", alone.stderr)
+        group = Graph(fixture)
+        self.assertEqual(group.select("group", impacted=[suite, full[1]], event="merge_group").returncode, 0,
+                         group.stderr)
+        self.assertTrue(set(full).issubset(group.labels("test-browser")))
 
     def test_group_routes_leave_out_merge_group_excluded_and_keep_slow(self):
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
