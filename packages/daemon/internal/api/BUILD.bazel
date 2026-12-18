@@ -195,6 +195,13 @@ go_library(
 # alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
+# The one test of api_test that walks a whole tree: TestEveryContractComparisonHasARow
+# (contract_comparisons_test.go) reads every Go file of packages/daemon that is not a test. api_test
+# skips it, and api_contract_comparisons_test runs it with //packages/daemon:tree, so an edit under
+# packages/daemon that api_test's tests neither import nor read runs this test again, not api_test.
+# The files api_test's other tests read outside this package are each named in its data.
+CONTRACT_COMPARISONS = ["TestEveryContractComparisonHasARow"]
+
 go_test(
     name = "api_test",
     srcs = [
@@ -416,10 +423,11 @@ go_test(
         "why_state_test.go",
         "worker_claim_test.go",
     ],
-    # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.
+    # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs, and the tree walk
+    # (CONTRACT_COMPARISONS), which api_contract_comparisons_test runs.
     args = [
         "-test.skip",
-        anchored(PLAN_ROUTE_CENSUS),
+        anchored(PLAN_ROUTE_CENSUS + CONTRACT_COMPARISONS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
@@ -428,7 +436,6 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
-        "//packages/daemon:tree",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
@@ -444,6 +451,9 @@ go_test(
     # sandbox under block-network, reaches no server a job runs, and its passes are cached.
     # TestMain's fixtures run jj (fixtureenv): the declared tool, first on PATH.
     services = ["postgres"],  # keep
+    # Its inner keeps no args, so api_contract_comparisons_test (go_test_part's shared) runs this
+    # one binary with its own args, compiled and linked once.
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     tools = ["jj"],  # keep
     deps = [
@@ -573,6 +583,22 @@ go_test_part(
         "jj",
         "source_tree",
     ],
+)
+
+# The tree walk of CONTRACT_COMPARISONS, on api_test's binary (shared) with api_test's data and
+# services, and //packages/daemon:tree beside them, which only this test reads. TestMain's fixtures
+# run jj (fixtureenv), as api_test's do, and a shared part takes no tools of its base.
+# keep
+go_test_part(
+    name = "api_contract_comparisons_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CONTRACT_COMPARISONS),
+    ],
+    data = ["//packages/daemon:tree"],
+    shared = True,
+    tools = ["jj"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
