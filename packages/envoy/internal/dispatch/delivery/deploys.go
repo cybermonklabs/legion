@@ -160,6 +160,30 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	return deploy, true, nil
 }
 
+// RepeatedDeploy is the stored deploy a record of deploy would answer unchanged (created=false)
+// at deploy's own commit, and whether there is one: with a generation, that generation's row of
+// the program where its commit is deploy's; with none, the program's current deploy where its
+// commit is deploy's. It takes no lock: RecordDeploy decides under the program's lock.
+func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
+	if deploy.Generation != nil {
+		stored, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
+			where repo = $1 and program = $2 and generation = $3 and commit_sha = $4`,
+			deploy.Repo, deploy.Program, *deploy.Generation, deploy.Commit))
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return displaymodel.Deploy{}, false, nil
+		case err != nil:
+			return displaymodel.Deploy{}, false, err
+		}
+		return stored, true, nil
+	}
+	current, err := currentDeploy(ctx, q, deploy.Repo, deploy.Program)
+	if err != nil || current.ID == 0 || current.Commit != deploy.Commit {
+		return displaymodel.Deploy{}, false, err
+	}
+	return current, true, nil
+}
+
 // productionDeployCandidatesQuery selects completed production jobs by the same class-derived
 // literal set as shippingJobs and Production.Conclusion.
 var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
