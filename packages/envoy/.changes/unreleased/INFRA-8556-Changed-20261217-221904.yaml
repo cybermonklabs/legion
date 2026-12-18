@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  A search whose question writes a condition (a quoted phrase, an exclusion or an OR) reads its
-  keyword candidates faster. The read first counts, through the GIN index, the rows that hold the
+  A search whose question writes a condition (a quoted phrase or an OR) reads its keyword
+  candidates faster. The read first counts, through the GIN index, the rows that hold the
   condition's words, up to 5,000. Where there are at most 5,000 and the condition negates nothing,
   each kind reads its rows that meet the condition from them, with every test the kind's ordered
   scan makes, the reader's access among them; where a kind has at most 100 such rows, they are its
@@ -12,7 +12,7 @@ body: |-
   0.26 s and a 90th percentile of 1.40 s, against 1.27 s and 6.09 s before, 5 of the 94 took over
   3 s, against 27, none took more than 0.24 s longer, and the count alone took 37.8 ms at the 90th
   percentile. A row the reader may not read is never answered and does not count toward the 100.
-  A search with no condition, and a search at a past time, read as before.
+  A search with no condition, one with an exclusion, and a search at a past time read as before.
 time: 2026-12-17T22:19:04Z
 custom:
   Issue: INFRA-8556

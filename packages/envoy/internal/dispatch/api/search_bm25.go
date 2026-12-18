@@ -565,8 +565,10 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 // kind competes with the read by ctid.
 //
 // The first branch answers those rows where the gate passes and they are at most cutoff, each
-// scored later from its text, as the narrow read scores every candidate (its score is null); the
-// second answers ordered, as it ran before, otherwise. Each branch's test reads counts and no
+// scored later from its text (its score is null): on the index over every kind, as the narrow read
+// scores every candidate, or, while that index is missing, on its kind's own index
+// (searchBM25KindScore), where an ordered scan's row keeps that index's score. The second answers
+// ordered, as it ran before, otherwise. Each branch's test reads counts and no
 // column, so Postgres runs it once, before its branch, and runs the branch only where it passes;
 // ordered stays a subquery whose Limit is directly over its index scan, the node pg_textsearch
 // reads its top-k from (its planner hook's tp_attach_seed_hints). A query that writes no condition
