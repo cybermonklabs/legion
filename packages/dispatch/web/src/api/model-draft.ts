@@ -24,12 +24,14 @@ export function streamDraft<T>(
   );
 }
 
-/** The newest draft of the stream at `path` while it is read, and none for a null path. A stream
- *  that goes before its end leaves no draft, so the page shows what its own read of the row holds
- *  rather than a draft as if it were the final text. A null path drops the draft held, so a later
- *  read of the same path, the next run of the same aid, starts with none of the run before's.
- *  `onEnd` is called when the stream ends with its end frame: the run no longer runs, and its
- *  caller reads how it ended, since a run whose process stopped sends no event of its own. */
+/** The newest draft of the stream at `path` while it is read, and none for a null path. The
+ *  stream's end leaves no draft, whether it ends with its end frame or goes before it: the page
+ *  shows what its own read of the row holds rather than a draft as if it were the final text, and
+ *  a draft never outlives its run while that read still says the run goes on. A null path drops
+ *  the draft held, so a later read of the same path, the next run of the same aid, starts with
+ *  none of the run before's. `onEnd` is called when the stream ends with its end frame: the run
+ *  no longer runs, and its caller reads how it ended, since a run whose process stopped sends no
+ *  event of its own. */
 export function useModelDraft<T>(path: string | null, onEnd?: () => void): T | undefined {
   const [held, setHeld] = useState<{ readonly path: string; readonly draft: T }>();
   const ended = useRef(onEnd);
@@ -44,8 +46,8 @@ export function useModelDraft<T>(path: string | null, onEnd?: () => void): T | u
       .catch(() => "gone" as const)
       .then((how) => {
         if (reading.signal.aborted) return;
-        if (how === "gone") setHeld(undefined);
-        else ended.current?.();
+        setHeld(undefined);
+        if (how === "end") ended.current?.();
       });
     return () => reading.abort();
   }, [path]);

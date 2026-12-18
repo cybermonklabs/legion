@@ -5,6 +5,7 @@ import type { WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
+import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
@@ -21,9 +22,9 @@ interface RewritePress extends AskPress {
 export interface AskRewrite {
   /** What the rewrite's badge draws (`RewriteBadge`), and what a press of it does. */
   readonly badge: ComponentProps<typeof RewriteBadge>;
-  /** The question so far while the model writes the rewrite, drawn in place of the question
-   *  until the rewrite applies: none before its first words, once the run ended, and where the
-   *  draft's stream went before its end. */
+  /** The question so far while the model writes the rewrite the reader's own press started,
+   *  drawn in place of the question until the rewrite applies: none before its first words, and
+   *  none once the draft's stream ends, at its end frame or before it. */
   readonly draft: string | undefined;
   /** The wording the agent wrote, while the reader shows it in place of the rewrite
    *  (`originalWording`). */
@@ -105,12 +106,22 @@ export function useAskRewrite({
   const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
-  // The draft is read once Dispatch holds the run, the press landed or the read says one runs: a
-  // read sent before the run's commit finds no run, and its stream ends at once. The stream's end
-  // reads the ask again: a run whose process stopped sends no event, and the read says how it
-  // ended (`ask.rewrite`), so its last draft does not stay on the card in place of the question.
+  // Dispatch sends a run's draft to the person whose press started it alone, so the body reads
+  // the draft stream only for the run its own press started, while the rewrite it shows is that
+  // run: a run a read shows on a page drawn while it runs, another person's, or one a press found
+  // already running (`started: false`) opens no stream, which would send nothing but its end. The
+  // draft is read once Dispatch holds the run, as the press landed: a read sent before the run's
+  // commit finds no run, and its stream ends at once. The stream's end drops the draft and reads
+  // the ask again: a run whose process stopped sends no event, and the read says how it ended
+  // (`ask.rewrite`).
+  const pressRun =
+    rewriteOfShown && rewriting.data?.started === true ? rewriting.data.rewrite : undefined;
   const draftPath =
-    shownRewrite?.state === "rewriting" ? `/api/v1/asks/${ask.id}/rewrites/stream` : null;
+    pressRun !== undefined &&
+    shownRewrite?.state === "rewriting" &&
+    compareTimestamps(shownRewrite.at, pressRun.at) === 0
+      ? `/api/v1/asks/${ask.id}/rewrites/stream`
+      : null;
   const draft =
     useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
     undefined;

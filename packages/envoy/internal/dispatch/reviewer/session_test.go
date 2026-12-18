@@ -9,10 +9,9 @@ import (
 )
 
 // The model gateway serves claude-opus-5-5 from two Anthropic organizations, and each keeps a
-// prompt cache of its own. It pins a request to one organization by the session the request names
-// (agent-infra model-gateway/litellm/ossv_session_log.py, OssvSessionPin: "A request with no session
-// id is neither pinned nor weighted: the router chooses among all the deployments"). So two calls
-// about one record share the record's cached part only where both name one session. Two Defines of
+// prompt cache of its own. The gateway sends every request that names one session to one
+// organization, and a request that names no session to either of them. So two calls about one
+// record share the record's cached part only where both name one session. Two Defines of
 // one record must name the same, non-empty session: Anthropic's metadata.user_id, or LiteLLM's
 // x-litellm-session-id header. Measured at 10d89fe4 through the gateway, two Defines on one ask,
 // the record part byte for byte the same in both requests (Accept10285, run
