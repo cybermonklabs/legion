@@ -116,6 +116,9 @@ type RoleEntry struct {
 type PullRequest struct {
 	State string
 	Head  string
+	// Draft is GitHub's draft flag (record.PullRequest.Draft): a linked draft merges in no review
+	// round (mergesInRound).
+	Draft bool
 
 	Repo                string
 	Number              int64

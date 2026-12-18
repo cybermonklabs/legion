@@ -134,14 +134,14 @@
 //
 // What the review round reads beside these:
 //
-//   - PullRequest and each of Linked, from its pull_requests row (record.PullRequest): Pushes, the
-//     pushes it holds (Before, SHA); MergeState, Mergeability and HeadChecks as GitHub spells them;
-//     ReviewRequests, with ReviewRequestsRead false where the count is unread; NullMergeableReads
-//     and NullMergeableSince; StateReadAt and EvidenceReadAt; ConflictRead, the head of a first
-//     conflicting read waiting for its second; ConflictingHead; Checks, the line naming each check
-//     run GitHub reported on the head (workflow's headChecks), "" for none; and, for a linked pull
-//     request, Decision, the round's decision it holds of its own. Times are the runner's
-//     milliseconds since the Unix epoch.
+//   - PullRequest and each of Linked, from its pull_requests row (record.PullRequest): Draft, GitHub's
+//     draft flag; Pushes, the pushes it holds (Before, SHA); MergeState, Mergeability and HeadChecks
+//     as GitHub spells them; ReviewRequests, with ReviewRequestsRead false where the count is unread;
+//     NullMergeableReads and NullMergeableSince; StateReadAt and EvidenceReadAt; ConflictRead, the
+//     head of a first conflicting read waiting for its second; ConflictingHead; Checks, the line
+//     naming each check run GitHub reported on the head (workflow's headChecks), "" for none; and,
+//     for a linked pull request, Decision, the round's decision it holds of its own. Times are the
+//     runner's milliseconds since the Unix epoch.
 //   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
 //     whether the owner works the step.
 //   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that

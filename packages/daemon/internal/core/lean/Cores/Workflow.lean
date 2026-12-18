@@ -90,6 +90,8 @@ import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.Witnesses.EntryZeroRuns
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
+import Cores.Workflow.Witnesses.DraftLinked
+import Cores.Workflow.Faults.DraftJudged
 import Cores.Workflow.Faults.AttestNamesOnly
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules

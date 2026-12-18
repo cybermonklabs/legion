@@ -105,7 +105,7 @@ func (g *codecGen) told() workflow.Told {
 }
 
 func (g *codecGen) pullRequest() workflow.PullRequest {
-	return workflow.PullRequest{State: g.text(), Head: g.text(), Repo: g.text(), Number: g.num(), Task: g.text(),
+	return workflow.PullRequest{State: g.text(), Head: g.text(), Draft: g.flag(), Repo: g.text(), Number: g.num(), Task: g.text(),
 		Branch: g.text(), MergedIntoIssueBase: g.flag(), WorkingCopy: g.text(), MergeForward: g.mergeForward(),
 		Pushes: codecList(g, (*codecGen).push), MergeState: g.text(), Mergeability: g.text(),
 		HeadChecks: g.text(), Checks: g.text(), ReviewRequests: g.num(), ReviewRequestsRead: g.flag(),
