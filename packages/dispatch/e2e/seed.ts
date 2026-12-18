@@ -13,9 +13,42 @@ export async function insertExternalLink(issueKey: string, url: string): Promise
   );
 }
 
+/** The typed histories of the events (packages/envoy/internal/dispatch/store/README.md), each of
+ *  whose rows copies its event's `created_at`. A server build older than them has none. */
+export const eventHistoryTables = [
+  "issues_history",
+  "issue_links_history",
+  "issue_external_links_history",
+  "issue_components_history",
+  "projects_history",
+  "asks_history",
+  "ask_followers_history",
+  "comments_history",
+  "messages_history",
+  "comment_deliveries_history",
+  "message_deliveries_history",
+  "artifacts_history",
+] as const;
+
+/** The statement that sets each history row of the events `where` selects (a condition on `e`, a
+ *  row of `events`) to its event's `created_at`, as the trigger copied it, so a read at a cut
+ *  through a history dates a re-dated event as a read through its payload does. */
+function historiesDatedAsTheirEvents(where: string): string {
+  return `DO $$
+DECLARE history text;
+BEGIN
+  FOREACH history IN ARRAY ARRAY[${eventHistoryTables.map(sqlLiteral).join(", ")}] LOOP
+    IF to_regclass('public.' || history) IS NOT NULL THEN
+      EXECUTE format('UPDATE public.%I h SET created_at = e.created_at FROM events e WHERE e.id = h.event_id AND %s', history, ${sqlLiteral(where)});
+    END IF;
+  END LOOP;
+END $$`;
+}
+
 export async function setEventCreatedAt(eventId: number, iso: string): Promise<void> {
   await sql(
-    `UPDATE events SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${Number(eventId)}`
+    `UPDATE events SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${Number(eventId)}`,
+    historiesDatedAsTheirEvents(`e.id = ${Number(eventId)}`)
   );
 }
 
@@ -29,15 +62,16 @@ export async function setNextIssueNumber(project: string, number: number): Promi
 
 /** Dates an issue and every event of it back by `interval`, a Postgres interval such as
  *  `12 minutes`. The server stamps every time itself, so a time in the past is fixtured on the
- *  rows: the events' `created_at`, and the issue row's `created_at`, `updated_at` and
- *  `last_event_at`. The last is the trap: it stands beside `last_seq` as the time of the issue's
- *  newest event, and a read that finds the two agree - the priorities read's newest event under a
- *  priority - takes it and never reads the events, so dating the events alone changes nothing
- *  there. */
+ *  rows: the events' `created_at` and their history rows', and the issue row's `created_at`,
+ *  `updated_at` and `last_event_at`. The last is the trap: it stands beside `last_seq` as the time
+ *  of the issue's newest event, and a read that finds the two agree - the priorities read's newest
+ *  event under a priority - takes it and never reads the events, so dating the events alone
+ *  changes nothing there. */
 export async function dateIssueBack(key: string, interval: string): Promise<void> {
   const by = `interval ${sqlLiteral(interval)}`;
   await sql(
     `UPDATE events SET created_at = created_at - ${by} WHERE issue_key = ${sqlLiteral(key)}`,
+    historiesDatedAsTheirEvents(`e.issue_key = ${sqlLiteral(key)}`),
     `UPDATE issues SET created_at = created_at - ${by}, updated_at = updated_at - ${by}, last_event_at = last_event_at - ${by} WHERE key = ${sqlLiteral(key)}`
   );
 }

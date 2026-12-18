@@ -153,7 +153,8 @@ It refuses a text that `scan.l` refuses, such as a literal or a comment that is 
 At each byte the lexer's driver asks only the rules whose pattern can begin with that byte, and of those only the ones that can still win by the byte after it (`pgmigrate/scanl.go`, `lexCandidates`), so it reads the same tokens as a driver that asks every rule, for `Bind` and for the migration runner alike (`pgmigrate.TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement`).
 `Bind` writes each shadow from a template that `asof` makes once when it starts, each definition split where it writes its cut, so a call builds no definition's text and chooses between an entity's two templates by one bit of the set.
 `Bind` refuses a string that holds more than one statement, and a statement that is not a read, so the decorator sends nothing and returns the refusal (`*asof.RefusedError`).
-A statement that begins with `set`, `show`, `savepoint`, `release` or `rollback` reads and sets no table, so `Bind` returns it unchanged unless it leads out of the read-only transaction (`pgmigrate.LeavesReadOnly`), and so does a text of only spaces and comments, which holds no statement.
+A statement that begins with `set`, `show`, `savepoint`, `release` or `rollback` reads and sets no table, so `Bind` returns it unchanged unless its form can lead out of the read-only transaction (`pgmigrate.LeavesReadOnly`: any set of the transaction's characteristics or of `transaction_read_only`), and so does a text of only spaces and comments, which holds no statement.
+`Bind` refuses a text that holds a `U&"..."` identifier before either, since its escapes can spell the name of any table.
 A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, which `Bind` refuses.
 `Bind` tells a read by the first word after the statement's WITH list, and refuses a WITH list that holds a data-modifying statement, so a read that calls a function that writes, such as `nextval`, passes it.
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
@@ -189,7 +190,7 @@ Each trigger fires only for the types of its `when` clause, its type list, and i
 The fill selects by the same type list and owner predicate, and keeps each row the trigger already wrote (`on conflict (event_id) do nothing`), so each selected event has one row whichever of the two wrote it.
 A payload value that is no value of its column's type is stored as null, so no payload refuses a write or the fill.
 A key that the shadow compared as text with a row's (a post's id, a document's id, a delivery's comment or message id and its attempt) is a uuid or an integer only where it is that type's own text, lower-case hex in hyphenated groups or a decimal with no leading zero and no `-0`, so it matches exactly the rows the text comparison matched; the asks' ids stay text.
-The history readers keep every rule of the payload derivations, so a read at a past time answers the same before, during and after the fill.
+The history readers keep every rule of the payload derivations, so a read at a past time answers the same before, during and after the fill for every payload a Dispatch build writes; where a payload derivation casts a value that is no value of its type, which no build writes, the read fails, and the history reader reads that value as null.
 `asof.TestAVersionBeforeTheHistoryAnswersAtItsCut` compares every column of every row of each entity's history reader with its payload derivation's at each event's time and at each other time the shadow compares the cut with, for writes before, after and around the trigger and after the fill, once the entity's fill, run as the server runs it (`Store.FillHistory`), records itself done.
 `api.TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill` holds each read at a cut that binds an entity's shadow to the same bytes with the entity's fill owed, part way through it and done, over events stored before the triggers and events written while the fill runs.
 
@@ -224,7 +225,8 @@ A type added later to `contracts.DispatchEventTypes` gets no row in the historie
 `post_body_history` and its writers stay as they are: the comments' and the messages' fills read it, and so do their payload derivations and the API's read of one post's history, which `asof.CutReadTables` holds to the cut.
 The payload derivations, the shadows of no typed history and the cut statements that other packages send beside the shadows read `events`, through the indexes below.
 A test that empties `events` and restarts its ids clears every history in the same request or transaction, after its own statement (`storetest.ClearEventHistory`): otherwise the trigger's row for the new event 1 meets the old row's `event_id`.
-A test that deletes some events deletes their history rows in the same transaction (`storetest.DeleteEvents`), and the browser tests' reset (`packages/dispatch/e2e/reset.ts`) empties each history it finds.
+`storetest.DeleteEvents` deletes some events with their history rows in one transaction, so a read at a cut after it finds no deleted event's row in a history.
+The browser tests' reset (`packages/dispatch/e2e/reset.ts`) empties each history it finds and keeps each fill's progress row, and their seed dates the history rows of the events it dates (`packages/dispatch/e2e/seed.ts`).
 
 **Each history's fill writes the rows of the events stored before its trigger in the background, and the boot waits for none of it.**
 No migration writes a history row (`TestNoMigrationWritesAHistoryTable`), so the time of a deploy does not grow with the event log.
@@ -235,7 +237,8 @@ A fill first waits until every transaction at or below its `migration_xid` has e
 Then it walks `events` by `id` up to `end_id`, in ranges of at most 10,000 ids, each one short transaction on the shared pool with no lease.
 A range reads every progress row and works on the first owed fill whose row records no pass; only once every owed fill's row records one does it try a passed fill again, the one passed longest ago first, five minutes after its pass.
 It takes that fill's row `for update skip locked`, and a process that finds the row held rests a second and reads the rows again rather than wait, so two processes never work on two fills at once.
-A range does not start before `rest_until`, and each range sets it to its end plus its own time, a failed range too, in a transaction of its own after its rollback, so the fills together take at most half of one connection's time however many processes fill.
+A range does not start before the latest `rest_until` of every fill, and each range sets its own fill's to its end plus the time it held its fill's row, a range whose write failed too, in a transaction of its own after its rollback, so the fills rest between ranges about as long as each ran, however many processes fill.
+A range that fails after its write, at its commit say, records no rest, and another process can take the row between a failed write's rollback and the rest it records.
 The range's write statement alone runs under a 30 s `statement_timeout`, and types each row as the trigger types it.
 A range whose write fails halves, on that timeout (SQLSTATE 57014) or any other error, down to one `id`, and a range that runs in under half the timeout doubles the next range's width, up to 10,000; a range whose connection is lost runs again whole.
 A fill that cannot write a range of one `id` logs that `id` at ERROR, records it in `passed_id` with `passed_at`, stays owed, and the next fill runs.
