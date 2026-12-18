@@ -22,7 +22,9 @@
 -- image rollback to it; a row this release writes holds a place on every entry, and the trigger
 -- leaves it as it is. The insert below writes each repository's last read so, the newest row of
 -- each repository the window reads, and a read older than merge_bot_queue_reads gets its row, so
--- a repository whose queue was read reads it from here as it read it before.
+-- a repository whose queue was read reads it from here as it read it before. A row of
+-- merge_window_queues whose entries is not a JSON array, which no release writes, is left as it
+-- is: neither the insert nor the trigger reads it.
 --
 -- The trigger takes SHARE ROW EXCLUSIVE on merge_bot_queue_reads, and the insert ROW EXCLUSIVE and
 -- the locks of the rows it writes, one row a repository, until the commit. Rollback is an image
@@ -51,7 +53,7 @@ begin
         return new;
     end if;
     select q.entries into recorded from merge_window_queues q where q.repo = new.repo and q.read_at = new.read_at;
-    if found then
+    if found and jsonb_typeof(recorded) = 'array' then
         new.groups := merge_window_queue_groups(recorded);
     end if;
     return new;
@@ -61,5 +63,5 @@ create trigger merge_bot_queue_reads_entry_states before insert or update of gro
     for each row execute function merge_bot_queue_reads_entry_states();
 
 insert into merge_bot_queue_reads (repo, read_at, groups)
-select repo, read_at, merge_window_queue_groups(entries) from merge_window_queues
+select repo, read_at, merge_window_queue_groups(entries) from merge_window_queues where jsonb_typeof(entries) = 'array'
 on conflict (repo, read_at) do update set groups = excluded.groups;
