@@ -620,9 +620,11 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 }
 
 // A kept publish whose answer is lost, its connection closed before any answer or an answer cut off
-// before its end, says so (ErrAnswerLost): the listener may have taken it and kept it, so the
-// notice core reads it as held, never as a failure it publishes again. A publish that asked to keep
-// nothing, and a kept publish the listener answered, is no lost answer.
+// before its end, says so (ErrAnswerLost), and so does a kept publish the listener answered 503
+// with code maybe_stored, after which the stream may hold it: the listener may have taken it and
+// stored or kept it, so the notice core reads it as held, never as a failure it publishes again. A
+// publish that asked to keep nothing, and a kept publish the listener answered with any other
+// refusal, a 503 with no code among them, is no lost answer.
 func TestAKeptPublishWhoseAnswerIsLostSaysSo(t *testing.T) {
 	t.Parallel()
 	hangUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -649,6 +651,13 @@ func TestAKeptPublishWhoseAnswerIsLostSaysSo(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":"envoy: the message bus did not answer"}`)
 	}))
 	defer refused.Close()
+	maybe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"code":"maybe_stored","error":"envoy: the role send's window ended after a forward the stream never acknowledged"}`)
+	}))
+	defer maybe.Close()
 	const topic = "notifications.role.legion-demo-implementer"
 	for _, tc := range []struct {
 		name string
@@ -660,6 +669,8 @@ func TestAKeptPublishWhoseAnswerIsLostSaysSo(t *testing.T) {
 		{"a kept publish whose answer was cut off", cutOff.URL, true, true},
 		{"a publish that kept nothing, whose connection closed", hangUp.URL, false, false},
 		{"a kept publish the listener answered 503", refused.URL, true, false},
+		{"a kept publish the listener answered 503 maybe_stored", maybe.URL, true, true},
+		{"a publish that kept nothing, answered 503 maybe_stored", maybe.URL, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
