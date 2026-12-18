@@ -1018,6 +1018,76 @@ func TestASendWhoseCancelIsAnsweredFalseAndCutAtItsPromptCheckIsWithdrawn(t *tes
 	}
 }
 
+// A frame a Stop cancelled stays that Stop's past its answer, so a drop that comes later is that
+// Stop's late withdrawal, whichever Stop's interrupt brought it. Claude Code, frozen since F was
+// handed over, reports nothing of F or G: F is undecided at its bound, its person told that whether
+// it arrived cannot be told, and G goes past it. The first Stop cancels both. Claude Code, thawed,
+// writes F's started state and answers F's cancel false and G's true, which withdraws G; the first
+// Stop waits for what Claude Code does with F, and once that wait has passed it is answered stopped
+// naming G alone. Claude Code then starts a turn of its own. A second Stop of that turn sends no
+// cancel, F being started and the first Stop's, and its interrupt cuts F's turn at its prompt
+// check. That result withdraws F once, late, under the first Stop and with its words: one
+// withdrawal in the journal and one refused line, and the second Stop is answered stopped naming
+// nothing. F is written once and never reads not taken. A bridge that hands F back to its own
+// evidence at its started state answers F not taken at that result.
+func TestAFrameAStopCancelledIsWithdrawnUnderThatStopAtALaterStopsDrop(t *testing.T) {
+	clock := &advanceClock{}
+	r := lifecycleShownWith(t, clock, nil)
+	f := r.dialInbox()
+	f.writeLine(marked("f", cancelF, fmt.Sprintf("cancelscript gate:thaw,readline:%s,started,cancels:%s=false+%s=true,waitinterrupt,gate:own-turn,init,waitinterrupt,result:self:0:pcstop,cancelled",
+		cancelG, cancelF, cancelG)))
+	r.waitFor("Claude Code to read F", func() bool { return r.writes(cancelF) == 1 })
+	g := r.dialInbox()
+	g.writeLine(marked("g", cancelG, "say must not run"))
+	r.logged("Envoy delivery g waits")
+	clock.advance(unreadBound)
+	f.undecidedAnswer("f")
+	g.undecidedAnswer("g")
+	r.waitFor("G to go past F at F's bound", func() bool { return handedOver(r, cancelG) })
+	boundStarted(r, clock)
+	clock.advance(2 * time.Second)
+	// F's turn may have ended at F's pass bound while G's saved frame was still being recorded, so
+	// the turn the first Stop names is read now.
+	first := r.watch("turns").turnState("turns", true)
+	stop := r.requestStop("stop", first)
+	within(t, r, "the first stop's cancel of F and its cancel of G", func() bool {
+		log := r.log.String()
+		return strings.Contains(log, "stop stop cancels "+cancelF) && strings.Contains(log, "stop stop cancels "+cancelG)
+	})
+	r.release("thaw")
+	loggedWithin(t, r, "of "+cancelF+": success, cancelled false")
+	within(t, r, "G's withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, cancelG) != nil })
+	clock.advance(cancelAnswerBound)
+	stop.stopAnswerNaming("stop", "stopped", "dispatch-g")
+
+	r.release("own-turn")
+	r.logged("Claude Code started a turn of its own")
+	second := r.watch("turns-2").turnState("turns-2", true)
+	if second == first {
+		t.Fatalf("Claude Code's own turn has the first stop's turn id %s", first)
+	}
+	later := r.requestStop("stop-2", second)
+	later.stopAnswer("stop-2", "stopped")
+	if strings.Contains(r.log.String(), "stop stop-2 cancels") {
+		t.Fatalf("the second stop cancelled a frame; the bridge logged:\n%s", r.log)
+	}
+	refusedOnce(r.receiptClient("receipts"), "withdrawn by a stop of turn "+first,
+		JournalAttempt{ID: "f", UUID: cancelF}, JournalAttempt{ID: "g", UUID: cancelG})
+	withdrawnOnce(t, r, cancelF)
+	under := make(map[string]string)
+	for _, record := range r.journal() {
+		if record.Kind == JournalWithdrawn && !record.Provisional {
+			under[record.UUID] = record.Stop
+		}
+	}
+	if under[cancelF] == "" || under[cancelF] != under[cancelG] {
+		t.Fatalf("F's withdrawal is under stop %q, want the first stop's, %q, which withdrew G:\n%+v", under[cancelF], under[cancelG], r.journal())
+	}
+	if n := r.writes(cancelF); n != 1 {
+		t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+	}
+}
+
 // withdrawnForGood is whether the journal's file holds a withdrawal of uuid that is not
 // provisional: the stop that made it took.
 func withdrawnForGood(r *rig, uuid string) bool {

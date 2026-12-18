@@ -155,7 +155,11 @@ func (b *bridge) handOver(d delivery) {
 // answers the cancel false for a line it has taken off its queue for a turn and writes the frame's
 // started state, and where the stop's interrupt cuts that turn at its prompt check, the turn's
 // result is the stop's drop (resultEvidence), which Claude Code follows with the frame's cancelled
-// state; that state, were it to come first, would decide nothing either.
+// state; that state, were it to come first, would decide nothing either. The link outlives the
+// stop's answer: a drop that comes later, such as a prompt_check result after another stop's
+// interrupt, withdraws the frame late under the stop that cancelled it, with that stop's words
+// (withdrawCancelled), so the frame neither runs twice nor reads not taken, and a later stop sends
+// it no cancel of its own (pressStop).
 func (b *bridge) frameLifecycle(uuid, state string) {
 	h := b.handed[uuid]
 	if h == nil || state == "" {
