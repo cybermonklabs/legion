@@ -14,13 +14,16 @@
 #         of the issue volume's class and size, filled by a pod whose init container is the issue
 #         pod's workspace-init run for LEGIONWARM-0, then a VolumeSnapshot of that claim,
 #         labelled legion.dev/warm-repository=rust-lang.crates.io-index, awaited ready;
-#   wake  a launch of the same issue, whose claim the runtime makes from that snapshot.
+#   wake  a launch of the same issue, whose claim the runtime makes from that snapshot;
+#         WARM_WAKE_WAKES (default 1) wakes in turn, each but the last released before the next,
+#         so the wake's spread shows on one cluster and one snapshot.
 # For each start the run prints the time from the pod's creation to its roles container's start,
 # the run of its workspace-init (finishedAt less startedAt) and every step line of its log, and for
-# the wake it requires the warm-adoption step, the adoption's line, a claim made from the fill's
-# snapshot, and a whole, clean workspace at the issue's start, read as the launched architect sees
-# it. The cold start's log holding no warm-adoption step is the control: it is the log that line
-# check would pass over. Each check prints `== <name>`, what it observed and `ok <name> (<s>s)`;
+# each wake it requires the warm-adoption step and a claim made from the fill's snapshot, and for
+# the last the adoption's line and a whole, clean workspace at the issue's start, read as the
+# launched architect sees it. The cold start's log holding no warm-adoption step is the control:
+# it is the log that line check would pass over. Each check prints `== <name>`, what it observed
+# and `ok <name> (<s>s)`;
 # the first that fails ends the run non-zero, naming it.
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host, as
@@ -51,6 +54,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 repository=rust-lang/crates.io-index default_branch=master proof="warm wake kind e2e"
 if [ "$#" -gt 0 ]; then
   echo "usage: bash scripts/e2e/warm-wake-kind.sh" >&2
+  exit 2
+fi
+wakes=${WARM_WAKE_WAKES:-1}
+if ! [[ $wakes =~ ^[1-9][0-9]*$ ]]; then
+  echo "WARM_WAKE_WAKES must be a count of wakes, at least 1; it is $wakes" >&2
   exit 2
 fi
 evidence=${WARM_WAKE_EVIDENCE_DIR:-$(mktemp -d /tmp/legion-e2e-warm-wake-evidence.XXXXXXXX)}
@@ -263,19 +271,28 @@ begin launch
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_RESULT="$result" \
-  -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" -- \
-  sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=180m -test.v -test.run "^TestWarmWakeLive\$"' "$work/warm-wake.test" ||
+  -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" -e LEGION_E2E_WAKES="$wakes" -- \
+  sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout="$1" -test.v -test.run "^TestWarmWakeLive\$"' \
+  "$work/warm-wake.test" "$((30 * (4 + wakes) + 20))m" ||
   fail "the launch driver failed"
 cp "$work/warm-wake/legion.yaml" "$evidence/legion.yaml"
 cp "$result" "$evidence/result"
-for start in cold fill wake; do
+[ "$(result_value wakes)" = "$wakes" ] || fail "the driver made $(result_value wakes) wakes, want $wakes"
+# Each wake's name in the driver's result: wake<n> for each wake but the last, whose pod the checks
+# below read, and wake for the last.
+wake_names=()
+for ((n = 1; n < wakes; n++)); do
+  wake_names+=("wake$n")
+done
+wake_names+=(wake)
+for start in cold fill "${wake_names[@]}"; do
   cp "$work/$start-workspace-init.log" "$evidence/$start-workspace-init.log"
 done
 issue=$(result_value issue)
 pod=$(result_value wake-pod)
 snapshot=$(result_value fill-snapshot)
 kind_k -n legion get pod "$pod" -o yaml >"$evidence/wake-pod.yaml"
-note "issue $issue: cold pod $(result_value cold-pod), warm fill $(result_value fill-pod), wake pod $pod"
+note "issue $issue: cold pod $(result_value cold-pod), warm fill $(result_value fill-pod), $wakes wakes, the last's pod $pod"
 pass
 
 begin cold-start
@@ -291,6 +308,20 @@ fill_log=$evidence/fill-workspace-init.log
 grep -q '^workspace-init: step warm-stamp took ' "$fill_log" || fail "the warm fill's workspace-init log has no warm-stamp step"
 note "pod $(result_value fill-pod): workspace-init ran $(result_value fill-run)s; snapshot $snapshot ready $(result_value fill-snapshot-ready)s after its creation, restore size $(result_value fill-restore-size)"
 steps "$fill_log" | while IFS= read -r line; do note "$line"; done
+pass
+
+begin earlier-wakes
+# Each wake but the last, whose pod a release ended before the next: its claim was made from the
+# fill's snapshot, and its workspace-init adopted the warm workspace.
+for name in "${wake_names[@]}"; do
+  [ "$name" != wake ] || continue
+  [ "$(result_value "$name-data-source")" = "$snapshot" ] ||
+    fail "the $name's claim $(result_value "$name-claim") was made from $(result_value "$name-data-source"), want the warm snapshot $snapshot"
+  grep -q '^workspace-init: step warm-adoption took ' "$evidence/$name-workspace-init.log" ||
+    fail "the $name's workspace-init took the cold path: its log has no warm-adoption step"
+  note "$name: pod $(result_value "$name-pod"), claim made from $snapshot in $(result_value "$name-claim-to-volume")s; workspace-init ran $(result_value "$name-run")s; roles started $(result_value "$name-create-to-roles")s after the pod's creation"
+done
+note "$((wakes - 1)) earlier wakes"
 pass
 
 begin wake-claim
@@ -365,13 +396,14 @@ note "the warm fill's commit $warm_base is an ancestor of it, and $differ files 
 pass
 
 begin verdict
-for start in cold wake; do
+for start in cold "${wake_names[@]}"; do
   echo "START $start pod=$(result_value "$start-pod") data-source=$(result_value "$start-data-source") create-to-roles=$(result_value "$start-create-to-roles")s create-to-init=$(result_value "$start-create-to-init")s workspace-init=$(result_value "$start-run")s claim-to-volume=$(result_value "$start-claim-to-volume")s"
   steps "$evidence/$start-workspace-init.log"
 done
 echo "FILL pod=$(result_value fill-pod) workspace-init=$(result_value fill-run)s snapshot=$snapshot snapshot-ready=$(result_value fill-snapshot-ready)s restore-size=$(result_value fill-restore-size)"
 steps "$evidence/fill-workspace-init.log"
-echo "the wake's workspace-init ran $(result_value wake-run)s against the cold start's $(result_value cold-run)s; its roles started $(result_value wake-create-to-roles)s after its pod's creation against $(result_value cold-create-to-roles)s"
+runs=$(for start in "${wake_names[@]}"; do printf '%ss ' "$(result_value "$start-run")"; done)
+echo "the wakes' workspace-init ran ${runs% } against the cold start's $(result_value cold-run)s; the last wake's roles started $(result_value wake-create-to-roles)s after its pod's creation against $(result_value cold-create-to-roles)s"
 pass
 
 begin teardown

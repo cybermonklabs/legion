@@ -9,6 +9,7 @@
 bash scripts/e2e/warm-wake-kind.sh     # → "warm wake kind e2e: PASS in <n>s", exit 0
 LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<64 hex> bash scripts/e2e/warm-wake-kind.sh     # the pods on a named worker image
 WARM_WAKE_LOCAL_IMAGE=1 bash scripts/e2e/warm-wake-kind.sh     # the pods on an image built here from HEAD's merge base and this checkout's legion
+WARM_WAKE_WAKES=3 bash scripts/e2e/warm-wake-kind.sh     # three wakes in turn on the one snapshot, each but the last released before the next
 ```
 
 How long a wake takes when the issue's new pod starts from a snapshot of a warm fill rather than from an empty volume, and whether the workspace it ends with is the one a cold start gives.

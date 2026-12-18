@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,10 +43,13 @@ import (
 // cache's Ready, the warm fill's pod and its snapshot's readiness.
 const warmWakeLiveWait = 30 * time.Minute
 
-// warmWakeLiveBound is the driver's whole run: those four waits at their bound, the snapshot's,
-// and ten minutes for the release, the deletes and the reads between them. The script runs the
-// test binary with a -test.timeout above it.
-const warmWakeLiveBound = 5*warmWakeLiveWait + 10*time.Minute
+// warmWakeLiveBound is the driver's whole run for wakes wakes: the cold launch, the cache, the
+// fill's pod and its snapshot, each wake's launch, each at its bound, and ten minutes for the
+// releases, the deletes and the reads between them. The script runs the test binary with a
+// -test.timeout above it.
+func warmWakeLiveBound(wakes int) time.Duration {
+	return time.Duration(4+wakes)*warmWakeLiveWait + 10*time.Minute
+}
 
 // volumeSnapshots is the CSI snapshot API's VolumeSnapshot, which the driver creates and reads
 // through the dynamic client: the daemon links no typed client of it.
@@ -55,12 +59,14 @@ var volumeSnapshots = schema.GroupVersionResource{Group: "snapshot.storage.k8s.i
 // repository LEGION_E2E_REPOSITORY names, whose default branch is LEGION_E2E_DEFAULT_BRANCH: cold,
 // then, once the cache that launch made is Ready, it releases the pod through the runtime
 // (ReleaseIssue), makes the warm snapshot of the repository (makeWarmSnapshot), and starts the
-// issue again, the wake. A container the kernel killed for memory (OOMKilled) fails the proof,
-// naming it. The cold start's claim must name no data source, and the wake's must name the warm
-// snapshot. It writes each start's workspace-init log to LEGION_E2E_WORK (`<start>-workspace-init.log`,
-// and the warm fill's `fill-workspace-init.log`) and, one `<key> <value>` line each, to
-// LEGION_E2E_RESULT what readStart and makeWarmSnapshot read, under the prefixes `cold-`, `fill-`
-// and `wake-`, and the issue.
+// issue again, the wake, LEGION_E2E_WAKES times (1 where it is unset), releasing each wake's pod
+// but the last before the next. A container the kernel killed for memory (OOMKilled) fails the
+// proof, naming it. The cold start's claim must name no data source, and each wake's must name the
+// warm snapshot. It writes each start's workspace-init log to LEGION_E2E_WORK
+// (`<start>-workspace-init.log`, and the warm fill's `fill-workspace-init.log`) and, one `<key>
+// <value>` line each, to LEGION_E2E_RESULT what readStart and makeWarmSnapshot read, under the
+// prefixes `cold-`, `fill-`, `wake<n>-` for each wake n but the last, and `wake-` for the last,
+// whose pod stays up for the script's reads, then `wakes` and the issue.
 func TestWarmWakeLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -79,8 +85,14 @@ func TestWarmWakeLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	branch, work := env["LEGION_E2E_DEFAULT_BRANCH"], env["LEGION_E2E_WORK"]
+	wakes := 1
+	if count := os.Getenv("LEGION_E2E_WAKES"); count != "" {
+		if wakes, err = strconv.Atoi(count); err != nil || wakes < 1 {
+			t.Fatalf("LEGION_E2E_WAKES %q is no count of wakes, at least 1", count)
+		}
+	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	ctx, cancel := context.WithTimeout(context.Background(), warmWakeLiveBound)
+	ctx, cancel := context.WithTimeout(context.Background(), warmWakeLiveBound(wakes))
 	defer cancel()
 
 	path := writeKindLiveConfig(t, filepath.Join(work, "warm-wake"), warmWakeLiveProject, env["LEGION_E2E_STREAM_HOST"],
@@ -129,23 +141,35 @@ func TestWarmWakeLive(t *testing.T) {
 	cache := roots.awaitCache(warmWakeLiveWait)
 	fmt.Printf("ok the repository cache %s of %s is Ready at %s after %s\n", cache.Sandbox, repo, cache.Address, time.Since(waited).Round(time.Second))
 
-	released := time.Now()
 	authorize := func(context.Context) (bool, error) { return true, nil }
-	if took, err := roots.rt.ReleaseIssue(ctx, warmWakeLiveIssue, warmWakeLiveIssue, authorize, nil); err != nil || !took {
-		t.Fatalf("release %s, whose pod is %s: %v (released %t)", warmWakeLiveIssue, cold.pod, err, took)
+	release := func(pod string) {
+		released := time.Now()
+		if took, err := roots.rt.ReleaseIssue(ctx, warmWakeLiveIssue, warmWakeLiveIssue, authorize, nil); err != nil || !took {
+			t.Fatalf("release %s, whose pod is %s: %v (released %t)", warmWakeLiveIssue, pod, err, took)
+		}
+		if _, err := roots.clients.CoreV1().Pods(roots.namespace).Get(ctx, pod, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("pod %s after the release of %s: %v, want it gone", pod, warmWakeLiveIssue, err)
+		}
+		fmt.Printf("ok ended pod %s through the runtime's release of %s in %s\n", pod, warmWakeLiveIssue, time.Since(released).Round(time.Second))
 	}
-	if _, err := roots.clients.CoreV1().Pods(roots.namespace).Get(ctx, cold.pod, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("pod %s after the release of %s: %v, want it gone", cold.pod, warmWakeLiveIssue, err)
-	}
-	fmt.Printf("ok ended pod %s through the runtime's release of %s in %s\n", cold.pod, warmWakeLiveIssue, time.Since(released).Round(time.Second))
+	release(cold.pod)
 
 	snapshot := makeWarmSnapshot(ctx, roots, dyn, repo, branch, warmWakeLiveSnapshotClass, work, &result)
 
-	wake := start("wake")
-	if wake.dataSource != snapshot {
-		t.Fatalf("the wake's claim %s is made from %q, want the warm snapshot %s", wake.claim, wake.dataSource, snapshot)
+	for n := 1; n <= wakes; n++ {
+		name := "wake" + strconv.Itoa(n)
+		if n == wakes {
+			name = "wake"
+		}
+		wake := start(name)
+		if wake.dataSource != snapshot {
+			t.Fatalf("the %s's claim %s is made from %q, want the warm snapshot %s", name, wake.claim, wake.dataSource, snapshot)
+		}
+		if n < wakes {
+			release(wake.pod)
+		}
 	}
-	fmt.Fprintf(&result, "issue %s\n", warmWakeLiveIssue)
+	fmt.Fprintf(&result, "wakes %d\nissue %s\n", wakes, warmWakeLiveIssue)
 	if err := os.WriteFile(env["LEGION_E2E_RESULT"], []byte(result.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
