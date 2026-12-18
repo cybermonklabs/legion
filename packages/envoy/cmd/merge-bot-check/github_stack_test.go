@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -304,6 +305,23 @@ func TestGithubStackRefusesTheProductionRepository(t *testing.T) {
 	}
 }
 
+// run refuses the name cybermonklabs/legion before any collector starts; the scratch guard refuses
+// it as well, for a caller that reaches the guard another way.
+func TestGithubStackScratchGuardRefusesTheProductionRepository(t *testing.T) {
+	t.Parallel()
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		_, _ = fmt.Fprint(w, `{"full_name":"cybermonklabs/legion","default_branch":"main"}`)
+	}))
+	c := &apiClient{http: server.Client(), github: server.URL, githubToken: "test-installation-token"}
+	_, _, _, err := c.scratchRepository(t.Context(), "CyberMonkLabs/Legion")
+	server.Close()
+	if err == nil || !strings.Contains(err.Error(), "not a scratch repository") || !slices.Equal(requests, []string{"GET /repos/CyberMonkLabs/Legion"}) {
+		t.Fatalf("error %v after requests %v", err, requests)
+	}
+}
+
 // stackStandIn stands in for a scratch repository with GitHub stacks and a HEADGREEN merge queue,
 // as GitHub's stacked pull requests reference describes them: merge-async answers 202 and queues
 // the requested layer and every open layer below it in stack order a little later, all or none,
@@ -320,6 +338,12 @@ type stackStandIn struct {
 	failFirst     bool   // fail the first stack's merge request
 	noStack       int    // a pull request answered without its stack object
 	fullName      string // the name GitHub answers for acme/spike, as for a renamed repository
+	// pushedLag is the number of reads between a queued broken stack's request reading enqueued
+	// and its layers showing in the queue; -1 is never.
+	pushedLag int
+	// plainChangesNothing keeps the plain pull request's file out of every tree, so the merge
+	// group before it already holds the tested tree.
+	plainChangesNothing bool
 
 	commits   map[string]standCommit
 	trees     map[string][]string // tree id to its sorted paths
@@ -358,6 +382,8 @@ type standAsync struct {
 	broken bool
 	status string
 	ticks  int
+	lag    int   // reads left before queued shows in the queue
+	queued []int // the layers an enqueued request has not shown yet
 }
 
 func newStackStandIn(t *testing.T) *stackStandIn {
@@ -369,6 +395,9 @@ func newStackStandIn(t *testing.T) *stackStandIn {
 }
 
 func (s *stackStandIn) treeOf(paths []string) string {
+	if s.plainChangesNothing {
+		paths = slices.DeleteFunc(paths, func(path string) bool { return strings.HasSuffix(path, "/plain.txt") })
+	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	id := "tree(" + strings.Join(paths, ",") + ")"
@@ -411,6 +440,12 @@ func (s *stackStandIn) leave(numbers ...int) {
 // tick lets each pending merge request resolve on the second read after it was made.
 func (s *stackStandIn) tick() {
 	for _, a := range s.asyncs {
+		if a.lag > 0 {
+			if a.lag--; a.lag == 0 {
+				s.enter(a.queued...)
+			}
+			continue
+		}
 		if a.status != "pending" {
 			continue
 		}
@@ -428,8 +463,12 @@ func (s *stackStandIn) tick() {
 		case s.outOfOrder:
 			layers[len(layers)-1], layers[len(layers)-2] = layers[len(layers)-2], layers[len(layers)-1]
 		}
-		s.enter(layers...)
 		a.status = "enqueued"
+		if a.broken && s.pushedLag != 0 {
+			a.lag, a.queued = s.pushedLag, layers
+			continue
+		}
+		s.enter(layers...)
 	}
 }
 
@@ -773,6 +812,33 @@ func TestGithubStackStandIn(t *testing.T) {
 		}
 		if posted == 0 || s.prs[5].merged != nil || s.prs[6].merged != nil || s.prs[7].merged != nil {
 			t.Fatalf("pushed stack: %d merge groups posted, merged %v %v %v", posted, s.prs[5].merged, s.prs[6].merged, s.prs[7].merged)
+		}
+	})
+	t.Run("a pushed stack that shows queued only after its request reads enqueued is watched until it leaves", func(t *testing.T) {
+		fastStackBounds(t)
+		s := newStackStandIn(t)
+		s.enqueueBroken, s.pushedLag = true, 2
+		code, out, replay := runStackAgainst(t, s)
+		if code != 0 || replay != 0 || !slices.ContainsFunc(slices.Collect(maps.Keys(s.posted)), func(sha string) bool { return slices.Contains(s.groups[sha], 6) }) {
+			t.Fatalf("live exit %d, replay exit %d, posted %v: %s", code, replay, s.posted, out)
+		}
+	})
+	t.Run("a pushed stack enqueued but never shown queued gives UNKNOWN once the queue wait passes", func(t *testing.T) {
+		fastStackBounds(t)
+		s := newStackStandIn(t)
+		s.enqueueBroken, s.pushedLag = true, -1
+		code, out, replay := runStackAgainst(t, s)
+		if code != 3 || replay != 3 || !strings.Contains(out, "no queue read showed its layers queued") {
+			t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
+		}
+	})
+	t.Run("merge-bot fails the group before the plain pull request even at the tested tree", func(t *testing.T) {
+		fastStackBounds(t)
+		s := newStackStandIn(t)
+		s.plainChangesNothing = true
+		code, out, replay := runStackAgainst(t, s)
+		if code != 0 || replay != 0 || s.posted["group-1-2-3"] != "failure" || s.posted["group-1-2-3-4"] != "success" {
+			t.Fatalf("live exit %d, replay exit %d, posted %v: %s", code, replay, s.posted, out)
 		}
 	})
 	t.Run("a failed stack request under --no-wait fails without waiting for the queue", func(t *testing.T) {
