@@ -53,35 +53,40 @@ func TestCumulativeMembersFollowsTheQueuePlacesAcrossTheGroupWithNoMergeGroup(t 
 	if got, want := mergebot.CumulativeMembers(groups)[1], []mergebot.QueueEntry{u0, a}; !slices.Equal(got, want) {
 		t.Fatalf("merge group g's cumulative members = %+v, want %+v: #12 stands behind g", got, want)
 	}
-	entries, ends := mergebot.QueueOrder(groups)
-	if want := []mergebot.QueueEntry{u0, a, c}; !slices.Equal(entries, want) || !slices.Equal(ends, []int{3, 2}) {
-		t.Fatalf("queue order = %+v ends %v, want %+v ends [3 2]", entries, ends, want)
+	entries, ends, disorder := mergebot.QueueOrder(groups)
+	if want := []mergebot.QueueEntry{u0, a, c}; disorder != "" || !slices.Equal(entries, want) || !slices.Equal(ends, []int{3, 2}) {
+		t.Fatalf("queue order = %+v ends %v disorder %q, want %+v ends [3 2]", entries, ends, disorder, want)
 	}
 }
 
-// Entries with the same place keep the order of groups and entries. Twelve entries share place 2,
-// six in each of two merge groups, ahead of one at place 1: past the 12 entries Go's sort orders by
-// insertion, an unstable sort moves the twelve out of their stored order.
-func TestQueueOrderKeepsTheGroupsOrderForTheSamePlace(t *testing.T) {
+// A read torn across pages while the queue moved repeats or skips a place. By the merge window's
+// rule it gets no order, and so no merge group gets members from it.
+func TestQueueOrderGivesNoOrderToARepeatedOrSkippedPlace(t *testing.T) {
 	t.Parallel()
-	var first, second []mergebot.QueueEntry
-	for n := 1; n <= 12; n++ {
-		entry := mergebot.QueueEntry{Number: n, Head: fmt.Sprintf("h%d", n), Position: 2}
-		if n <= 6 {
-			first = append(first, entry)
-		} else {
-			second = append(second, entry)
-		}
-	}
-	ahead := mergebot.QueueEntry{Number: 13, Head: "h13", Position: 1}
-	groups := []mergebot.QueueGroup{
-		{GroupSHA: "g1", Entries: first},
-		{GroupSHA: "g2", Entries: second},
-		{Entries: []mergebot.QueueEntry{ahead}},
-	}
-	entries, ends := mergebot.QueueOrder(groups)
-	want := append(append([]mergebot.QueueEntry{ahead}, first...), second...)
-	if !slices.Equal(entries, want) || !slices.Equal(ends, []int{7, 13, 1}) {
-		t.Fatalf("queue order = %+v ends %v, want %+v ends [7 13 1]", entries, ends, want)
+	for _, tc := range []struct {
+		name   string
+		places []int // of #1 and #2 in merge group g1, and #3 in g2
+	}{
+		{name: "a repeated place", places: []int{1, 2, 2}},
+		{name: "a skipped place", places: []int{1, 2, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			entry := func(k int) mergebot.QueueEntry {
+				return mergebot.QueueEntry{Number: k + 1, Head: fmt.Sprintf("h%d", k+1), Position: tc.places[k]}
+			}
+			groups := []mergebot.QueueGroup{
+				{GroupSHA: "g1", Entries: []mergebot.QueueEntry{entry(0), entry(1)}},
+				{GroupSHA: "g2", Entries: []mergebot.QueueEntry{entry(2)}},
+			}
+			if entries, ends, disorder := mergebot.QueueOrder(groups); disorder == "" || entries != nil || ends != nil {
+				t.Fatalf("queue order = %+v ends %v disorder %q, want no order and why", entries, ends, disorder)
+			}
+			for i, members := range mergebot.CumulativeMembers(groups) {
+				if len(members) != 0 {
+					t.Fatalf("group %d's cumulative members = %+v, want none from a read with no order", i, members)
+				}
+			}
+		})
 	}
 }

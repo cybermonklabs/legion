@@ -32,7 +32,7 @@ func TestPassedStagingLookupFindsMembersWrittenThroughTheStore(t *testing.T) {
 	}
 	var at time.Time
 	if err := database.Pool.QueryRow(t.Context(), `insert into merge_bot_queue_reads(repo,read_at,groups)
- values($1,clock_timestamp(),'[{"group_sha":"first","entries":[{"number":7,"head":"first"}]},{"group_sha":"second","entries":[{"number":8,"head":"second"}]}]') returning read_at`, staging.Repo).Scan(&at); err != nil {
+ values($1,clock_timestamp(),'[{"group_sha":"first","entries":[{"number":7,"head":"first","position":1}]},{"group_sha":"second","entries":[{"number":8,"head":"second","position":2}]}]') returning read_at`, staging.Repo).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
 	exact, prefix, hasExact, hasPrefix, err := st.PassedStagingFor(t.Context(), staging.Repo, members, at)

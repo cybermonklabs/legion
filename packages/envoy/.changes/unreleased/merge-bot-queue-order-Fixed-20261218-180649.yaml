@@ -6,8 +6,10 @@ body: |-
   group, the group's members took in an entry behind it, and the larger tested groups the bot can
   keep a merge group's check on saw their later members at the wrong places: a group in the
   queue's order was refused and a group in another order was taken. `mergebot.QueueOrder` now
-  gives the order, which `CumulativeMembers` and the tree check's suffix stays both use. Nothing
-  the queue read writes changes.
+  gives the order, which `CumulativeMembers` and the tree check's suffix stays both use. A queue
+  read whose places repeat or skip, as a read torn across pages while the queue moved leaves them,
+  gets no order, by the merge window's rule (`mergewindow.QueueDisorder`): the bot takes no
+  merge group's members and no suffix stays from it. Nothing the queue read writes changes.
 time: 2026-12-18T18:06:49Z
 custom:
   Issue: INFRA-6168

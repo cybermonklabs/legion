@@ -38,6 +38,13 @@ func TestSnapshotSuffixStaysFollowTheQueuePlacesAcrossTheGroupWithNoMergeGroup(t
 		groups:  fourEntryQueue,
 		members: []mergebot.Member{{Number: 1, Head: "h1"}},
 		want:    []snapshotSuffixStay{{Number: 2, Head: "h2", Position: 2}, {Number: 3, Head: "h3", Position: 3}, {Number: 4, Head: "h4", Position: 4}},
+	}, {
+		// The queue moved between two pages of the read, so #3 repeats #2's place: the read gets
+		// no order (mergebot.QueueOrder), and so no stays.
+		name:    "a repeated place",
+		repo:    "acme/repeated",
+		groups:  `[{"group_sha":"g","entries":[{"number":1,"head":"h1","position":1}]},{"entries":[{"number":2,"head":"h2","position":2}]},{"group_sha":"h","entries":[{"number":3,"head":"h3","position":2}]}]`,
+		members: []mergebot.Member{{Number: 1, Head: "h1"}},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows, err := pool.Query(t.Context(), `insert into merge_bot_queue_reads(repo,read_at,groups)
