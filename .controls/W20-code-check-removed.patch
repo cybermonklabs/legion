@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/decision-readiness.ts
++++ b/packages/dispatch/web/src/features/inbox/decision-readiness.ts
+@@ -46,7 +46,7 @@
+   readiness: BlockReadiness
+ ): "writable" | "read_only" | "unknown" | undefined {
+   const { admission } = readiness;
+-  if (admission.state !== "refused" || admission.code !== "DOCUMENT_RETIRED") return undefined;
++  if (admission.state !== "refused") return undefined;
+   return admission.otherwise === "writable" || admission.otherwise === "read_only"
+     ? admission.otherwise
+     : "unknown";
