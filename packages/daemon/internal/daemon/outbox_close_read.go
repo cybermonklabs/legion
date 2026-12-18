@@ -233,12 +233,56 @@ func (s *closeReadStreaks) fail(row record.OutboxRow, now time.Time) {
 	s.failing[row.ID] = closeReadStreak{issue: row.Issue, since: now}
 }
 
-// ended forgets the row of id, which finished without a read that answered.
+// ended forgets the row of id, which finished without a read that answered, or which is gone from
+// the outbox (forgetGoneReads).
 func (s *closeReadStreaks) ended(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failing, id)
 	delete(s.chosen, id)
+}
+
+// remembered is the id of each row s notes, failing or chosen by a sweep.
+func (s *closeReadStreaks) remembered() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]int64, 0, len(s.failing)+len(s.chosen))
+	for id := range s.failing {
+		ids = append(ids, id)
+	}
+	for id := range s.chosen {
+		if _, failing := s.failing[id]; !failing {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// forgetGoneReads forgets each row the outbox remembers of its close reads (closeReadStreaks) that
+// is gone from the outbox: a row another daemon folded into a read of its own once this daemon's
+// lease of it lapsed mid-run (record.Store.FoldCloseReads), whose attempt here noted its failure
+// and then found it gone, or a row its issue's leave dropped while it waited to run (workflow's
+// dropUnreadRows). No attempt of this daemon ends such a row, so nothing else forgets it before a
+// restart. A read that fails is logged, and the next sweep reads again.
+func (r *outbox) forgetGoneReads(ctx context.Context) {
+	ids := r.closeReads.remembered()
+	if len(ids) == 0 {
+		return
+	}
+	var gone []int64
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		gone, err = r.records.OutboxRowsGone(ctx, tx, ids)
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.log.Warn("outbox sweep could not read which of the close reads it remembers are gone; the next sweep reads again", "error", err)
+		}
+		return
+	}
+	for _, id := range gone {
+		r.closeReads.ended(id)
+	}
 }
 
 // folded forgets each row of ids, which row's retry folded into row (retryCloseRead), and gives

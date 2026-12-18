@@ -120,3 +120,39 @@ func TestFoldCloseReadsFoldsOnlyTheWaitingReadsOfItsIssueUnderItsOwnLease(t *tes
 		t.Fatalf("row %d holds %d failed attempts after folding a row at 2, want its 12 kept", failed, got)
 	}
 }
+
+// OutboxRowsGone names each id that names no row of the outbox, a row deleted since or one never
+// written, and none of a row the outbox holds, whatever its kind or lease.
+func TestOutboxRowsGoneNamesTheIdsOfNoRow(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	var waiting, leased, publish, deleted int64
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, row := range []struct {
+			id      *int64
+			payload OutboxPayload
+		}{{&waiting, CloseRead{Generation: 1}}, {&leased, CloseRead{Generation: 1}}, {&publish, CloseWaitPublish{Generation: 1}}, {&deleted, CloseRead{Generation: 1}}} {
+			outboxRow, err := NewOutboxRow("ACME-1", row.payload, time.Now())
+			must(t, err)
+			*row.id, err = records.EnqueueID(ctx, tx, outboxRow)
+			must(t, err)
+		}
+		_, err := tx.Exec(ctx, "update outbox set lease_token = 'a-run', lease_until = now() + interval '5 minutes' where id = $1", leased)
+		must(t, err)
+		_, err = tx.Exec(ctx, "delete from outbox where id = $1", deleted)
+		must(t, err)
+	})
+	never := deleted + 1000
+	var gone []int64
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		gone, err = records.OutboxRowsGone(ctx, tx, []int64{waiting, deleted, leased, never, publish})
+		must(t, err)
+	})
+	slices.Sort(gone)
+	if !slices.Equal(gone, []int64{deleted, never}) {
+		t.Fatalf("the rows gone of %d (waiting), %d (deleted), %d (leased), %d (never written) and %d (another kind) = %v, want %d and %d",
+			waiting, deleted, leased, never, publish, gone, deleted, never)
+	}
+}

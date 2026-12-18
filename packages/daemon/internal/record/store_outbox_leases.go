@@ -101,6 +101,21 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+// OutboxRowsGone is each of ids that names no row of the outbox, of any kind or lease: a row
+// another transaction finished or deleted.
+func (s *Postgres) OutboxRowsGone(ctx context.Context, tx pgx.Tx, ids []int64) ([]int64, error) {
+	rows, err := tx.Query(ctx, `select wanted.id from unnest($1::bigint[]) as wanted(id)
+		where not exists (select 1 from outbox where outbox.id = wanted.id)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d outbox rows are gone: %w", len(ids), err)
+	}
+	gone, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d outbox rows are gone: %w", len(ids), err)
+	}
+	return gone, nil
+}
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
 	if err != nil {

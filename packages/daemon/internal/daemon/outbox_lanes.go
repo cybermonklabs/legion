@@ -201,8 +201,9 @@ func (r *outbox) sweepInterval() time.Duration {
 }
 
 // sweep reads the project's pause into the daemon's flag (refreshPause, decision 18 of
-// dispatch://INFRA-3759) and wakes every lane of the project with a row still in the outbox
-// (wakeUnfinished). A pause read that fails is logged and the flag keeps what it held: the next
+// dispatch://INFRA-3759), wakes every lane of the project with a row still in the outbox
+// (wakeUnfinished), and forgets each close read it remembers that is gone from the outbox
+// (forgetGoneReads). A pause read that fails is logged and the flag keeps what it held: the next
 // sweep reads it again, and the outbox's own claim reads the pause from the store at every row
 // regardless (record's outboxPauseFree).
 func (r *outbox) sweep(ctx context.Context) {
@@ -212,6 +213,7 @@ func (r *outbox) sweep(ctx context.Context) {
 		}
 	}
 	r.wakeUnfinished(ctx)
+	r.forgetGoneReads(ctx)
 }
 
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
