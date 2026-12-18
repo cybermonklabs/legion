@@ -48,7 +48,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: largeFileStorageVariable, Required: "no",
 			Description: "Where the deployment keeps a file larger than an upload may be (25 MiB): a place and, if the deployment wants, the command that puts a file there. " +
 				"The refusal of such an upload, `413 CAP_EXCEEDED` on /api/v1 and `413 REQUEST_TOO_LARGE` on /api/v2, ends `put a larger file in <this value>, and link it from the issue`. " +
-				fmt.Sprintf("At most %d bytes of UTF-8 text, so the refusal stays one line; a longer value, or one that is not UTF-8, refuses the boot. ", largeFileStorageMaxBytes) +
+				fmt.Sprintf("At most %d bytes of printable UTF-8 text, so the refusal stays one line; a longer value, one that is not UTF-8, or one with a control character (a line break, a terminal escape) refuses the boot. ", largeFileStorageMaxBytes) +
 				"Unset, the refusal tells the agent to split the file into parts of at most 25 MiB, or to keep it outside Dispatch and link it from the issue."},
 	},
 })

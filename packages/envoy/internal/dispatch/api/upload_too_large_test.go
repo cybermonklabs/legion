@@ -2,18 +2,28 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
 // A refusal of an upload past what Dispatch takes says what to do with the file (INFRA-9261 R6,
-// c-refusal): on /api/v1 and on /api/v2, for a file one byte past 25 MiB, which the upload's own
-// length test refuses, and for a body past the route's limit, which the layers before the handler
-// refuse. Where the deployment names a place for larger files (DISPATCH_LARGE_FILE_STORAGE), the
-// refusal names it; where it names none, the refusal tells the agent to split the file or keep it
-// outside Dispatch. A refused upload leaves no artifact, no version and no object in the file
-// store, and a file of exactly 25 MiB is stored.
+// c-refusal), on /api/v1 and on /api/v2, on each path such an upload is refused by:
+//   - a file one byte past 25 MiB, which the upload's own length test refuses;
+//   - a body past the route's limit with no Idempotency-Key, which the handler's own reader of
+//     the body refuses (the drain then has nothing left to read);
+//   - the same body under an Idempotency-Key, as the CLI sends every upload: the keyed layer
+//     refuses it on its Content-Length without reading it, and the drain, which then reads the
+//     rest and finds it past the limit, writes the 413 in place of the keyed layer's.
+//
+// Where the deployment names a place for larger files (DISPATCH_LARGE_FILE_STORAGE), the refusal
+// names it; where it names none, the refusal tells the agent to split the file or keep it outside
+// Dispatch. A refused upload leaves no artifact, no version and no object in the file store, and
+// a file of exactly 25 MiB is stored.
 func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 	t.Parallel()
 	const place = "gs://example-results/<ISSUE-KEY>/"
@@ -34,14 +44,16 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			} {
 				target := version.prefix + "/issues/" + issue.Key + "/artifacts"
 				for _, upload := range []struct {
-					name string
-					size int
+					name  string
+					size  int
+					keyed bool
 				}{
-					{"a file one byte past 25 MiB", maxArtifactBlobSize + 1},
-					{"a body past the route's limit", maxArtifactBlobSize + (1 << 20) + 1},
+					{"a file one byte past 25 MiB", maxArtifactBlobSize + 1, false},
+					{"a body past the route's limit", maxArtifactBlobSize + (1 << 20) + 1, false},
+					{"a keyed body past the route's limit, as the CLI sends it", maxArtifactBlobSize + (1 << 20) + 1, true},
 				} {
 					before := issueArtifactCount(t, database, issue.Key)
-					response := multipartRequest(t, handler, target, map[string]string{"name": "big.bin"}, "big.bin", "application/octet-stream", make([]byte, upload.size), "alice")
+					response := oversizeUpload(t, handler, target, upload.size, upload.keyed)
 					body := decodeBody[struct{ Code, Error string }](t, response)
 					if response.Code != http.StatusRequestEntityTooLarge || body.Code != version.code || body.Error != setting.want {
 						t.Errorf("%s, %s: status=%d code=%q error=%q, want 413 %s %q", version.prefix, upload.name, response.Code, body.Code, body.Error, version.code, setting.want)
@@ -60,4 +72,23 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// oversizeUpload posts a multipart upload of size zero bytes to target as alice, with its
+// Content-Length, and under a fresh Idempotency-Key where keyed, as the CLI sends an upload.
+func oversizeUpload(t *testing.T, handler http.Handler, target string, size int, keyed bool) *httptest.ResponseRecorder {
+	t.Helper()
+	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "big.bin"}, "big.bin", "application/octet-stream", make([]byte, size))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, target, body)
+	request.Header.Set("Content-Type", bodyType)
+	request.Header.Set("X-Dispatch-User", "alice")
+	if keyed {
+		request.Header.Set("Idempotency-Key", uuid.NewString())
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }

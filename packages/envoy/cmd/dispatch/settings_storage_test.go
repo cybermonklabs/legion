@@ -56,7 +56,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{largeFileStorageVariable: strings.Repeat("é", largeFileStorageMaxBytes/2)}); len(boot.LargeFileStorage) != largeFileStorageMaxBytes {
 			t.Errorf("LargeFileStorage of exactly %d bytes = %d bytes, want it kept", largeFileStorageMaxBytes, len(boot.LargeFileStorage))
 		}
-		refusedWith(t, map[string]string{largeFileStorageVariable: strings.Repeat("a", largeFileStorageMaxBytes+1)}, largeFileStorageVariable+" holds 201 bytes")
-		refusedWith(t, map[string]string{largeFileStorageVariable: "gs://bucket/\xff"}, largeFileStorageVariable+" is not UTF-8")
+		// Each refusal names the setting and never its value: a value here is a place an operator
+		// chose, and the boot's refusal reaches the logs.
+		const mark = "gs://value-marker/"
+		for value, naming := range map[string]string{
+			mark + strings.Repeat("a", largeFileStorageMaxBytes): largeFileStorageVariable + " holds 218 bytes",
+			mark + "\xff":               largeFileStorageVariable + " is not UTF-8",
+			mark + "\nput it elsewhere": largeFileStorageVariable + " holds a control character",
+			mark + "\x1b[2J\x1b[31mred": largeFileStorageVariable + " holds a control character",
+			mark + "\x00b":              largeFileStorageVariable + " holds a control character",
+			mark + "\u0085next line":    largeFileStorageVariable + " holds a control character",
+		} {
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{largeFileStorageVariable: value}))
+			if err == nil || !strings.Contains(err.Error(), naming) || strings.Contains(err.Error(), "value-marker") {
+				t.Errorf("%s=%q: err = %v, want a refusal naming %q and not holding the value", largeFileStorageVariable, value, err, naming)
+			}
+		}
 	},
 })

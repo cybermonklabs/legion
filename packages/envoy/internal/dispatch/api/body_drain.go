@@ -85,9 +85,12 @@ func uploadTooLarge(storage string) *apiError {
 }
 
 // uploadRefusal is err, where it is the refusal of an upload past what Dispatch takes
-// (errUploadTooLarge), as this server words it (uploadTooLarge), and err itself otherwise. Every
-// writer of a refusal passes its error through it: writeHandlerError, through which the handlers,
-// the keyed layer (refuseKeyed) and the /api/v2 decoder answer, and the drain (drainBeforeAnswer).
+// (errUploadTooLarge), as this server words it (uploadTooLarge), and err itself otherwise.
+// writeHandlerError passes every error through it, so the handlers, the keyed layer (refuseKeyed)
+// and the /api/v2 decoder give the server's words. The drain writes its 413 from inside the
+// answer's writer, with no handler error in reach, so drainBeforeAnswer words the route's limit
+// itself, with uploadTooLarge. A new writer that answers a route's BodyLimit.TooLarge without
+// writeHandlerError must word it the same way: errUploadTooLarge still holds the old words.
 func (s *server) uploadRefusal(err error) error {
 	if errors.Is(err, errUploadTooLarge) {
 		return uploadTooLarge(s.deps.LargeFileStorage)

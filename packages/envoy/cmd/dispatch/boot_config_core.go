@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -146,13 +147,16 @@ const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
 const largeFileStorageMaxBytes = 200
 
 // largeFileStorageRefusal is why value, DISPATCH_LARGE_FILE_STORAGE trimmed, refuses the boot, or
-// nil: one longer than largeFileStorageMaxBytes, or one that is not UTF-8, which the refusal of
-// an upload would carry into every answer. The refusal names the setting and the length, never
-// the value.
+// nil: one that is not UTF-8, one that holds a control character (a line break, a terminal escape,
+// NUL), or one longer than largeFileStorageMaxBytes, any of which the refusal of an upload would
+// carry into every answer, and the CLI print to the agent's terminal as written. The refusal names
+// the setting and the length, never the value.
 func largeFileStorageRefusal(value string) error {
 	switch {
 	case !utf8.ValidString(value):
 		return fmt.Errorf("%s is not UTF-8 text", largeFileStorageVariable)
+	case strings.IndexFunc(value, unicode.IsControl) >= 0:
+		return fmt.Errorf("%s holds a control character; it must be one line of printable text", largeFileStorageVariable)
 	case len(value) > largeFileStorageMaxBytes:
 		return fmt.Errorf("%s holds %d bytes; it may hold at most %d", largeFileStorageVariable, len(value), largeFileStorageMaxBytes)
 	}
