@@ -1,5 +1,5 @@
 /** @stack real
- * A probe, not a row: in each writing box, three rounds, the timing row's ten undone newline key
+ * A probe, not a row: in each writing box, two rounds, each in a page of its own, the timing row's ten undone newline key
  * presses on its 31,990-character text (the list's edit), beside ten presses of the same key on a
  * text of the same length whose last line is no list item (the browser's own new line), with the
  * page's layout, style and script time over each ten from `Performance.getMetrics`. */
@@ -14,9 +14,13 @@ const PLAIN_TEXT = `${LONG_TEXT.slice(0, LONG_TEXT.lastIndexOf("\n") + 1)}\nend`
 
 const METRICS = ["LayoutDuration", "RecalcStyleDuration", "ScriptDuration", "TaskDuration"];
 
-for (const round of [1, 2, 3]) {
+for (const round of [1, 2]) {
   for (const box of boxes) {
-    test(`floor round ${round}: ${box}`, async ({ page }) => {
+    for (const [name, text] of [
+      ["list", LONG_TEXT],
+      ["plain", PLAIN_TEXT],
+    ] as const) {
+    test(`floor round ${round}: ${box} ${name}`, async ({ page }) => {
       test.setTimeout(300_000);
       const world = await seedWritingBoxes();
       const { field } = await openBox(page, world, box as Box);
@@ -49,10 +53,7 @@ for (const round of [1, 2, 3]) {
         });
       });
       const results: string[] = [];
-      for (const [name, text] of [
-        ["list", LONG_TEXT],
-        ["plain", PLAIN_TEXT],
-      ] as const) {
+      {
         await field.evaluate((textarea, value) => {
           Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
             textarea,
@@ -93,5 +94,6 @@ for (const round of [1, 2, 3]) {
       }
       console.log(`FLOOR round ${round} ${box}: ${results.join(" || ")}`);
     });
+    }
   }
 }
