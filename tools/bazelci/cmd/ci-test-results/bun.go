@@ -405,9 +405,11 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput, harness bunHa
 			refuse(s.Key, "%s %v", events, err)
 			return nil
 		}
+		// A target configured with the tag bun-runner, or as the public test of a bun_test with
+		// services, is a Bun test whatever any file declares.
 		isHarness := func(label string) (bool, error) {
 			if harness == nil || slices.ContainsFunc(stream.Configured, func(c bep.Configured) bool {
-				return c.Label == label && slices.Contains(c.Tags, bunRunnerTag)
+				return c.Label == label && (slices.Contains(c.Tags, bunRunnerTag) || c.TargetKind != wrapperKind && slices.Contains(bunKinds, c.TargetKind))
 			}) {
 				return false, nil
 			}
@@ -481,6 +483,15 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput, harness bunHa
 			result, err := bunResult(stream, report.BEP.Result)
 			if _, ok := bunTarget(report.BEP.Result.Label); err == nil && !ok {
 				err = fmt.Errorf("%s is no bun_test target: a target named bun_test or bun_test_<lane>", report.BEP.Result.Label)
+			}
+			if err == nil {
+				other, herr := isHarness(report.BEP.Result.Label)
+				if herr != nil {
+					return herr
+				}
+				if other {
+					err = fmt.Errorf("it binds the result of %s, a harness the reader leaves out and prints no line of", report.BEP.Result.Label)
+				}
 			}
 			if err == nil {
 				err = bunURIs(result)
@@ -589,13 +600,14 @@ func bunAnnounced(name string) ([]bep.TargetID, error) {
 	}), nil
 }
 
-// bunURIs refuses a test.xml output whose URI holds a percent escape or a .. segment: url.Parse
-// decodes the one and path.Join folds the other, where the reader takes the URI as written, so the
-// two would name different files.
+// bunURIs refuses a test.xml output whose URI is not a file:/// URI as written, or holds a percent
+// escape, a .. segment, a ? or a #: url.Parse decodes the escape, takes the part after file:// as
+// a host where no third slash follows, and cuts a query or fragment, and path.Join folds the
+// segment, where the reader takes the URI as written, so the two would name different files.
 func bunURIs(result *bep.TestResult) error {
 	for _, o := range result.Outputs {
-		if o.Name == "test.xml" && (strings.Contains(o.URI, "%") || slices.Contains(strings.Split(o.URI, "/"), "..")) {
-			return fmt.Errorf("test.xml URI %q holds a percent escape or a .. segment, which the reader does not read", o.URI)
+		if o.Name == "test.xml" && (!strings.HasPrefix(o.URI, "file:///") || strings.ContainsAny(o.URI, "%?#") || slices.Contains(strings.Split(o.URI, "/"), "..")) {
+			return fmt.Errorf("test.xml URI %q is no file:/// URI without a percent escape, a .. segment, a ? or a #, which the reader reads as written", o.URI)
 		}
 	}
 	return nil
@@ -1170,12 +1182,15 @@ func (t bunTest) line() string {
 	return "LOST " + name + " head=" + head
 }
 
-// keptBun gives each test that passed at the base in a required file its result at the head, and
-// the moves whose from passed at the base in no row.
+// keptBun gives each test that passed at the base in a required file, a file of require_files or a
+// move's from file, its result at the head, and the moves whose from passed at the base in no row.
 func keptBun(m *proofManifest, base, head []bunRow) ([]bunTest, []moveInput) {
 	required := make(map[string]bool, len(m.RequireFiles))
 	for _, f := range m.RequireFiles {
 		required[f] = true
+	}
+	for _, mv := range m.Moves {
+		required[parseBunKey(mv.From).File] = true
 	}
 	moves := make(map[bunKey]bunKey, len(m.Moves))
 	for _, mv := range m.Moves {
@@ -1269,11 +1284,17 @@ func writeKeptBun(m *proofManifest, base, head bunSideRead, output string, recor
 	return writeModel(output, "kept-bun-model", "kept-bun.json", model, lines, lost+unsupported, record)
 }
 
-// bunRequired gives the files each side's read requires: each file of require_files its commit
-// holds, and at the head each move's target file too, since a test file the change renames or adds
-// is at one commit only. An entry of require_files that neither commit holds is refused.
+// bunRequired gives the files each side's read requires: at the base each file of require_files
+// its commit holds and each move's from file, and at the head each file of require_files its
+// commit holds and each move's to file. An entry of require_files that the base does not hold is
+// refused unless it is a move's to file: a renamed file is listed by its base path or carried by
+// its moves, and an added file holds no test that passed at the base.
 func bunRequired(ctx context.Context, m *proofManifest, src *sourceRepo) (base, head []string, err error) {
 	base, head = []string{}, []string{}
+	targets := make(map[string]bool, len(m.Moves))
+	for _, mv := range m.Moves {
+		targets[parseBunKey(mv.To).File] = true
+	}
 	for _, f := range m.RequireFiles {
 		atBase, err := bunHolds(ctx, src, m.BaseSHA, f)
 		if err != nil {
@@ -1283,8 +1304,8 @@ func bunRequired(ctx context.Context, m *proofManifest, src *sourceRepo) (base, 
 		if err != nil {
 			return nil, nil, err
 		}
-		if !atBase && !atHead {
-			return nil, nil, fmt.Errorf("require_files entry %s is a file of neither base_sha nor head_sha", f)
+		if !atBase && !targets[f] {
+			return nil, nil, fmt.Errorf("require_files entry %s is no file of base_sha and no move's to file: list a renamed file by its base path or carry it by its moves, and an added file not at all", f)
 		}
 		if atBase {
 			base = append(base, f)
@@ -1294,6 +1315,9 @@ func bunRequired(ctx context.Context, m *proofManifest, src *sourceRepo) (base, 
 		}
 	}
 	for _, mv := range m.Moves {
+		if from := parseBunKey(mv.From).File; !slices.Contains(base, from) {
+			base = append(base, from)
+		}
 		if to := parseBunKey(mv.To).File; !slices.Contains(head, to) {
 			head = append(head, to)
 		}

@@ -206,7 +206,7 @@ Top-level fields:
 
 - `moves`: required for `same-suite-v1`, optional for `kept-bun-v1` and refused elsewhere; each is `{"test", "from", "to"}`, described below.
 
-- `require_files`: required for `kept-bun-v1` and refused elsewhere; the distinct changed Bun test files, from the repository's root, each a file of `base_sha`, `head_sha` or both, whose entries the read of each side whose commit holds it needs.
+- `require_files`: required for `kept-bun-v1` and refused elsewhere; the distinct changed Bun test files, from the repository's root, each a file of `base_sha` or a move's `to` file, whose entries the read of each side whose commit holds it needs: list a renamed file by its base path or carry it by its moves, and list no added file, which holds no test that passed at the base.
 
 - `pull_request`: required for `runs-recorded-v1` and refused elsewhere; `{"number", "base_ref"}` names the candidate pull request and the branch it merges into.
 
@@ -560,8 +560,9 @@ So is a run whose build events the source does not declare, such as a `fresh/` r
 An archive that holds an entry under `fresh/` and none under `ordinary/` is refused, since a leg's ordinary run holds the tests the leg took.
 Each run's `bep.json` must be a complete invocation, and hold no event id, or id an event announces, of other than one key, which the reader refuses.
 The reader reads every result of a label named as a `bun_test` target is, `bun_test` or `bun_test_<lane>`, but a harness's.
-A target whose `targetConfigured` event carries the tag `bun-runner`, which `bazel/bun/defs.bzl` gives every Bun test target but the public test of a `bun_test` with services, is never a harness.
-An untagged target is a harness only where its package's BUILD file, or a `.bzl` file of the main repository that BUILD file loads, gives its name as a literal string to a call of another function and to no `bun_test` call, and no `bun_test` call of those files gives a name that is no literal string, since a list comprehension's or a macro's call can name any target.
+A target whose `targetConfigured` event carries the tag `bun-runner`, which `bazel/bun/defs.bzl` gives every Bun test target but the public test of a `bun_test` with services, or whose kind is `service_test rule` or `timed_service_test rule`, that public test's kinds, is never a harness.
+Any other target is a harness only where its package's BUILD file, or a `.bzl` file of the main repository that BUILD file loads, gives its name as a literal string to a call of another function and to no `bun_test` call, and no `bun_test` call of those files gives a name that is no literal string, since a list comprehension's or a macro's call can name any target.
+A report that binds a harness's result is refused, since the reader prints no line of it.
 A `bun_test` call is a call of `bun_test`, or of a name a `load` of the same file binds to it.
 So the harness `//.github/scripts:bun_test_reports_test`, which `.github/scripts/families/ci_run.bzl` declares, is left out, and the untagged public target of a `bun_test` with services, which a literal `bun_test` call declares, is read.
 Each result the reader reads of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
@@ -570,7 +571,7 @@ A result of a harness needs no report, since the reader leaves it out.
 Each report's result must be a `PASSED`, `FLAKY` or `FAILED` result of a target named as a `bun_test` target is, with its completed build, configured as one of the kinds a `bun_test`'s public test has (`bazel/bun/defs.bzl`): `sh_test rule`, or for a test with services `service_test rule`, or `timed_service_test rule` where it also has a deadline.
 An aborted, missing or reused result (`cachedLocally`, or `executionInfo.cachedRemotely`) is refused.
 A report's `test.xml` member path must be the producer's `testlogs/<suffix after /testlogs/ in the output's URI>` in the directory of its run's `bep.json`, and where Bazel supplies the output's digest or length, each must match.
-An output URI that holds a percent escape or a `..` segment is refused, since the reader takes the URI as written where Go would decode or fold it into another file's path.
+An output URI that is no `file:///` URI, or holds a percent escape, a `..` segment, a `?` or a `#`, is refused, since the reader takes the URI as written where Go would decode, fold or cut it, or read what follows `file://` as a host, and so name another file.
 A run's targets file, `targets.txt` at the root or the ledger's `targets.txt` in a run directory, and a `test.xml.t` pattern beside a report's `test.xml`, must be bound where the archive holds them, since the reader reads them.
 A refusal of one run refuses the whole artifact.
 Every entry of a wrapper artifact's archive must be bound, since the reader reads every run it holds.
@@ -584,8 +585,8 @@ No other profile records a job's steps.
 A diagnostic has no job listing: its jobs have no conclusion, steps or times, so the reader matches no artifact to a job, prints an unknown line for each artifact that holds a run, and the result fails.
 Each side's root holds the `BUILD.bazel` and `BUILD` files, at that side's `base_sha` or `head_sha`, of the package of each label named as a `bun_test` target in any run of its accepted legs, and each `.bzl` file of the main repository that BUILD file loads: they tell the reader the directory bun ran each target in, and which such names another rule declares.
 A measurement commit changes only `external` tags, so `base_sha`'s files stand for it.
-The provider runs `python3 -I bun_test_reports.py --store <store> --offline --root <root>` once for each side, with no token in its environment, and with `--require-file` for each file of `require_files` that the side's commit holds and, at the head, for each move's `to` file.
-So a renamed test file is kept by its moves, and a file the change adds can be listed; an entry of `require_files` that neither commit holds is an invocation error.
+The provider runs `python3 -I bun_test_reports.py --store <store> --offline --root <root>` once for each side, with no token in its environment, and with `--require-file` for each file of `require_files` that the side's commit holds, and each move's `from` file at the base and `to` file at the head.
+So a renamed test file is kept by its moves, and the base passes of a move's `from` file count as passes of required files; an entry of `require_files` that `base_sha` does not hold and that is no move's `to` file is an invocation error.
 `kept-bun.json` records the files each side's read required, and `invocation.json`'s `side_arguments` records each side's exact reader command.
 
 Each unknown line the reader prints is an `UNSUPPORTED <side> reader:` row with that line.
