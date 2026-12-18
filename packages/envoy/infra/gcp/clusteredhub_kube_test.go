@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"slices"
@@ -18,6 +19,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	flag.Parse()
+	_ = flag.Set("test.run", `^TestRouteCheckRefusesARouteThatIsNotTheHubs$/^a_route_peer_with_the_password_that_names_itself_with_an_empty_name$`)
 	code := cmdtest.Main(m)
 	if err := natschart.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

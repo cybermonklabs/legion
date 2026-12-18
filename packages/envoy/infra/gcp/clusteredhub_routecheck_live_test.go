@@ -621,6 +621,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 
 	t.Run("a route peer with the password that names itself with an empty name", func(t *testing.T) {
 		t.Parallel()
+		forcedStart(t, "fr630")
 		h, rec := staged(t, password)
 		s := h.servers[0]
 		f := dialFakeRoute(t, "127.0.0.5", s.route, "route", password, "")
