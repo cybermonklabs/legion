@@ -97,11 +97,11 @@ func minutesDigits(value any) string {
 // only this one takes, and each reads what the other wrote. Where this build creates the
 // attribute, a count the block may keep (heldMinutes), in either spelling, is kept, and a value set
 // or changed outside 1..contracts.MinutesAttributeMax is refused as the parse of a write refuses
-// any other value (parseTypedAttributeValue). whole is whether nodes are the whole document the
-// write stores over held, rather than a fragment it puts into held's document (heldMinutes). held
-// answers nil for a write that starts from nothing, and is called only where nodes hold a value to
-// compare.
-func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
+// any other value (parseTypedAttributeValue). document answers the top-level blocks of the whole
+// document the write stores over held, which nodes are among, and is nil for a fragment the write
+// puts into held's document (heldMinutes). held answers nil for a write that starts from nothing;
+// held and document are called only where nodes hold a value to compare.
+func refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error
 	for _, root := range nodes {
@@ -123,8 +123,8 @@ func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
 				}
 				if kept == nil {
 					kept = heldTypedBlocks(held)
-					if whole {
-						written = typedBlocksByKey(nodes...)
+					if document != nil {
+						written = typedBlocksByKey(document()...)
 					}
 				}
 				if after, ok := heldMinutesValue(value); !ok || !slices.Contains(heldMinutes(kept, written, node, attribute.Name), after) {
@@ -222,12 +222,13 @@ func heldTypedBlocks(held func() *Node) map[typedBlockKey][]*Node {
 // (typedBlocksByKey), node, the i-th block of its id and type there in document order, is paired
 // with the i-th such block of kept: a block whose id is its own is paired with the block of that
 // id, and the copies a browser's paste leaves under one id until a settlement stamps them are
-// paired in their order. A fragment a write puts into the document (written nil) has no place in
-// that order: its block is paired with the block of its id and type where kept holds one, and where
-// kept holds more, any count they hold may be kept. A write that puts a fragment into a document
-// writes that document whole after it (Update, UpdateDocument), which pairs by place, so no count
-// a block's place refuses is stored. A node with no id, or with no block to pair with, may keep
-// none.
+// paired in their order. A write of some top-level blocks (UpdateDocumentBlocks) pairs each by its
+// place in the whole document it stores, not among the blocks it writes. A fragment a write puts
+// into the document (written nil) has no place in that order: its block is paired with the block
+// of its id and type where kept holds one, and where kept holds more, any count they hold may be
+// kept. A write that puts a fragment into a document writes that document whole after it (Update,
+// UpdateDocument, UpdateDocumentBlocks), which pairs by place, so no count a block's place refuses
+// is stored. A node with no id, or with no block to pair with, may keep none.
 func heldMinutes(kept, written map[typedBlockKey][]*Node, node *Node, name string) []float64 {
 	id, named := node.Attrs.BlockID.Get()
 	if !named {
