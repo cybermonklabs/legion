@@ -15,8 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 const repeatProbeKey = "undeclared_probe"
@@ -95,13 +93,15 @@ func repeatProbeValues(fields map[string]queryField, key string) []string {
 // replaced. Every one-value key and an undeclared probe are sent twice, every list twice, and
 // each key once. Lists and single values must reach the recorder unchanged. The existing as_of
 // gate retains INVALID_AS_OF; the typed decoder retains QUERY_KEY_UNKNOWN for an unknown key
-// named once. A single as_of needs a database and is covered by the as-of route walk instead.
+// named once. A single as_of is covered by the as-of route walk instead.
 func TestEverySingleValueQueryKeyRefusesARepeat(t *testing.T) {
 	t.Parallel()
-	served := register(http.NewServeMux(), t.Context(), Deps{
-		TestHooksEnabled: true,
-		Identity:         identity.HeaderIdentity{People: unrecordedPeople{}},
-	})
+	// The chain reads the project of the document a path names (withinSeenDocument), through the
+	// store, so the walk drives the database-backed test server with its test hooks' rows. The
+	// probe paths name project TEST and issue TEST-1 (routeProbePath), which createArtifactIssue
+	// writes, so a row under an issue key reaches its handler rather than the scope layer's 404.
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	createArtifactIssue(t, handler)
 	contract := contractQueryKeys(t)
 	// Legacy search accepts the lists of its extended, same-handler operation without
 	// publishing them at the old path. Read this compatibility expectation from the committed
@@ -143,7 +143,11 @@ func TestEverySingleValueQueryKeyRefusesARepeat(t *testing.T) {
 		body := routeProbeBody(route)
 		_, member, arm, union := unionProbe(route, nil)
 		kindUnion := union && member == "kind"
-		signedIn := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
+		// A row whose path names a document reads that document's project through the store
+		// (withinSeenDocument), which refuses a caller it cannot resolve before the handler, so the
+		// walk signs in on those rows as it does on the rows that declare a scope or an authority.
+		_, namesDocument := served.resolverOf(documentPathOf(route))
+		signedIn := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0 || namesDocument
 		var fields map[string]queryField
 		if route.decoded() {
 			fields = queryFieldsOf(route)
@@ -152,6 +156,11 @@ func TestEverySingleValueQueryKeyRefusesARepeat(t *testing.T) {
 			ran, handed = 0, nil
 			request := httptest.NewRequest(route.Method, path+"?"+query.Encode(),
 				strings.NewReader(body))
+			// The walk serves each row's chain with no mux, so no layer reads a path value the walk
+			// does not set: the issue-key layers read {key}, which names the seeded TEST-1 or TEST.
+			if value, ok := probePathValue(route.Pattern, path, "key"); ok {
+				request.SetPathValue("key", value)
+			}
 			if kindUnion {
 				request.SetPathValue(member, arm)
 			}
@@ -217,4 +226,18 @@ func TestEverySingleValueQueryKeyRefusesARepeat(t *testing.T) {
 	}
 	t.Logf("walked %d rows of both versions (test hooks in): %d one-value keys, %d list keys and %q on each row",
 		walked, oneValueKeys, listKeys, repeatProbeKey)
+}
+
+// probePathValue answers the segment of path that stands where pattern names the wildcard name.
+func probePathValue(pattern, path, name string) (string, bool) {
+	patternSegments, pathSegments := strings.Split(pattern, "/"), strings.Split(path, "/")
+	if len(patternSegments) != len(pathSegments) {
+		return "", false
+	}
+	for i, segment := range patternSegments {
+		if segment == "{"+name+"}" {
+			return pathSegments[i], true
+		}
+	}
+	return "", false
 }
