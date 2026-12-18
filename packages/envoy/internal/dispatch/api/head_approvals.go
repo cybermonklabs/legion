@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -128,9 +129,9 @@ func (s *server) createHeadApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !headApprovalOriginKnown(actor.Credential) {
-		writeError(w, r, apicode.HeadApprovalSessionOrigin, "a session approves a head only from a person's sign-in or machine login, "+
-			"a role pod's entry, or a pod's Kubernetes account: a workflow run's token, and one whose origin Dispatch cannot tell, "+
-			"approve no head")
+		writeError(w, r, apicode.HeadApprovalSessionOrigin, "only a session a person or a role pod started approves a head: "+
+			"a person's sign-in or machine login, an entry naming a person, or an account entry naming no person and no project; "+
+			"a job's token (a workflow's, a job pod's, a Google account's) approves no head")
 		return
 	}
 	session := actor.Credential.Session
@@ -237,15 +238,19 @@ func writeHeadApprovalSessionRequired(w http.ResponseWriter, r *http.Request) {
 		"the shared agent token, a personal token, a service-account token and a sign-in name no session")
 }
 
-// headApprovalOriginKnown answers whether a broker-issued credential comes from an origin whose
-// session's approval of a head stands, from what the broker's answer proves (Credential.Principal,
-// ciphertoken.Caller.Principal's forms, and ProjectScope): a person's own sign-in or a machine login
-// a person signed in on (person:), a Dispatch sign-in (consented:), and an operator's entry naming a
-// person (named:<projects>:<person>), a role pod's account entry; and a token naming no person only
-// where its service is a pod's Kubernetes account (oauthwire.AccountSubjectPrefix) under a scope it
-// writes under (writingServiceScopes). Every other token naming no person is refused: a workflow's
-// job token (its service is <repository>/<workflow path>@<ref>), a Google account's job, and a
-// machine nobody signed in on, whose origin Dispatch cannot tell from a workflow's.
+// headApprovalOriginKnown answers whether a broker-issued credential comes from a session a person
+// or a role pod started, whose approval of a head stands, from what the broker's answer proves
+// (Credential.Principal, ciphertoken.Caller.Principal's forms, ProjectScope and Projects): a
+// person's own sign-in or a machine login a person signed in on (person:), a Dispatch sign-in
+// (consented:), and an operator's entry naming a person (named:<projects>:<person>), a role pod's
+// account entry; and, of the tokens naming no person, only an account entry's that names no person
+// and no project: its service a Kubernetes account (oauthwire.AccountSubjectPrefix), the project
+// scope named and no project. Every job token is refused, whatever its identity: a pod account's
+// (public, or named with its one project, as a probe's or a monitor's job entry mints), a
+// workflow's (its service is <repository>/<workflow path>@<ref>) and a Google account's; so is a
+// machine nobody signed in on, which the sign-in check refuses first. The broker refuses to start
+// on one account that is both a job account and an entry naming neither a person nor a project, so
+// the two shapes of a Kubernetes account's token do not overlap.
 //
 // The broker's answer names no entry, so a workflow's token under an entry naming a person and a
 // project reads as a role pod's account entry does, and this test lets it through: that closes
@@ -256,7 +261,7 @@ func headApprovalOriginKnown(credential *model.Credential) bool {
 	case strings.HasPrefix(principal, "person:"), strings.HasPrefix(principal, "consented:"), strings.HasPrefix(principal, "named:"):
 		return true
 	case strings.HasPrefix(principal, "service:"):
-		return slices.Contains(writingServiceScopes, credential.ProjectScope) &&
+		return credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(credential.Projects) == 0 &&
 			strings.HasPrefix(strings.TrimPrefix(principal, "service:"), oauthwire.AccountSubjectPrefix)
 	}
 	return false

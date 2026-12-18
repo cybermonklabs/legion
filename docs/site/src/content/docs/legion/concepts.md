@@ -979,12 +979,13 @@ reviewer is required. Dispatch holds the two kinds of approval that count:
 
 - **A session's approval.** A session that wrote none of the pull request runs
   `dispatch approve-head --repo <owner/name> --pr <number> --head <sha>`. Dispatch takes the session
-  from the session's own broker-issued credential and refuses the shared agent token. It refuses a
-  workflow run's session (`HEAD_APPROVAL_SESSION_ORIGIN`): a token that names no person approves
-  only where its service is a pod's Kubernetes account, so a workflow's job token, a Google
-  account's job and a machine nobody signed in on are refused, while a person's sign-in or machine
-  login and a role pod's session approve. A workflow under an entry that names a person and a
-  project reads the same as a role pod's entry, which the broker's answer does not tell apart. It reads the
+  from the session's own broker-issued credential and refuses the shared agent token. Only a
+  session a person or a role pod started approves (`HEAD_APPROVAL_SESSION_ORIGIN` otherwise): a
+  person's sign-in or machine login, a role pod's session, and the session of an account entry
+  that names no person and no project. Every job's token is refused, whether a workflow's, a job
+  pod's or a Google account's, and so is a machine nobody signed in on. A workflow under an entry
+  that names a person and a project reads the same as a role pod's entry, which the broker's
+  answer does not tell apart. It reads the
   pull request from GitHub and refuses a head that is not its current head
   (`HEAD_NOT_CURRENT`). It refuses an author (`HEAD_APPROVAL_BY_AUTHOR`): each session that an
   `Omp-Session` trailer of the pull request's commits names, and each session its body or its

@@ -5,6 +5,7 @@ package api
 // and the GitHub approvals the read answers beside it.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -49,28 +50,38 @@ type headPull struct {
 	lastCommit        string
 }
 
-// tokenTableReads counts the statements a server's pool sends that name a personal token's tables
-// (agent_tokens, agent_read_tokens): a token's lookup and the write of its use.
+// tokenTableReads counts the statements a server's pool sends: every one (all), and those that
+// name a personal token's tables (agent_tokens, agent_read_tokens), a token's lookup and the write
+// of its use.
 type tokenTableReads struct {
-	mu sync.Mutex
-	n  int
+	mu     sync.Mutex
+	n, all int
 }
 
 func (r *tokenTableReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.all++
 	if strings.Contains(data.SQL, "agent_tokens") || strings.Contains(data.SQL, "agent_read_tokens") {
-		r.mu.Lock()
 		r.n++
-		r.mu.Unlock()
 	}
 	return ctx
 }
 
 func (r *tokenTableReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// count is how many statements named a personal token's tables.
 func (r *tokenTableReads) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.n
+}
+
+// statements is how many statements the pool has sent.
+func (r *tokenTableReads) statements() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.all
 }
 
 // headApprovalGitHub is the fake GitHub of a head approval rig: the App's installation and token,
@@ -226,12 +237,14 @@ func jobOf(service, scope string) func(jkt string) ciphertoken.Introspection {
 	}
 }
 
-// A workflow run's session is no reviewer: a job's token of a workflow, public as a deploy
-// workflow's on main is or named, is 403 HEAD_APPROVAL_SESSION_ORIGIN, and so is a token whose
-// origin Dispatch cannot tell from a workflow's (a Google account's job), before GitHub or the
-// store is read, and nothing is stored; a machine nobody signed in on is refused earlier still,
-// 403 SIGN_IN_REQUIRED, as every write it sends is. Negative control: a role pod's session, a
-// person's own session and a pod account's job each record.
+// Only a session a person or a role pod started approves a head. A job's token is no such session,
+// whatever its identity: a workflow's, public as a deploy workflow's on main is or named, a pod
+// account's (a probe's or a monitor's job entry), public or named with its one project, and a
+// Google account's. Each is 403 HEAD_APPROVAL_SESSION_ORIGIN before GitHub is read, and no head
+// approval is stored; a machine nobody signed in on is refused earlier still, 403
+// SIGN_IN_REQUIRED, as every write it sends is. Negative control: a role pod's session, a person's
+// own session and the session of an account entry naming no person and no project (named, no
+// project, a Kubernetes account) each record.
 func TestAHeadApprovalFromAWorkflowSessionIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newHeadApprovalRig(t)
@@ -239,6 +252,7 @@ func TestAHeadApprovalFromAWorkflowSessionIsRefused(t *testing.T) {
 		messages: []string{"widgets: change\n\nOmp-Session: " + approvalAuthorSession}})
 	body := map[string]any{"repo": "acme/widgets", "number": 7, "head_sha": approvedHeadB}
 	const workflow = "acme/widgets/.github/workflows/deploy.yaml@refs/heads/main"
+	const jobPod = "system:serviceaccount:acme:worker"
 	for _, row := range []struct {
 		name   string
 		answer func(jkt string) ciphertoken.Introspection
@@ -246,6 +260,8 @@ func TestAHeadApprovalFromAWorkflowSessionIsRefused(t *testing.T) {
 	}{
 		{"a deploy workflow's public job token", jobOf(workflow, ciphertoken.ProjectScopePublic), "HEAD_APPROVAL_SESSION_ORIGIN"},
 		{"a workflow's named job token", jobOf(workflow, ciphertoken.ProjectScopeNamed), "HEAD_APPROVAL_SESSION_ORIGIN"},
+		{"a job pod's public token", jobOf(jobPod, ciphertoken.ProjectScopePublic), "HEAD_APPROVAL_SESSION_ORIGIN"},
+		{"a job pod's named single-project token", jobOf(jobPod, ciphertoken.ProjectScopeNamed), "HEAD_APPROVAL_SESSION_ORIGIN"},
 		{"a Google account's job token", jobOf("deployer@acme-project.iam.gserviceaccount.com", ciphertoken.ProjectScopeNamed), "HEAD_APPROVAL_SESSION_ORIGIN"},
 		{"a machine nobody signed in on", serviceOnlyToken, "SIGN_IN_REQUIRED"},
 	} {
@@ -268,7 +284,7 @@ func TestAHeadApprovalFromAWorkflowSessionIsRefused(t *testing.T) {
 		answer func(jkt string) ciphertoken.Introspection
 	}{
 		{"a person's own session", personScopedTokenAnswer},
-		{"a pod account's job token", jobOf("system:serviceaccount:acme:worker", ciphertoken.ProjectScopePublic)},
+		{"an account entry's session that names no person and no project", personlessAccountToken},
 	} {
 		if response := rig.asBrokerCaller(t, row.answer, http.MethodPost, "/api/v2/head-approvals", body); response.Code != http.StatusOK {
 			t.Fatalf("%s answered %d %s, want 200: its session's approval of that head stands", row.name, response.Code, response.Body.String())
@@ -426,36 +442,49 @@ func TestAHeadApprovalFromAnAuthorSessionIsRefused(t *testing.T) {
 }
 
 // The shared agent token names no session, and so do a personal token, a service-account token and
-// a person's sign-in: each is 403 HEAD_APPROVAL_SESSION_REQUIRED before Dispatch asks GitHub or its
-// store anything, and nothing is stored. Negative control: a broker-issued token of a session is
-// taken.
+// a person's sign-in: each is 403 HEAD_APPROVAL_SESSION_REQUIRED, and nothing is stored. The first
+// three are refused before Dispatch asks GitHub or its store anything: each carries an
+// Idempotency-Key, whose keyed layer would read and write request_keys, and the pool sends no
+// statement while the server serves it. A sign-in is refused once it resolves. Negative control: a
+// broker-issued token of a session is taken.
 func TestAHeadApprovalUnderTheSharedAgentTokenIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newHeadApprovalRig(t)
 	rig.setPull(7, headPull{head: approvedHeadB, state: "open", body: "Change the widgets.",
 		messages: []string{"widgets: change\n\nOmp-Session: " + approvalAuthorSession}})
 	body := map[string]any{"repo": "acme/widgets", "number": 7, "head_sha": approvedHeadB}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const target = "/api/v2/head-approvals"
+	keyed := func(token, key string) *http.Request {
+		request := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(data))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Idempotency-Key", key)
+		return request
+	}
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+	service := rig.issuer.mint(t, serviceTokenAudience)
 	for _, row := range []struct {
-		name string
-		call func() *httptest.ResponseRecorder
+		name    string
+		request *http.Request
+		noStore bool
 	}{
-		{"the deployment's shared agent token", func() *httptest.ResponseRecorder {
-			return agentRequest(t, rig.handler, http.MethodPost, target, body, "agent-token")
-		}},
-		{"a personal token", func() *httptest.ResponseRecorder {
-			return agentRequest(t, rig.handler, http.MethodPost, target, body, personalTokenHolding(t, rig.database, model.ScopePerson))
-		}},
-		{"a service-account token", func() *httptest.ResponseRecorder {
-			return agentRequest(t, rig.handler, http.MethodPost, target, body, rig.issuer.mint(t, serviceTokenAudience))
-		}},
-		{"a person signed in at a browser", func() *httptest.ResponseRecorder {
-			return dispatchRequest(t, rig.handler, http.MethodPost, target, body, "alice")
-		}},
+		{"the deployment's shared agent token", keyed("agent-token", "a-shared-token-approval"), true},
+		{"a personal token", keyed(personal, "a-personal-token-approval"), true},
+		{"a service-account token", keyed(service, "a-service-token-approval"), true},
+		{"a person signed in at a browser", newDispatchRequest(t, http.MethodPost, target, body, "alice"), false},
 	} {
-		response := row.call()
+		before := rig.tokens.statements()
+		response := rig.serve(row.request)
+		sent := rig.tokens.statements() - before
 		if code, text := refusalOf(t, response); response.Code != http.StatusForbidden || code != "HEAD_APPROVAL_SESSION_REQUIRED" {
 			t.Fatalf("%s answered %d %s %s, want 403 HEAD_APPROVAL_SESSION_REQUIRED", row.name, response.Code, code, text)
+		}
+		if row.noStore && sent != 0 {
+			t.Fatalf("%s sent %d statements to the store before its refusal, want none", row.name, sent)
 		}
 	}
 	if reads := rig.reads(); reads != 0 {

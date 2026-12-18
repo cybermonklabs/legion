@@ -317,9 +317,9 @@ var (
 	// HeadApprovalCallerNotASession is an approval of a head under a credential that proves no
 	// session: the shared agent token, a personal token, a service-account token or a sign-in.
 	HeadApprovalCallerNotASession = Condition{"head approval under a credential that proves no session"}
-	// HeadApprovalWorkflowSession is an approval of a head by a session whose broker-issued token
-	// came from a workflow run, or names no person and no pod's Kubernetes account.
-	HeadApprovalWorkflowSession = Condition{"head approval by a workflow's session or one of unknown origin"}
+	// HeadApprovalWorkflowSession is an approval of a head by a session no person or role pod
+	// started: a job's token, a workflow's, a job pod's or a Google account's.
+	HeadApprovalWorkflowSession = Condition{"head approval by a job's session"}
 	// HeadApprovalPullRequestAbsent is an approval of a head of a pull request GitHub answers 404 or
 	// 410 for.
 	HeadApprovalPullRequestAbsent = Condition{"head approval of a pull request GitHub does not hold"}

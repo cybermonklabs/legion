@@ -276,8 +276,9 @@ var (
 	// broker-issued token, the one credential that proves a session, before anything is read.
 	HeadApprovalSessionRequired = both("HEAD_APPROVAL_SESSION_REQUIRED", http.StatusForbidden)
 	// HeadApprovalSessionOrigin refuses a session's approval of a head where its broker-issued
-	// token comes from a workflow run, or from an origin Dispatch cannot tell from one: a token
-	// naming no person whose service is no pod's Kubernetes account.
+	// token comes from no session a person or a role pod started: a job's token, whether a
+	// workflow's, a job pod's or a Google account's. Of the tokens naming no person, only an account
+	// entry's naming no person and no project (named, no project, a Kubernetes account) approves.
 	HeadApprovalSessionOrigin = both("HEAD_APPROVAL_SESSION_ORIGIN", http.StatusForbidden)
 	// HeadAuthorUnknown refuses a session's approval of a head where Dispatch cannot know every
 	// author of the pull request: no trailer, body line or Legion footer names a session, GitHub
