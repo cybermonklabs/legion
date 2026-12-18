@@ -1786,6 +1786,29 @@ describe("gaps", () => {
     expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 59 });
   });
+
+  // An answer with no gap ends the loss the lowered floor named. A session that then takes no
+  // frame, stays away past the stream's age and loses its consumer is answered a gap again at the
+  // same floor: a new loss, told again.
+  test("a gap answered again after an answer with no gap is told again", () => {
+    const { delivery, gaps } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 90 }, follows: {} });
+    const answer = {
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      consumer_start: 5,
+    } as const;
+
+    delivery.registration();
+    delivery.answered({ ...answer, gap: true });
+    delivery.registration();
+    delivery.answered({ ...answer, gap: false });
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
+    delivery.answered({ ...answer, gap: true });
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "retention_gap"]);
+  });
 });
 
 describe("what the registration resumes at", () => {

@@ -399,7 +399,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let replacedTold = false;
   // The floor a gap answer lowered the resume point to, on the current stream (`answered`): a
   // later answer that reports a gap to a registration resuming at exactly that floor reports the
-  // loss already told.
+  // loss already told, until an answer reports no gap.
   let gapFloor: number | undefined;
   let closed = false;
   // The snapshot the host last wrote (`persist`): an unchanged one is not offered again. A new
@@ -861,6 +861,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         }
         if (!replacedTold && !repeated) tellGap("retention_gap");
         gapTold = true;
+      } else {
+        // An answer with no gap ends the loss the floor named: a gap answered later, even at the
+        // same floor (its consumer removed while the session was away past the stream's age), is
+        // a new one and is told.
+        gapFloor = undefined;
       }
       persist();
     },
