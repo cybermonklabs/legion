@@ -174,13 +174,16 @@ function collectRows(suite: ListingSuite, titles: readonly string[], rows: Liste
       });
     }
   }
+  // A `describe` with no title is no part of a row's title, as in Playwright's own title path
+  // (`Suite.titlePath`, playwright/lib/common/index.js:2617-2622 at 1.64.1).
   for (const child of suite.suites ?? []) {
-    collectRows(child, [...titles, child.title ?? ""], rows);
+    collectRows(child, child.title ? [...titles, child.title] : titles, rows);
   }
 }
 
 /** Every row the listing names, one per project a spec runs in. A top-level suite is a file and
- *  its title is that file's path, so a row's title starts at the `describe` blocks below it. */
+ *  its title is that file's path, so a row's title starts at the titled `describe` blocks below
+ *  it. */
 export function rowsOfListing(listing: Listing): ListedRow[] {
   const rows: ListedRow[] = [];
   for (const file of listing.suites ?? []) collectRows(file, [], rows);
