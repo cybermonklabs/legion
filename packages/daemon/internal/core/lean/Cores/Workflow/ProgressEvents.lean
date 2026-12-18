@@ -7,15 +7,15 @@ import Cores.Workflow.C5
 INFRA-6532. `EventKeeps step k` (`Progress.lean`) for three kinds of core event, each reduced to what a move keeps
 (`ProgressEntry`); `ProgressEventsWhole.lean` instantiates them.
 
-- `EventDelivered` (`Step.lean:939-941`): the delivered owe closes; its task's run is open (`EventOK`), so an idle task
+- `EventDelivered` (`Step.lean:973-975`): the delivered owe closes; its task's run is open (`EventOK`), so an idle task
   it covered keeps its open run (`eventKeeps_delivered`).
-- `EventAwaitAgent` (`awaitAgent`, `Step.lean:745-770`): the hand-off names a task that stands at its place running,
+- `EventAwaitAgent` (`awaitAgent`, `Step.lean:779-804`): the hand-off names a task that stands at its place running,
   waiting for nothing or for its agent, at a step that is no merge (`StartMatches`); one that waits for its agent has
   its held start (`HandOffNotStale`, the exclusion this proof found, `ProgressEventsFindings.lean`), which the loop
   meets and changes nothing. A task that waits for nothing is owed already (nothing changes, its owe carried), or
   entered as the release of a wait enters it (`enterReady`), or waits for its busy agent (`waitAgent`), its start
   dropped from the starts the fact owes (`awaitAgent_keeps_of`).
-- `EventPullRequest` (`pullRequestEvent`, `Step.lean:490-517`): the event carries the pull request the fact's write
+- `EventPullRequest` (`pullRequestEvent`, `Step.lean:524-551`): the event carries the pull request the fact's write
   left (`EventOK`), so only the move on of the task that stands implementing (`moveOn`) and the tell of another head
   change what the invariant reads (`eventKeeps_pullRequest_of`).
 -/

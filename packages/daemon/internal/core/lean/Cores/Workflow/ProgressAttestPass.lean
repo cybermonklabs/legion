@@ -5,17 +5,18 @@ import Cores.Workflow.ProgressEntryAttest
 /-!
 # The settle of the attestations keeps the invariant within a fact
 
-`settleAttestations` (`Step.lean:503-518`) repeats its pass (`settlePass`, `Step.lean:464-501`) until a pass changes
-nothing, at most one pass more than the tasks (`settleRounds`). A pass runs `finishAttested`, then passes over the tasks
-it left: it rejoins an attester (`rejoinAttester`), or moves on a task that waits for its attestation (`moveOn`), or
+`settleAttestations` (`Step.lean:521-522`) repeats its pass (`settlePass`, `Step.lean:464-505`) until a pass changes
+nothing, at most one pass more than the tasks (`settleRounds`, `Step.lean:510-515`). A pass runs `finishAttested`, then
+passes over the tasks it left: it rejoins an attester (`rejoinAttester`: a stale join, a rejection, or own evidence for
+an input it reads that is stale, `ownEvidenceStale`), or moves on a task that waits for its attestation (`moveOn`), or
 leaves the task. Each move is of the task at the pass's index, which a pass finds by its id (`SettleFrame.settled_pass`),
 and a task the pass moves on runs, waits for its attestation and stands at a step, as the pass's guard read it on the
 list `finishAttested` left: no earlier move of the pass changed it but to make it done, which a running task is not made.
 
 `pass_keeps_of` proves this of one pass for any property of a stepping that `finishAttested`, `rejoinAttester` at an
-index of the list, and `moveOn` of a running task at a step keep; `settle_keeps_of` lifts it over the passes
-(`rounds_keeps_of`: a pass keeps the ids, so distinct ids stay distinct); `settleAttestations_keeps` instantiates it
-with the invariant within a fact (`ProgressEntry.Keeps`).
+index of the list (each of the pass's rejoins, the stale-evidence one among them), and `moveOn` of a running task at a
+step keep; `settle_keeps_of` lifts it over the passes (`rounds_keeps_of`: a pass keeps the ids, so distinct ids stay
+distinct); `settleAttestations_keeps` instantiates it with the invariant within a fact (`ProgressEntry.Keeps`).
 -/
 
 namespace Workflow.ProgressReport

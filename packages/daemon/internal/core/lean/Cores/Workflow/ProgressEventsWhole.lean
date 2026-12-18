@@ -35,7 +35,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     exact List.mem_cons_self
   have K3 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (released st i) :=
     putTask_keeps K2 hF.lt (releasedT st i) rfl rfl rfl (fun _ => hF.unheld)
-      (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
+      (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
       (fun x hx _ => hx) (Or.inl List.mem_cons_self)
   obtain ⟨-, hFr, hv, hlen⟩ := heldHold_task hi hF.lt
   have K4 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (heldHold st i).2 := K3.fr hFr
@@ -44,7 +44,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
   refine enterReady_agent_keeps K4 (by rw [hlen]; exact hF.lt) rfl (by rw [hst]; exact hF.running) (by rw [hw])
     (by rw [Rows.stepAt_congr hl, hat]; exact hF.step) (by rw [Rows.stepAt_congr hl, hat]; rfl)
     (by rw [hid, hat]; exact List.mem_cons_self)
-    (fun _ _ o ho hc => by rw [hra] at ho; rw [hid]; exact hF.noOccupant o ho hc) (fun x hx hne => ?_) _ _ _ _ _ _
+    (fun _ _ o ho => by rw [hra] at ho; rw [hid]; exact hF.noOccupant o ho) (fun x hx hne => ?_) _ _ _ _ _ _
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd (by rw [hid]) hne
   · exact hx
@@ -104,7 +104,7 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
             claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at» := by
           unfold claimOf; rw [hown]
         rw [hc, hat, hcl]
-      · intro _ o ho _
+      · intro _ o ho
         exact forgetRunningAgent_gone _ _ (by rw [hkn]; exact h.1.2.1) (by rw [hra]; exact h.2.2.2.1) o ho)
   rw [heq] at hid ⊢
   exact hK.invAt hid

@@ -291,7 +291,7 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
       dsimp only at hs
       rw [hrun] at hs
       exact absurd hs (by decide)
-    · intro _ o ho _ hid
+    · intro _ o ho hid
       exact absurd hid (forgetRunningAgent_gone _ T.id hk hps o ho)
     · intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
@@ -440,7 +440,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.2.1 T' hT'm).2.2.2⟩ <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
       · exact fun _ => ⟨hend, hlen0⟩
-      · intro _ o ho _ hid
+      · intro _ o ho hid
         exact absurd hid (hgone o ho)
       · intro x hx hne
         rcases List.mem_cons.mp hx with rfl | hx
@@ -477,7 +477,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
           refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'm).2.2.2⟩ <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
-        · intro _ _ _ _ _
+        · intro _ _ _ _
           exact Or.inl ⟨⟨by dsimp only; rw [hst', hrunT.1], hw'⟩, hnext⟩
         · intro x hx _
           exact List.mem_cons_of_mem _ hx
@@ -693,7 +693,7 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   refine markAgentWait_keeps (Keeps.fr ?_ (fr_oweFailed _ _ _ _)) _ _ _
   have hK1 : Keeps ((input.id, input.«at») :: P) { st with s.tasks := putTask st.s.tasks k input } := by
     refine putTask_keeps h hk input hid hl hn ?_ (always_of_ne (by rw [hrun]; decide))
-      (fun _ _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
+      (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl List.mem_cons_self)
     intro hI
     refine ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, ?_⟩
@@ -934,7 +934,7 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
       · intro _
         refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
-      · intro _ _ _ _ _
+      · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩
     refine enter_keeps hK1 (by simpa [putTask] using hi) (getD_putTask_self hi _) hT.1 rfl htarget
       List.mem_cons_self ?_ true carried reason ended

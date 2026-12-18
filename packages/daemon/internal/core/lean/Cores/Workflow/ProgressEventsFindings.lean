@@ -8,14 +8,14 @@ the invariant, meeting every contract `FactActs` states but one, which the state
 
 - **The stale hand-off** (`HandOffNotStale`): a task carried by a re-admission waits for its agent on a wait of the old
   generation, the engine hands its start (`adoptWaits`, `corerun/workflowcore/events.go:120-160`), and the copy's
-  `awaitAgent` takes its free branch (`Step.lean:762-766`): it owes the start and remembers the task's occupant, but
+  `awaitAgent` takes its free branch (`Step.lean:796-800`): it owes the start and remembers the task's occupant, but
   the task still waits for its agent, with no wait of the generation. The close withdraws the old wait. The task waits
   for its agent on no held start: no next move (`stale_fact_iff`, `stale_no_progress`). The Go at this head always
   waits there (`core/workflow/agent_wait.go:316-343`).
 - **The owe beside an old run** (`OwesApart`): a task carried by a re-admission stands owed, its owe beside the open run
   of the old generation that carries its entry (`admit/admit.go:2234-2420` keeps both). The hand-off of its start finds
-  the owe and changes nothing (`Step.lean:763-764`); the close's `Settle` ends the old run and withdraws the owe with it
-  (`endOverRuns`, `Step.lean:817-818`). The task stands idle with nothing owed and no run: no next move
+  the owe and changes nothing (`Step.lean:797-798`); the close's `Settle` ends the old run and withdraws the owe with it
+  (`endOverRuns`, `Step.lean:851-852`). The task stands idle with nothing owed and no run: no next move
   (`apart_fact_iff`, `apart_no_progress`).
 -/
 

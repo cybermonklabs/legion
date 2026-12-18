@@ -6,14 +6,14 @@ import Cores.Workflow.Rows.LastImpl
 /-!
 # A `SettleStart` and a `Settle` keep the invariant within a fact
 
-INFRA-6532. `endOverRuns` (`Step.lean:807-826`) ends the open runs that are over and withdraws the owes of each run it
+INFRA-6532. `endOverRuns` (`Step.lean:841-860`) ends the open runs that are over and withdraws the owes of each run it
 ends, by task, role and entry; `SettleRules.runsEnded_endOverRuns` gives its whole output. It keeps the invariant: an
 open run of an idle task at its place in the generation is not over (the task stands there and the tree does not
 linger, `NoHolds`), unless a `SettleStart` names that place, whose start the fact then owes (`pendAfter`); and an owe
 it withdraws is the owe of a run of its task, role and entry, so of a run at the owe's place in the generation
 (`OwesApart`), which that run's own end covers. So `EventSettleStart` keeps the invariant (`eventKeeps_settleStart`).
 
-A `Settle` (`settle`, `Step.lean:926-929`) runs the settle of the attestations (`ProgressReport`), the run end, the
+A `Settle` (`settle`, `Step.lean:960-963`) runs the settle of the attestations (`ProgressReport`), the run end, the
 release of a retro held for children (`releaseHeldRetro`, which moves no task where none is held, `NoHolds`), the join
 of the carried joins (`joinCarried`, which writes only a task's `joinUnqueued` and emits,
 `SettleKeeps.joinedAgain_joinCarried`) and the last pass (`returnLacking`, a return or a rejoin of each task it reads);

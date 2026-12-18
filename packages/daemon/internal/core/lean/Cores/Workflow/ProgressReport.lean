@@ -7,7 +7,7 @@ import Cores.Workflow.C5
 /-!
 # A report keeps the invariant within a fact (`reportKeeps`)
 
-`report` (`Step.lean:527-693`) refuses, repeats, owes a run's entry again, or takes the report. A refusal and a repeat
+`report` (`Step.lean:561-727`) refuses, repeats, owes a run's entry again, or takes the report. A refusal and a repeat
 write only the applied keys and add a refusal (`refuse`, `refuseSpent`). A report behind its role's entry owes that
 entry again where the entry's task runs free at its place (LEGION 2026-12-16 16:31Z): the owe is of a run of the
 record (`entry_spec`), so it keeps `OwesApart` (`RunsApart`) and `EntriesBelow`. A taken report writes its row, its key,

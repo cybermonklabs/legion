@@ -3,7 +3,7 @@ import Cores.Workflow.ProgressEvents
 /-!
 # An agent's hand-on keeps the invariant within a fact
 
-INFRA-6532. `agentAvailable` (`Step.lean:695-734`), the core's `AgentAvailable` and its `WorkPoint` of a start, runs two
+INFRA-6532. `agentAvailable` (`Step.lean:729-768`), the core's `AgentAvailable` and its `WorkPoint` of a start, runs two
 passes over the held starts. The first (for `AgentAvailable` alone) withdraws each held start that is stale
 (`invalidAgentWait`); a stale start is no task's held start (`HeldStart` reads a valid one), so the withdrawal keeps the
 invariant (`removeAgentWait_stale_keeps`). The second releases each held start that may start: its task waits for its
@@ -153,7 +153,7 @@ abbrev heldIdx (st : Stepping) (i : Nat) : Nat := (taskIndex st.s.tasks (heldW s
 /-- The task it holds. -/
 abbrev heldT (st : Stepping) (i : Nat) : Task := st.s.tasks.getD (heldIdx st i) default
 
-/-- The release's first writes (`Step.lean:721-726`): the start's close, its wait withdrawn, its task's wait ended. -/
+/-- The release's first writes (`Step.lean:755-760`): the start's close, its wait withdrawn, its task's wait ended. -/
 def released (st : Stepping) (i : Nat) : Stepping :=
   let st1 := removeAgentWait (emit st { (default : Effect) with
     kind := EffectClose
@@ -161,16 +161,16 @@ def released (st : Stepping) (i : Nat) : Stepping :=
                outcome := Core.Started } }).2 i
   { st1 with s.tasks := putTask st1.s.tasks (heldIdx st i) { heldT st i with wait := "" } }
 
-/-- The hold's read of the released start (`Step.lean:727`). -/
+/-- The hold's read of the released start (`Step.lean:761`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
     default
 
-/-- The release where a hold holds the start (`Step.lean:729-731`). -/
+/-- The release where a hold holds the start (`Step.lean:763-765`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
   rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
 
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:732-733`). -/
+/-- The release where nothing holds it: its entry from the wait (`Step.lean:766-767`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
   enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
@@ -196,7 +196,7 @@ structure ReleaseFacts (st : Stepping) (i : Nat) : Prop where
   unheld : (heldT st i).state ≠ TaskHeld ∧ (heldT st i).state ≠ TaskHeldForChildren ∧
     (heldT st i).state ≠ TaskAwaitingChildren ∧ (heldT st i).agentHeldByChildren = false
   alone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i
-  noOccupant : ∀ o ∈ st.s.runningAgents, o.childrenHeld = false → o.task ≠ (heldT st i).id
+  noOccupant : ∀ o ∈ st.s.runningAgents, o.task ≠ (heldT st i).id
 
 theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h : InvAt P st.s)
     (hval : invalidAgentWait st.s (heldW st i) = "") (hready : agentWaitReady st.s i = true) : ReleaseFacts st i := by
@@ -211,8 +211,8 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
   have halone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i := fun u hu he =>
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
-    h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho hc he => ?_⟩
-  obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho hc
+    h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho he => ?_⟩
+  obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
   obtain rfl := halone u hu (hu'.trans he)
   rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩
   · exact absurd (hw.symm.trans hi.2) (by decide)
