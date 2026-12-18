@@ -1,13 +1,13 @@
 import Cores.Workflow.MergedNeverBackReport
 
 /-!
-# Over every step and every run: work that merged to main is never sent back
+# Over every step and every run: work on main is never sent back
 
 `step_merged_never_back`: every event of the copy's `step`, from every state whose tasks meet the rows' contract,
-sends back no task whose own pull request merged to main (`NoneSentBack`, through the walk `MergedNeverBackWalk.lean`
-from each event's input, `MergedNeverBackReport.lean`), and refuses a current failure that names only such tasks
-(`MergedFailureRefused`). `run_merged_never_back`: no task merged at the start of a run of events is sent back at its
-end.
+sends back no task whose work is on main (`onMain`: its own pull request merged to main, or a person merged its passed
+head outside it) (`NoneSentBack`, through the walk `MergedNeverBackWalk.lean` from each event's input,
+`MergedNeverBackReport.lean`), and refuses a current failure that names only such tasks (`MergedFailureRefused`).
+`run_merged_never_back`: no task on main at the start of a run of events is sent back at its end.
 -/
 
 namespace Workflow
@@ -24,7 +24,7 @@ theorem noneSentBack_of {s : State} {out : State × List Effect} (h : MOut s out
   rw [hx]
   obtain ⟨⟨hsh, hps, hpm⟩, hb⟩ := hk.task j
   obtain ⟨b1, b2, b3, b4, b5⟩ := hb hm
-  exact ⟨(shape_eq hsh).1, hps, hpm, b1, b2, b3, b4, b5⟩
+  exact ⟨(shape_eq hsh).1, hps, hpm, shape_onMainFact hsh, b1, b2, b3, b4, b5⟩
 
 /-- What a hand-off reads of the task it starts: it stands in the list and runs. -/
 theorem await_facts {s : State} {t : Core.Time} {ti : Nat} (hN : (s.tasks.map (·.id)).Nodup)
@@ -142,26 +142,25 @@ theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
     exact hc.2.2 v hv
 
 theorem notSentBack_trans {A B C : Task} (h1 : NotSentBack A B) (h2 : NotSentBack B C) : NotSentBack A C := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8⟩ := h2
-  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, Int64.le_trans a5 b5, fun h => b6 (a6 h),
-    fun h => b7 (a7 h), fun h => b8 (a8 h)⟩
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := h2
+  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, Int64.le_trans a6 b6, fun h => b7 (a7 h),
+    fun h => b8 (a8 h), fun h => b9 (a9 h)⟩
 
-theorem onMain_of_notSentBack {A B : Task} (h : NotSentBack A B) :
-    onMainByOwnPullRequest B = onMainByOwnPullRequest A := by
-  unfold onMainByOwnPullRequest; rw [h.2.1, h.2.2.1]
+theorem onMain_of_notSentBack {A B : Task} (h : NotSentBack A B) : onMain B = onMain A := by
+  unfold onMain onMainByOwnPullRequest; rw [h.2.1, h.2.2.1, h.2.2.2.1]
 
 end MergedNeverBack
 
-/-- Work that merged to main is never sent back, over every event of the copy's `step`. -/
+/-- Work on main is never sent back, over every event of the copy's `step`. -/
 theorem step_merged_never_back : StepMergedNeverBack step := fun s e hc =>
   ⟨noneSentBack_of (mout_step s e hc), refused_of_step s e⟩
 
-/-- Work that merged to main is never sent back, over every run of events of the copy's `step`. -/
+/-- Work on main is never sent back, over every run of events of the copy's `step`. -/
 theorem run_merged_never_back : RunMergedNeverBack step := by
   intro s es hc
   induction es generalizing s with
-  | nil => intro j _ _; exact ⟨rfl, rfl, rfl, rfl, Int64.le_refl _, id, id, id⟩
+  | nil => intro j _ _; exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, id, id, id⟩
   | cons e es ih =>
     obtain ⟨hlen, hc'⟩ := step_keeps_contract (e := e) hc
     have h1 := (step_merged_never_back s e hc).1

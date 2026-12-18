@@ -403,6 +403,38 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
+/-- `settleRound`'s round stuck other than on the merge state (doc.go:746-755): a review deferred or owed a merge
+forward waits; a round stuck as before tells nothing; else the owner hears the review is stuck. -/
+def stuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) : Stepping := Id.run do
+  let mut st := st
+  let mut stuck := st.s.pullRequest
+  let mut has := st.s.pullRequest.state != ""
+  if r.other > 0 then
+    stuck := st.s.linked.getD (r.other - 1) default
+    has := true
+  if r.cause == .stuckUndecided && has then
+    if row.decision.deferred != default then
+      if deferredFor row stuck then
+        return st
+      st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
+    if reviewedConflictingHead row stuck && owedMergeForward st.s stuck Reviewing then
+      return st
+  if r.stuckAs before then
+    return st
+  let mut topic := ""
+  let reviewer := reviewerClaim st.s t
+  if reviewer != "" && isIssueKey st.s.issue then
+    topic := roleTopicPrefix ++ reviewer
+  st := (emit st { (default : Effect) with
+    kind := EffectNotice
+    notice := { (default : Notice) with
+      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion,
+      why := r.reason, topic } }).2
+  return st
+
+/-- The review round's answer to a reviewer's completion. Each exit that moves no task opens the round (`openRound`,
+LEGION 2026-12-17 23:07Z): a rejection that returns nothing, an approval whose attestation does not hold, a stuck round
+and an open one. -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -412,41 +444,19 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return tellRejection st t row r.other
+      return openRound (tellRejection st t row r.other) ti worked
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return st
+      return openRound st ti worked
     return moveOn st ti carried ended worked
   else if r.outcome == .roundStuck then
     if r.cause == .stuckMergeState then
-      return tellStuckMergeState st t row r
-    let mut stuck := st.s.pullRequest
-    let mut has := st.s.pullRequest.state != ""
-    if r.other > 0 then
-      stuck := st.s.linked.getD (r.other - 1) default
-      has := true
-    if r.cause == .stuckUndecided && has then
-      if row.decision.deferred != default then
-        if deferredFor row stuck then
-          return st
-        st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
-      if reviewedConflictingHead row stuck && owedMergeForward st.s stuck Reviewing then
-        return st
-    if r.stuckAs before then
-      return st
-    let mut topic := ""
-    let reviewer := reviewerClaim st.s t
-    if reviewer != "" && isIssueKey st.s.issue then
-      topic := roleTopicPrefix ++ reviewer
-    st := (emit st { (default : Effect) with
-      kind := EffectNotice
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion,
-        why := r.reason, topic } }).2
-  return st
+      return openRound (tellStuckMergeState st t row r) ti worked
+    return openRound (stuckRound st t row before r) ti worked
+  return openRound st ti worked
 
 def settleAttestations (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -458,7 +468,7 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let (_, ready) := joinInputs settled.tasks t
     -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
     -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-    if !implements t && !onMainByOwnPullRequest t && ready &&
+    if !implements t && !onMain t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t then
       st := rejoinAttester st ti
@@ -472,11 +482,11 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge.
-    if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+    if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
       continue
     let (word, writer) := handoffOf step.phase
@@ -498,7 +508,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   let t := s.tasks.getD ti default
   -- A passed task whose own pull request merged to main stands as on main: its own pull request's event moves nothing
   -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-  if onMainByOwnPullRequest t && stepsPassed t then
+  if onMain t && stepsPassed t then
     return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
@@ -885,7 +895,7 @@ head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2
 implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
 decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
@@ -894,7 +904,7 @@ runs again): the plan attests, the tree does not linger, `t`'s own pull request 
 main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
 2026-12-17 08:05Z). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/

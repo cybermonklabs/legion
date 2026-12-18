@@ -99,9 +99,9 @@ def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
       why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
 /-- LEGION's rule of 2026-12-17 22:52Z (INFRA-3570), which doc.go:667-674 does not hold yet: no step changes a task
 whose own pull request merged to main except to close it, so a task whose steps passed and whose own pull request
-merged to main (`onMainByOwnPullRequest`, a merge into another issue's branch is none) stands as on main, and its own
+merged to main (`onMain`, a merge into another issue's branch is none) stands as on main, and its own
 pull request's event moves nothing. -/
-def StandsOnMain (T : Task) : Prop := onMainByOwnPullRequest T = true ∧ stepsPassed T = true
+def StandsOnMain (T : Task) : Prop := onMain T = true ∧ stepsPassed T = true
 
 instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
 
@@ -236,12 +236,12 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
       simp only []
       generalize s.tasks.getD ti default = T
       by_cases hM : StandsOnMain T
-      · have hM' : (onMainByOwnPullRequest T && stepsPassed T) = true := by
+      · have hM' : (onMain T && stepsPassed T) = true := by
           simp only [Bool.and_eq_true]; exact hM
         simp only [hM', hM, ↓reduceIte, ite_self]
         rfl
-      have hM' : (onMainByOwnPullRequest T && stepsPassed T) = false := by
-        cases h1 : onMainByOwnPullRequest T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
+      have hM' : (onMain T && stepsPassed T) = false := by
+        cases h1 : onMain T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
       simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
       simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
       rw [rowAt_eq]

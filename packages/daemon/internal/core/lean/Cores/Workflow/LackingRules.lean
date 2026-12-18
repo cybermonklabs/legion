@@ -184,7 +184,7 @@ main: where the copy's `mergeAttested` lets such a task at `ti` through, its own
 the finish, lacks none. A task whose own pull request merged to main stands as merged at its gate whatever its read
 says (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105). -/
 theorem gate_shut_on_lacking (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true)
-    (hm : onMainByOwnPullRequest ((finishAttested st).s.tasks.getD ti default) = false) :
+    (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false) :
     readLacksInput (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) = false := by
   rcases gate_opens_on_own_head_read st ti h with h' | h'
   · rw [hm] at h'; exact absurd h' (by decide)
@@ -515,7 +515,7 @@ input: the settle does not return it, its finish does not make it done, and it h
 done. The issue reaches verifying, whose checks raise the defect. -/
 theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
-    (hm : onMainByOwnPullRequest (st.s.tasks.getD j default) = true)
+    (hm : onMain (st.s.tasks.getD j default) = true)
     (hl : readLacksInput st.s (st.s.tasks.getD j default) = true) :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧

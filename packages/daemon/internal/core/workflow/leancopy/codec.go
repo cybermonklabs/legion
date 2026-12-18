@@ -501,10 +501,13 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
+	// The copy's passedHeadOnMain (Mark p+21), the ancestry fact the loader reads with each task: this Task
+	// has no field for it yet, so the state the Go holds says false, and no step of the copy writes it.
+	w.Bool(false)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
-	return workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
+	t := workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
 		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Needs:         leancodec.ReadList(r, (*leancodec.Reader).String), PassedHead: r.String(), JoinedHead: r.String(),
@@ -512,6 +515,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
+	r.Bool() // passedHeadOnMain, which this Task does not hold (PutTask)
+	return t
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {

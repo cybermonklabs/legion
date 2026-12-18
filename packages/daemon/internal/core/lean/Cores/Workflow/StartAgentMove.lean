@@ -731,6 +731,7 @@ theorem fixed_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat)
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 set_option backward.split false in
+set_option maxHeartbeats 4000000 in
 /-- The review round keeps the invariant: a rejection returns the work, an approval moves on, and the rest writes
 only rows, decisions of linked pull requests and effects. -/
 theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at' : Core.Time)
@@ -744,18 +745,21 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
     rw [hrej.1]; exact hti
   have happL : ti < (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks.length := by
     rw [happ.1]; exact hti
-  unfold settleRound
+  have hO : ∀ (X : Stepping) (w : StepRecord), Fixed st.s X.s → AgentInv (openRound X ti w).s := by
+    intro X w hf
+    obtain ⟨last, he⟩ := openRound_state X ti w
+    exact Fixed.keeps (by rw [he]; exact hf) h
+  unfold settleRound stuckRound
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
-    | exact h
-    | exact hrejK
-    | exact happK
     | exact returnWork_keeps _ _ _ _ _ _ _ hrejL hrejK
     | exact moveOn_keeps _ _ _ _ _ happL happK
-    | exact (fixed_tellStuckMergeState _ _ _ _).keeps h
-    | exact (fixed_tellRejection _ _ _ _).keeps hrejK
-    | exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
+    | exact hO _ _ (hrej.trans (fixed_tellRejection _ _ _ _))
+    | exact hO _ _ happ
+    | exact hO _ _ (fixed_tellStuckMergeState _ _ _ _)
+    | exact hO _ _ (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
+    | exact h
 
 /-! ## The axioms check -/
 

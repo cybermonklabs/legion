@@ -5428,6 +5428,36 @@
       "name": "Workflow.Faults.MergedSentBack.copy_refuses_main",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_copy_refuses_main"
+    },
+    {
+      "name": "Workflow.Faults.SilentRound.openRoundRule",
+      "module": "Cores.Workflow.Faults.SilentRound",
+      "test": "TestLean_Faults_SilentRound_openRoundRule"
+    },
+    {
+      "name": "Workflow.Faults.SilentRound.facts",
+      "module": "Cores.Workflow.Faults.SilentRound",
+      "test": "TestLean_Faults_SilentRound_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutside.revocable_rule",
+      "module": "Cores.Workflow.Faults.OnMainOutside",
+      "test": "TestLean_Faults_OnMainOutside_revocable_rule"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutside.facts",
+      "module": "Cores.Workflow.Faults.OnMainOutside",
+      "test": "TestLean_Faults_OnMainOutside_facts"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.outside_fires",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_outside_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.copy_keeps_outside",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_copy_keeps_outside"
     }
   ],
   "faults": [
@@ -7155,6 +7185,36 @@
       "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
       "witness": "Workflow.Faults.MergedSentBack.drops_refuted",
       "test": "TestLean_Faults_MergedSentBack_drops_refuted",
+      "valid": "Workflow.Faults.MergedSentBack.control",
+      "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "review-round-answers-nothing-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SilentRound",
+      "refutes": "Workflow.Faults.SilentRound.openRoundRule",
+      "witness": "Workflow.Faults.SilentRound.refutes_open",
+      "test": "TestLean_Faults_SilentRound_refutes_open",
+      "valid": "Workflow.Faults.SilentRound.controls",
+      "valid_test": "TestLean_Faults_SilentRound_controls"
+    },
+    {
+      "id": "on-main-outside-own-pull-request-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainOutside",
+      "refutes": "Workflow.Faults.OnMainOutside.revocable_rule",
+      "witness": "Workflow.Faults.OnMainOutside.refutes",
+      "test": "TestLean_Faults_OnMainOutside_refutes",
+      "valid": "Workflow.Faults.OnMainOutside.controls",
+      "valid_test": "TestLean_Faults_OnMainOutside_controls"
+    },
+    {
+      "id": "returns-on-main-outside",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedSentBack.outside_refuted",
+      "test": "TestLean_Faults_MergedSentBack_outside_refuted",
       "valid": "Workflow.Faults.MergedSentBack.control",
       "valid_test": "TestLean_Faults_MergedSentBack_control"
     }

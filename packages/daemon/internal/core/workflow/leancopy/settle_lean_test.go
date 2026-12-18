@@ -708,7 +708,9 @@ var saMergedSentBack = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults
 	"Workflow.Faults.MergedSentBack.copy_keeps_own", "Workflow.Faults.MergedSentBack.rejoins_fires",
 	"Workflow.Faults.MergedSentBack.rejoins_refuted", "Workflow.Faults.MergedSentBack.copy_keeps_stale",
 	"Workflow.Faults.MergedSentBack.drops_fires", "Workflow.Faults.MergedSentBack.drops_refuted",
-	"Workflow.Faults.MergedSentBack.copy_refuses_main", "Workflow.Faults.MergedSentBack.control")
+	"Workflow.Faults.MergedSentBack.copy_refuses_main", "Workflow.Faults.MergedSentBack.control",
+	"Workflow.Faults.MergedSentBack.outside_fires", "Workflow.Faults.MergedSentBack.outside_refuted",
+	"Workflow.Faults.MergedSentBack.copy_keeps_outside")
 
 func TestLean_Faults_MergedSentBack_returns_fires(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.returns_fires")
@@ -739,4 +741,13 @@ func TestLean_Faults_MergedSentBack_copy_refuses_main(t *testing.T) {
 }
 func TestLean_Faults_MergedSentBack_control(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.control")
+}
+func TestLean_Faults_MergedSentBack_outside_fires(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.outside_fires")
+}
+func TestLean_Faults_MergedSentBack_outside_refuted(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.outside_refuted")
+}
+func TestLean_Faults_MergedSentBack_copy_keeps_outside(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_keeps_outside")
 }

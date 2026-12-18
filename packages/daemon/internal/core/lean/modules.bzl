@@ -510,6 +510,7 @@ MODULES = {
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
         "Cores.Workflow.Faults.OnMainHolds",
+        "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.Faults.OnMainRefusalSpends",
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
@@ -541,6 +542,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.SilentAnswers",
+        "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
         "Cores.Workflow.Faults.StartAlwaysWaits",
@@ -787,6 +789,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.MergedSentBack": [
+        "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.MergedNeverBackStep",
     ],
     "Cores.Workflow.Faults.MergedStands": [
@@ -802,6 +805,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OnMainHolds": [
         "Cores.Workflow.LackingRules",
+    ],
+    "Cores.Workflow.Faults.OnMainOutside": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.OnMainRefusalSpends": [
         "Cores.Workflow.Witnesses.RevokeInputs",
@@ -901,6 +907,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SilentAnswers": [
         "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.SilentRound": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.StaleDropsStarts": [
         "Cores.Workflow.C5Answers",

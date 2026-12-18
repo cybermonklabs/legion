@@ -419,6 +419,15 @@ theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' rf_step
 
+theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
+  ok_unfold [Workflow.openRound]
+  repeat' rf_step
+
+theorem Rf.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} (h : Rf X G st) :
+    Rf X G (stuckRound st t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' rf_step
+
 theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Rf X G st) :
     Rf X G (tellRejection st t row other) := by
   unfold Workflow.tellRejection

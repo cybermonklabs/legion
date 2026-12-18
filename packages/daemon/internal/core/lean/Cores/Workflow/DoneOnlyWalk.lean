@@ -568,6 +568,16 @@ theorem KeepsDone.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kd_step
 
+theorem KeepsDone.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsDone a x) :
+    KeepsDone a (openRound x ti w) := by
+  ok_unfold [Workflow.openRound]
+  repeat' kd_step
+
+theorem KeepsDone.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r : Round} (h : KeepsDone a x) :
+    KeepsDone a (stuckRound x t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' kd_step
+
 theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
     (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (holdRetro x ti t hold n) := by
   ok_unfold [Workflow.holdRetro]

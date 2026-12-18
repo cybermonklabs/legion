@@ -1854,3 +1854,47 @@ func TestLean_Faults_MergedStands_refutes_settle(t *testing.T) {
 func TestLean_Faults_MergedStands_refutes_pull_request(t *testing.T) {
 	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.refutes_pull_request")
 }
+
+var faultsSilentRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SilentRound",
+	"Workflow.Faults.SilentRound.openRoundRule",
+	"Workflow.Faults.SilentRound.facts",
+	"Workflow.Faults.SilentRound.controls",
+	"Workflow.Faults.SilentRound.refutes_open")
+
+func TestLean_Faults_SilentRound_openRoundRule(t *testing.T) {
+	faultsSilentRound.Check(t, "Workflow.Faults.SilentRound.openRoundRule")
+}
+
+func TestLean_Faults_SilentRound_facts(t *testing.T) {
+	faultsSilentRound.Check(t, "Workflow.Faults.SilentRound.facts")
+}
+
+func TestLean_Faults_SilentRound_controls(t *testing.T) {
+	faultsSilentRound.Check(t, "Workflow.Faults.SilentRound.controls")
+}
+
+func TestLean_Faults_SilentRound_refutes_open(t *testing.T) {
+	faultsSilentRound.Check(t, "Workflow.Faults.SilentRound.refutes_open")
+}
+
+var faultsOnMainOutside = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainOutside",
+	"Workflow.Faults.OnMainOutside.revocable_rule",
+	"Workflow.Faults.OnMainOutside.facts",
+	"Workflow.Faults.OnMainOutside.controls",
+	"Workflow.Faults.OnMainOutside.refutes")
+
+func TestLean_Faults_OnMainOutside_revocable_rule(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.revocable_rule")
+}
+
+func TestLean_Faults_OnMainOutside_facts(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.facts")
+}
+
+func TestLean_Faults_OnMainOutside_controls(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.controls")
+}
+
+func TestLean_Faults_OnMainOutside_refutes(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.refutes")
+}

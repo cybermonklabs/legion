@@ -22,7 +22,7 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
     (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
-  if !implements t && !onMainByOwnPullRequest t && ready &&
+  if !implements t && !onMain t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t then
     return .yield (rejoinAttester st ti)
@@ -33,9 +33,9 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+  if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st
   let (word, writer) := handoffOf step.phase
