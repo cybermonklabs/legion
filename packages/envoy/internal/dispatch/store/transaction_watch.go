@@ -280,7 +280,6 @@ func (w *transactionWatch) untraced(ctx context.Context, conn *pgx.Conn, err err
 		return
 	}
 	state.calledAt = time.Time{}
-	state.exempt.Store(false)
 	if (state.own || w.spansAfter > 0) && conn.IsClosed() {
 		state.lost(ctx, err)
 		if state.own {
@@ -605,6 +604,7 @@ func (c *watchedConn) finish() {
 	}
 	c.cand.open = false
 	c.active.Store(false)
+	c.exempt.Store(false)
 }
 
 // fire is the timer: a read of the backend is due.
