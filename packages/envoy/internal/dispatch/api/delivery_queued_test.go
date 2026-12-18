@@ -460,7 +460,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 		t.Fatalf("seed the queued attempt: %v", err)
 	}
 
-	if err := served.resumeOwedDeliveries(ctx); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(ctx)); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	attempts := messageAttempts(t, database, messageID)
@@ -521,7 +521,7 @@ func TestTheSweepResumesAStrandedSwitchAsConnectedOnly(t *testing.T) {
 				t.Fatalf("strand the attempt: %v", err)
 			}
 
-			if err := served.resumeOwedDeliveries(ctx); err != nil {
+			if err := served.resumeOwedDeliveries(store.WithSystemWork(ctx)); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
 			attempts := messageAttempts(t, database, messageID)
@@ -942,7 +942,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 // sweep runs one pass of the delivery sweep.
 func (rig switchRuleRig) sweep(t *testing.T) {
 	t.Helper()
-	if err := rig.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := rig.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 }

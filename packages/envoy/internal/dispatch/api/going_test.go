@@ -39,7 +39,7 @@ var goingAsker = model.Actor{Kind: "user", ID: "alice"}
 // record stores one run, failing the test if it cannot.
 func (rig goingRig) record(t *testing.T, words string) goingRequest {
 	t.Helper()
-	request, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "TEST", words)
+	request, err := rig.server.recordGoingRequest(store.WithViewer(context.Background(), *model.ServerViewer), goingAsker, "TEST", words)
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
@@ -51,7 +51,7 @@ func (rig goingRig) record(t *testing.T, words string) goingRequest {
 // readGoingStream, so no test here runs a read the server does not.
 func (rig goingRig) frames(t *testing.T, requestID string) []string {
 	t.Helper()
-	stored, _, err := rig.server.readGoingStream(context.Background(), requestID, 0)
+	stored, _, err := rig.server.readGoingStream(store.WithViewer(context.Background(), *model.ServerViewer), requestID, 0)
 	if err != nil {
 		t.Fatalf("read the run's frames: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 		t.Fatalf("the run's window is %v (created_at %v, ends_at %v), want %v",
 			window, recorded.CreatedAt, recorded.EndsAt, contracts.GoingRunWindow)
 	}
-	read, err := rig.server.readGoingRequest(context.Background(), recorded.ID)
+	read, err := rig.server.readGoingRequest(store.WithViewer(context.Background(), *model.ServerViewer), recorded.ID)
 	if err != nil {
 		t.Fatalf("read the run back: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	if !read.CreatedAt.Equal(recorded.CreatedAt) || !read.EndsAt.Equal(recorded.EndsAt) || read.ID != recorded.ID {
 		t.Fatalf("read back %+v, want the row the POST stored %+v", read, recorded)
 	}
-	_, err = rig.server.readGoingRequest(context.Background(), "00000000-0000-4000-8000-00000000000a")
+	_, err = rig.server.readGoingRequest(store.WithViewer(context.Background(), *model.ServerViewer), "00000000-0000-4000-8000-00000000000a")
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("reading a run nobody asked for: %v, want pgx.ErrNoRows", err)
 	}
@@ -144,7 +144,7 @@ func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 		t.Fatalf("the end took sequence %d, want 4", ended.Sequence)
 	}
 
-	after, _, err := rig.server.readGoingStream(ctx, run.ID, 2)
+	after, _, err := rig.server.readGoingStream(store.WithViewer(ctx, *model.ServerViewer), run.ID, 2)
 	if err != nil {
 		t.Fatalf("read the frames after 2: %v", err)
 	}
@@ -294,14 +294,14 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 		t.Fatalf("a second sweep left %v, want the one ending %v", frames, swept)
 	}
 
-	_, state, err := rig.server.readGoingStreamAt(ctx, abandoned.ID, 0, &cut)
+	_, state, err := rig.server.readGoingStreamAt(store.WithViewer(ctx, *model.ServerViewer), abandoned.ID, 0, &cut)
 	if err != nil {
 		t.Fatalf("read the swept run's state: %v", err)
 	}
 	if state.Terminal != 2 || !state.PastDeadline {
 		t.Fatalf("the swept run reads %+v, want its ending at sequence 2 and past its deadline", state)
 	}
-	if _, state, err := rig.server.readGoingStreamAt(ctx, live.ID, 0, &cut); err != nil || state.Terminal != 0 || state.PastDeadline {
+	if _, state, err := rig.server.readGoingStreamAt(store.WithViewer(ctx, *model.ServerViewer), live.ID, 0, &cut); err != nil || state.Terminal != 0 || state.PastDeadline {
 		t.Fatalf("the live run reads %+v (%v), want no ending stored and not past its deadline", state, err)
 	}
 }
@@ -331,7 +331,7 @@ func TestTheGoingSweepEndsARunOverdueByMoreThanADay(t *testing.T) {
 		t.Fatalf("run %s, past its deadline by %v, holds %v after the sweep, want the deadline's ending %s",
 			older.ID, overdueBy, frames, deadline)
 	}
-	if _, state, err := rig.server.readGoingStream(ctx, older.ID, 0); err != nil || state.Terminal != 1 || !state.PastDeadline {
+	if _, state, err := rig.server.readGoingStream(store.WithViewer(ctx, *model.ServerViewer), older.ID, 0); err != nil || state.Terminal != 1 || !state.PastDeadline {
 		t.Fatalf("run %s reads %+v (%v) after the sweep, want its ending at sequence 1 and past its deadline", older.ID, state, err)
 	}
 	if frames := rig.frames(t, live.ID); len(frames) != 0 {
@@ -398,7 +398,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	abandoned := rig.record(t, "nobody is answering this")
 	rig.age(t, abandoned.ID, time.Minute, time.Second)
 	maintenancePass(context.Background(), rig.database.Pool, nil)
-	if _, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
+	if _, state, err := rig.server.readGoingStream(store.WithViewer(context.Background(), *model.ServerViewer), abandoned.ID, 0); err != nil || state.Terminal == 0 {
 		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
 	}
 	deadline := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
@@ -476,7 +476,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatalf("the node of run %s, two hours old, reads held %t at state %q (%v) after the sweep, want it standing and gone",
 			stale.ID, held, staleNode.State, err)
 	}
-	if _, err := rig.server.readGoingRequest(ctx, stale.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := rig.server.readGoingRequest(store.WithViewer(ctx, *model.ServerViewer), stale.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("run %s, two hours old, reads its row (%v) after the sweep, want it removed", stale.ID, err)
 	}
 	if values := runFrameValues(t, rig.database, stale.ID); len(values) != 1 || values[0].Sequence != 1 ||

@@ -149,7 +149,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	pool := deps.Store.Pool
 	issue, progress, err := served.loadIssueWithProgress(ctx, pool, key)
 	if err != nil {
@@ -424,7 +424,10 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
 // statement run on its own and one for each batch, whatever that batch holds. It also keeps each
-// batched statement's SQL and counts executed SET command tags as pgx reads the results.
+// batched statement's SQL and counts executed SET command tags as pgx reads the results. A request
+// pool's pipeline (store.RequestPipeline) counts as the round trip its caller sent: a statement
+// alone, under its own SQL, or a batch of the caller's statements, whose SQL alone it keeps, without
+// the begin, the viewer's settings and the commit the pool sends around them.
 type roundTrips struct {
 	mu          sync.Mutex
 	statements  []string
@@ -474,14 +477,46 @@ func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	r.record(ctx, "batch of "+strconv.Itoa(data.Batch.Len())+" statements")
-	return ctx
+	queued, pipelined := store.RequestPipeline(data.Batch)
+	if !pipelined {
+		r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
+		return ctx
+	}
+	kept := len(queued)
+	if kept == 1 {
+		r.record(ctx, queued[0].SQL)
+		kept = 0
+	} else {
+		r.record(ctx, "batch of "+strconv.Itoa(kept)+" statements")
+	}
+	return context.WithValue(ctx, pipelineReadKey{}, &pipelineRead{before: data.Batch.Len() - len(queued) - 1, kept: kept})
+}
+
+// pipelineRead is a request pool's pipeline as a tracer reads its results (TraceBatchQuery):
+// before is how many of them the pool sent ahead of its caller's statements, kept how many of the
+// caller's the tracer keeps, and read how many it has read.
+type pipelineRead struct {
+	before, kept, read int
+}
+
+type pipelineReadKey struct{}
+
+// keeps reports whether the result pgx reads next is one of the caller's statements the tracer
+// keeps, and counts it read.
+func (p *pipelineRead) keeps() bool {
+	index := p.read
+	p.read++
+	return index >= p.before && index < p.before+p.kept
 }
 
 // TraceBatchQuery keeps the SQL of one statement of a counted batch: pgx calls it with the
-// context TraceBatchStart returned, the request's own.
+// context TraceBatchStart returned, the request's own. Of a pipeline whose caller sent one
+// statement alone it keeps none, since TraceBatchStart counted that statement as sent on its own.
 func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if ctx.Value(countedRead{}) == nil {
+		return
+	}
+	if pipeline, ok := ctx.Value(pipelineReadKey{}).(*pipelineRead); ok && !pipeline.keeps() {
 		return
 	}
 	r.mu.Lock()
@@ -672,7 +707,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
-	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
+	issue, err := directServer(rig.deps).loadIssue(store.WithViewer(context.Background(), *model.ServerViewer), rig.deps.Store.Pool, fixture.key)
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
 	}

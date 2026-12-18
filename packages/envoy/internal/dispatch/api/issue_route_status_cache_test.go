@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,12 +37,12 @@ func sreReach(roster routeRoster) string {
 	return reachText(reach.RouteStatus, reach.RouteHolder)
 }
 
-// readRoster is served's readRouteRoster for a read whose database answers: a failed read of the
-// stored answer fails the test. It reports with Errorf, so a read on a goroutine of its own may
-// use it.
+// readRoster is served's readRouteRoster for a read whose database answers, under the viewer a
+// request's read carries: a failed read of the stored answer fails the test. It reports with
+// Errorf, so a read on a goroutine of its own may use it.
 func readRoster(t *testing.T, served *server, ctx context.Context) routeRoster {
 	t.Helper()
-	roster, err := served.readRouteRoster(ctx)
+	roster, err := served.readRouteRoster(store.WithViewer(ctx, *model.ServerViewer))
 	if err != nil {
 		t.Errorf("read the route roster: %v", err)
 	}
@@ -146,7 +148,7 @@ func awaitRosterWaits(t *testing.T, served *server, calls *atomic.Int32, want in
 // the read that found the row stale, before the call) and the moment it stops serving reads.
 func storedRosterTimes(t *testing.T, served *server) (sent, expires time.Time) {
 	t.Helper()
-	if err := served.deps.Store.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
+	if err := served.deps.System.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	return sent, expires
@@ -158,7 +160,7 @@ func storedRosterTimes(t *testing.T, served *server) (sent, expires time.Time) {
 // that needs the window passed writes so on the row rather than waiting the window out.
 func expireStoredRoster(t *testing.T, served *server) {
 	t.Helper()
-	if _, err := served.deps.Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
+	if _, err := served.deps.System.Pool.Exec(context.Background(), `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
 		t.Fatalf("expire the stored listener answer: %v", err)
 	}
 }
@@ -360,7 +362,7 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	answer := make(chan routeRoster, 1)
 	go func() { answer <- readRoster(t, served, context.Background()) }()
 	awaitCalls(t, calls, 1)
-	held := databaseNow(t, served.deps.Store.Pool)
+	held := databaseNow(t, served.deps.System.Pool)
 	release()
 	if !testwait.Receive(t, "the first read's answer once the listener was released", answer).answered {
 		t.Fatal("the first read did not answer")
@@ -401,7 +403,7 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	go func() { answer <- readRoster(t, served, context.Background()) }()
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
 	awaitCalls(t, calls, 1)
-	held := databaseNow(t, served.deps.Store.Pool)
+	held := databaseNow(t, served.deps.System.Pool)
 	fake.Set(bound)
 	if testwait.Receive(t, "the first read's answer once its fetch's bound ran out", answer).answered {
 		t.Fatal("a listener that hangs answered")
@@ -496,7 +498,7 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	read := func(ctx context.Context) <-chan routeRoster {
 		answer := make(chan routeRoster, 1)
 		go func() {
-			roster, _ := served.readRouteRoster(ctx)
+			roster, _ := served.readRouteRoster(store.WithViewer(ctx, *model.ServerViewer))
 			answer <- roster
 		}()
 		return answer

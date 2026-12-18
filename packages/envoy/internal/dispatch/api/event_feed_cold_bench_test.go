@@ -132,7 +132,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	key := benchmarkColdFeedIssue(b, handler)
 	server.detached.Wait()
 	ctx := b.Context()
-	events, err := server.readEvents(ctx, model.Actor{}, issueOwner(key), eventListOptions{descending: true, limit: coldFeedComments})
+	events, err := server.readEvents(store.WithViewer(ctx, *model.ServerViewer), model.Actor{}, issueOwner(key), eventListOptions{descending: true, limit: coldFeedComments})
 	if err != nil {
 		b.Fatalf("read the feed of %s: %v", key, err)
 	}

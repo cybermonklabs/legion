@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -199,7 +200,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, _ := rig.sentSideQuestion(askID)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	// The row as a process that stopped before its send leaves it, a second past its wait.
 	rig.oweSideQuestion(defined.ID)
 	rig.endSideQuestionWait(defined.ID)

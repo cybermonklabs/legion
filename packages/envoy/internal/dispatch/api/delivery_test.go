@@ -817,7 +817,10 @@ func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	logs, logger := serverLog()
 	first, database, deps := newTestServer(t, testServerOptions{logger: logger})
 	second := http.NewServeMux()
-	second.HandleFunc("GET /api/v1/delivery/timeline", directServer(deps).getDeliveryTimeline)
+	timeline := directServer(deps).getDeliveryTimeline
+	second.HandleFunc("GET /api/v1/delivery/timeline", func(w http.ResponseWriter, r *http.Request) {
+		timeline(w, r.WithContext(store.WithViewer(r.Context(), *model.ServerViewer)))
+	})
 	ctx := t.Context()
 	const applyStep = "Run ./.github/actions/apply"
 	configure := func(names ...string) {

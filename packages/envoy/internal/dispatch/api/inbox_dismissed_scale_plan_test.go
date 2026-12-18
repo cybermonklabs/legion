@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -104,8 +105,10 @@ type dismissedScaleSent struct {
 // the server's background work, carry no mark. It sees what the routes send whatever path they
 // send it by - a statement on its own, a transaction's begin and commit, each statement of a batch
 // (pgx.BatchTracer) and a copy (pgx.CopyFromTracer) - so a statement no test names is still
-// counted. It is installed on every connection of the shape's server (testServerOptions.tracer,
-// storetest.Traced).
+// counted. Of a request pool's pipeline (store.RequestPipeline) it records the caller's statements
+// alone, as a pool with no viewer sends them, and not the begin, the viewer's settings and the
+// commit around them. It is installed on every connection of the shape's server
+// (testServerOptions.tracer, storetest.Traced), and of the request pool opened beside it.
 type dismissedScaleTrace struct {
 	mu   sync.Mutex
 	sent []*dismissedScaleSent
@@ -156,11 +159,17 @@ func (d *dismissedScaleTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, da
 	d.end(ctx, data.CommandTag, data.Err)
 }
 
-func (d *dismissedScaleTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (d *dismissedScaleTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if queued, pipelined := store.RequestPipeline(data.Batch); pipelined {
+		return context.WithValue(ctx, pipelineReadKey{}, &pipelineRead{before: data.Batch.Len() - len(queued) - 1, kept: len(queued)})
+	}
 	return ctx
 }
 
 func (d *dismissedScaleTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if pipeline, ok := ctx.Value(pipelineReadKey{}).(*pipelineRead); ok && !pipeline.keeps() {
+		return
+	}
 	d.end(d.start(ctx, data.SQL, data.Args), data.CommandTag, data.Err)
 }
 

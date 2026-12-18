@@ -96,7 +96,7 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit(t *testing.T) {
 	passOwnerAcceptance(t, r, accepted)
 	requireAcceptanceReadiness(t, r, accepted, true)
 	own := h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
-	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, own, "open", r.issue)
+	writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, own, "open", r.issue)
 	requireAcceptanceReadiness(t, r, own, false)
 }
 
@@ -111,7 +111,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
 	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, head)
-	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+	writeHead(t, r.served.deps.System, mergewindowtest.Repo, 70, head, "open", r.issue)
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 	r.base = base
 	requireAcceptanceReadiness(t, r, head, true)
@@ -121,7 +121,7 @@ func TestTheMergeBotDoesNotHoldAnIssueWithNoAcceptanceStep(t *testing.T) {
 	t.Parallel()
 	t.Run("no plan", func(t *testing.T) {
 		r := newGateRig(t, "# Verification\n")
-		plan, err := workflowstore.NewestPlan(t.Context(), r.served.deps.Store.Pool, r.issue)
+		plan, err := workflowstore.NewestPlan(t.Context(), r.served.deps.System.Pool, r.issue)
 		if err != nil || plan != nil {
 			t.Fatalf("no-plan fixture has plan=%+v, error=%v; want no plan", plan, err)
 		}
@@ -147,7 +147,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 
 	// Make this issue's acceptance record unreadable by the actual step decoder, leaving the
 	// plan and its passed result/end commit intact. No production read hook is replaced.
-	pool := r.served.deps.Store.Pool
+	pool := r.served.deps.System.Pool
 	tag, err := pool.Exec(t.Context(), `
 		update workflow_nodes set attributes = jsonb_set(attributes, '{role}', '17'::jsonb)
 		where kind = 'step' and id = $1`, id)
@@ -249,7 +249,7 @@ func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 	head := h.Origin.SHA("m_apart")
 	accepted := h.Origin.Git(t, h.Origin.Clone(t), "rev-parse", head+"^2")
 	passOwnerAcceptance(t, r, accepted)
-	writeHead(t, r.served.deps.Store, r.repo, 70, head, "open", r.issue)
+	writeHead(t, r.served.deps.System, r.repo, 70, head, "open", r.issue)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	testcleanup.Add(t, transport.CloseIdleConnections)
 	mints := &acceptanceMintTransport{base: transport}

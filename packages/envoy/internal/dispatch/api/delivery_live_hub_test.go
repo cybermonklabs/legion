@@ -45,8 +45,8 @@ type hubRig struct {
 	deps     Deps
 	hub      *deliveryHub
 	relay    *eventStreamRelay
-	// hubStore is the store the hub reads through: deps' own, or one of its own on the same
-	// database (newMeasuredHubRig), so that a test measuring what an answer costs counts the
+	// hubStore is the store the hub reads through: deps' system store, or one of its own on the
+	// same database (newMeasuredHubRig), so that a test measuring what an answer costs counts the
 	// hub's connections alone.
 	hubStore *store.Store
 	// clock is the hub's clock; a test dates the rows it writes from it, so where they fall in a
@@ -243,16 +243,17 @@ func (c *fakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []t
 // setup wrote, waits with settle.
 func hubOn(t *testing.T, handler http.Handler, database *store.Store, deps Deps, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
-	return hubOnStore(t, handler, database, deps, deps.Store, clock, configure)
+	return hubOnStore(t, handler, database, deps, deps.System, clock, configure)
 }
 
-// hubOnStore is hubOn with the hub reading through hubStore: deps' own store, but for a test that
-// counts the hub's connections (newMeasuredHubRig), which gives it a pool of its own. The relay
-// keeps deps' store either way, since it is the process's one reader of the event log.
+// hubOnStore is hubOn with the hub reading through hubStore: deps' system store, but for a test
+// that counts the hub's connections (newMeasuredHubRig), which gives it a pool of its own. The
+// relay keeps deps' system store either way, since it is the process's one reader of the event
+// log. Their lifetime is the server's own work, as register marks a server's lifetime.
 func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps Deps, hubStore *store.Store, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
 	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, clock: clock}
-	lifetime, cancel := context.WithCancel(context.Background())
+	lifetime, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	served := directServer(deps)
 	rig.relay = newEventStreamRelay(served, lifetime)
 	served.eventRelay = rig.relay
@@ -2300,7 +2301,7 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 	relayDeps.Store = refused.store
 	relayDeps.System = relayDeps.Store
 	polls := clocktest.New(time.Now())
-	rig := hubOnStore(t, handler, database, relayDeps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
+	rig := hubOnStore(t, handler, database, relayDeps, database, newStillHubClock(), func(hub *deliveryHub) {
 		hub.server.deps.PollClock = polls
 	})
 	feedReady := func(note deliveryHubNote) bool { return note.what == "feed ready" }

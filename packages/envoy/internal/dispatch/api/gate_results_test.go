@@ -71,7 +71,7 @@ func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit st
 	if mergedAt != nil {
 		head.State, head.MergedAt = "merged", mergedAt
 	}
-	if err := delivery.UpsertPullRequestHead(t.Context(), r.served.deps.Store.Pool, nil, head); err != nil {
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.served.deps.System.Pool, nil, head); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", repo, number, err)
 	}
 }
@@ -103,7 +103,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		{name: "a pass at an older head", verification: gateCheck, head: newHeadCommit,
 			arrange: func(t *testing.T, r gateRig) {
 				r.pass(t, "k1", headCommit)
-				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
+				writeHead(t, r.served.deps.System, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
 		{name: "a retracted pass", verification: gateCheck, head: headCommit,
 			arrange: func(t *testing.T, r gateRig) {

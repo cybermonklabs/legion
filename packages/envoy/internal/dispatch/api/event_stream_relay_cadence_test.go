@@ -236,7 +236,8 @@ func awaitNoSettlementPending(t *testing.T, database *store.Store) {
 	})
 }
 
-// newCadenceRelay is a relay on a server of its own whose horizon observes through a
+// newCadenceRelay is a relay on a server of its own, on a lifetime marked as the server's own work
+// as register marks a server's, whose horizon observes through a
 // cadenceHorizonDB, with production's coalescing window (eventStreamRelay.window, which a zero
 // coalesce gives eventRelayCoalesce) and an hour for its fallback timer, both on the relayClock it
 // returns (eventStreamRelay.clock), on which every wait of its listener runs too
@@ -249,7 +250,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	horizon := &cadenceHorizonDB{HorizonDB: database.Pool}
 	served := directServer(deps)
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
-	lifetime, stop := context.WithCancel(t.Context())
+	lifetime, stop := context.WithCancel(store.WithSystemWork(t.Context()))
 	relay := newEventStreamRelay(served, lifetime)
 	fake := newRelayClock(relay)
 	relay.gapFallback = time.Hour

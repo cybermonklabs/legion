@@ -531,11 +531,12 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 const inboxReadRaceThreads = 24
 
 // markAllOnPlan mounts a second server on deps's database whose connections scan user_threads
-// with plan alone (storetest.Planned), so two presses of Mark all read reach the caller's rows
-// in two orders: a press on the index pool through the primary key, in thread_id order, and one
-// on the sequential pool in heap order. That is the pair production takes - a large press's
-// custom plan is a bitmap heap scan, a small one's and the generic plan an index scan on the
-// primary key - and with random thread ids the two orders disagree.
+// with plan alone (storetest.Planned, and its request pool opened beside that pool, which copies
+// its settings), so two presses of Mark all read reach the caller's rows in two orders: a press on
+// the index pool through the primary key, in thread_id order, and one on the sequential pool in
+// heap order. That is the pair production takes - a large press's custom plan is a bitmap heap
+// scan, a small one's and the generic plan an index scan on the primary key - and with random
+// thread ids the two orders disagree.
 //
 // Its mark-all and dismissal statements are bounded by pastTheRun rather than
 // inboxReadStatementTimeout's ten seconds (server.inboxStatementBound, as seedHeldInboxRead
@@ -545,8 +546,8 @@ const inboxReadRaceThreads = 24
 // No verdict of these tests is that bound's.
 func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
 	t.Helper()
-	deps.Store = &store.Store{Pool: storetest.Planned(t, deps.Store.Pool, plan)}
-	deps.System = deps.Store
+	deps.System = &store.Store{Pool: storetest.Planned(t, deps.System.Pool, plan)}
+	deps.Store = storetest.Request(t, deps.System)
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun

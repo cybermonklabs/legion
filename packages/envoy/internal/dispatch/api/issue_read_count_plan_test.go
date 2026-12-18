@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The connection starts with generic plans forced; auto_explain observes each
@@ -28,7 +29,14 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	plans := &explainedStatements{}
 	single, backend := explainingConnection(t, database, plans,
 		"set plan_cache_mode = force_generic_plan", "set work_mem = '4MB'")
-	handler, _, _ := newTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
+	// One store: the plans, the prepared statements and the session settings are read off the one
+	// connection auto_explain is loaded into, and a request pool opens a connection of its own and
+	// refuses the Acquire that would load it there.
+	_, _, deps := newTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
+	deps.Store = single
+	handler := http.NewServeMux()
+	served := register(handler, t.Context(), oneStore(deps))
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	ctx := context.Background()
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key,author,body)

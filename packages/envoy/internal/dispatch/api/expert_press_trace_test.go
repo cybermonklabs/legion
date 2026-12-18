@@ -602,25 +602,55 @@ func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 	}
 }
 
+// expertPressPipelinedQuery is the context key of a request pool's pipeline that carries one
+// statement of its caller (store.RequestPipeline): the trace counts and records that pipeline as
+// the statement sent on its own, the round trip a pool with no viewer sends it in.
+type expertPressPipelinedQuery struct{}
+
+// TraceBatchStart counts a request pool's pipeline by its caller's statements alone, not the
+// begin, the viewer's settings and the commit the pool sends around them, so a count is the
+// statements the request's code sent.
 func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if trace := expertPressTraceOf(ctx); trace != nil {
-		span := expertPressSpan{trace: trace, start: time.Now()}
-		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, data)
-		return context.WithValue(ctx, expertPressBatch, span)
+	trace := expertPressTraceOf(ctx)
+	if trace == nil {
+		return ctx
 	}
-	return ctx
+	span := expertPressSpan{trace: trace, start: time.Now()}
+	queued, pipelined := store.RequestPipeline(data.Batch)
+	switch {
+	case !pipelined:
+		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, data)
+	case len(queued) == 1:
+		span.sql = queued[0].SQL
+		ctx = trace.statementCounter.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued[0].SQL, Args: queued[0].Arguments})
+		return context.WithValue(ctx, expertPressPipelinedQuery{}, span)
+	default:
+		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: &pgx.Batch{QueuedQueries: queued}})
+		ctx = context.WithValue(ctx, pipelineReadKey{}, &pipelineRead{before: data.Batch.Len() - len(queued) - 1, kept: len(queued)})
+	}
+	return context.WithValue(ctx, expertPressBatch, span)
 }
 
 func (expertPressTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if span, ok := ctx.Value(expertPressBatch).(expertPressSpan); ok {
-		span.trace.statementCounter.TraceBatchQuery(ctx, conn, data)
-		// pgx consumes the results in order. This is cumulative from batch start,
-		// including any earlier results and client work, not a server time per query.
-		span.record("db_batch_statement_cumulative", data.SQL, conn, data.Err)
+	span, ok := ctx.Value(expertPressBatch).(expertPressSpan)
+	if !ok {
+		return
 	}
+	if pipeline, pipelined := ctx.Value(pipelineReadKey{}).(*pipelineRead); pipelined && !pipeline.keeps() {
+		return
+	}
+	span.trace.statementCounter.TraceBatchQuery(ctx, conn, data)
+	// pgx consumes the results in order. This is cumulative from batch start,
+	// including any earlier results and client work, not a server time per query.
+	span.record("db_batch_statement_cumulative", data.SQL, conn, data.Err)
 }
 
 func (expertPressTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	if span, ok := ctx.Value(expertPressPipelinedQuery{}).(expertPressSpan); ok {
+		span.trace.statementCounter.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{Err: data.Err})
+		span.record(expertPressQuery, span.sql, conn, data.Err)
+		return
+	}
 	if span, ok := ctx.Value(expertPressBatch).(expertPressSpan); ok {
 		span.trace.statementCounter.TraceBatchEnd(ctx, conn, data)
 		span.record(expertPressBatch, "", conn, data.Err)
