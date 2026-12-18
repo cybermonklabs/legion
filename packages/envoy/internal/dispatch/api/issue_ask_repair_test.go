@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The repair pass (RepairIssueAsks) brings the asks of an issue a release older than the
@@ -87,7 +89,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
 	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	// A close or reopen reaches the document rooms from its commit (migration 20261101181500's
 	// trigger), whoever wrote it, an older release's SQL below included.
 	runDocumentRoomSync(t, database, documents)
@@ -131,7 +133,7 @@ func repairActor(id string) model.Actor {
 // its commit (runDocumentRoomSync), and it returns once they have closed.
 func closeWithoutWithdrawing(t *testing.T, f repairFixture, issue string, actor *model.Actor, closedAt time.Time) {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	if _, err := f.database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = $2, updated_at = now() where key = $1`, issue, closedAt); err != nil {
 		t.Fatalf("close %s: %v", issue, err)
 	}
@@ -147,7 +149,7 @@ func closeWithoutWithdrawing(t *testing.T, f repairFixture, issue string, actor 
 // have closed, for their next load to read the issue open.
 func reopenWithoutRestoring(t *testing.T, f repairFixture, issue, status string, actor model.Actor) {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	if _, err := f.database.Pool.Exec(ctx, `update issues set status = $2, closed_at = null, updated_at = now() where key = $1`, issue, status); err != nil {
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
@@ -169,7 +171,7 @@ func reopenWithoutRestoring(t *testing.T, f repairFixture, issue, status string,
 // sync a loaded machine runs late still ends the wait.
 func awaitIssueRoomsClosed(t *testing.T, f repairFixture, issue string) {
 	t.Helper()
-	rows, err := f.database.Pool.Query(store.WithTransactionTracking(context.Background()),
+	rows, err := f.database.Pool.Query(poolguard.WithTransactionTracking(context.Background()),
 		`select id::text from artifacts where issue_key = $1 and kind = 'doc'`, issue)
 	if err != nil {
 		t.Fatalf("list the documents of %s: %v", issue, err)
@@ -188,7 +190,7 @@ func awaitIssueRoomsClosed(t *testing.T, f repairFixture, issue string) {
 // key and status.
 func appendIssueEvent(t *testing.T, f repairFixture, issue, eventType, status string, actor model.Actor) {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := f.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the %s event: %v", eventType, err)
@@ -408,8 +410,11 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 // A closed issue with no issue.closed event has no closer to name: the repair logs it and leaves
 // its asks open, writing nothing.
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
+	t.Parallel()
 	f := newRepairFixture(t)
+	// The repair runs on the fixture's Deps (repairNow), so it writes its lines to this logger.
+	logs, logger := serverLog()
+	f.deps.Logger = logger
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed with no event", "Context\n")
 	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
 	// The creation's settlement is done before the close: one still running at the close would
@@ -419,7 +424,6 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	closeWithoutWithdrawing(t, f, issue.Key, nil, time.Now().Add(-time.Hour))
 	rows := askRowTexts(t, f.database, ask)
 	events := eventCount(t, f.database, issue.Key)
-	logs := captureLogs(t)
 
 	if repair := repairNow(t, f); repair.Changed() {
 		t.Fatalf("repair = %+v, want nothing changed", repair)
@@ -530,7 +534,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	// long over the closes' answers and the writes had the gate refuse a write, which was then never
 	// stored and never owed, and the row failed for nothing the repair did.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		swept.PrimaryArtifactID:     connectBrowserPeer(t, other, swept.PrimaryArtifactID),
 		untouched.PrimaryArtifactID: connectBrowserPeer(t, other, untouched.PrimaryArtifactID),
@@ -600,7 +604,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	// The other process's close margin is pastTheRun, as in
 	// TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		stale.PrimaryArtifactID: connectBrowserPeer(t, other, stale.PrimaryArtifactID),
 		fresh.PrimaryArtifactID: connectBrowserPeer(t, other, fresh.PrimaryArtifactID),

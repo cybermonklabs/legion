@@ -7,8 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A comment with two unpinned mentions, both past the lease the outbox waits a send out for and
@@ -47,7 +47,7 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 	const second = "mentioned-second-whose-attempt-is-past-its-lease"
 	const holder = "ses_holds_the_routed_role"
 	const issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	route := "role:" + routed
 
@@ -102,8 +102,8 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 	// Both resends are made, resolve to no session and fail, as a sweep's pass makes them:
 	// nothing is pinned, so the copy is the outbox's and goes under the event's own key.
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1
-	`, commentID); err != nil {
+		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
+	`, commentID, contracts.NoLiveSession); err != nil {
 		t.Fatalf("fail the comment's mentions: %v", err)
 	}
 	dueNow(t, rig.database, comment.ID)
@@ -134,7 +134,7 @@ func TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease(t *testing.T) {
 	const routed = "routed-to-a-session-the-unanswered-mention-may-name"
 	const mentioned = "mentioned-and-held-by-nobody-the-outbox-can-name"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 	route := "role:" + routed
 

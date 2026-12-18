@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -80,15 +81,18 @@ func (d *wakeDelivery) answers() (int, []time.Duration, []string) {
 }
 
 // wakeSpec is the wake durable's specification for project INFRA, logging to logs. HandlerLimit
-// is set because consumeMessage reads it as given, and a zero limit would cut every handler.
+// is set because consumeMessage reads it as given, and a zero limit would cut every handler. The
+// wake durable hears no Dispatch fact, so its reader of Dispatch's events answers every read as
+// failed (dispatchtest.NoStoredEventsReader), with no test to fail: the spec is made with none.
 func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "INFRA", AckWait: time.Second, NakDelay: time.Second, HandlerLimit: time.Minute,
-		Logger: slog.New(slog.NewTextHandler(logs, nil))}
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(nil, "the wake durable's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the wake durable's spec")}
 }
 
 // consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of
 // spec: spec normalized as OpenConsumers normalizes it, the delivery's metadata parsed once and
-// handed on with it, over pool, with handlers.
+// handed on with it, over pool counted as the daemon's own pool is, with handlers.
 func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool store.TxPool, handlers ...Handler) bool {
 	t.Helper()
 	spec, err := normalizedSpec(spec)
@@ -96,7 +100,7 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 		t.Fatal(err)
 	}
 	metadata, _ := delivery.Metadata()
-	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	run := consumerRun{spec: spec, pool: countedFixturePool(pool), names: &issueNames{}, remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	return consumeMessage(context.Background(), delivery, metadata, run, handlers)
 }
 

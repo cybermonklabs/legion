@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -17,15 +17,18 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freshSessionConsumersOnStream is the shared server's stream in the test's own account, the
 // selection bucket with its sentinel saying the cutover is done (consumernames.CreateSessionBucket,
 // as the operator's create-bucket writes it), and SessionConsumers in the fresh mode beside it.
+// The create is made under the shared wait's context (testwait.Context): with no deadline its
+// requests take nats.go's five seconds and its wait for the new stream createBucketWait's thirty.
 func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
-	store, err := consumernames.CreateSessionBucket(context.Background(), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
@@ -33,16 +36,19 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 }
 
 // freshSessionConsumersWithoutBucket is freshSessionConsumersOnStream with no selection bucket, and
-// a plain connection of the test's own to the server.
+// a plain connection of the test's own to the server. Both clients are built through answered, as
+// sessionConsumersOnStream's are, so, while the test's give-up is still ahead, their request wait
+// (WithRequestWait) and start hang guard are the time left to that give-up, not the bus's ten
+// seconds and 36 s.
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithConsumerNames(consumernames.ModeFresh))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
@@ -62,10 +68,11 @@ func streamConsumers(t *testing.T, owner *Client) []string {
 	return names
 }
 
-// selectionRecord reads sessionID's selection record.
+// selectionRecord reads sessionID's selection record, under the shared wait's context
+// (testwait.Context) rather than the five seconds the store bounds a read with no deadline by.
 func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID string) consumernames.Record {
 	t.Helper()
-	record, _, err := store.Read(context.Background(), sessionID)
+	record, _, err := store.Read(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -80,8 +87,12 @@ func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 	if consumers.Fresh() {
 		t.Fatal("SessionConsumers connected with no mode runs the fresh mode")
 	}
-	start, err := consumers.Ensure(context.Background(), "ses_fixed_default", []string{contracts.LegacyAgentSubject("ses_fixed_default")}, 0)
-	if err != nil {
+	ctx := testwait.Context(t)
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = consumers.Ensure(ctx, "ses_fixed_default", []string{contracts.LegacyAgentSubject("ses_fixed_default")}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("Ensure in the fixed mode with no selection bucket: %v", err)
 	}
 	if start.Name != "s-ses_fixed_default" || !start.Created {
@@ -90,8 +101,8 @@ func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 	if _, err := owner.JS().StreamInfo("KV_" + consumernames.SessionBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("the selection bucket's stream: %v, want none", err)
 	}
-	if err := consumers.CheckSelection(context.Background()); err != nil || consumers.SelectionHealth(context.Background()) != nil {
-		t.Fatalf("the fixed mode's selection check = %v, health %v; want nothing read", err, consumers.SelectionHealth(context.Background()))
+	if err := consumers.CheckSelection(ctx); err != nil || consumers.SelectionHealth(ctx) != nil {
+		t.Fatalf("the fixed mode's selection check = %v, health %v; want nothing read", err, consumers.SelectionHealth(ctx))
 	}
 }
 
@@ -104,31 +115,32 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 	for name, setup := range map[string]func(t *testing.T, conn *natsgo.Conn){
 		"no bucket": func(*testing.T, *natsgo.Conn) {},
 		"no sentinel": func(t *testing.T, conn *natsgo.Conn) {
-			js, _ := jetstream.New(conn)
-			if _, err := js.CreateKeyValue(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
+			js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
+			if _, err := js.CreateKeyValue(testwait.Context(t), consumernames.SessionBucketConfig(1)); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"before the cutover": func(t *testing.T, conn *natsgo.Conn) {
-			if _, err := consumernames.CreateSessionBucket(context.Background(), conn, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"rolled back": func(t *testing.T, conn *natsgo.Conn) {
-			if _, err := consumernames.CreateSessionBucket(context.Background(), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverRolledBack, Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverRolledBack, Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"key deleted": func(t *testing.T, conn *natsgo.Conn) {
-			if _, err := consumernames.CreateSessionBucket(context.Background(), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+			ctx := testwait.Context(t)
+			if _, err := consumernames.CreateSessionBucket(ctx, conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
-			js, _ := jetstream.New(conn)
-			kv, err := js.KeyValue(context.Background(), consumernames.SessionBucket)
+			js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
+			kv, err := js.KeyValue(ctx, consumernames.SessionBucket)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := kv.Delete(context.Background(), session); err != nil {
+			if err := kv.Delete(ctx, session); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -136,18 +148,24 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 		t.Run(name, func(t *testing.T) {
 			owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
 			setup(t, conn)
-			ctx := context.Background()
-			_, err := consumers.Ensure(ctx, session, filters, 0)
+			ctx := testwait.Context(t)
+			err := madeAgainOnceBack(ctx, func() error {
+				_, err := consumers.Ensure(ctx, session, filters, 0)
+				return err
+			})
 			if err == nil {
 				t.Fatal("Ensure in the fresh mode was served")
 			}
 			if !errors.Is(err, consumernames.ErrCutoverNotRun) && !consumernames.IsSelectionStateLost(err) {
 				t.Fatalf("Ensure = %v, want a refusal for the cutover or lost selection state", err)
 			}
-			if _, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {
+			if err := madeAgainOnceBack(ctx, func() error {
+				_, err := consumers.RestartAtFloor(ctx, session, filters)
+				return err
+			}); err == nil {
 				t.Fatal("RestartAtFloor in the fresh mode was served")
 			}
-			if health := consumers.SelectionHealth(ctx); health == nil {
+			if health := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); health == nil {
 				t.Fatal("SelectionHealth names nothing after a refusal")
 			}
 			if names := streamConsumers(t, owner); len(names) != 0 {
@@ -163,13 +181,16 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_fresh_names"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
 	first := publishStored(t, owner, agent, "one")
-	created, err := consumers.Ensure(ctx, session, filters, 0)
-	if err != nil {
+	var created SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		created, err = consumers.Ensure(ctx, session, filters, 0)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if !created.Created || !strings.HasPrefix(created.Name, SessionConsumerNamePrefix+"~") || created.StartSeq != first {
@@ -178,22 +199,25 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	if record := selectionRecord(t, store, session); record.Current != created.Name || record.Start != first {
 		t.Fatalf("record %+v, want %s current at %d", record, created.Name, first)
 	}
-	again, err := consumers.Ensure(ctx, session, filters, 0)
-	if err != nil || again.Created || again.Name != created.Name {
+	var again SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		again, err = consumers.Ensure(ctx, session, filters, 0)
+		return err
+	}); err != nil || again.Created || again.Name != created.Name {
 		t.Fatalf("a second Ensure = %+v, %v; want %s kept", again, err, created.Name)
 	}
 
-	pull, err := consumers.Pull(ctx, session, created.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pull := pullSessionNamed(t, consumers, session, created.Name)
 	if msg := next(t, pull); msg.StreamSeq != first {
 		t.Fatalf("pulled %d, want %d", msg.StreamSeq, first)
 	}
 	pull.Stop()
 	waitForAckPending(t, consumers, session, 1)
-	restarted, err := consumers.RestartAtFloor(ctx, session, filters)
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = consumers.RestartAtFloor(ctx, session, filters)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if !restarted.Created || restarted.Name == created.Name || restarted.StartSeq != first {
@@ -214,8 +238,11 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	}
 	pull.Stop()
 	waitForAckFloor(t, consumers, session, first)
-	floor, err := consumers.Delete(ctx, session, nil)
-	if err != nil || floor != first {
+	var floor uint64
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		floor, err = consumers.Delete(ctx, session, nil)
+		return err
+	}); err != nil || floor != first {
 		t.Fatalf("Delete = %d, %v; want floor %d", floor, err, first)
 	}
 	if record := selectionRecord(t, store, session); record.Current != "" || record.Start != first+1 {
@@ -224,8 +251,11 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	// The delete's resume record took the stream's next sequence, so the message stored after it
 	// is past the record's start, and the next create starts at that start, first+1, and delivers it.
 	second := publishStored(t, owner, agent, "two")
-	back, err := consumers.Ensure(ctx, session, filters, 0)
-	if err != nil {
+	var back SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		back, err = consumers.Ensure(ctx, session, filters, 0)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if !back.Created || back.Name == created.Name || back.Name == restarted.Name || back.StartSeq != first+1 {
@@ -261,14 +291,17 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 		defer mu.Unlock()
 		reports = append(reports, report{sessionID: sessionID, passedOver: maps.Clone(passedOver), confirmed: confirmed})
 	})
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const (
 		session = "ses_fresh_narrowing_restart"
 		dropped = "notifications.team.fresh-narrowing-dropped"
 	)
 	agent := contracts.LegacyAgentSubject(session)
-	created, err := consumers.Ensure(ctx, session, []string{agent, dropped}, 0)
-	if err != nil {
+	var created SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		created, err = consumers.Ensure(ctx, session, []string{agent, dropped}, 0)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	publishStored(t, owner, dropped, "one")
@@ -279,8 +312,11 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	pull.Stop()
 	waitForAckPending(t, consumers, session, 2)
 
-	restarted, err := consumers.RestartAtFloor(ctx, session, []string{agent})
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = consumers.RestartAtFloor(ctx, session, []string{agent})
+		return err
+	}); err != nil {
 		t.Fatalf("restart the consumer of %s: %v", session, err)
 	}
 	if !restarted.Created || restarted.Name == created.Name {
@@ -289,8 +325,11 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	if record := selectionRecord(t, store, session); record.Current != restarted.Name || record.Op != nil {
 		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
 	}
-	info, err := consumers.Info(ctx, session)
-	if err != nil {
+	var info *jetstream.ConsumerInfo
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		info, err = consumers.Info(ctx, session)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if filters := append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject); slices.Contains(filters, dropped) {
@@ -307,11 +346,17 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	}
 }
 
-// pullSessionNamed starts a pull of sessionID's consumer name, stopped when the test ends.
+// pullSessionNamed starts a pull of sessionID's consumer name, stopped when the test ends. A pull
+// started while the session consumers' client reads its connection down sends nothing and answers
+// the loss at once (Pull), which a loaded runner can read for a connection that is up
+// (connForRequest), so the pull is started again once the connection is back (madeAgainOnceBack).
 func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string) *SessionPull {
 	t.Helper()
-	pull, err := consumers.Pull(context.Background(), sessionID, name)
-	if err != nil {
+	var pull *SessionPull
+	if err := madeAgainOnceBack(testwait.Context(t), func() (err error) {
+		pull, err = consumers.Pull(testwait.Context(t), sessionID, name)
+		return err
+	}); err != nil {
 		t.Fatalf("pull %s: %v", name, err)
 	}
 	t.Cleanup(pull.Stop)
@@ -320,11 +365,13 @@ func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name
 
 // consumerCreateSpy records the consumer names the server is asked to create and delete: a
 // subscription of the test's own on $JS.API.CONSUMER.>, in the stream's account, which sees each
-// such request any client of the account sends.
+// such request any client of the account sends. sub is that subscription, whose count of messages
+// still pending settle reads.
 type consumerCreateSpy struct {
 	mu      sync.Mutex
 	creates []string
 	deletes []string
+	sub     *natsgo.Subscription
 }
 
 func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
@@ -347,24 +394,33 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	if err != nil {
 		t.Fatal(err)
 	}
+	spy.sub = sub
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return spy
 }
 
-// settle flushes the spy's own connection, so the server has taken everything the spy sent, and
-// then waits 50 ms for the server to route to the spy the creates other connections sent before
-// the call. A flush answers for the spy's connection alone, not for those others, so a create the
-// server routes later than the 50 ms is not heard: the tests that read the spy run alone, under
-// no load from parallel tests, for that bound.
+// settle returns once the spy has recorded every request the server routed to it before the call.
+// The spy's connection reaches the package's one shared server, which routes a request another
+// connection sends to the spy while it takes that request in, before the request is answered, so
+// each request a call made that returned is queued to the spy ahead of anything the spy sends
+// after it. A flush of the spy's own connection ends with the server's PONG, which the server
+// writes after every message it queued to that connection before the PING, and nats.go queues
+// each of those messages on the subscription before it reads the PONG. nats.go counts a message
+// pending until the spy's callback for it has returned (Subscription.Pending, waitForMsgs), so once
+// the count is 0 the callback has recorded each of them: the wait is for that fact, through the
+// shared wait, and not a span of the wall clock.
 func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	testwait.Until(t, "the spy's callback to record every request routed to it before its flush", func() (string, bool) {
+		pending, _, err := s.sub.Pending()
+		return fmt.Sprintf("%d messages pending, %v", pending, err), err == nil && pending == 0
+	})
 }
 
 // sawTwice is the first name the spy saw sent to create more than once, and every fixed name
@@ -398,10 +454,8 @@ func (s *consumerCreateSpy) reset() {
 // a faulted create and a recovery included. Its control is the fixed mode's own relay restart of a
 // consumer with a message awaiting an ack, which the spy sees create s-<session id> twice.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	// Not parallel: it holds a 50 ms wall-clock bound (consumerCreateSpy.settle): the spy's callback
-	// must record every create the server routed to it within 50 ms of its flush, which the load of
-	// the parallel tests could make it miss.
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testwait.Context(t)
 	t.Run("control: the fixed mode's restart", func(t *testing.T) {
 		owner, consumers := sessionConsumersOnStream(t)
 		spyConn := testnats.Connect(t, testnats.URL(t))
@@ -410,7 +464,10 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		const session = "ses_spy_control"
 		agent := contracts.LegacyAgentSubject(session)
 		publishStored(t, owner, agent, "one")
-		if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		pull := pullSession(t, consumers, session)
@@ -418,7 +475,10 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		waitForStoredState(t, owner, session)
-		if _, err := consumers.RestartAtFloor(ctx, session, []string{agent}); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		spy.settle(t, spyConn)
@@ -435,8 +495,11 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		agent := contracts.LegacyAgentSubject(session)
 		filters := []string{agent}
 		publishStored(t, owner, agent, "one")
-		start, err := consumers.Ensure(ctx, session, filters, 0)
-		if err != nil {
+		var start SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			start, err = consumers.Ensure(ctx, session, filters, 0)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		for range 3 {
@@ -444,7 +507,10 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			next(t, pull)
 			pull.Stop()
 			waitForAckPending(t, consumers, session, 1)
-			if start, err = consumers.RestartAtFloor(ctx, session, filters); err != nil {
+			if err := madeAgainOnceBack(ctx, func() (err error) {
+				start, err = consumers.RestartAtFloor(ctx, session, filters)
+				return err
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -454,19 +520,29 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
-		if _, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.RestartAtFloor(ctx, session, filters)
+			return err
+		}); err == nil {
 			t.Fatal("the faulted restart succeeded")
 		}
 		consumers.SetCreateFault(nil)
-		recoverCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		if _, err := consumers.RestartAtFloor(recoverCtx, session, filters); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.RestartAtFloor(ctx, session, filters)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := consumers.Delete(ctx, session, nil); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Delete(ctx, session, nil)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Ensure(ctx, session, filters, 0)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		spy.settle(t, spyConn)
@@ -488,13 +564,19 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 func TestTheFreshModeRefusesALongSessionIDAsTheFixedNameWasRefused(t *testing.T) {
 	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	ok := strings.Repeat("a", 253)
-	if _, err := consumers.Ensure(ctx, ok, []string{contracts.LegacyAgentSubject(ok)}, 0); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, ok, []string{contracts.LegacyAgentSubject(ok)}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("a 253-byte id: %v", err)
 	}
 	long := strings.Repeat("a", 254)
-	_, err := consumers.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0)
+	err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0)
+		return err
+	})
 	if err == nil || !strings.Contains(err.Error(), "consumer name is too long, maximum allowed is 255") {
 		t.Fatalf("a 254-byte id: %v, want the server's 10102 answer", err)
 	}
@@ -503,7 +585,10 @@ func TestTheFreshModeRefusesALongSessionIDAsTheFixedNameWasRefused(t *testing.T)
 	}
 	// The fixed mode answers the same text, from the server.
 	_, fixed := sessionConsumersOnStream(t)
-	_, err = fixed.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0)
+	err = madeAgainOnceBack(ctx, func() error {
+		_, err := fixed.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0)
+		return err
+	})
 	if err == nil || !strings.Contains(err.Error(), "consumer name is too long, maximum allowed is 255") {
 		t.Fatalf("the fixed mode's 254-byte id: %v, want the server's 10102 answer", err)
 	}
@@ -547,9 +632,9 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			_, consumers := sessionConsumersOnStream(t)
 			conn := testnats.Connect(t, testnats.URL(t))
 			t.Cleanup(conn.Close)
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			if tc.bucket {
-				js, _ := jetstream.New(conn)
+				js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
 				if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
 					t.Fatal(err)
 				}
@@ -557,7 +642,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			if tc.state != nil {
 				state := *tc.state
 				state.Family = consumernames.SessionFamily
-				if _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).WriteSentinel(ctx, state, 0); err != nil {
+				if _, err := consumernames.NewKVStore(ConnRequester{Conn: conn}).WriteSentinel(ctx, state, 0); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -569,7 +654,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 					t.Fatalf("control: today's reading of %s = %+v, %v; want a sentinel with no marker, on which the start went on", data, lenient, err)
 				}
 			}
-			err := consumers.ReadMarker(ctx)
+			err := madeAgainOnceBack(ctx, func() error { return consumers.ReadMarker(ctx) })
 			switch {
 			case tc.refused:
 				if err == nil || !strings.Contains(err.Error(), consumernames.ModeEnvVar) {
@@ -594,12 +679,14 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 	}
 }
 
-// awaitSentinelValue waits until the selection bucket's sentinel key holds a value, and returns it.
+// awaitSentinelValue waits through the shared wait (testwait.Until) until the selection bucket's
+// sentinel key holds a value, and returns it. Its reads are made under the shared wait's context
+// (testwait.Context) on a JetStream handle that takes testnats.RequestTimeout, so no read ends at
+// the five seconds nats.go gives a request whose context has no deadline.
 func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	js, err := jetstream.New(conn)
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,17 +694,16 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for {
+	var value []byte
+	testwait.Until(t, "the selection bucket's sentinel key to hold the row's value", func() (string, bool) {
 		entry, err := kv.Get(ctx, consumernames.SentinelKey)
-		if err == nil {
-			return entry.Value()
+		if err != nil {
+			return fmt.Sprintf("the read answered %v", err), false
 		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("the sentinel key never held the row's value: %v", err)
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+		value = entry.Value()
+		return fmt.Sprintf("%d bytes", len(value)), true
+	})
+	return value
 }
 
 // A fresh-mode listener started before its selection bucket exists reports the missing bucket,
@@ -626,18 +712,18 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
-	ctx := context.Background()
-	if err := consumers.CheckSelection(ctx); !consumernames.IsSelectionStateLost(err) {
+	ctx := testwait.Context(t)
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
 		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
 	}
 	// Control: while the bucket is missing, the health read names it.
-	if err := consumers.SelectionHealth(ctx); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
 		t.Fatalf("SelectionHealth with no bucket = %v, want the bucket named", err)
 	}
-	if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := consumers.SelectionHealth(ctx); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err != nil {
 		t.Fatalf("SelectionHealth once the bucket is made = %v, want nil with no session call", err)
 	}
 }
@@ -647,10 +733,10 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,14 +748,20 @@ func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 	if err := kv.Delete(ctx, lost); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := consumers.Ensure(ctx, lost, []string{contracts.LegacyAgentSubject(lost)}, 0); !errors.Is(err, consumernames.ErrRecordDeleted) {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, lost, []string{contracts.LegacyAgentSubject(lost)}, 0)
+		return err
+	}); !errors.Is(err, consumernames.ErrRecordDeleted) {
 		t.Fatalf("Ensure of the deleted key = %v, want ErrRecordDeleted", err)
 	}
 	publishStored(t, owner, contracts.LegacyAgentSubject(other), "one")
-	if _, err := consumers.Ensure(ctx, other, []string{contracts.LegacyAgentSubject(other)}, 0); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, other, []string{contracts.LegacyAgentSubject(other)}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("Ensure of another session: %v", err)
 	}
-	if err := consumers.SelectionHealth(ctx); !errors.Is(err, consumernames.ErrRecordDeleted) || !strings.Contains(err.Error(), lost) {
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); !errors.Is(err, consumernames.ErrRecordDeleted) || !strings.Contains(err.Error(), lost) {
 		t.Fatalf("SelectionHealth after another session's success = %v, want the lost key of %s named", err, lost)
 	}
 }
@@ -685,35 +777,35 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	admin := WithEnvironment(func(string) (string, bool) { return "", false })
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := ConnectOwningStream([]string{uri}, admin)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, admin)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 
 	// Control: a read the grant allows sees the conversion and refuses the start.
-	granted, err := ConnectSessionConsumers([]string{uri}, 0, nil, admin)
+	granted, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, admin)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(granted.Close)
-	if err := granted.ReadMarker(ctx); err == nil || errors.Is(err, ErrConsumerNotGranted) || !strings.Contains(err.Error(), consumernames.ModeEnvVar) {
+	if err := madeAgainOnceBack(ctx, func() error { return granted.ReadMarker(ctx) }); err == nil || errors.Is(err, ErrConsumerNotGranted) || !strings.Contains(err.Error(), consumernames.ModeEnvVar) {
 		t.Fatalf("a granted read of a converted bucket = %v, want the start refused naming %s", err, consumernames.ModeEnvVar)
 	}
 
 	t.Setenv("NATS_NKEY_SEED", seed)
-	refused, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	refused, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(refused.Close)
-	if err := refused.ReadMarker(ctx); !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
+	if err := madeAgainOnceBack(ctx, func() error { return refused.ReadMarker(ctx) }); !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a read the grant refuses = %v, want ErrConsumerNotGranted, on which the listener warns and starts", err)
 	}
 }
@@ -724,7 +816,7 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,11 +831,7 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 	})
 	awaitRun := func() {
 		t.Helper()
-		select {
-		case <-runs:
-		case <-time.After(30 * time.Second):
-			t.Fatal("no reconnect hook ran within 30 s of the restart")
-		}
+		testwait.Receive(t, "a run of the reconnect hooks after the restart", runs)
 	}
 
 	// Control: a reconnect with no bucket on the server stops nothing.
@@ -757,7 +845,7 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 	}
 
 	conn := testnats.Connect(t, uri)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
@@ -780,18 +868,21 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
 	t.Parallel()
 	_, consumers, _ := freshSessionConsumersWithoutBucket(t)
-	ctx := context.Background()
-	if err := consumers.CheckSelection(ctx); !consumernames.IsSelectionStateLost(err) {
+	ctx := testwait.Context(t)
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
 		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
 	}
-	if err := consumers.SelectionHealth(ctx); err == nil {
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil {
 		t.Fatal("control: SelectionHealth with no bucket names nothing")
 	}
 	for _, key := range []string{"ses.dotted", strings.Repeat("a", 254)} {
-		if _, err := consumers.Info(ctx, key); err == nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Info(ctx, key)
+			return err
+		}); err == nil {
 			t.Fatalf("Info of %q was served", key)
 		}
-		if err := consumers.SelectionHealth(ctx); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
+		if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
 			t.Fatalf("SelectionHealth after a refused key %.20q = %v, want the missing bucket still named", key, err)
 		}
 	}
@@ -812,15 +903,18 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 	removed := func(t *testing.T, session string) (*SessionConsumers, []string, []uint64, string) {
 		t.Helper()
 		owner, consumers, store := freshSessionConsumersOnStream(t)
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		agent := contracts.LegacyAgentSubject(session)
 		filters := []string{agent}
 		var seqs []uint64
 		for _, body := range []string{"one", "two", "three", "four", "five"} {
 			seqs = append(seqs, publishStored(t, owner, agent, body))
 		}
-		current, err := consumers.Ensure(ctx, session, filters, 0)
-		if err != nil || !current.Created {
+		var current SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			current, err = consumers.Ensure(ctx, session, filters, 0)
+			return err
+		}); err != nil || !current.Created {
 			t.Fatalf("Ensure = %+v, %v; want the first consumer created", current, err)
 		}
 		pull := pullSessionNamed(t, consumers, session, current.Name)
@@ -833,7 +927,10 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 		}
 		pull.Stop()
 		waitForAckFloor(t, consumers, session, seqs[0])
-		if err := consumers.RecordLastFloor(ctx, session, current.Name, seqs[0], streamIDOf(t, consumers)); err != nil {
+		streamID := streamIDOf(t, consumers)
+		if err := madeAgainOnceBack(ctx, func() error {
+			return consumers.RecordLastFloor(ctx, session, current.Name, seqs[0], streamID)
+		}); err != nil {
 			t.Fatalf("record the last floor: %v", err)
 		}
 		if floor := selectionRecord(t, store, session).LastFloor; floor == nil || floor.Name != current.Name || floor.Floor != seqs[0] {
@@ -850,8 +947,12 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 		const session = "ses_fresh_resume_above"
 		consumers, filters, seqs, gone := removed(t, session)
 		resume := seqs[2]
-		back, err := consumers.Ensure(context.Background(), session, filters, resume+1)
-		if err != nil {
+		ctx := testwait.Context(t)
+		var back SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			back, err = consumers.Ensure(ctx, session, filters, resume+1)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if !back.Created || back.Name == gone || back.StartSeq != resume+1 {
@@ -873,8 +974,12 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 		t.Parallel()
 		const session = "ses_fresh_resume_none"
 		consumers, filters, seqs, gone := removed(t, session)
-		back, err := consumers.Ensure(context.Background(), session, filters, 0)
-		if err != nil {
+		ctx := testwait.Context(t)
+		var back SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			back, err = consumers.Ensure(ctx, session, filters, 0)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if !back.Created || back.Name == gone || back.StartSeq != seqs[0]+1 {
@@ -898,13 +1003,16 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServerRemovedTheCurrent(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_fresh_restart_open_replace"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
 	first := publishStored(t, owner, agent, "one")
-	created, err := consumers.Ensure(ctx, session, filters, 0)
-	if err != nil || !created.Created {
+	var created SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		created, err = consumers.Ensure(ctx, session, filters, 0)
+		return err
+	}); err != nil || !created.Created {
 		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
 	}
 	pull := pullSessionNamed(t, consumers, session, created.Name)
@@ -915,8 +1023,12 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	waitForAckPending(t, consumers, session, 1)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
-	if start, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {
-		t.Fatalf("the faulted restart = %+v, want its create's error", start)
+	var faulted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		faulted, err = consumers.RestartAtFloor(ctx, session, filters)
+		return err
+	}); err == nil {
+		t.Fatalf("the faulted restart = %+v, want its create's error", faulted)
 	}
 	record := selectionRecord(t, store, session)
 	if op := record.Op; op == nil || op.Kind != consumernames.OpReplace || op.Old != created.Name || op.StartPending || record.Start != first {
@@ -928,10 +1040,11 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	}
 	consumers.SetCreateFault(nil)
 
-	recoverCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	restarted, err := consumers.RestartAtFloor(recoverCtx, session, filters)
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = consumers.RestartAtFloor(ctx, session, filters)
+		return err
+	}); err != nil {
 		t.Fatalf("the restart after the server removed %s: %v", created.Name, err)
 	}
 	if !restarted.Created || restarted.Name == created.Name || restarted.StartSeq != saved {

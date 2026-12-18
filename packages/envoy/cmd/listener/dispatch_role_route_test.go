@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/id"
@@ -226,7 +227,7 @@ func roleRouteDispatchMux(
 	if err != nil {
 		t.Fatalf("parse the shared agent token: %v", err)
 	}
-	people := dispatchstore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	broker := events.NewBroker()
 	caller := identity.HeaderIdentity{People: people}
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: caller, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
@@ -618,13 +619,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		// other credential (dispatchenvoy.Client.do). The rig's listener keeps the wall clock, so
 		// the tokens the other rows present stay live.
 		verifierClock := clocktest.New(time.Now())
-		keys, err := oidc.NewKeys(t.Context(), rig.issuer.issuer.URL())
+		keys, err := oidc.NewKeys(testwait.Context(t), rig.issuer.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatalf("read the issuer's discovery document: %v", err)
 		}
 		expiring := apiAuth(listenerAPIAuth{
 			token:    rigSharedToken,
-			verifier: oidc.DiscoveredVerifier(oidc.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock)),
+			verifier: oidc.DiscoveredVerifier(oidc.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock), oidc.WithWaitArm(testwait.BoundArm(t))),
 			accounts: []string{rigDispatchPrincipal},
 			logger:   listenerRigLogger(t, "listener auth on the row's clock"),
 		}, v1Routes(t, rig.cold))

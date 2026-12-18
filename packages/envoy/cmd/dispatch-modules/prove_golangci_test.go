@@ -31,7 +31,7 @@ package main
 // where custom-gcl is what `golangci-lint custom -v --destination <dir>` built, over its
 // .custom-gcl.yml, in a checkout of cybermonklabs/legion at
 // bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
-// as the stock build, which the lint step passes by --golangci-lint.
+// as the stock build, which //.github/scripts:dispatch_boundary passes by --golangci-lint.
 //
 // The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
 // GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.
@@ -243,9 +243,21 @@ while [ $# -gt 0 ]; do
   shift
 done
 `)
-		files := proofFiles()
-		files[golangciPinFile] = "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n"
-		root := proofRepo(t, proofModules(), files)
+		// Three modules populate both runs without loading stdlib or external package graphs.
+		modules := map[string]*moduleSpec{
+			"deploys":  {nil, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
+			"app":      {[]string{"dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
+			"loadtest": {nil, []string{tables.EnvoyTree + "/loadtest"}},
+		}
+		files := map[string]string{
+			claimPath("app/app.go"):                           "package app\n",
+			tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+			tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
+			tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+			tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
+			golangciPinFile: "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n",
+		}
+		root := proofRepo(t, modules, files)
 		status, stdout, stderr := runCommandOutput(t, root, "prove", "--golangci-lint", stub)
 		if status != 1 {
 			t.Fatalf("prove with a stub that reports no finding exits %d, want 1: %s", status, stderr)

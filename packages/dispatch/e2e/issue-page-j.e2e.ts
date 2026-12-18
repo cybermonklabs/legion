@@ -27,7 +27,9 @@ import {
   answerAsk,
   createAsk,
   createComment,
+  createIssue,
   createMessage,
+  createProject,
   editArtifact,
   getArtifact,
   getAsk,
@@ -40,7 +42,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   seedNoChildren,
   seedNoSummary,
@@ -61,6 +63,7 @@ import {
   contentsPane,
   gotoIssue,
   issuePage,
+  openDetails,
   openMenu,
   outlineControl,
   outlineSheet,
@@ -87,6 +90,7 @@ import {
   rowWords,
   tree,
 } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   caretInNode,
   caretInRowBlock,
@@ -127,6 +131,7 @@ import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typefa
 import { verificationCheck } from "./issue-page-v";
 import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -2768,4 +2773,104 @@ test("a link to an approval request opens the Spec view rather than a blank page
     ).toBeFocused();
     await expectOnScreen(statements.first(), "the approval request's address under Spec");
   });
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. Below 1024 px the Contents slot stands in the Outline sheet's list box:
+// the issue's three sentences and their two rows, then the Contents list, whose entries scroll
+// in the list's own tree. On the narrowest phone held sideways the sentences, the rows and the
+// list's head run past that box, so it scrolls.
+// SLOW(>=2s): twelve questions seeded, the page loaded at 568 by 320, the Outline sheet opened
+// and every Tab stop of the page walked.
+test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  const sideways = { height: 320, width: 568 };
+  const seed = async () => {
+    const seeded = await seedNoChildren();
+    const questions = await Promise.all(
+      Array.from({ length: 12 }, (_unused, index) =>
+        createAsk(seeded.key, { question: `Which host takes rollout wave ${index + 1}?` })
+      )
+    );
+    return { ...seeded, questions };
+  };
+  await phase(browser, seed, async (page, seeded) => {
+    await page.setViewportSize(sideways);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await outlineControl(page).click();
+    // The sheet's list box: the one box between the sheet's head and the Contents slot, which
+    // carries no mark of its own.
+    const list = outlineSheet(page).locator(":scope > div.overflow-y-auto");
+    await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
+    await expect(
+      list.getByTestId("issue-three-things"),
+      "the Outline sheet's list box does not hold the issue's three sentences"
+    ).toBeVisible();
+    await expect
+      .poll(() => drawnContentsEntries(list).count(), {
+        message: "the Outline sheet's list does not list every seeded question",
+      })
+      .toBeGreaterThanOrEqual(seeded.questions.length);
+    await expect(
+      list.locator('[data-contents-entry][tabindex="0"]'),
+      "the Outline sheet's list holds no entry that takes the focus"
+    ).toHaveCount(1);
+    await expectRunsPast(list, "the Outline sheet's list box at 568 by 320", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "Outline sheet at 568 by 320": stops });
+  });
+});
+
+// WebKit: the "A focused control taken away" clause reads the Spec-to-body replacement after
+// parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): holds the empty issue's comments read through Details and a live parent removal.
+test("a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "VLS", name: "View landings" });
+  const parent = await createIssue({ project: "VLS", title: "Parent" });
+  const issue = await createIssue({ parent: parent.key, project: "VLS", title: "Missing comment" });
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const comments = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      async (route) => {
+        held += 1;
+        await comments.promise;
+        await route.continue();
+      }
+    );
+    const traffic = watchApiRequests(page);
+    await gotoIssue(
+      page,
+      `${presetPath(issue.key, "spec")}?comment=00000000-0000-0000-0000-000000000000`
+    );
+    await expect.poll(() => held).toBeGreaterThan(0);
+    const view = issuePage(page).locator("[data-spec-body]");
+    await expect(view).toBeAttached();
+    const absent = page.getByRole("heading", { name: "Comment not found" });
+    await expect(absent).toHaveCount(0);
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    comments.resolve();
+    await expect(absent).toBeVisible();
+    await expect(view).toHaveCount(0);
+    await expectLoadSettled(traffic);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "the Spec view drew the absent line in its place"
+    );
+  } finally {
+    await reader.close();
+  }
 });

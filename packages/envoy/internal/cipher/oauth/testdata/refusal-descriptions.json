@@ -85,6 +85,6 @@
   "RATE_LIMITED: too many token requests; try again later",
   "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
   "SCOPE_INVALID: a device login names exactly one scope, machine or dispatch",
-  "SCOPE_NOT_CONSENTABLE: the scope \"approve\" is not consentable; a Dispatch sign-in may approve only person, p0",
+  "SCOPE_NOT_CONSENTABLE: the scope \"approve\" is not consentable; a Dispatch sign-in may approve only person, p0, issue-create",
   "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list"
 ]

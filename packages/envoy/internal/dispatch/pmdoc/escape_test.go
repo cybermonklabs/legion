@@ -335,6 +335,34 @@ func TestRenderKeepsWhitespaceAtATextblocksEdges(t *testing.T) {
 	}
 }
 
+// A carriage return is written as a reference, whose & a literal backslash before it must not
+// escape. Both the document reader and the shared inline reader must keep the two characters.
+func TestRenderKeepsABackslashBeforeACarriageReturn(t *testing.T) {
+	t.Parallel()
+	tree := &Node{Type: "doc", Children: []*Node{paragraph("a\\\rb")}}
+	markdown := mustRender(t, tree)
+	if want := "a\\\\&#13;b\n"; markdown != want {
+		t.Fatalf("Render() = %q, want %q", markdown, want)
+	}
+	back, err := Parse(markdown)
+	if err != nil {
+		t.Fatalf("Parse(%q) = %v", markdown, err)
+	}
+	if !back.Equal(tree) {
+		t.Fatalf("Parse(%q) has text %q, want %q", markdown, flatText(back), flatText(tree))
+	}
+	inline, err := ParseInline(markdown, NewWriteBudget())
+	if err != nil {
+		t.Fatalf("ParseInline(%q) = %v", markdown, err)
+	}
+	if got, want := inlineSignature(inline), inlineSignature(tree.Children[0].Children); !slices.Equal(got, want) {
+		t.Fatalf("ParseInline(%q) = %q, want %q", markdown, got, want)
+	}
+	if again := mustRender(t, back); again != markdown {
+		t.Fatalf("Render(Parse(%q)) = %q", markdown, again)
+	}
+}
+
 // A delimiter beside whitespace cannot open or close emphasis, so bold, italic or struck text
 // that began or ended with a space read back as literal asterisks or tildes. That whitespace is
 // written as a reference, which is not whitespace to the delimiter rule.
@@ -495,6 +523,53 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 		if got := mustRender(t, image(alt)); got != want {
 			t.Fatalf("Render(alt %q) = %q, want the bytes an earlier writer stored, %q", alt, got, want)
 		}
+	}
+}
+
+// Encoding a CR LF's LF as a reference must not strand its CR as a raw lone line ending.
+// Images keep the original alt value when their Markdown is stored and read back, including in
+// headings and table cells, where a raw line ending would split the block or row.
+func TestRenderKeepsCRLFImageAltTextWithoutLoneCR(t *testing.T) {
+	t.Parallel()
+	const alt = "a\r\nb"
+	for _, row := range []struct{ name, markdown string }{
+		{"paragraph", "![seed](u)\n"},
+		{"heading", "# ![seed](u)\n"},
+		{"table", "| image |\n| - |\n| ![seed](u) |\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			doc, err := Parse(row.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "image" {
+					image := attrsOf[ImageAttrs](node.Attrs.Core)
+					image.Alt = Some(alt)
+					node.Attrs.Core = image
+				}
+				return true
+			})
+			markdown := mustRender(t, doc)
+			if strings.Contains(strings.ReplaceAll(markdown, "\r\n", ""), "\r") {
+				t.Errorf("Render() stores a raw lone CR: %q", markdown)
+			}
+			back, err := ParseRendering(markdown)
+			if err != nil {
+				t.Fatalf("ParseRendering(%q): %v", markdown, err)
+			}
+			var alts []string
+			Walk(back, func(node *Node) bool {
+				if node.Type == "image" {
+					alts = append(alts, attrsOf[ImageAttrs](node.Attrs.Core).Alt.Value())
+				}
+				return true
+			})
+			if len(back.Children) != 1 || back.Children[0].Type != doc.Children[0].Type || len(alts) != 1 || alts[0] != alt {
+				t.Errorf("Render() = %q, read back as %d blocks with alts %q, want one %s with alt %q",
+					markdown, len(back.Children), alts, doc.Children[0].Type, alt)
+			}
+		})
 	}
 }
 

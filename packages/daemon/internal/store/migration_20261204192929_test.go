@@ -15,18 +15,12 @@ import (
 
 // pullRequestsByRepositoryVersion is the version of the migration that keys each pull request by
 // its repository and its number, so a test can migrate through everything before it whatever lands
-// beside it, and run its way back first in a rollback past an older migration.
+// beside it.
 const pullRequestsByRepositoryVersion = 20261204192929
 
 // pullRequestsByRepositoryRelease names the release whose way back the header of
 // pullRequestsByRepositoryVersion carries, as a failure to read that block names it.
 const pullRequestsByRepositoryRelease = "the pull requests by repository and number"
-
-// pullRequestsByRepositoryKinds are the outbox kinds pullRequestsByRepositoryVersion adds as rows
-// of outbox_kinds. No outbox_kind_check names them, since every migration that writes that check
-// stands below the outbox kinds' 20261203030347, so a test of such a check leaves them out of the
-// kinds the lanes run, as it leaves out each kind a later migration added.
-var pullRequestsByRepositoryKinds = []record.OutboxKind{record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead}
 
 // pullRequestKeys is each key and each index of pull_requests and pull_request_settled_heads, as
 // its table, its name and its definition, in that order.
@@ -53,10 +47,10 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 //     legion/LEGION-211-ci-base, changed later, and #52 onto main.
 //
 // After the migration one index of pull_requests holds the issue alone, the column each read of an
-// issue's pull requests filters on. The way back of 20261206031656, which ships with this one, runs
-// first, as a rollback runs the ways back newest first. After this one's the keys and the indexes
-// of pull_requests and pull_request_settled_heads are the ones a database migrated to the version
-// before reads; of two rows on one branch the task's own pull request stays, by the plan's rule (an
+// issue's pull requests filters on. The ways back of every newer migration run first
+// (runTheWaysBack). After this one's the keys and the indexes of pull_requests and
+// pull_request_settled_heads are the ones a database migrated to the version before reads; of two
+// rows on one branch the task's own pull request stays, by the plan's rule (an
 // open row before a merged one, then the row on the issue's default branch, then the lowest
 // number), and the other is gone: #44 stays over the merged #41, #3654 over the draft #3955, and
 // #52 over #50. The linked one in acme/gadgets is gone too, each with its settled head, and #44
@@ -151,9 +145,7 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 		}
 	}
 
-	if err := exec(wayBackOf(t, nextChangeFollowsRepoVersion, nextChangeFollowsRepoRelease)); err != nil {
-		t.Fatalf("run the way back of 20261206031656, which ships with this migration and stands above it: %v", err)
-	}
+	runTheWaysBack(t, openWayBackConn(t, store), pullRequestsByRepositoryVersion, 0, "LEGION")
 	if err := exec(wayBackOf(t, pullRequestsByRepositoryVersion, pullRequestsByRepositoryRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

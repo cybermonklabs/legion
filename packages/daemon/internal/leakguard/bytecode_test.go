@@ -307,6 +307,7 @@ func resolved(t *testing.T, path string) string {
 // the call answers. Told no pair, a guarded call copies the four files alone and the stand-in
 // compiles the module from source.
 func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	dir, bytecode, manifest, builds, build := bytecodeInstall(t, python, bytecodeProgram("deployment", 0))
 	pycName, sumsName := bytecodeNames(tag)
@@ -417,7 +418,9 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 	})
 }
 
-// copyTree copies the directories and regular files under src to dst, each with its mode.
+// copyTree copies the directories and regular files under src to dst, each with its mode. It
+// writes each file with testexec.WriteFile, since a test runs the launcher it copies (runInstalled)
+// beside tests that fork.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
 	if err := filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
@@ -494,7 +497,7 @@ func runInstalled(t *testing.T, dir, evilRan string) int {
 
 // swapPairOnRead is another role of the pod, swapping the pair at the install between the guard's
 // read of it and the check's run. It watches pycache (watchInstall, in place before it answers)
-// and, the first time a reader closes sumsName there (readClosed) — readHeldBytecode reads the
+// and, the first time a reader closes sumsName there (readInotifyNames) — readHeldBytecode reads the
 // bytecode and then the hash file, so the guard's read of the pair has just ended — renames pyc
 // and sums over the pair, each written beside the install first, makes the file goFile names,
 // which the stand-in waits for before it runs, counts the swap and stops watching. It answers the
@@ -511,7 +514,7 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readClosed(t, ctx, fd, func(name string) bool {
+		readInotifyNames(t, ctx, fd, func(name string) bool {
 			if name != sumsName {
 				return true
 			}
@@ -561,6 +564,7 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 // from its private copy, whose module refuses the write, and the forged module never runs, though
 // the install's own launcher runs it from the swapped install.
 func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pristine, bytecode, manifest, _, _ := bytecodeInstall(t, python, bytecodeProgram("deployment", 3))
 	pycName, sumsName := bytecodeNames(tag)

@@ -27,7 +27,7 @@ const varies = "(varies)"
 // …), with the type of the body it answers when that body carries more than code and error. The
 // NATS writer hold's routes answer every refusal through writeHoldRefusal, whose body names its
 // code in error, as the operator's client reads it.
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal"}
 
 // pageAnswerers is each method of another of the broker's packages that answers a request the
 // API package is serving, with the directory of the package declaring it. A table is needed
@@ -151,17 +151,18 @@ type authClass struct {
 // credentialLabels names, for a reader, the credential each adapter accepts. refgen refuses an
 // adapter missing here, so a new one cannot reach the page under its Go name.
 var credentialLabels = map[string]string{
-	"public":           "None",
-	"sessionAuth":      "Session proof",
-	"sessionEndAuth":   "Session proof, a held person's too",
-	"renewAuth":        "Renewal session proof",
-	"launcherAuth":     "Machine credential",
-	"launcherEndAuth":  "Machine credential, a held person's too",
-	"accountAuth":      "Caller ServiceAccount token",
-	"serviceAuth":      "Service login ServiceAccount token",
-	"edgeListenerAuth": "Edge listener identity token",
-	"signInAuth":       "Broker sign-in session",
-	"operatorAuth":     "NATS writer hold operator's platform token",
+	"public":            "None",
+	"sessionAuth":       "Session proof",
+	"sessionEndAuth":    "Session proof, a held person's too",
+	"renewAuth":         "Renewal session proof",
+	"launcherAuth":      "Machine credential",
+	"launcherEndAuth":   "Machine credential, a held person's too",
+	"accountAuth":       "Caller ServiceAccount token",
+	"accountScopedAuth": "Caller ServiceAccount token",
+	"serviceAuth":       "Service login ServiceAccount token",
+	"edgeListenerAuth":  "Edge listener identity token",
+	"signInAuth":        "Broker sign-in session",
+	"operatorAuth":      "NATS writer hold operator's platform token",
 }
 
 // readAuthClasses reads each adapter a route uses: its doc comment, the routeAuth constant it
