@@ -173,27 +173,28 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	}
 	free := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
 	r := Ready(pr, free, IssueResults{Read: true}, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck)
-	if r.Ready {
-		key := takeKey{repo: s.Repo, number: pr.Number}
-		digest, cached := v.takeDigest(s, pr)
-		cached = cached && v.Takes != nil
-		if cached {
-			if take, held := v.Takes.answer(key, digest); held {
-				return take, ""
-			}
-		}
-		results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks)
-		if err != nil {
-			v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
-				"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
-			return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
-		}
-		r = Ready(pr, free, results, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck)
-		if take, unread := takeOf(r, pr); cached && unread == "" {
-			v.Takes.keep(key, digest, take)
+	if !r.Ready {
+		return takeOf(r, pr)
+	}
+	key := takeKey{repo: s.Repo, number: pr.Number}
+	digest, cached := v.takeDigest(s, pr)
+	cached = cached && v.Takes != nil
+	if cached {
+		if take, held := v.Takes.answer(key, digest); held {
+			return take, ""
 		}
 	}
-	return takeOf(r, pr)
+	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks)
+	if err != nil {
+		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
+			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
+		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
+	}
+	take, unread := takeOf(Ready(pr, free, results, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck), pr)
+	if cached && unread == "" {
+		v.Takes.keep(key, digest, take)
+	}
+	return take, unread
 }
 
 // takeOf is WouldTake's answer of r, Ready's answer of pr.

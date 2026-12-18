@@ -49,8 +49,7 @@ var mergeWindowDecisionsRefusals = []apicode.Refusal{
 // merge_window_events of repo whose event_at falls in the UTC day, by event_at and then id. It
 // writes nothing.
 func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	repo, day, ok := parseMergeBotDay(w, r)
@@ -72,7 +71,6 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		var event mergeWindowDecisionEventV2
 		err := row.Scan(&event.Number, &event.Head, &event.Kind, &event.Source, &event.SourceID, &event.EventAt, &event.DecidedAt,
 			&event.Verdict, &event.Changed, &event.Mergeable, &event.Holders)
-		// A pass stores a verdict that names no holder as JSON null.
 		if event.Holders == nil {
 			event.Holders = []mergeWindowHolderV2{}
 		}
