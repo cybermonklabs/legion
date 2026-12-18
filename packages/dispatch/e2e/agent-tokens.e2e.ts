@@ -1256,7 +1256,7 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   await page.clock.setFixedTime(now + 10 * 60_000 + 5_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
-  await expect(tokenCard(page, "laptop")).toHaveCount(1);
+  await expect(tokenList(page)).toBeVisible();
   await setSettingsColumn(page, 1072);
   // The names first, wherever the page draws them, so the table a fixed switch draws fails here.
   const section = page.getByRole("region", { name: "Agent tokens" });
