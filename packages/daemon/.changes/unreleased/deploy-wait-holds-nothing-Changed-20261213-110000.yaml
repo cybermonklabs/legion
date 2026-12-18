@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The architect prompt, which the planner, implementer, tester and reviewer prompts also carry, no
+  longer says that a link between issues is never a wait: a `blocked_by` link holds an issue's
+  start until its blocker is `done`, and a wait that only another change's deploy needs, where the
+  same deployment workflows apply both, takes no link and no start, merge or acceptance hold. Both
+  the architect and the controller prompts send the agent to `skill://using-dispatch`, "Keep waits
+  visible", for how such a wait is recorded, and the controller moves no tree to the backlog for
+  such a wait. The architect and sub-owner prompts each grow by 241 bytes.
+time: 2026-12-13T11:00:00Z
+custom:
+  Issue: deploy-wait-holds-nothing
