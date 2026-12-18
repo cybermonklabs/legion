@@ -32,14 +32,13 @@ const DIRECT = legacyAgentSubject(SESSION)
 
 /** A Claude Code channel server for session `SESSION`; `env` adds the credential's variables. */
 function startServer(
-  options: Pick<ReopenServerOptions, "nonce" | "waitForStart"> & {
+  options: Pick<ReopenServerOptions, "nonce"> & {
     readonly env?: Readonly<Record<string, string>>
   } = {},
 ): Promise<ReopenServer> {
   return startReopenServer({
     sessionId: SESSION,
     ...(options.nonce === undefined ? {} : { nonce: options.nonce }),
-    ...(options.waitForStart === undefined ? {} : { waitForStart: options.waitForStart }),
     env: (stateDirectory) => ({
       CLAUDE_CODE_SESSION_ID: SESSION,
       CLAUDE_PLUGIN_DATA: stateDirectory,
@@ -261,7 +260,6 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
   const user = nkeys.createUser()
   const run = await startServer({
     nonce: "fake-nonce",
-    waitForStart: until,
     env: { NATS_NKEY_SEED: new TextDecoder().decode(user.getSeed()) },
   })
   const { broker, stderr } = run
