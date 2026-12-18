@@ -303,11 +303,11 @@ func sectionStarts(text string) []int {
 }
 
 // chooseRun picks the run of whole sections to remove. It considers the runs that hold no opener of
-// a block of a type that waits on a person (holdsWaitingOpener) and whose markdown, JSON-encoded,
-// takes at most maxJSON bytes (the restore edit re-inserts the run whole, in one body): the
-// shortest one of at least need bytes, else (none is long enough) the longest one. Both ends are
-// section starts (the end may be the text's end). It returns 0, 0 when need <= 0 or no run
-// qualifies.
+// a block of a type that waits on a person (pmdoc.HoldsWaitingOpener) and whose markdown,
+// JSON-encoded, takes at most maxJSON bytes (the restore edit re-inserts the run whole, in one
+// body): the shortest one of at least need bytes, else (none is long enough) the longest one. Both
+// ends are section starts (the end may be the text's end). It returns 0, 0 when need <= 0 or no
+// run qualifies.
 func chooseRun(text string, need, maxJSON int) (int, int) {
 	if need <= 0 {
 		return 0, 0
@@ -317,7 +317,7 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 	bestS, bestE, longS, longE := 0, 0, 0, 0
 	for i := 0; i < len(starts)-1; i++ {
 		for j := i + 1; j < len(starts); j++ {
-			if holdsWaitingOpener(text[starts[i]:starts[j]]) || enc[starts[j]]-enc[starts[i]] > maxJSON {
+			if pmdoc.HoldsWaitingOpener(text[starts[i]:starts[j]]) || enc[starts[j]]-enc[starts[i]] > maxJSON {
 				break
 			}
 			n := starts[j] - starts[i]
@@ -333,16 +333,6 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 		return bestS, bestE
 	}
 	return longS, longE
-}
-
-// holdsWaitingOpener reports whether text holds the opener mark of a type the installed manifest
-// makes wait on a person (pmdoc.WaitingTypes): the type's name between the last colon of a fence
-// and the opening brace of its attributes, the colon keeping a name from matching the end of
-// another.
-func holdsWaitingOpener(text string) bool {
-	return slices.ContainsFunc(pmdoc.WaitingTypes(), func(name string) bool {
-		return strings.Contains(text, ":"+name+"{")
-	})
 }
 
 // jsonCost is how many bytes encoding/json's Marshal writes, inside a string's quotes, for the
@@ -513,35 +503,6 @@ func servedText(markdown string) string {
 	})
 }
 
-// waitingOpener reads line as the opener of a block of a type that waits on a person
-// (pmdoc.TypeWaitsOnPerson), past its indent and its block markers: the block's type and
-// attributes, the opener without trailing white space, and where the opener starts in line. ok is
-// false for any other line.
-func waitingOpener(line string) (kind string, attrs pmdoc.BlockValues, opener string, start int, ok bool) {
-	if !strings.Contains(line, ":::") {
-		return "", nil, "", 0, false
-	}
-	opener = withoutBlockMarkers(strings.TrimLeft(line, " \t"))
-	start = len(line) - len(opener)
-	opener = strings.TrimRight(opener, " \t\r")
-	kind, attrs, ok = pmdoc.ParseTypedDirectiveOpen(opener)
-	if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
-		return "", nil, "", 0, false
-	}
-	return kind, attrs, opener, start, true
-}
-
-// askBlockIDs are the block ids of markdown's question blocks, the blocks of a type that waits on
-// a person that the server's parser opens (pmdoc.QuestionBlocks).
-func askBlockIDs(markdown string) []string {
-	blocks := pmdoc.QuestionBlocks(markdown)
-	ids := make([]string, len(blocks))
-	for i, block := range blocks {
-		ids[i] = block.ID
-	}
-	return ids
-}
-
 // rewriteAskDirectives rewrites the attributes of the opener of each question block in text (a
 // block of a type that waits on a person, whose id askBlockIDs reads), only when rewrite, given the
 // block's type and id, changes them. An opener whose id no question block holds, such as an
@@ -555,8 +516,14 @@ func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdo
 	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		kind, attrs, opener, start, ok := waitingOpener(line)
-		if !ok {
+		if !strings.Contains(line, ":::") {
+			continue
+		}
+		opener := withoutBlockMarkers(strings.TrimLeft(line, " \t"))
+		start := len(line) - len(opener)
+		opener = strings.TrimRight(opener, " \t\r")
+		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
+		if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
 			continue
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)

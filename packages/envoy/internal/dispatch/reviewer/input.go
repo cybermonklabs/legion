@@ -177,14 +177,15 @@ func (d Document) around() string {
 
 // place is the byte offset in the document of the text's decision block, else of its quote, -1
 // where it finds neither. The decision block is the block of a type the installed manifest makes
-// wait on a person (pmdoc.WaitingTypes) whose opener names the text's block id, as the markdown
-// writes it (pmdoc.TypedBlockIDAttribute), followed by another attribute or the closing brace.
+// wait on a person (pmdoc.WaitingTypes) whose opener (the fence's first two colons, then
+// pmdoc.WaitingOpenerMark) names the text's block id, as the markdown writes it
+// (pmdoc.TypedBlockIDAttribute), followed by another attribute or the closing brace.
 func (d Document) place() int {
 	if d.BlockID != "" {
 		id := pmdoc.TypedBlockIDAttribute(d.BlockID)
 		for _, typeName := range pmdoc.WaitingTypes() {
 			for _, end := range [...]string{" ", "}"} {
-				if at := strings.Index(d.Markdown, ":::"+typeName+"{"+id+end); at >= 0 {
+				if at := strings.Index(d.Markdown, "::"+pmdoc.WaitingOpenerMark(typeName)+id+end); at >= 0 {
 					return at
 				}
 			}

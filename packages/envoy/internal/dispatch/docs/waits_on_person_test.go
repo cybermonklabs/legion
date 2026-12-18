@@ -175,6 +175,7 @@ const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n::
 // unresolved, and the pass fails DOC-1 on it, writes no version of the spec, leaves the ask's row
 // as it was and counts nothing restored.
 func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
+	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	const reworded = "Which wire protocol carries the calls?"
 	inquiry := func(id string) string { return strings.Replace(inquiryBlock, "#q1", "#"+id, 1) }
 	// sourceless gives the spec an answered block of typ, which the release before's agent then
@@ -246,7 +247,6 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 			pmdoctest.UseBlockSchema(t, installedSchema(t))
 			issue := newRestoreIssue(t, specHead)
 			if test.waits == "inquiry" {
@@ -255,44 +255,35 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			block, wording, held := test.write(t, issue)
 
 			if test.typ == "" {
-				versions := func() (count int) {
-					if err := issue.database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1`, issue.spec).Scan(&count); err != nil {
-						t.Fatalf("count the spec's versions: %v", err)
-					}
-					return count
-				}
-				before := versions()
+				before := specVersions(t, issue.database, issue.spec)
 				step := NewDecisionStep(issue.database, "", nil)
 				step.UseDocuments(issue.service)
 				pass, err := step.RestoreAndConvert(t.Context(), "DOC", false, false)
 				if err != nil || len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" || !strings.Contains(pass.Failed[0].Err.Error(), "unresolved") {
 					t.Fatalf("the third phase answered %v, did %+v and failed %+v, want DOC-1 failed on the unresolved type of its block", err, pass.Done, pass.Failed)
 				}
-				if after := versions(); after != before {
+				if after := specVersions(t, issue.database, issue.spec); after != before {
 					t.Errorf("the spec has %d versions after the refused restore, want the %d it had", after, before)
 				}
-				if rowBlock, document := issue.askRow(held); rowBlock != block || document != issue.spec {
-					t.Errorf("the refused restore left the row of %s naming block %s of %s, want %s of the spec", held, rowBlock, document, block)
+			} else {
+				issue.run(false)
+				opener := ":::" + test.typ + "{#" + block + " "
+				markdown := issue.latest(issue.spec)
+				if !strings.Contains(markdown, opener) || test.typ != "ask" && strings.Contains(markdown, ":::ask{#"+block+" ") {
+					t.Fatalf("the spec's newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
 				}
-				return
-			}
-			issue.run(false)
-			opener := ":::" + test.typ + "{#" + block + " "
-			markdown := issue.latest(issue.spec)
-			if !strings.Contains(markdown, opener) || test.typ != "ask" && strings.Contains(markdown, ":::ask{#"+block+" ") {
-				t.Fatalf("the spec's newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
-			}
-			if !strings.Contains(markdown, wording) {
-				t.Errorf("the spec's newest version holds no %q:\n%s", wording, markdown)
-			}
-			settleCurrentGeneration(t, issue.service, issue.spec)
-			if markdown := issue.latest(issue.spec); !strings.Contains(markdown, opener) {
-				t.Errorf("after the spec's settlement its newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
+				if !strings.Contains(markdown, wording) {
+					t.Errorf("the spec's newest version holds no %q:\n%s", wording, markdown)
+				}
+				settleCurrentGeneration(t, issue.service, issue.spec)
+				if markdown := issue.latest(issue.spec); !strings.Contains(markdown, opener) {
+					t.Errorf("after the spec's settlement its newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
+				}
 			}
 			rows := askRowsOn(t, issue.service, issue.spec)
 			at := slices.IndexFunc(rows, func(row model.Ask) bool { return blockOf(row) == block })
 			if at < 0 || rows[at].State != test.state || held != "" && rows[at].ID != held {
-				t.Errorf("after the spec's settlement its asks are %s, want an %s ask on %s (%q where its row was)", askRowSummaries(rows), test.state, block, held)
+				t.Errorf("the spec's asks are %s, want an %s ask on %s (%q where its row was)", askRowSummaries(rows), test.state, block, held)
 			}
 		})
 	}

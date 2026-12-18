@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // --- Reconstruction: pure functions of the fetched logs and listings. ---
@@ -661,6 +663,17 @@ func dropResolvedOutsideText(st *replayState, texts map[string]string) {
 			return a.BlockArtifactID == nil || !slices.Contains(askBlockIDs(texts[*a.BlockArtifactID]), *a.BlockID)
 		})
 	}
+}
+
+// askBlockIDs are the block ids of markdown's question blocks, the blocks of a type that waits on
+// a person that the server's parser opens (pmdoc.QuestionBlocks).
+func askBlockIDs(markdown string) []string {
+	blocks := pmdoc.QuestionBlocks(markdown)
+	ids := make([]string, len(blocks))
+	for i, block := range blocks {
+		ids[i] = block.ID
+	}
+	return ids
 }
 
 // windowAnchor is the anchor a window comment.created or ask.opened payload carries.
