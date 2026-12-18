@@ -503,7 +503,8 @@ def tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff
   for id in failedInputs st.s t t.«at» entry do
     let (input, _) := taskOf st.s.tasks id
     let place := lastImplementation input
-    if place == 0 || !revocable input then
+    -- An input on main by its own pull request was never returned: its worker hears nothing (LEGION 22:48Z, (i)(b)).
+    if place == 0 || onMainByOwnPullRequest input then
       continue
     let role := (stepAt input place).1.role
     let (run, ok) := lastRunOfRole st.s.runs id role
