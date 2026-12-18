@@ -515,7 +515,7 @@ func inventoryWebhooks(t *testing.T) {
 			continue
 		}
 		t.Run(hook.path, func(t *testing.T) {
-			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil)
+			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil, nil)
 			call := func(key, body string) *httptest.ResponseRecorder {
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, row.request(key, body))
