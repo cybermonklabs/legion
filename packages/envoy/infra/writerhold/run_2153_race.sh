@@ -10,11 +10,12 @@ fi
 m=$(mktemp -d)
 trap 'rm -rf -- "$m"' EXIT
 cp go.mod go.sum "$m/"
-GOWORK=off go get -modfile="$m/go.mod" github.com/nats-io/nats-server/v2@v2.15.3
-GOWORK=off go mod edit -modfile="$m/go.mod" -replace=github.com/antithesishq/antithesis-sdk-go=github.com/antithesishq/antithesis-sdk-go@v0.9.0-default-no-op
-linked=$(GOWORK=off go list -modfile="$m/go.mod" -m github.com/nats-io/nats-server/v2)
+# A replace, not a go get: the envoy module, which this module takes from ../, requires the newer
+# release, so go get cannot lower the requirement, and the replace builds 2.15.3 in its place.
+GOWORK=off go mod edit -modfile="$m/go.mod" -replace=github.com/nats-io/nats-server/v2=github.com/nats-io/nats-server/v2@v2.15.3
+linked=$(GOWORK=off go list -mod=mod -modfile="$m/go.mod" -m -f '{{with .Replace}}{{.Path}} {{.Version}}{{end}}' github.com/nats-io/nats-server/v2)
 if [[ "$linked" != 'github.com/nats-io/nats-server/v2 v2.15.3' ]]; then
-  printf 'run_2153_race.sh: unexpected nats-server module: %s\n' "$linked" >&2
+  printf 'run_2153_race.sh: unexpected nats-server module replacement: %s\n' "$linked" >&2
   exit 1
 fi
 
@@ -25,7 +26,7 @@ fi
 # -mod=mod beside -modfile, as forced-order.sh builds its copy: the replace above names a module
 # version whose sum the temporary go.sum lacks, and go may add it only to the temporary file.
 export GOWORK=off GOFLAGS="-modfile=$m/go.mod -mod=mod"
-# 12 minutes stays under the writer-hold step's 900 s --test_timeout and above this shard's
+# 12 minutes stays under the target's 900 s long test timeout and above this shard's
 # estimate: unsharded, this target took 1507.8 s, and a quarter of that plus its longest
 # top-level test, 109.36 s, is 486.31 s. Listing and execution share the module, build and test
 # settings.

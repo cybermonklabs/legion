@@ -91,15 +91,16 @@ go_test(
         "//:.github/ci-images.yaml",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
-        "@nats_server_2_15_1//:nats-server",
+        "//bazel/tools:nats_server_2_15_4",
         "@nats_server_2_15_3//:nats-server",
     ],
     embed = [":holddriver"],
+    race = "on",  # keep
     env = {
         "HOLDDRIVER_CI_IMAGES": "$(rootpath //:.github/ci-images.yaml)",
         "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
-        "HOLDDRIVER_NATS_2_15_1": "$(rlocationpath @nats_server_2_15_1//:nats-server)",
         "HOLDDRIVER_NATS_2_15_3": "$(rlocationpath @nats_server_2_15_3//:nats-server)",
+        "HOLDDRIVER_NATS_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
         "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
     },
     env_inherit = ["GITHUB_SHA"],

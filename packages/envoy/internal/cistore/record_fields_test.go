@@ -84,7 +84,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			}
 			z, pub := testSummarizer(s, 0), &recPub{}
 			pass := func() {
-				z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			}
 			captureRequest := func() (State, contracts.CIVerifyRequest) {
 				t.Helper()
@@ -170,7 +170,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 					sum.Generation != claimed.Generation || sum.Snapshot != claimed.Claim.Hash {
 					t.Fatalf("the settlement does not name its verified head and snapshot: %+v", sum)
 				}
-				wantRuns := []CheckRunRef{{Name: "build", ID: 1, Conclusion: "success"}, {Name: "test", ID: 2, Conclusion: "success"}}
+				wantRuns := []CheckRunRef{{Name: "build", ID: 1, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 2, Conclusion: "success", AppID: 15368}}
 				if !slices.Equal(sum.CheckRuns, wantRuns) || sum.Passed.Count != 2 || !slices.Equal(sum.Passed.Checks, []string{"build", "test"}) ||
 					sum.Failed.Count != 0 || sum.Running.Count != 0 || sum.Queued.Count != 0 || sum.Cancelled.Count != 0 || sum.Skipped.Count != 0 || len(sum.FailingChecks) != 0 {
 					t.Fatalf("the settlement lost the exact successful runs: %+v", sum)

@@ -110,20 +110,26 @@ func TestRuntimeExclusion(t *testing.T) {
 		t.Fatalf("initialize runtime NATS ports: %v", err)
 	}
 	slots := make(chan struct{}, runtimeCaseConcurrency)
-	for _, deployment := range []struct{ version, env, source string }{
-		{"2.15.3", "HOLDDRIVER_NATS_2_15_3", "clustered hub / testnats.HubImage"},
-		{"2.15.1", "HOLDDRIVER_NATS_2_15_1", "VM hub / testnats.VMHubImage"},
+	// 2.15.4 is the release the clustered hub runs, which .github/ci-images.yaml pins as its
+	// deployment image. 2.15.3, its earlier release, has no deployment pin left; its tarball's and
+	// binary's SHA-256 are its only pins.
+	for _, deployment := range []struct{ version, env, hub string }{
+		{"2.15.4", "HOLDDRIVER_NATS_2_15_4", "clustered hub / testnats.HubImage"},
+		{"2.15.3", "HOLDDRIVER_NATS_2_15_3", ""},
 	} {
-		source := ""
-		prefix := "docker.io/library/nats:" + deployment.version + "-alpine@"
-		for _, image := range pins.Images {
-			if strings.HasPrefix(image.Upstream, prefix) && strings.TrimPrefix(image.Upstream, prefix) == image.Digest && image.Digest != "" {
-				source = ".github/ci-images.yaml: " + deployment.source + " upstream=" + image.Upstream + " tag=" + image.Tag + " digest=" + image.Digest
-				break
+		source := "no deployment pin: the clustered hub's earlier release"
+		if deployment.hub != "" {
+			source = ""
+			prefix := "docker.io/library/nats:" + deployment.version + "-alpine@"
+			for _, image := range pins.Images {
+				if strings.HasPrefix(image.Upstream, prefix) && strings.TrimPrefix(image.Upstream, prefix) == image.Digest && image.Digest != "" {
+					source = ".github/ci-images.yaml: " + deployment.hub + " upstream=" + image.Upstream + " tag=" + image.Tag + " digest=" + image.Digest
+					break
+				}
 			}
-		}
-		if source == "" {
-			t.Fatalf(".github/ci-images.yaml has no pinned deployment image for %s", deployment.version)
+			if source == "" {
+				t.Fatalf(".github/ci-images.yaml has no pinned deployment image for %s", deployment.version)
+			}
 		}
 		platform := runtime.GOOS + "-" + runtime.GOARCH
 		server, digest := declaredNATSServer(t, deployment.version, platform, deployment.env, releases[deployment.version][platform])

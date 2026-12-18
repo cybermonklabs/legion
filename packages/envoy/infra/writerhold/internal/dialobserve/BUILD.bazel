@@ -15,5 +15,6 @@ go_test(
         "reconnect_test.go",
     ],
     embed = [":dialobserve"],
+    race = "on",  # keep
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )

@@ -33,6 +33,7 @@ go_test(
         "tcp_linux_test.go",
     ],
     embed = [":holdnative"],
+    race = "on",  # keep
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/infra/seed",

@@ -122,7 +122,9 @@ var (
 // request it took (Verifier.known).
 //
 // Shortening it costs broker requests in that proportion; lengthening it leaves a revoked token
-// accepted for longer, which is the other half of the trade and why the window is seconds.
+// accepted for longer, which is the other half of the trade and why the window is seconds. It may
+// never pass ten minutes, the longest Dispatch may keep a broker answer
+// (internal/dispatch/api's TestDispatchKeepsABrokerAnswerTenMinutesAtMost).
 //
 // The window runs from the broker's answer, not from revocation. An answer is remembered when
 // its introspection completes. An introspection already in flight when the broker ends a token
@@ -171,10 +173,10 @@ const (
 // ProofClockSkew and its 'iat' plus ProofLifespan plus that skew, so a proof recorded now can be
 // presented again for at most two skews and a lifespan from this moment, whatever its 'iat'. The
 // extra minute covers the skew between the listener that recorded it and the one that reads it, as
-// the margin on Dispatch's own record of the same thing does (store.jtiRetentionMargin). It is the
-// bucket's TTL rather than a per-key one because every key means the same thing and lives the same
-// span: nothing reads a record back, so a key whose window has passed says nothing, and letting it
-// expire costs no delete. The listener makes the bucket with it, and so does the operator
+// the margin on Dispatch's own record of the same thing does (dpopreplay.jtiRetentionMargin). It is
+// the bucket's TTL rather than a per-key one because every key means the same thing and lives the
+// same span: nothing reads a record back, so a key whose window has passed says nothing, and letting
+// it expire costs no delete. The listener makes the bucket with it, and so does the operator
 // (internal/streamset), which makes every stream beside the auth service.
 const SpentProofRetention = 2*ProofClockSkew + ProofLifespan + time.Minute
 
@@ -305,7 +307,8 @@ type Options struct {
 	// token (GoogleAccount).
 	Account Account
 	// Origins are every origin the mounting program is reached at, each an absolute http(s) URL
-	// with no path. For a listener they are ENVOY_PUBLIC_URL alone. For Dispatch they are
+	// with no path. For a listener they are ENVOY_PUBLIC_URL's first, then each ENVOY_PROOF_ORIGINS
+	// adds (cmd/listener: listenerBrokerConfig.origins). For Dispatch they are
 	// DISPATCH_SERVER_URL's first, then each DISPATCH_PROOF_ORIGINS adds, then each
 	// DISPATCH_SERVED_ORIGINS adds (cmd/dispatch: proofOrigins). A former address
 	// (DISPATCH_FORMER_ORIGINS) is never one of them. The boot refuses a former address on the host
@@ -315,7 +318,7 @@ type Options struct {
 	// checked against the first, and so refused as a target that is not this request's.
 	Origins []string
 	// Replay is where a spent proof is recorded, so a captured one cannot be presented twice
-	// (store.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
+	// (dpopreplay.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
 	Replay rfc9449.DPoPReplayStorage
 	// Address is the source address one introspection bucket is keyed on (DefaultAddressLimit),
 	// read from the request as the deployment's own proxy-trust rule reads it — Dispatch passes

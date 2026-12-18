@@ -437,39 +437,43 @@ If its member leads meta, the fixture stops it until the other two elect a leade
 The row verifies both leaders before arming holds; its production half still runs `MetaBarrier.Run`, including the real create request.
 The setup depends on neither stream placement order nor a system-account stepdown grant.
 
-## CI proof groups and shards
+## The proofs in CI
 
-The job `envoy-infra-hold` owns two configured groups: `envoy-infra-hold/writer-hold` and `envoy-infra-hold/runtime-exclusion`.
-It uses the same Bazel plan as the other CI jobs, with no label, path filter or separate selector.
-`.github/ci/configurations.json` declares their populations, race flags, disabled test-result cache and 900-second test timeout.
-The job runs a literal matrix of seven coordinates: writer-hold legs `1` to `5`, `runtime-exclusion` and `forced-order`.
-The planner divides the sorted writer-hold population into five contiguous shares before graph reach, and the `runtime-exclusion` coordinate runs that group's leg 1.
-Each producer job is named `envoy-infra-hold / envoy-infra-hold (leg <coordinate>)`.
-A coordinate with no planned work sets up no Go, cache, service read-back or Bazel and runs no proof step.
-Each coordinate is a runner of its own, with its own Postgres service and a 32-minute job timeout, the limit of the other envoy-infra jobs.
-That limit is not a measured timing or capacity result.
-`envoy-infra-build` retains its other tests, vets and component-input proof, excluding the hold-owned subtrees.
-`envoy-infra-go` retains its live-test group.
+The proofs are Bazel test targets. `.github/workflows/ci.yaml` runs each one in a test leg whenever
+the build graph says a change reaches it, as it runs every other test; no job, label or selector of
+their own holds them. Every target below but `holdnative_test` is tagged `no-sandbox` and
+`requires-network`, so Bazel runs it each time it is selected and reuses no cached result; the Go
+ones among them run against the leg's Postgres (`BROKER_TEST_DATABASE_URL`) and fail, rather than
+skip, without it.
 
-The writer-hold group covers the `writerhold` and `buckets` subtrees, except `holddriver_test`.
-It runs `writerhold_test` and `writerhold_buckets_2153_race_test` in four shards each.
-`writerhold_test` uses the rules_go shard runner, which assigns each top-level test to one shard.
-`run_2153_race.sh` lists the top-level tests of `./writerhold/` and `./buckets/` with the same temporary module, server version, replacement and race flags that it runs.
-It sorts the names, assigns each one to one shard and acknowledges Bazel's shard status file.
-A skipped test in the run fails the target.
-The runtime-exclusion group contains `holddriver_test` alone.
-Its runtime proof has one parent and 26 bounded parallel cases, with at most four cases active, not runtime Bazel shards.
-It covers each of these 13 cases on both deployed releases, 2.15.1 and 2.15.3:
+| Check | Targets |
+|---|---|
+| `c-writer-hold-ci` | `//packages/envoy/infra/writerhold:writerhold_test`, `:writerhold_buckets_2153_race_test`, `//packages/envoy/infra/buckets:buckets_test`, `//packages/envoy/infra/writerhold/holdnative:holdnative_test`, and the two forced-order targets below |
+| `c-runtime-exclusion` | `//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test`, with the five error-path tests of `writerhold_test` as its controls |
+| `c-streams-operator-made-ci` | `TestForcedOrderCensusBarrier` in the two forced-order targets, with `natsgrant`, `internal/bus`, `internal/streamset`, `internal/cipher/natscallout`, `infra/core` and `infra/streams` run whole by their own targets |
+
+The Go targets build with the race detector (`race = "on"`). `writerhold_test` links the nats-server
+the infra module requires, 2.15.4, the release the clustered hub runs.
+`writerhold_buckets_2153_race_test` runs `./writerhold/` and `./buckets/` under `-race` on 2.15.3,
+the hub's earlier release: `run_2153_race.sh` replaces nats-server with 2.15.3 in a temporary module
+file, lists the top-level tests of both packages with the same module, server version and race
+flags, sorts the names and assigns each one to one of the target's four shards. A skipped test fails
+it. `writerhold_test` takes four shards too, from the rules_go shard runner, which assigns each
+top-level test to one shard.
+
+`holddriver_test` runs `TestRuntimeExclusion`: one parent and 26 bounded parallel cases, at most four
+active at a time, not Bazel shards. It covers each of these 13 cases on 2.15.4, the release
+`.github/ci-images.yaml` pins as the clustered hub's image, and on 2.15.3:
 
 - `existing-client`, `new-client`, `reconnect`, `new-ordinary-credential`;
 - `operator-auth-only`, `queued-work`, `server-originated-write`, `unknown-row`;
 - `unenforcing-replica`, `incomplete-restart`, `unsupported-topology`, `release`, `abort`.
 
-When the writer-hold group is planned, the `forced-order` leg runs the existing forced-order commands concurrently in one step.
-The profiles are linked (no `-server` flag), 2.15.3 and 2.10.29, each over `./writerhold/ ./streams/` in `packages/envoy/infra`.
-Each command passes `-noskip`, so one skipped forced-order test fails the leg, as a skipped test fails each Bazel leg.
-Each child has private temporary work and event directories.
-The commands retain every forced row and its control:
+`//packages/envoy/scripts:forced_order_writer_hold_linked_test` and
+`:forced_order_writer_hold_v2_10_29_test` run `forced-order.sh -C packages/envoy/infra -noskip` over
+`./writerhold/ ./streams/`, on the linked server and on v2.10.29, the two servers
+`internal/testnats/testdata/hooked` holds hooks for. With `-noskip`, one skipped forced-order test
+fails the target. They run every forced row and its control:
 
 - `TestForcedOrderHoldACreateAcrossTheRestart`;
 - `TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone`;
@@ -479,40 +483,9 @@ The commands retain every forced row and its control:
 - `TestForcedOrderHoldBucketBarrierLeaderChange`;
 - `TestForcedOrderCensusBarrier`.
 
-A head whose change reaches none of the required targets has no result for these proofs.
-Each proof leg refuses its planned share when its target list is missing or empty.
-It also refuses missing test logs and skipped selected tests.
-
-## Reading the CI proofs
-
-The `gh` CLI must already have read access to this repository's Actions runs and artifacts.
-
-Run these commands from the repository root with the pull request's full head SHA:
-
-```sh
-python3 .github/scripts/writer_hold_proofs.py writer-hold --head <head>
-python3 .github/scripts/writer_hold_proofs.py runtime-exclusion --head <head>
-python3 .github/scripts/writer_hold_proofs.py streams-operator-made --head <head>
-```
-
-| CLI mode | Check ID |
-|---|---|
-| `writer-hold` | `c-writer-hold-ci` |
-| `runtime-exclusion` | `c-runtime-exclusion` |
-| `streams-operator-made` | `c-streams-operator-made-ci` |
-
-Each command reads the newest `ci.yaml` pull-request run of pull request 6707 at that head and keeps the evidence it downloads.
-Use `--run <id>` to read another such run at that same head.
-
-Use `--evidence <directory>` to choose a new or empty evidence directory.
-Without it, the command makes a `writer-hold-proofs-*` directory where Python's `tempfile` puts one: under `$TMPDIR` when it is set.
-
-Online proof requires the run's `configured-plan` and `event-fields` artifacts, which `ci.yaml` retains for seven days.
-Once they expire, Go-event artifacts alone cannot establish proof, even if they remain available.
-Retain the complete evidence directory before expiry for parser-only reads with `--offline <directory>`, which never establish live CI proof.
-
-The header of `.github/scripts/writer_hold_proofs.py` states what the reader reads, binds and refuses, the evidence layout `--offline` expects and the verdict each command prints.
-An altered or synthetic evidence directory is a parser test, not CI proof.
+To read which of them a run executed, and each test's result, use the run's `ci-targets` and
+`bazel-bep-<job>-<leg>` artifacts as `docs/testing/which-tests-a-ci-job-ran.md` says. A head whose
+change reaches none of these targets runs none of them.
 
 ## Stated residuals
 

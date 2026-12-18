@@ -70,7 +70,7 @@ func namedRequest(request string, err error) error {
 // unanswered while that stream's leader is gone (sentAgain lists the paths). The create of a
 // bucket of more than one copy is answered only once its stream's group has elected its first
 // leader, so on a cluster whose election is slow every send of it can run out unanswered until
-// then. A member that knows it has no leader answers an error instead, which unanswered() does
+// then. A member that knows it has no leader answers an error instead, which Unanswered() does
 // not match and this call still ends on. Every production caller opens its JetStream context with
 // nats.MaxWait(10 * time.Second) (brokerTokens.open in cmd/listener/brokerauth.go, cistore.Open,
 // session.OpenSessionRegistry, store.Open, and the client's own context, Client.install), and

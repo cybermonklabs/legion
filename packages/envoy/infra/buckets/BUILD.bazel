@@ -35,7 +35,9 @@ go_test(
         "startrefused_test.go",
         "usage_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":buckets"],
+    race = "on",  # keep
     tags = [
         "no-sandbox",
         "requires-network",

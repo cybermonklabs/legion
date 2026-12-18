@@ -14,7 +14,7 @@ failed=0
 early="$out/early-failure.sh"
 cat >"$early" <<'EOF'
 #!/usr/bin/env bash
-echo "forced-order.sh: go mod download could not fetch github.com/nats-io/nats-server/v2@v2.15.1" >&2
+echo "forced-order.sh: go mod download could not fetch github.com/nats-io/nats-server/v2@v2.15.4" >&2
 exit 1
 EOF
 chmod +x "$early"
@@ -83,7 +83,7 @@ refused c-empty "forced-order.sh: -C '' names no module directory" \
 # $TMPDIR would otherwise take it in, and the script would refuse that workspace instead.
 mkdir -p "$out/replacing-module/fork"
 printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$out/replacing-module/fork/go.mod"
-printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n\nreplace github.com/nats-io/nats-server/v2 => ./fork\n' \
+printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => ./fork\n' \
   >"$out/replacing-module/go.mod"
 GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./fork' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-module" .
@@ -104,7 +104,7 @@ GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
 fixture="$out/summary-module"
 mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
-printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n' >"$fixture/go.mod"
+printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$fixture/go.mod"
 cat >"$fixture/mixed/summary_test.go" <<'EOF'
 package mixed
 

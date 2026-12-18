@@ -28,17 +28,21 @@ const (
 	// natsServerModule is the Go module whose linked version selects the configuration-binding half.
 	natsServerModule = "github.com/nats-io/nats-server/v2"
 
-	// renderImageID is the imageID the kubelet reports for a container started from renderImage:
-	// the repository with the digest it pulled.
-	renderImageID = "docker.io/library/nats@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
-
-	// productionRenderImage is the clustered hub's real render image: chart nats 2.15.1's
-	// StatefulSet with the natsImage override to 2.15.3-alpine pinned by sha256 digest.
-	productionRenderImage = "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
+	// productionRenderImage is the clustered hub's real render image: the chart's StatefulSet with the
+	// natsImage override to 2.15.4-alpine pinned by sha256 digest, the release this module links.
+	productionRenderImage = "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
 	// productionRenderImageID is the imageID the kubelet reports for a container started from
 	// productionRenderImage: the repository with the digest it pulled.
-	productionRenderImageID = "mirror.gcr.io/library/nats@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
+	productionRenderImageID = "mirror.gcr.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+
+	// compatibilityRenderImage is the hub's earlier render image, 2.15.3-alpine pinned by its sha256
+	// digest: the release writerhold_buckets_2153_race_test links.
+	compatibilityRenderImage = "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
+
+	// compatibilityRenderImageID is the imageID the kubelet reports for a container started from
+	// compatibilityRenderImage.
+	compatibilityRenderImageID = "mirror.gcr.io/library/nats@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
 )
 
 // bindingTuple is one coherent configuration-binding half: the render's pinned image reference, the
@@ -56,22 +60,22 @@ type bindingTuple struct {
 
 var (
 	productionBindingTuple = bindingTuple{
-		name:          "production (v2.15.3)",
-		moduleVersion: "v2.15.3",
+		name:          "production (v2.15.4, packages/envoy/infra/go.mod)",
+		moduleVersion: "v2.15.4",
 		repository:    "mirror.gcr.io/library/nats",
-		tag:           "2.15.3-alpine",
-		version:       "2.15.3",
+		tag:           "2.15.4-alpine",
+		version:       "2.15.4",
 		image:         productionRenderImage,
 		imageID:       productionRenderImageID,
 	}
 	compatibilityBindingTuple = bindingTuple{
-		name:          "compatibility (v2.15.1, packages/envoy/infra/go.mod)",
-		moduleVersion: "v2.15.1",
-		repository:    "docker.io/library/nats",
-		tag:           "2.15.1-alpine",
-		version:       "2.15.1",
-		image:         renderImage,
-		imageID:       renderImageID,
+		name:          "compatibility (v2.15.3, writerhold_buckets_2153_race_test)",
+		moduleVersion: "v2.15.3",
+		repository:    "mirror.gcr.io/library/nats",
+		tag:           "2.15.3-alpine",
+		version:       "2.15.3",
+		image:         compatibilityRenderImage,
+		imageID:       compatibilityRenderImageID,
 	}
 )
 

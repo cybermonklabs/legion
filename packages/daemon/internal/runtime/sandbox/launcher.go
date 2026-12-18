@@ -72,7 +72,12 @@ type launchers struct {
 	// (Options.VolumeReported). A launchers built without it reads the frame, logs that no
 	// receiver took it, and drops it (volumeReported).
 	volume runtime.VolumeReported
-	log    *slog.Logger
+	// reported is told the claim of each launcher whose state frame has just been read
+	// (Runtime.launcherReported), so the watch evaluates that claim at once: a frame that reports
+	// the recorded generation's exit is that claim's process gone, which the next probe would
+	// otherwise be the first to read. A launchers built without it tells no one.
+	reported func(token claim.Token)
+	log      *slog.Logger
 }
 
 type launcherSession struct {
@@ -168,6 +173,9 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				close(s.ready)
 			}
 			s.mu.Unlock()
+			if s.owner.reported != nil {
+				s.owner.reported(s.token)
+			}
 		case shimwire.LauncherStartResult:
 			s.mu.Lock()
 			if value.OK && (s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&

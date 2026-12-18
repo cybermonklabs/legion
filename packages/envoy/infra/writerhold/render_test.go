@@ -27,10 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// renderImage is the 2.15.1 compatibility nats image matching the nats-server version
-// packages/envoy/infra/go.mod names, by its upstream's name (the tag and digest .github/ci-images.yaml
-// records, and no registry CI fetches from). It makes no claim about production.
-const renderImage = "docker.io/library/nats:2.15.1-alpine@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
+// renderImage is the nats image matching the nats-server version packages/envoy/infra/go.mod names,
+// 2.15.4-alpine, by its upstream's name (the tag and digest .github/ci-images.yaml records, and no
+// registry CI fetches from). It makes no claim about production.
+const renderImage = "docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
 // renderRevision is the fixture StatefulSet's status.updateRevision.
 const renderRevision = "envoy-nats-6d9c8b7f5"

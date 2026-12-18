@@ -109,7 +109,7 @@ type tE3Row struct {
 func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 	t.Helper()
 	return []tE3Row{
-		{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: time.Unix(a.answer.ExpiresAt, 0)}, ""},
+		{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}, ""},
 		{"dispatch", serviceRequest("dispatch-token"), Decision{Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(natsgrant.Dispatch("example-dispatch")), Expires: now.Add(time.Hour)}, ""},
 		{"a listener", serviceRequest("listener-token"), Decision{Name: listenerName, Grant: natsgrant.ForCallout(natsgrant.Listener("example-hub")), Expires: now.Add(time.Hour)}, ""},
 		{"a daemon", serviceRequest("daemon-token"), Decision{Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Expires: now.Add(30 * time.Minute)}, ""},
@@ -126,9 +126,10 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 }
 
 // tE3Deps are the decision tests' broker answers, for the services tE3Rows names, on a broker whose
-// BROKER_NATS_STREAMS_OPERATOR_MADE is on, as those tests' answers are.
+// BROKER_NATS_STREAMS_OPERATOR_MADE is on, as those tests' answers are, decided on a clock that
+// stands at now.
 func tE3Deps(now time.Time, a *session) Deps {
-	return Deps{Introspect: introspector(a), StreamsOperatorMade: true, ServiceToken: serviceTokens(map[string]platformToken{
+	return Deps{Now: func() time.Time { return now }, Introspect: introspector(a), StreamsOperatorMade: true, ServiceToken: serviceTokens(map[string]platformToken{
 		"dispatch-token":            {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
 		"listener-token":            {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 		"daemon-token":              {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
@@ -174,7 +175,6 @@ func TestTheHoldRuleIsInertWithoutItsSetting(t *testing.T) {
 	a := newSession(t, "ses_a", 15*time.Minute)
 	deps := tE3Deps(now, a)
 	deps.Hold = NewHoldView(nil, newHoldSigner(t).HoldKeys, nil, nil)
-	deps.Now = func() time.Time { return now }
 	requireAsBefore(t, deps, holdServices, tE3Rows(t, now, a))
 	operator, err := Decide(t.Context(), Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},

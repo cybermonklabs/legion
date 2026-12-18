@@ -360,9 +360,9 @@ func TestFailedReadsTheRowsAndTheCensus(t *testing.T) {
 			t.Errorf("Failed is false for %s", name)
 		}
 	}
-	skipped := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Golangci, Status: run.StatusSkipped, Reason: "lint waited 7m12s for a runner, above the 5m limit"}, {Tool: census.Tsc, Status: run.StatusNotApplicable}}}
-	if Failed(skipped) {
-		t.Error("Failed is true for a skipped row and a not applicable row")
+	notApplicable := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Tsc, Status: run.StatusNotApplicable}}}
+	if Failed(notApplicable) {
+		t.Error("Failed is true for a not applicable row")
 	}
 }
 

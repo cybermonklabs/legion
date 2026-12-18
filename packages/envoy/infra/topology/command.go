@@ -22,11 +22,16 @@ import (
 
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+       envoy-infra topology list --json
   apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
     updates toward the declared settings without deleting anything or lowering a limit.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
+  list prints the declared table as one JSON object without connecting: the table's version, its
+    inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
+    stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
+    store's name, kind, owner, byte and message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
@@ -53,10 +58,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	case "-h", "-help", "--help":
 		fmt.Fprint(stderr, usageText)
 		return 0
+	case "list":
+		return list(args[1:], stdout, stderr)
 	case "apply", "check":
 	default:
 		// A seed pasted as a word must never be repeated in a usage error.
-		fmt.Fprintln(stderr, "envoy-infra topology: the subcommand is apply or check")
+		fmt.Fprintln(stderr, "envoy-infra topology: the subcommand is apply, check or list")
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
