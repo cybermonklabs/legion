@@ -446,14 +446,14 @@ func versionMarkdownIn(answer versionAnswer) (string, bool) {
 // ───── every version the previous build wrote reads back the same ──────────
 
 // previousWorld is what the previous build wrote on the database it alone migrated: the project,
-// the issue and its spec, the agent session, the cut, every artifact, the references the reference
-// reads name, and each version the previous build approved.
+// the issue and its spec, the agent session and its file, the cut, every artifact, the references
+// the reference reads name, and each version the previous build approved.
 type previousWorld struct {
 	project, issue, session string
 	cut                     asof.Cut
 	documents               []*servedDocument
 	spec, chain, handbook   *servedDocument
-	notes                   *servedDocument
+	notes, brief            *servedDocument
 	chainRef, blockRef      string
 	approvals               []*servedApproval
 }
@@ -546,12 +546,13 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	w.spec = readServedDocument(t, p, specID, issueTwin, issueTwinRoute)
 	w.handbook = readServedDocument(t, p, handbookID, projectArtifacts, "/api/v1/projects/{key}/artifacts")
 	w.notes = readServedDocument(t, p, notesID, issueTwin, issueTwinRoute)
+	w.brief = readServedDocument(t, p, briefID, agentArtifacts, "/api/v1/agents/{session_id}/artifacts")
 	w.documents = []*servedDocument{
 		w.spec, w.chain, w.handbook, w.notes,
 		readServedDocument(t, p, verificationID, issueTwin, issueTwinRoute),
 		readServedDocument(t, p, planID, issueTwin, issueTwinRoute),
 		readServedDocument(t, p, diagramID, issueTwin, issueTwinRoute),
-		readServedDocument(t, p, briefID, agentArtifacts, "/api/v1/agents/{session_id}/artifacts"),
+		w.brief,
 	}
 	if got := w.chain.numbers; len(got) != 6 || got[readBackChainAtTheCut-1] != readBackChainAtTheCut {
 		t.Fatalf("the chain holds versions %v, want 1 to 6, the cut after version %d", got, readBackChainAtTheCut)
@@ -571,10 +572,12 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 // slug routes; the spec form of a chain version and of the spec; the project's spec sources; the
 // decisions; the issue, its listing, its results and checks and its references; the references
 // to the chain and to its block pinned to the version at the cut, with the display trees, the
-// reference targets, the spec's questions and asks; the keyword searches for a word of the versions
-// before the cut and one of the versions after it; and the project's related terms. Each is read
-// again at the cut: a route that answers as_of answers the version visible then, or 404 for one
-// written after it, and one that does not refuses it, which the manifest records alike.
+// reference targets, the spec's questions and asks; those references, targets and questions and
+// the agent session's file in one read of several records, through each of its mounts; the
+// keyword searches for a word of the versions before the cut and one of the versions after it;
+// and the project's related terms. Each is read again at the cut: a route that answers as_of
+// answers the version visible then, or 404 for one written after it, and one that does not
+// refuses it, which the manifest records alike.
 func (w *previousWorld) reads(t *testing.T) []versionRead {
 	t.Helper()
 	var present []versionRead
@@ -616,6 +619,15 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	add(w.chain.name+" and "+pinned, "GET /api/v1/reference-targets", "/api/v1/reference-targets?"+targets, true)
 	add(w.chain.name+" and "+pinned, "GET /api/v2/reference-targets", "/api/v2/reference-targets?"+targets, true)
 	add("the spec's questions", "GET /api/v1/references/questions", "/api/v1/references/questions?"+url.Values{"kind": {"artifact"}, "id": {w.spec.id}}.Encode(), false)
+	members := url.Values{"read": {
+		"/api/v1/references?" + url.Values{"to": {w.chainRef}}.Encode(),
+		"/api/v1/reference-targets?" + targets,
+		"/api/v1/references/questions?" + url.Values{"kind": {"artifact"}, "id": {w.spec.id}}.Encode(),
+		w.brief.twin + "/" + w.brief.slug,
+	}}.Encode()
+	several := "the references to " + w.chain.name + ", its targets, the spec's questions and " + w.brief.name + ", read together"
+	add(several, "GET /api/v1/reference-reads", "/api/v1/reference-reads?"+members, true)
+	add(several, "GET /api/v2/reference-reads", "/api/v2/reference-reads?"+members, true)
 	add("the spec's asks", "GET /api/v2/asks", "/api/v2/asks?"+url.Values{"source": {"artifact:" + w.spec.id}}.Encode(), false)
 	for _, word := range []string{readBackEarlierWord, readBackLaterWord} {
 		subject := "the search for " + word

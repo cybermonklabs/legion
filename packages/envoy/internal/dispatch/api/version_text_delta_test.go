@@ -313,13 +313,14 @@ func (a *deltaArtifact) version(t *testing.T, number int) wholeRow {
 }
 
 // deltaWorld is what seedDeltaWorld wrote: the issue, the agent session, the cut, every artifact
-// with its fixture row, and the references the reference rows read.
+// with its fixture row, the agent session's file, and the references the reference rows read.
 type deltaWorld struct {
 	issue, spec, session string
 	cut                  asof.Cut
 	artifacts            []*deltaArtifact
 	chain, handbook      *deltaArtifact
 	notes, multibyte     *deltaArtifact
+	brief                *deltaArtifact
 	chainRef, blockRef   string
 }
 
@@ -430,7 +431,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	diagram := upload(issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
 	add("a real file", diagram, issueArtifacts)
 	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
-	add("a file in an agent session's conversation", upload(agentArtifacts, "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
+	w.brief = add("a file in an agent session's conversation", upload(agentArtifacts, "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
 
 	// The chain: versions 1 to 7, the cut, and versions 8 to 16.
 	var chain model.Artifact
@@ -495,10 +496,10 @@ type deltaRead struct {
 
 // reads is every read the delta test makes: each artifact's own reads, each version of each
 // artifact through every route that reads a version by number, and the issue's, the project's,
-// the agent's, the references', the searches' and the related terms' reads. Each read whose route
-// answers as_of is read again at the cut, where a version made after the cut answers 404; each
-// route that does not answer as_of is read once with as_of, which it refuses 400 before and after
-// the change alike.
+// the agent's, the references', the reads of several records', the searches' and the related
+// terms' reads. Each read whose route answers as_of is read again at the cut, where a version made
+// after the cut answers 404; each route that does not answer as_of is read once with as_of, which
+// it refuses 400 before and after the change alike.
 func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -563,6 +564,16 @@ func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add(chain.row, "/api/v1/reference-targets?"+url.Values{"ref": {w.chainRef, w.blockRef}}.Encode(), true, "")
 	add(chain.row, "/api/v2/reference-targets?"+url.Values{"ref": {w.chainRef, w.blockRef}}.Encode(), true, "")
 	add("the issue's spec", "/api/v1/references/questions?"+url.Values{"kind": {"artifact"}, "id": {w.spec}}.Encode(), false, "")
+	// A read of several records answers each member as its single read does, so it reads version
+	// text through members that return it.
+	members := url.Values{"read": {
+		"/api/v1/references?" + url.Values{"to": {w.chainRef}}.Encode(),
+		"/api/v1/reference-targets?" + url.Values{"ref": {w.chainRef, w.blockRef}}.Encode(),
+		"/api/v1/references/questions?" + url.Values{"kind": {"artifact"}, "id": {w.spec}}.Encode(),
+		w.brief.twin + "/" + w.brief.slug,
+	}}.Encode()
+	add(chain.row, "/api/v1/reference-reads?"+members, true, "")
+	add(chain.row, "/api/v2/reference-reads?"+members, true, "")
 	add("the issue's spec", "/api/v2/asks?"+url.Values{"source": {"artifact:" + w.spec}}.Encode(), false, "")
 	for _, word := range []string{deltaEarlierWord, deltaLaterWord} {
 		keywords := url.Values{"q": {word}, "keywords_only": {"true"}}.Encode()
