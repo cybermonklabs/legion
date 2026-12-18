@@ -222,16 +222,6 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
-	// A first start: the task waited for its needs at no act and the workflow core's settle started
-	// it (its startReady). It names the reason and the person's re-admission its row kept there, and
-	// the defects the generation carries for it, as the engine's start of a ready task named them.
-	var readmission *record.Readmission
-	if row, ok := s.plan.TaskOf(id); ok && row.State == record.TaskWaiting {
-		if reason, err = e.FirstStartReason(ctx, tx, issue, id, row.StartReason); err != nil {
-			return false, err
-		}
-		readmission = row.Readmission
-	}
 	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
 	if err != nil {
 		return false, err
@@ -252,7 +242,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
-			Readmission: readmission, AgentWaitEffect: agentWaitEffectOf(owed)}}
+			AgentWaitEffect: agentWaitEffectOf(owed)}}
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 

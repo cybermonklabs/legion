@@ -49,9 +49,10 @@ func settle(s State, at core.Time) (State, []Effect) {
 // engine's (R7; LEGION's rule of 2026-12-17 23:11Z, item 2; plan p-several-merges, v98 of
 // 2026-12-18 01:54Z): a task with no need starts at the plan's gate, which the engine opens.
 //
-// Obligations (C5): each start's entry opens what any entry opens (the step obligation of the task
-// it owes, or the start obligation of a busy agent's held start, or none for a join it waits for);
-// it closes and withdraws none.
+// Obligations (C5): a start owes no task, since its step starts at the end of its join (the engine's
+// taskJoined), and it withdraws every start still owed to the task as superseded, as rejoinAttester
+// does, so an agent has one live start at a time (CHECK's StartAgentSettle.startReady_keeps). The
+// daemon owes no start to a task before its first step, so it withdraws nothing there.
 func (st *stepping) startReady() {
 	if st.s.OutOfWorkflow || st.s.Lingers {
 		return
@@ -63,8 +64,13 @@ func (st *stepping) startReady() {
 }
 
 // startOne starts t where it may start in s0, the state the pass began with (startsReady): the runner
-// is asked to prepare it (start_task, its first place's role and claim read in s0), and its task as
-// the step holds it moves into its first place, which it enters as a move's next place is entered.
+// is asked to prepare it (start_task, its first place's role and claim read in s0), every start still
+// owed to it is withdrawn as superseded, and its task, as the step holds it, stands at place 1,
+// running, waiting for the join of its needs at its next attempt (join, from where it stood, with no
+// reason), whose end starts its step, as the engine's start of a task with needs joins them before
+// an agent starts (its moveTask, joinsNeeds). It owes nothing and keeps its Pass: a first start is a
+// start, not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z, and CHECK's statements of
+// 16:53Z and 17:01Z).
 func (st *stepping) startOne(s0 State, t Task) {
 	ti, ok := taskIndex(st.s.Tasks, t.ID)
 	if !ok || !startsReady(s0, t) {
@@ -72,10 +78,12 @@ func (st *stepping) startOne(s0 State, t Task) {
 	}
 	first, _ := stepAt(t, 1)
 	st.emit(Effect{Kind: EffectStartTask, Step: StepRecord{Task: t.ID, Place: 1, Role: first.Role, Claim: claimOf(s0, t, 1)}})
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
 	u := st.s.Tasks[ti]
-	u.At = 1
+	from := standing(u)
+	u.At, u.State, u.Wait, u.JoinAttempt = 1, TaskRunning, WaitJoin, u.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, u)
-	st.enter(u, false, Handoff{}, "", Notice{})
+	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: u.ID, Attempt: u.JoinAttempt, Role: first.Role, Place: 1, Phase: first.Phase, From: from}})
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests and the
