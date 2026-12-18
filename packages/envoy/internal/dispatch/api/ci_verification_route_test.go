@@ -22,7 +22,7 @@ import (
 )
 
 // countedCIStamps reads a CI bucket's records through a cistore.Reader and answers their stamps,
-// as cmd/dispatch's windowCIRecords does, counting each read.
+// as cmd/dispatch's ciRecordStamps does, counting each read.
 type countedCIStamps struct {
 	reader *cistore.Reader
 	calls  atomic.Int64

@@ -130,7 +130,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 			t.Fatalf("%s: CI verification = %s, want only the exact stored decimal strings", version, body)
 		}
 	}
-	// The process's own reader (windowCIRecords) keeps a read that failed apart from an absent
+	// The process's own reader (ciRecordStamps) keeps a read that failed apart from an absent
 	// record: a record that does not decode answers 500, and a head with no record 404.
 	broken := strings.Repeat("b", 40)
 	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
