@@ -73,3 +73,42 @@ begin
   return new;
 end;
 $$;
+
+create function cursor_update_writer() returns void language plpgsql as $$
+declare
+  c refcursor;
+begin
+  open c for update things set id = 4 returning id;
+end;
+$$;
+
+create function bound_cursor_writer() returns void language plpgsql as $$
+declare
+  c cursor (n int) for insert into things values (n) returning id;
+begin
+  open c(5);
+end;
+$$;
+
+create function bound_cursor_is_writer() returns void language plpgsql as $$
+declare
+  c cursor is update things set id = 6 returning id;
+begin
+  open c;
+end;
+$$;
+
+create function explain_loop_writer() returns void language plpgsql as $$
+declare
+  r record;
+begin
+  for r in explain analyze insert into things values (7) loop
+  end loop;
+end;
+$$;
+
+create function explain_query_writer() returns setof text language plpgsql as $$
+begin
+  return query explain analyze delete from things;
+end;
+$$;

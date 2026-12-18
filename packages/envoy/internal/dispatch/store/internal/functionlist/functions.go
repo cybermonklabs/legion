@@ -88,7 +88,7 @@ type tokens struct {
 }
 
 func (t tokens) raw(i int) string {
-	if i >= len(t.list) {
+	if i < 0 || i >= len(t.list) {
 		return ""
 	}
 	p := t.list[i]
@@ -96,7 +96,7 @@ func (t tokens) raw(i int) string {
 }
 
 func (t tokens) word(i int, word string) bool {
-	return i < len(t.list) && t.list[i].Word && t.list[i].Identifier == word
+	return i >= 0 && i < len(t.list) && t.list[i].Word && t.list[i].Identifier == word
 }
 
 func (t tokens) name(i int) string {
@@ -414,9 +414,21 @@ func readBody(body, language string) (effects, error) {
 			if name != "" && t.raw(i+1) == "(" && (i == 0 || !t.word(i-1, "as")) {
 				join(sqlclass.Call(name, call))
 			}
-			if !list[i].Word || i > 0 && !(t.raw(i-1) == ";" || t.word(i-1, "begin") ||
+			if !list[i].Word {
+				continue
+			}
+			if i > 0 && (t.word(i-1, "for") || t.word(i-1, "is")) {
+				// A cursor's query is a command of the body whatever its first word, UPDATE ...
+				// RETURNING included. Any other FOR starts none: a row lock (FOR UPDATE, FOR SHARE)
+				// or a loop, whose query follows IN.
+				if t.cursorFor(i - 1) {
+					join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call, nil).Class)
+				}
+				continue
+			}
+			if i > 0 && !(t.raw(i-1) == ";" || t.word(i-1, "begin") ||
 				t.word(i-1, "then") || t.word(i-1, "else") || t.word(i-1, "loop") ||
-				t.word(i-1, "query") || t.word(i-1, "in") || t.word(i-1, "for") && cursorQuery(name)) {
+				t.word(i-1, "query") || t.word(i-1, "in")) {
 				continue
 			}
 			switch name {
@@ -424,7 +436,7 @@ func readBody(body, language string) (effects, error) {
 				// PERFORM is PL/pgSQL's spelling for SELECT without returning its rows.
 				join(sqlclass.Inspect("select "+t.between(i+1, t.statementEnd(i)), call, nil).Class)
 			case "select", "with", "insert", "update", "delete", "merge", "truncate", "copy", "lock",
-				"call", "do", "create", "alter", "drop", "execute", "reindex", "refresh", "grant", "revoke":
+				"call", "do", "create", "alter", "drop", "execute", "explain", "reindex", "refresh", "grant", "revoke":
 				join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call, nil).Class)
 			}
 		}
@@ -435,13 +447,32 @@ func readBody(body, language string) (effects, error) {
 	return fx, nil
 }
 
-// cursorQuery reports whether name, the word after FOR, starts a cursor's query, as in OPEN c FOR
-// EXECUTE ... or OPEN c FOR INSERT ... RETURNING. UPDATE, SHARE, NO and KEY after FOR start a row-lock
-// clause, and any other word is a loop variable.
-func cursorQuery(name string) bool {
-	switch name {
-	case "execute", "select", "with", "insert", "delete", "merge":
+// cursorFor reports whether the FOR or IS at j starts a cursor's query: it ends OPEN <cursor> [[NO]
+// SCROLL] FOR, or a bound cursor's declaration, <cursor> [[NO] SCROLL] CURSOR [(<arguments>)] FOR|IS.
+func (t tokens) cursorFor(j int) bool {
+	k := j - 1
+	if t.raw(k) == ")" {
+		for depth := 0; k >= 0; k-- {
+			switch t.raw(k) {
+			case ")":
+				depth++
+			case "(":
+				depth--
+			}
+			if depth == 0 {
+				break
+			}
+		}
+		k--
+	}
+	if t.word(k, "cursor") {
 		return true
 	}
-	return false
+	if t.word(k, "scroll") {
+		k--
+		if t.word(k, "no") {
+			k--
+		}
+	}
+	return k >= 1 && t.list[k].Word && t.word(k-1, "open")
 }

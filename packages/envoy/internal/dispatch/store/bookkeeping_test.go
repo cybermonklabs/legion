@@ -76,6 +76,16 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 				for each row execute function fixture_unlisted_answer()`,
 			trigger: "request_keys_wire_answer",
 		},
+		{
+			name: "a trigger on another schema's function named like a migration function",
+			apply: `create schema fixture;
+				create table fixture.answers (key text);
+				create function fixture.request_keys_wire_answer() returns trigger language plpgsql as $$
+				begin insert into fixture.answers values (new.idempotency_key); return new; end $$;
+				create trigger fixture_other_schema before insert on request_keys
+				for each row execute function fixture.request_keys_wire_answer()`,
+			trigger: "fixture_other_schema",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -121,15 +131,17 @@ func migrationFunctions(t *testing.T, fixture string) map[string]sqlclass.Class 
 }
 
 // bookkeepingTableOffences reads db's catalog for what would let a write confined to the bookkeeping
-// tables change another table: a trigger whose function functions does not hold (a built-in or an
-// extension's counts as writing) or gives as writing, and a foreign key from another table that
-// writes rows on update or delete. A trigger whose function functions holds as Read or Lock, such
-// as a BEFORE trigger that sets the columns of its own row, is allowed.
+// tables change another table: a trigger whose function functions does not hold (a built-in, an
+// extension's or another schema's counts as writing, since the migrations define functions in
+// public) or gives as writing, and a foreign key from another table that writes rows on update or
+// delete. A trigger whose function functions holds as Read or Lock, such as a BEFORE trigger that
+// sets the columns of its own row, is allowed.
 func bookkeepingTableOffences(t *testing.T, db *Store, functions map[string]sqlclass.Class) []string {
 	t.Helper()
 	tables := sqlclass.BookkeepingTables()
 	rows, err := db.Pool.Query(t.Context(), `
-		select format('%s has trigger %I running %s', tgrelid::regclass, tgname, tgfoid::regproc), proname
+		select format('%s has trigger %I running %s', tgrelid::regclass, tgname, tgfoid::regproc),
+		       case when pronamespace = 'public'::regnamespace then proname end
 		from pg_trigger
 		join pg_class on pg_class.oid = tgrelid
 		join pg_proc on pg_proc.oid = tgfoid
