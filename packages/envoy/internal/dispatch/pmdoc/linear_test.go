@@ -711,12 +711,10 @@ func searchSnippetCostRows() []searchSnippetCostRow {
 // Inserting contiguous children one at a time is quadratic if ygo walks to each index.
 // A rebuild writes the stored rendering whole, whatever its block count.
 //
-// Replacing every other block requires a separate delete and insert at each index. ygo finds each
-// index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker, in the pinned
-// fork), which the run before left beside it, so those calls grow linearly, as the growth leaf
-// "replacing every other heading with a paragraph" holds. A traversal of the live fragment for
-// each replaced block makes the write quadratic. The test counts the items Update reaches and
-// compares Update's statement count with ygo's count for the same edits.
+// Replacing scattered blocks is linear: ygo finds each index from the fragment's nearest
+// search marker, which the preceding run left nearby. Walking the live fragment for every
+// replaced block would instead make the write quadratic. The proof retains both the item
+// bound and the statement comparison against ygo's equivalent delete/insert calls.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }
@@ -748,15 +746,14 @@ func updateShapes() []countedShape {
 	return withLinearReadings(append(shapes, alternatingShape()), updateReadings)
 }
 
-// Update readings (Go 1.27.3, ygo v1.55.1-legion.20). The rows but "replacing every other block"
-// were read again on .20 with the writer's shared buffers, from five clean runs (b their median).
+// Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
-	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 865.875, most: 864.57421875, pastMost: 1107.47420625, bytesPastMost: 2934.9083946428577, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
+	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 858.875, most: 857.58203125, pastMost: 1100.47420625, bytesPastMost: 2934.9083946428577, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
 	"replacing every other block/Update":                         {512, countedReading{past: 935.3646763392857, most: 934.33740234375, pastMost: 3219.6424363392857, bytesPastMost: 10297.287132857144, targetC: 0.5508, bytesTargetC: 2.0466}},
-	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1991.7566964285713, most: 1989.78125, pastMost: 2591.0463972098214, bytesPastMost: 5815.122157142857, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
-	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1322.205357142857, most: 1320.41015625, pastMost: 1505.8663154436385, bytesPastMost: 3713.230737053572, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
-	"seeding a quote of rules/Update":                            {128, countedReading{past: 379, most: 384.59375, pastMost: 482.55285214843747, bytesPastMost: 1914.0402267857144, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
-	"seeding paragraphs/Update":                                  {128, countedReading{past: 880, most: 882.390625, pastMost: 998.4410120605468, bytesPastMost: 3157.121688392858, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
+	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1936.7566964285713, most: 1934.7568359375, pastMost: 2536.0463972098214, bytesPastMost: 5527.122157142857, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
+	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1243.205357142857, most: 1241.419921875, pastMost: 1426.8663154436383, bytesPastMost: 3409.2307370535714, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
+	"seeding a quote of rules/Update":                            {128, countedReading{past: 372, most: 377.59375, pastMost: 475.55285214843747, bytesPastMost: 1914.0223696428573, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
+	"seeding paragraphs/Update":                                  {128, countedReading{past: 801, most: 803.453125, pastMost: 919.4410120605469, bytesPastMost: 2853.1216883928573, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
 }
 
 // alternatingAllowance is how many items a block Update may reach replacing every other block
@@ -865,4 +862,8 @@ func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree 
 // (BenchmarkUpdateReplacingEveryOtherBlock's scatteredSeed).
 func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
+}
+
+func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
+	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }

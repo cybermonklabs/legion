@@ -60,10 +60,13 @@ func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
 		return nil, cut, err
 	}
 	doc := d.doc
+	if err := standInWithin(doc, r); err != nil {
+		return nil, cut, err
+	}
 	if err := with.Validate(); err != nil {
 		return nil, cut, err
 	}
-	if err := refuseUncreatableFragment(with.Children, func() *Node { return doc }); err != nil {
+	if err := refuseUncreatableInLayout(with.Children, func() *Node { return doc }, d.layout); err != nil {
 		return nil, cut, err
 	}
 	if r.From == r.To {
@@ -157,6 +160,9 @@ func (d ValidDocument) ListBoundary(target Range, after bool) (Boundary, error) 
 func (d ValidDocument) boundary(method string, target Range, after, list bool) (Boundary, []int, error) {
 	if d.doc == nil {
 		return Boundary{}, nil, wantsDocument(method)
+	}
+	if err := standInWithin(d.doc, target); err != nil {
+		return Boundary{}, nil, err
 	}
 	index, start, end, err := childBlock(d.doc, 0, target)
 	if err != nil {
@@ -315,6 +321,9 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	if doc == nil {
 		return nil, false, wantsDocument("InsertTableRows")
 	}
+	if err := standInWithin(doc, target); err != nil {
+		return nil, false, err
+	}
 
 	var tablePath []int
 	rowIndex := -1
@@ -348,8 +357,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	*budget = trial
 	rows = normalizeTableRows(rows, table.Children[0], width)
 
-	out := cloneNode(doc)
-	outTable := nodeAtPath(out, tablePath)
+	out, outTable := pathCopy(doc, tablePath)
 	index := rowIndex
 	if after {
 		index++
@@ -359,7 +367,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	children = append(children, rows...)
 	children = append(children, outTable.Children[index:]...)
 	outTable.Children = children
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(out, tablePath[0]); err != nil {
 		return nil, true, err
 	}
 	if err := refuseUncreatableFragment(rows, func() *Node { return doc }); err != nil {
@@ -421,12 +429,11 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	})
 	if inline != nil {
 		if inlineDocument(with) {
-			out := cloneNode(doc)
-			block := nodeAtPath(out, inline.path)
+			out, block := pathCopy(doc, inline.path)
 			if err := spliceInline(block, Range{From: pos, To: pos}, inline.pos, with.Children[0].Children); err != nil {
 				return nil, err
 			}
-			if err := out.Validate(); err != nil {
+			if err := validateChanged(out, inline.path[0]); err != nil {
 				return nil, err
 			}
 			return out, nil
@@ -446,13 +453,12 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 		if !fits {
 			continue
 		}
-		candidate := cloneNode(parent)
-		children := make([]*Node, 0, len(candidate.Children)+len(replacement))
-		children = append(children, candidate.Children[:boundary.index]...)
+		children := make([]*Node, 0, len(parent.Children)+len(replacement))
+		children = append(children, parent.Children[:boundary.index]...)
 		children = append(children, replacement...)
-		children = append(children, candidate.Children[boundary.index:]...)
-		candidate.Children = children
-		if err := candidate.Validate(); err != nil {
+		children = append(children, parent.Children[boundary.index:]...)
+		candidate := copyHolding(parent, children)
+		if err := validateInserted(candidate, boundary.path, boundary.index, len(replacement)); err != nil {
 			continue
 		}
 		return replaceFittedContent(doc, boundary.path, candidate)
@@ -460,8 +466,27 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
 }
 
+// validateInserted is Validate of candidate, the node a point insertion gave count children at
+// index, where candidate stands at path in a document validated already. A candidate that is
+// the document itself (an empty path) is held to the children the insertion gave it and to the
+// document's own rule (validateChanged); any other is one top-level block's own node, and is
+// validated whole.
+func validateInserted(candidate *Node, path []int, index, count int) error {
+	if len(path) > 0 {
+		return candidate.Validate()
+	}
+	inserted := make([]int, 0, count)
+	for at := index; at < index+count; at++ {
+		inserted = append(inserted, at)
+	}
+	return validateChanged(candidate, inserted...)
+}
+
+// childBoundary is the index of node's child the position pos is the boundary before, and whether
+// pos is a boundary between node's children at all. A node that holds no child the tree can reach
+// - an opaque node, and a block of a sparse document no edit read - has no such boundary.
 func childBoundary(node *Node, nodeStart, pos int) (int, bool) {
-	if isOpaqueNodeType(node.Type) {
+	if isOpaqueNode(node) {
 		return 0, false
 	}
 	childPos := nodeStart + boundaryTokens(node.Type)/2
@@ -510,12 +535,11 @@ func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *
 	if selection.inline == nil || !inlineDocument(with) {
 		return nil, false, nil
 	}
-	out := cloneNode(doc)
-	block := nodeAtPath(out, selection.inline.path)
+	out, block := pathCopy(doc, selection.inline.path)
 	if err := spliceInline(block, r, selection.inline.pos, with.Children[0].Children); err != nil {
 		return nil, false, err
 	}
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(out, selection.inline.path[0]); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
@@ -573,39 +597,57 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if !fits {
 		return nil, CutRows{}, false, nil
 	}
-	candidate := cloneNode(parent)
-	candidate.Children = combineFragments(before, replacement, after)
+	children, open := combineFragments(before, replacement, after)
+	candidate := copyHolding(parent, children)
 	if candidate.Type == "doc" && len(candidate.Children) == 0 {
 		candidate.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := candidate.Validate(); err != nil {
+	if err := validateFitted(candidate, path, open, len(replacement)); err != nil {
 		return nil, CutRows{}, false, nil
 	}
 	return candidate, cut, true, nil
 }
 
-// combineFragments is the children a fit writes: the fragment before the range, the replacement,
-// and the fragment after it, each fragment built and normalized along the path it cut
-// (beforeRange, afterRange).
-func combineFragments(before *Node, replacement []*Node, after *Node) []*Node {
+// validateFitted is Validate of candidate, the parent at path whose children a range
+// replacement fitted: at the document level the children the fit made - the block its open side
+// cut, the replacement's own and the block its close side cut - and the document's own rule,
+// every other block being one the document already held, shared by pointer; anywhere else the
+// node whole, which one top-level block holds. open is how many of candidate's children came
+// from the open side (combineFragments).
+func validateFitted(candidate *Node, path []int, open, replaced int) error {
+	if len(path) > 0 {
+		return candidate.Validate()
+	}
+	var changed []int
+	for index := max(0, open-1); index <= min(len(candidate.Children)-1, open+replaced); index++ {
+		changed = append(changed, index)
+	}
+	return validateChanged(candidate, changed...)
+}
+
+// combineFragments is the children of a fitted parent - the open side's, the replacement's and
+// the close side's - and how many of them the open side gave, which is where the replacement
+// stands among them (validateFitted).
+func combineFragments(before *Node, replacement []*Node, after *Node) ([]*Node, int) {
 	var children []*Node
 	if before != nil {
 		children = append(children, before.Children...)
 	}
+	open := len(children)
 	children = append(children, replacement...)
 	if after != nil {
 		children = append(children, after.Children...)
 	}
-	return children
+	return children, open
 }
 
 func replaceFittedContent(doc *Node, path []int, candidate *Node) (*Node, error) {
 	if len(path) == 0 {
 		return candidate, nil
 	}
-	out := cloneNode(doc)
-	replaceNodeAtPath(out, path, candidate)
-	if err := out.Validate(); err != nil {
+	out, parent := pathCopy(doc, path[:len(path)-1])
+	parent.Children[path[len(path)-1]] = candidate
+	if err := validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -733,8 +775,7 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	if holdsEmptyTypedBlock(closeRemainder) {
 		return nil, false, fmt.Errorf("%w: %w", ErrSchema, ErrJoinEmptiesTypedBlock)
 	}
-	out := cloneNode(doc)
-	outParent := nodeAtPath(out, parentPath)
+	out, outParent := pathCopy(doc, parentPath)
 	children := append([]*Node{}, outParent.Children[:leftIndex]...)
 	children = append(children, merged)
 	if closeRemainder != nil {
@@ -744,11 +785,25 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	outParent.Children = children
 	keepRow(&cut.start, parent, outParent)
 	keepRow(&cut.end, parent, outParent)
-	if err := out.Validate(); err != nil {
+	if err := validateJoined(out, parentPath, leftIndex, closeRemainder != nil); err != nil {
 		return nil, false, err
 	}
 	*rows = cut
 	return out, true, nil
+}
+
+// validateJoined is Validate of out, the document a join across a boundary made: where the
+// parent it joined in is the document itself, the nodes it wrote there - the merged node and
+// the close side's remainder - and anywhere else the top-level block that parent stands in.
+// Every other block is one the document already held, shared by pointer.
+func validateJoined(out *Node, parentPath []int, leftIndex int, remainder bool) error {
+	if len(parentPath) > 0 {
+		return validateChanged(out, parentPath[0])
+	}
+	if remainder {
+		return validateChanged(out, leftIndex, leftIndex+1)
+	}
+	return validateChanged(out, leftIndex)
 }
 
 func holdsEmptyTypedBlock(node *Node) bool {
@@ -773,9 +828,8 @@ func closeOpenSide(node *Node, path []int, replacement *Node, rows *CutRows) (*N
 	if !ok {
 		return nil, false
 	}
-	out := cloneNode(node)
-	out.Children = out.Children[:index]
-	out.Children = append(out.Children, child)
+	children := append(make([]*Node, 0, index+1), node.Children[:index]...)
+	out := copyHolding(node, append(children, child))
 	keepRow(&rows.start, node, out)
 	return out, true
 }
@@ -789,14 +843,12 @@ func closeSideRemainder(node *Node, path []int, rows *CutRows) *Node {
 		return nil
 	}
 	child := closeSideRemainder(node.Children[index], path[1:], rows)
-	out := cloneNode(node)
-	out.Children = out.Children[:0]
+	rest := node.Children[index+1:]
+	children := make([]*Node, 0, len(rest)+1)
 	if child != nil {
-		out.Children = append(out.Children, child)
+		children = append(children, child)
 	}
-	for _, sibling := range node.Children[index+1:] {
-		out.Children = append(out.Children, cloneNode(sibling))
-	}
+	out := copyHolding(node, append(children, rest...))
 	if out = normalizeCut(out, node, rows); out != nil {
 		keepRow(&rows.end, node, out)
 	}
@@ -812,24 +864,21 @@ func beforeRange(node *Node, path []int, textblockStart, cut int, rows *CutRows)
 		if err != nil || len(children) == 0 {
 			return nil, err
 		}
-		out := cloneNode(node)
-		out.Children = children
-		return out, nil
+		return copyHolding(node, children), nil
 	}
 	index := path[0]
-	out := cloneNode(node)
-	out.Children = out.Children[:index]
 	child, err := beforeRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
-	if child != nil {
-		out.Children = append(out.Children, child)
-	}
-	if len(out.Children) == 0 {
+	if index == 0 && child == nil {
 		return nil, nil
 	}
-	out = normalizeCut(out, node, rows)
+	children := append(make([]*Node, 0, index+1), node.Children[:index]...)
+	if child != nil {
+		children = append(children, child)
+	}
+	out := normalizeCut(copyHolding(node, children), node, rows)
 	keepRow(&rows.start, node, out)
 	return out, nil
 }
@@ -843,24 +892,22 @@ func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) 
 		if err != nil || len(children) == 0 {
 			return nil, err
 		}
-		out := cloneNode(node)
-		out.Children = children
-		return out, nil
+		return copyHolding(node, children), nil
 	}
 	index := path[0]
-	out := cloneNode(node)
-	out.Children = out.Children[index+1:]
 	child, err := afterRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
-	if child != nil {
-		out.Children = append([]*Node{child}, out.Children...)
-	}
-	if len(out.Children) == 0 {
+	rest := node.Children[index+1:]
+	if child == nil && len(rest) == 0 {
 		return nil, nil
 	}
-	out = normalizeCut(out, node, rows)
+	children := make([]*Node, 0, len(rest)+1)
+	if child != nil {
+		children = append(children, child)
+	}
+	out := normalizeCut(copyHolding(node, append(children, rest...)), node, rows)
 	keepRow(&rows.end, node, out)
 	return out, nil
 }

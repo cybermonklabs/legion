@@ -557,7 +557,7 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 	for index := range lines.Len() {
 		segment := lines.At(index)
 		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), " \t\n")
-		if index > 0 && paragraphTypedOpening.Match(written) {
+		if index > 0 && bytes.HasPrefix(written, []byte(":::")) && paragraphTypedOpening.Match(written) {
 			number := firstLine + bytes.Count(source[:segment.Start], []byte("\n"))
 			return fmt.Sprintf("line %d, %q, continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text", number, written), true
 		}
@@ -580,7 +580,7 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 // a four-colon opening a block would open with included, and a leaf or text directive.
 func browserLineReason(read string) (string, bool) {
 	switch {
-	case read == ":::" || paragraphTypedOpening.MatchString(read):
+	case read == ":::" || strings.HasPrefix(read, ":::") && paragraphTypedOpening.MatchString(read):
 		return "", false
 	case strings.HasPrefix(read, ":::"):
 		return malformedDirectiveReason, true
@@ -600,7 +600,10 @@ func jsWhitespace(char rune) bool {
 }
 
 // paragraphTypedOpening is the browser editor's pattern of a typed block's opening line; `.` there
-// matches no line terminator of JavaScript's.
+// matches no line terminator of JavaScript's. Its callers try it only on a line that opens with
+// the `:::` it requires: every line of every paragraph a parse reads is checked, and a regexp's
+// backtracker takes about 37 KB of scratch from a pool that a goroutine finds empty whenever it
+// runs on another processor than the one that last returned it (atxHeadingMarker).
 var paragraphTypedOpening = regexp.MustCompile(`^:::[A-Za-z0-9_-]+\{[^\x{2028}\x{2029}]*\}$`)
 
 const malformedDirectiveReason = "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported"

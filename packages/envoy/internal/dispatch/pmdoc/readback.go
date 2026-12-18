@@ -75,23 +75,41 @@ func withoutFinalLineFeeds(rendering string) string {
 }
 
 // readsAsRendering reports whether stored, markdown that any build of the store may have written,
-// reads as rendering, each read alone: this build reads stored and renders it again (RenderingOf),
-// and that is one rendering (SameRendering) with rendering as given or, where it is not, with what
-// this build reads rendering as and renders again. The first comparison reads stored alone; only
-// stored text that renders otherwise than rendering pays for reading rendering too. A side that
-// reads as no document, or whose tree does not render, reads as nothing. It is
-// the rule FragmentReadsAs applies to a fragment that holds no `[^`, which says why both sides
-// are read alone.
+// reads as rendering, each read alone: this build reads stored and renders it again
+// (fragmentRenderingOf), and that is one rendering (SameRendering) with rendering as given or,
+// where it is not, with what this build reads rendering as and renders again. The first
+// comparison reads stored alone; only stored text that renders otherwise than rendering pays for
+// reading rendering too. A side that reads as no document, or whose tree does not render, reads
+// as nothing. It is the rule FragmentReadsAs applies to a fragment that holds no `[^`, which
+// says why both sides are read alone.
 func readsAsRendering(stored, rendering string) bool {
-	again, _, err := RenderingOf(stored)
+	again, _, err := fragmentRenderingOf(stored)
 	if err != nil {
 		return false
 	}
 	if SameRendering(again, rendering) {
 		return true
 	}
-	renderingAgain, _, err := RenderingOf(rendering)
+	renderingAgain, _, err := fragmentRenderingOf(rendering)
 	return err == nil && SameRendering(again, renderingAgain)
+}
+
+// fragmentRenderingOf is RenderingOf for a fragment cut from a document - a block, a decision -
+// read alone (FragmentReadsAs): the same reading of it and the same rendering of what it reads
+// as, made as the read-back of one block alone is made, which is no render of a whole document
+// (renderBlockAlone). What a fragment costs is the fragment's: a version's index decides a
+// block it holds respelled from that block's own text (refs' KeepRespelled), and a path that
+// renders no whole document must record none.
+func fragmentRenderingOf(stored string) (rendering string, read bool, err error) {
+	tree, err := ParseRendering(stored)
+	if err != nil {
+		return "", false, err
+	}
+	r, err := renderBlockAlone(tree, maxSpanCells)
+	if err != nil {
+		return "", true, err
+	}
+	return r.b.String(), true, nil
 }
 
 // FragmentReadsAs reports whether stored reads as rendering where both are cut from documents - a
@@ -265,6 +283,7 @@ func RefuseMisreadDocument(doc *Node) error {
 // it aside either way. Spanless, a render writes no more than the cells the tables hold, and its
 // parse pads the rows a span leaves short on the read-back's own budget (ParseRendering).
 func RefuseMisreadWrite(before, after *Node) error {
+	observeWholeReadBack()
 	misread, err := newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
 }
@@ -412,18 +431,29 @@ func differingSpan(wanted, read string) string {
 // in a list it made loose, since a list's looseness is its whole markdown's. The exception is one
 // before holds unchanged under its id whose spread already read back otherwise there (or when
 // before does not read back): that spread is not the write's, and it is kept. Blocks outside
-// first to last are doc's own.
+// first to last are doc's own. Without halves, a block of first to last is copied only where one
+// of its lists or list items takes another spread, so a block the write left as it was - one
+// between the two document-level blocks a move changed (agreeAtTops) - is doc's own node, as the
+// write's path copy shares it.
+//
+// A top-level block of a sparse document no edit read (an unfilled stand-in) is left as it stands,
+// copied into no new node and dropped by no half: the whole read-back below refuses such a
+// document (ErrStandIn), so the answer is doc as it was, which is the answer a document whose
+// read-back fails always gets.
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
-	for index := first; index <= last; index++ {
-		out.Children[index] = cloneNode(doc.Children[index])
-	}
 	if halves {
+		for index := first; index <= last; index++ {
+			if doc.Children[index].Unfilled() {
+				continue
+			}
+			out.Children[index] = cloneNode(doc.Children[index])
+		}
 		kept := make([]*Node, 0, len(out.Children))
 		written := writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
-			changed := index >= first && index <= last
+			changed := index >= first && index <= last && !child.Unfilled()
 			if changed {
 				dropUnwrittenHalves(child)
 			}
@@ -448,14 +478,52 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		return true
 	})
 	stale, known := staleSpreads(before)
+	var spreads map[*Node]Attr[bool]
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
 			return
 		}
-		setListSpread(node, listSpread(read))
+		if halves {
+			setListSpread(node, listSpread(read))
+			return
+		}
+		if spreads == nil {
+			spreads = map[*Node]Attr[bool]{}
+		}
+		spreads[node] = listSpread(read)
 	})
+	for index := first; index <= last && len(spreads) > 0; index++ {
+		block := out.Children[index]
+		if block.Unfilled() || !holdsAnyNode(block, spreads) {
+			continue
+		}
+		copied := cloneNode(block)
+		setSpreadsIn(block, copied, spreads)
+		out.Children[index] = copied
+	}
 	return out
+}
+
+// holdsAnyNode reports whether block, or a node under it, is a key of nodes.
+func holdsAnyNode(block *Node, nodes map[*Node]Attr[bool]) bool {
+	found := false
+	Walk(block, func(node *Node) bool {
+		_, found = nodes[node]
+		return !found
+	})
+	return found
+}
+
+// setSpreadsIn gives each list and list item of copied, a copy of original (cloneNode), the
+// spread spreads holds for the node of original it copies.
+func setSpreadsIn(original, copied *Node, spreads map[*Node]Attr[bool]) {
+	if spread, held := spreads[original]; held {
+		setListSpread(copied, spread)
+	}
+	for index, child := range original.Children {
+		setSpreadsIn(child, copied.Children[index], spreads)
+	}
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {
@@ -570,7 +638,7 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 			i, j = i+1, j+1
 			continue
 		}
-		di, dj, found := resync(written, back, i, j, ignore)
+		di, dj, found := resync(written, back, i, j, func(a, b *Node) bool { return readDifference(a, b, ignore) == "" })
 		if !found {
 			break
 		}
@@ -596,14 +664,17 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 	return pairs, misread
 }
 
-func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
+// resync is the nearest offsets past written[i] and back[j], each at most resyncWindow, whose
+// blocks are the same by same, nearer by their summed distance and, at one distance, with fewer
+// written blocks skipped: where alignChildren and fingerprintAlignment pick up after a mismatch.
+func resync[T any](written, back []T, i, j int, same func(a, b T) bool) (int, int, bool) {
 	for distance := 1; distance <= 2*resyncWindow; distance++ {
 		for di := range distance + 1 {
 			dj := distance - di
 			if di > resyncWindow || dj > resyncWindow || i+di >= len(written) || j+dj >= len(back) {
 				continue
 			}
-			if readDifference(written[i+di], back[j+dj], ignore) == "" {
+			if same(written[i+di], back[j+dj]) {
 				return di, dj, true
 			}
 		}

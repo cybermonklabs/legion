@@ -50,8 +50,6 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	}
 }
 
-// A write reads every element's attributes into one buffer it shares across the write, so a new
-// block must hold its own attributes alone: none of a block written before it, nor of its parent.
 func TestNewBlocksKeepOnlyTheirOwnAttributes(t *testing.T) {
 	t.Parallel()
 	want := &Node{Type: "doc", Children: []*Node{

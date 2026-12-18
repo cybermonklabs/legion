@@ -559,3 +559,43 @@ func FuzzReadUnshared(f *testing.F) {
 		readersAgreeOn(t, runTextScript(script))
 	})
 }
+
+func TestTransactionReaderErrorsKeepTheirBlockOrder(t *testing.T) {
+	t.Parallel()
+	refusal := func(item *crdt.Item) error {
+		t.Helper()
+		doc := itemsDoc(item)
+		fragment := doc.GetXmlFragment("prosemirror")
+		element := fragment.Children()[0].(*crdt.YXmlElement)
+		got := TransactionReaderError(element)
+		var want error
+		doc.Transact(func(txn *crdt.Transaction) {
+			_, want = ReadInTransaction(txn, fragment)
+		}, nil)
+		if got == nil || want == nil || got.Error() != want.Error() || !errors.Is(got, ErrSchema) {
+			t.Fatalf("cached strict refusal %v, whole strict reader %v", got, want)
+		}
+		return got
+	}
+	earlier := refusal(embedItem("a string"))
+	later := refusal(contentItem(crdt.NewContentBinary([]byte{1})))
+	original := (&Layout{}).WithTransactionReaderRefusals([]int{0, 4}, []error{earlier, later})
+	if got := original.TransactionReaderError(); got != earlier {
+		t.Fatalf("first refusal %v, want the earlier block's %v", got, earlier)
+	}
+	moved := original.WithTransactionReaderRefusals([]int{0, 4}, []error{later, earlier})
+	if got := moved.TransactionReaderError(); got != later {
+		t.Fatalf("after moving the blocks, first refusal %v, want %v", got, later)
+	}
+	cleared := original.WithTransactionReaderRefusals([]int{4}, []error{later})
+	if got := cleared.TransactionReaderError(); got != later {
+		t.Fatalf("after clearing the earlier block, first refusal %v, want %v", got, later)
+	}
+	empty := cleared.WithTransactionReaderRefusals(nil, nil)
+	if empty.TransactionReaderRefused() || empty.TransactionReaderError() != nil || len(empty.readerErrors) != 0 {
+		t.Fatal("the cleared layout retained a block's refusal")
+	}
+	if original.TransactionReaderError() != earlier {
+		t.Fatal("updating the flags mutated the prior layout")
+	}
+}
