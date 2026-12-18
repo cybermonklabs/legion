@@ -165,10 +165,11 @@ func ownerLine(lines []codeOwnersLine, path string) *codeOwnersLine {
 // codeOwnersPattern answers the paths a CODEOWNERS pattern matches, by gitignore's rules as GitHub
 // keeps them ("About code owners"): negation, character ranges and escapes do not work, so "!", "["
 // and "\" are plain characters. A pattern with a slash before its end is anchored at the root, and
-// one without matches at any depth. "*" and "?" match within one path segment; a leading "**/", an
-// inner "/**/" and a trailing "/**" span directories. A pattern that names a directory matches every
-// file under it, and a trailing slash matches only a directory. A pattern that ends in "/*" matches
-// only the files directly in its directory: GitHub's docs/* matches docs/getting-started.md but not
+// one without matches at any depth. "*" and "?" match within one path segment, and "**" as a whole
+// segment before the last (a leading "**/" or an inner "/**/") spans directories. A pattern that
+// names a directory matches every file under it, so a trailing "/**" takes everything there, and a
+// trailing slash matches only a directory. A pattern that ends in "/*" matches only the files
+// directly in its directory: GitHub's docs/* matches docs/getting-started.md but not
 // docs/build-app/troubleshooting.md. "/" alone names the root, and so every path.
 func codeOwnersPattern(pattern string) *regexp.Regexp {
 	body := strings.TrimSuffix(pattern, "/")
@@ -186,11 +187,7 @@ func codeOwnersPattern(pattern string) *regexp.Regexp {
 	segments := strings.Split(body, "/")
 	for i, segment := range segments {
 		last := i == len(segments)-1
-		switch {
-		case segment == "**" && last:
-			re.WriteString(`.*`)
-			return regexp.MustCompile(re.String())
-		case segment == "**":
+		if segment == "**" && !last {
 			re.WriteString(`(?:[^/]+/)*`)
 			continue
 		}

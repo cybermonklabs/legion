@@ -176,6 +176,8 @@ func TestGithubStackCodeOwnersMatchAsGitHubDocuments(t *testing.T) {
 		{"a/**/b", "a/b", true},
 		{"a/**/b", "a/x/y/b", true},
 		{"a/**/b", "a/x/c", false},
+		{"docs/**", "docs/build-app/troubleshooting.md", true},
+		{"docs/**", "docs", false},
 		{"layer-?.txt", "merge-bot-stack-0123456789abcdef/group/layer-1.txt", true},
 		{"layer-?.txt", "merge-bot-stack-0123456789abcdef/group/layer-10.txt", false},
 		{"merge-bot-stack-*/", run, true},
