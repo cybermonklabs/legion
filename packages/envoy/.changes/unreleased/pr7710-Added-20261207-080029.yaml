@@ -9,8 +9,9 @@ body: |-
   name and by the GitHub ids of the repository and its owner (the token's `repository_id` and
   `repository_owner_id`), which Dispatch records when the default repository is set and, for a
   project with none, as every project has after this release's migration, reads through its own
-  GitHub App at boot and every 10 minutes after, never at a write, checked against every id
-  Dispatch recorded for that name before, so once they are recorded a repository another account
+  GitHub App at boot and every 10 minutes after, never at a write, checked against the ids
+  Dispatch recorded for that name before (every one its pull requests' stored texts hold, and the
+  latest one its visibility record holds), so once they are recorded a repository another account
   registers under the same name writes no result, and a name Dispatch never recorded an id for is
   taken as GitHub names it at that read: a
   `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml`; a pull
@@ -25,10 +26,12 @@ body: |-
   `pull_request_review` run among them), `WORKFLOW_NOT_CI`, `REPOSITORY_ID_NOT_THE_PROJECTS`
   (which names both ids), `DEFAULT_REPOSITORY_IDS_NOT_RECORDED` (Dispatch has no GitHub App,
   which writes no such result, or its read of the ids found one that disagrees with an id
-  recorded for the name before, or GitHub refused the App that read; its message names the set
-  of the same default repository that records them by hand,
+  recorded for the name before; its message names the set of the same default repository that
+  records them by hand,
   `dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'`),
-  `REPOSITORY_IDS_UNREADABLE` (Dispatch has not read the ids yet; the job writes again),
+  `REPOSITORY_IDS_UNREADABLE` (Dispatch has not read the ids yet, as while GitHub does not answer
+  or refuses the App the repository; a later read passes once it answers, and the job writes
+  again),
   `PULL_REQUEST_BASE_NOT_DEFAULT` (which names the base and the default branch, an empty
   `base_ref` of a `pull_request` token among them, with `DEFAULT_BRANCH_NOT_SHOWN` and
   `DEFAULT_BRANCH_UNREADABLE` where GitHub refuses or does not answer the read of the default

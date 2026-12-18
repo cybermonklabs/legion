@@ -10,11 +10,13 @@
 -- the ids in its transaction. A project with no row for its default, every project after this
 -- migration among them, gets one from Dispatch's fill, at boot and every interval after
 -- (api.RunDefaultRepositoryIDsFill), never from a CI job's write: the fill reads the ids through the
--- App, checks them against every id Dispatch recorded for that name before
--- (pull_request_texts.base_repo_id, github_repository_visibility.repository_id), and writes the ids
--- where none disagrees, or a refusal, and no ids, where one does or GitHub refuses the read for good.
--- A person's set replaces a refusal with the ids; the fill never does. The fill repeats so that a
--- GitHub failure at boot does not hold a project's writes until the next restart.
+-- App, checks them against the ids Dispatch recorded for that name before (every
+-- pull_request_texts.base_repo_id, and github_repository_visibility.repository_id, which keeps only
+-- the latest id read for the name), and writes the ids where none disagrees, or a refusal, and no
+-- ids, where one does. A read GitHub refuses or does not answer writes no row, and the next pass
+-- reads again, as an App installed or a suspension lifted later lets it pass. A person's set
+-- replaces a refusal with the ids; the fill never does. The fill repeats so that a GitHub failure
+-- at boot does not hold a project's writes until the next restart.
 -- The results route holds a CI job's GitHub Actions token's repository_id and repository_owner_id to
 -- the ids; a project with a refusal, or with no row yet, writes no result. A name Dispatch never
 -- recorded an id for is taken as GitHub names it at the fill.

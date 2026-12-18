@@ -781,10 +781,11 @@ func ProjectsOwingRepositoryIDs(ctx context.Context, q store.Queryer) ([]Project
 	return owing, nil
 }
 
-// KnownRepositoryIDs is every GitHub id Dispatch recorded for the repository named repository
-// before, compared without case: the base_repo_id of its pull requests' texts and the
-// repository_id of its visibility, distinct and in order. A repository keeps its id through a
-// rename, and one another account registers under the name has another.
+// KnownRepositoryIDs is the GitHub ids Dispatch recorded for the repository named repository
+// before, compared without case, distinct and in order: the base_repo_id of each of its pull
+// requests' texts, every one stored, and the repository_id of its visibility record, which keeps
+// only the latest id read for the name (an upsert). A repository keeps its id through a rename,
+// and one another account registers under the name has another.
 func KnownRepositoryIDs(ctx context.Context, q store.Queryer, repository string) ([]int64, error) {
 	rows, err := q.Query(ctx, `
 		select base_repo_id from pull_request_texts where lower(repo) = lower($1) and base_repo_id is not null

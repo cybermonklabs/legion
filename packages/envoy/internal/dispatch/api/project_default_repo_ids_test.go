@@ -131,14 +131,15 @@ func TestASetWhoseReadFailsKeepsTheIDsOfTheSameRepositoryAndDeletesThemOnAChange
 }
 
 // TestTheFillRecordsNoIDsGitHubDidNotAnswerOrAnIDDisagrees: for a project with no row of
-// recorded ids, a fill pass whose read GitHub does not answer (its 502) writes nothing, so the
-// job's write is 503 REPOSITORY_IDS_UNREADABLE, which asks for the write again. A pass whose read
-// answers an id other than one Dispatch recorded for that name before (here its visibility row,
-// as after another account registered the name) records a refusal and no ids, so the write is 409
-// DEFAULT_REPOSITORY_IDS_NOT_RECORDED naming both ids and the set that records them by hand. The
-// refusal stays through a later pass that finds no disagreement: the fill writes a project's row
-// once. A person's set of the same repository while GitHub answers records the ids, and the write
-// is stored.
+// recorded ids, a fill pass whose read GitHub does not answer (its 502), or refuses the App for
+// good (its 404, as for an App not installed on the repository), writes nothing, so the job's write
+// is 503 REPOSITORY_IDS_UNREADABLE, which asks for the write again: an App installed later lets
+// the next pass read. A pass whose read answers an id other than one Dispatch recorded for that
+// name before (here its visibility row, as after another account registered the name) records a
+// refusal and no ids, so the write is 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED naming both ids and
+// the set that records them by hand. That refusal stays through a later pass that finds no
+// disagreement: the fill writes a project's row once. A person's set of the same repository while
+// GitHub answers records the ids, and the write is stored.
 func TestTheFillRecordsNoIDsGitHubDidNotAnswerOrAnIDDisagrees(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -147,15 +148,17 @@ func TestTheFillRecordsNoIDsGitHubDidNotAnswerOrAnIDDisagrees(t *testing.T) {
 	write := func() *httptest.ResponseRecorder {
 		return rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead))
 	}
-	rig.github.mu.Lock()
-	rig.github.repositoryStatus = http.StatusBadGateway
-	rig.github.mu.Unlock()
-	fillPass(t, rig)
-	if refused := write(); refused.Code != http.StatusServiceUnavailable || decodeBody[refusalAnswer](t, refused).Code != "REPOSITORY_IDS_UNREADABLE" {
-		t.Fatalf("after a pass GitHub did not answer the write got %d %s, want 503 REPOSITORY_IDS_UNREADABLE", refused.Code, refused.Body.String())
-	}
-	if refusal := recordedRefusal(t, rig); refusal != "" {
-		t.Fatalf("a pass GitHub did not answer recorded the refusal %q, want nothing", refusal)
+	for _, status := range []int{http.StatusBadGateway, http.StatusNotFound} {
+		rig.github.mu.Lock()
+		rig.github.repositoryStatus = status
+		rig.github.mu.Unlock()
+		fillPass(t, rig)
+		if refused := write(); refused.Code != http.StatusServiceUnavailable || decodeBody[refusalAnswer](t, refused).Code != "REPOSITORY_IDS_UNREADABLE" {
+			t.Fatalf("after a pass GitHub answered %d the write got %d %s, want 503 REPOSITORY_IDS_UNREADABLE", status, refused.Code, refused.Body.String())
+		}
+		if refusal := recordedRefusal(t, rig); refusal != "" {
+			t.Fatalf("a pass GitHub answered %d recorded the refusal %q, want nothing", status, refusal)
+		}
 	}
 	rig.github.mu.Lock()
 	rig.github.repositoryStatus = 0
@@ -187,7 +190,7 @@ func TestTheFillRecordsNoIDsGitHubDidNotAnswerOrAnIDDisagrees(t *testing.T) {
 
 // TestWithNoGitHubAppTheRefusalNamesNoStep: a Dispatch with no GitHub App records no ids, and
 // its refusal of a GitHub Actions token's result says so and names no set, since no set would
-// record them; the refusal of a recorded refusal names the set.
+// record them.
 func TestWithNoGitHubAppTheRefusalNamesNoStep(t *testing.T) {
 	t.Parallel()
 	var refusal *apiError

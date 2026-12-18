@@ -184,12 +184,13 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 //     and the token's repository_id and repository_owner_id are the ids Dispatch recorded of that
 //     repository and its owner (403 REPOSITORY_ID_NOT_THE_PROJECTS naming both ids): recorded when
 //     a person set the default, or, for a project with none, by Dispatch's fill at boot and every
-//     interval after, read through its own GitHub App and checked against every id Dispatch
+//     interval after, read through its own GitHub App and checked against the ids Dispatch
 //     recorded for that name before (RunDefaultRepositoryIDsFill). The route never reads GitHub for
 //     them, and a token's claims never supply them. 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED where
-//     Dispatch has no App, or the fill recorded a refusal (an id that disagrees, or GitHub
-//     refusing the read for good), naming the set that records them by hand; 503
-//     REPOSITORY_IDS_UNREADABLE where the fill has not read them yet (defaultRepositoryIDsRefusal).
+//     Dispatch has no App, or the fill recorded a refusal (an id that disagrees), naming the set
+//     that records them by hand; 503 REPOSITORY_IDS_UNREADABLE where the fill has not read them
+//     yet, as while GitHub does not answer or refuses the App the repository
+//     (defaultRepositoryIDsRefusal).
 //     So a repository another account registers under a name Dispatch has seen with another id
 //     writes no result, and once recorded the ids are never read again; a name Dispatch never saw
 //     is taken as GitHub names it at the fill (project_default_repository.go);

@@ -613,8 +613,8 @@ func TestTheFillRecordsAProjectsMissingIDsAndAWriteNeverReadsThem(t *testing.T) 
 // ci.yaml, and a job_workflow_ref at another ref than the run's; a run of another repository than
 // the project's default, a run of the default repository's name whose repository_id or
 // repository_owner_id is not the one Dispatch recorded when the default was set, as a repository
-// another account registers under that name has, and a run of a project whose fill refused to
-// record ids, whose refusal names the set that records them by hand; a pull request into another
+// another account registers under that name has, and a run of a project whose fill GitHub refused
+// the App the read, which records nothing, so the fill reads again; a pull request into another
 // branch than the repository's default branch,
 // a pull_request token with an empty base_ref, and a pull request whose repository GitHub refuses
 // Dispatch for good or does not answer for, so its default branch is not read; a result for
@@ -673,11 +673,11 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			changes: []func(map[string]any){pullRequest, set("repository_owner_id", "351170128")},
 			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_ID_NOT_THE_PROJECTS",
 			says: "this token's run is of the repository 1146927990 owned by 351170128"},
-		{name: "a run of a project whose fill recorded a refusal, GitHub refusing the App the read", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+		{name: "a run of a project whose fill GitHub refused the App the read", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
 			github: func(g *specGitHub) { g.repositoryStatus = http.StatusNotFound },
 			before: func(t *testing.T, rig *actionsResultsRig) { forgetDefaultRepositoryIDs(t, rig); fillPass(t, rig) },
-			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusConflict, code: "DEFAULT_REPOSITORY_IDS_NOT_RECORDED",
-			says: `record its ids by hand with a set of the same default repository while GitHub answers: dispatch api --method PUT --path /api/v1/projects/LEGION/default-repository --body '{"repo":"` + actionsRepository + `"}'`},
+			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusServiceUnavailable, code: "REPOSITORY_IDS_UNREADABLE",
+			says: "refuses Dispatch's GitHub App the repository (an App not installed there, or suspended)"},
 		{name: "a pull request into another branch than the default branch", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest, set("base_ref", "feature")},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "PULL_REQUEST_BASE_NOT_DEFAULT",
 			says: `this token's pull request is into the branch "feature", and the default branch of ` + actionsRepository + ` is "main"`},

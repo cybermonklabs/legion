@@ -95,17 +95,21 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the setup,
      LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes
      for the family, which test-times measures as all of a leg's time outside its test step (the
-     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit
-     is that limit less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses
-     the selection), and the leg's entry carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s
-     before it, in a job container too, where the runner's signal at the limit reaches no process
-     of the step, and the step ends `failure`, so the evidence, upload and verdict steps after it
-     still run. On a run that owes the daily pair, whose run from nothing follows the evidence step,
-     that step gets a limit of its own: the table's pair limit less the ordinary limit, and at least
-     its run's own estimate (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within
-     MAX_MINUTES and at least 2 (a shorter one refuses the selection); the leg's limit is the
-     ordinary limit plus the daily step's. GitHub cancels a leg that runs past its own limit, which
-     then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
+     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. A leg of a job that ends
+     with ci.yaml's results step (RESULTS_JOBS: test-arm64 and test-x86_64) takes that step's
+     RESULTS_STEP_MINUTES on top of its limit, still within MAX_MINUTES. The test step's own limit
+     is the leg's limit less its setup, LEG_TAIL_MINUTES and, on such a leg, RESULTS_STEP_MINUTES,
+     at least 2 minutes (a shorter one refuses the selection), so below MAX_MINUTES the results
+     step's minutes do not shorten the test step. The leg's entry carries that step limit as
+     step_minutes: ci-leg.sh interrupts Bazel 60 s before it, in a job container too, where the
+     runner's signal at the limit reaches no process of the step, and the step ends `failure`, so
+     the evidence, upload and verdict steps after it still run. On a run that owes the daily pair,
+     whose run from nothing follows the evidence step, that step gets a limit of its own: the
+     table's pair limit less the ordinary limit, and at least its run's own estimate
+     (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within MAX_MINUTES and at least 2 (a
+     shorter one refuses the selection); the leg's limit is the ordinary limit plus the daily
+     step's, and on such a leg RESULTS_STEP_MINUTES. GitHub cancels a leg that runs past its own
+     limit, which then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the

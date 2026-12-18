@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -35,13 +34,15 @@ import (
 // the repository the project holds already keeps the row it holds, and a change or a clear deletes
 // it. A project with no row for its default, every project after the migration that added the
 // table among them, gets one from Dispatch's fill (RunDefaultRepositoryIDsFill) at boot and every
-// DefaultRepositoryIDsFillInterval after: the ids, checked against every id Dispatch recorded for
-// that name before, or a refusal where one disagrees or GitHub refuses the read for good. A CI
-// job's write never reads GitHub for them. The results route holds the job's GitHub Actions token
-// to the ids (recordActionsTokenResult), so a repository another account registers under a name
-// Dispatch has seen with another id writes no result; a name it never saw is taken as GitHub names
-// it at the fill. A set of the same repository while GitHub answers records the ids by hand,
-// a project the fill refused among them:
+// DefaultRepositoryIDsFillInterval after: the ids, where they agree with the ids Dispatch recorded
+// for that name before (specresults.KnownRepositoryIDs), or a refusal where one disagrees. A read
+// GitHub refuses or does not answer writes no row, and the next pass reads again, as an App
+// installed or a suspension lifted later lets it pass. A CI job's write never reads GitHub for
+// them. The results route holds the job's GitHub Actions token to the ids
+// (recordActionsTokenResult), so a repository another account registers under a name Dispatch has
+// seen with another id writes no result; a name it never saw is taken as GitHub names it at the
+// fill. A set of the same repository while GitHub answers records the ids by hand, a project the
+// fill refused among them:
 //
 //	dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'
 
@@ -166,8 +167,8 @@ func RunDefaultRepositoryIDsFill(ctx context.Context, deps Deps) {
 // no row for it (specresults.ProjectsOwingRepositoryIDs), it reads the ids through the App
 // (readDefaultRepositoryIDs), outside any lock, and writes the ids or a refusal under the project's
 // owner lock where the project still defaults to the repository and still holds no row for it
-// (specresults.FillDefaultRepositoryIDs). A read GitHub does not answer writes nothing, and the next
-// pass reads again. It logs each row it writes and each read that failed.
+// (specresults.FillDefaultRepositoryIDs). A read GitHub refuses or does not answer writes nothing,
+// and the next pass reads again. It logs each row it writes and each read that failed.
 func (s *server) fillDefaultRepositoryIDs(ctx context.Context) {
 	owing, err := specresults.ProjectsOwingRepositoryIDs(ctx, s.deps.Store.Pool)
 	if err != nil {
@@ -177,7 +178,7 @@ func (s *server) fillDefaultRepositoryIDs(ctx context.Context) {
 	for _, project := range owing {
 		ids, refusal, err := s.readDefaultRepositoryIDs(ctx, project.Repo)
 		if err != nil {
-			s.log().Warn("dispatch: GitHub did not answer the read of a default repository's ids; the next pass reads again",
+			s.log().Warn("dispatch: GitHub refused or did not answer the read of a default repository's ids; the next pass reads again",
 				"project", project.Project, "repository", project.Repo, "error", err)
 			continue
 		}
@@ -197,19 +198,15 @@ func (s *server) fillDefaultRepositoryIDs(ctx context.Context) {
 }
 
 // readDefaultRepositoryIDs reads GitHub's ids of repo and of its owner through the App, and checks
-// the repository's against every id Dispatch recorded for that name before
-// (specresults.KnownRepositoryIDs). It answers the ids where none disagrees; or a refusal, why
+// the repository's against the ids Dispatch recorded for that name before
+// (specresults.KnownRepositoryIDs). It answers the ids where none disagrees; a refusal, why
 // Dispatch records none, where one disagrees, as when another account registered the name after a
-// repository Dispatch read under it, or where GitHub refuses the App the read for good (its 403 or
-// 404, an App not installed or suspended, or an App with no key); or err where GitHub did not
-// answer, which a later pass reads again.
+// repository Dispatch read under it; or err where the read failed, GitHub refusing the App for
+// good among them (its 403 or 404, an App not installed or suspended): an App installed or a
+// suspension lifted later can pass, so a later pass reads again.
 func (s *server) readDefaultRepositoryIDs(ctx context.Context, repo string) (*githubapp.RepositoryIDs, string, error) {
 	read, err := s.readRepositoryIDs(ctx, repo)
-	switch {
-	case errors.Is(err, githubapp.ErrRepositoryUnreadable), errors.Is(err, githubapp.ErrNoInstallation),
-		errors.Is(err, githubapp.ErrInstallationSuspended), errors.Is(err, githubapp.ErrNoAppKey):
-		return nil, fmt.Sprintf("GitHub refuses Dispatch's GitHub App the read of %s (%v)", repo, err), nil
-	case err != nil:
+	if err != nil {
 		return nil, "", err
 	}
 	known, err := specresults.KnownRepositoryIDs(ctx, s.deps.Store.Pool, repo)
@@ -244,8 +241,8 @@ func (s *server) defaultRepositoryIDsRefusal(project, repo, refusal string) erro
 			repo, project, refusal, repo, project, repo)
 	}
 	return errorf(apicode.RepositoryIDsUnreadable,
-		"Dispatch has not yet read GitHub's ids of %s, the default repository of project %s: it reads them at boot and every %s after, never at a write, so the result was not judged; write it again",
-		repo, project, DefaultRepositoryIDsFillInterval)
+		"Dispatch has not yet read GitHub's ids of %s, the default repository of project %s: it reads them at boot and every %d minutes after, never at a write, and GitHub has not answered that read yet or refuses Dispatch's GitHub App the repository (an App not installed there, or suspended). The result was not judged; write it again once the read passes",
+		repo, project, int(DefaultRepositoryIDsFillInterval/time.Minute))
 }
 
 // writeProjectDefaultRepository stores repo, nil for none, as the default repository of the
