@@ -48,7 +48,7 @@ func (h *claimFailures) applied() []intake.ClaimFailed {
 // staleRegistration), which fails the claim under stale_plugin with its launch failures at the
 // limit. The hook the fact travels is the daemon's own, as the boot's attach wires it
 // (claimDurableState, applyTerminal), limits included.
-func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
+func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
@@ -100,5 +100,64 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	})
 	if len(applied) != 1 || applied[0] != want {
 		t.Fatalf("the workflow was told %+v, want exactly %+v: the cause, the counters the failure left and the limits they ran out against travel with the sentence", applied, want)
+	}
+}
+
+// A phase worker's failed claim holds nothing: the workflow core owes its step's entry again
+// (worker_lost, INFRA-3570 S6), whose start reaches the claim as the workflow's own retry
+// (RequestRetry). That retry leaves the hour of the claim's failed launches, so a claim whose
+// launches failed launch_failure_limit times within the hour is not launched: the supervisor holds
+// the launch for its failed launches, with its reason (WakeLaunchHeld, launchFailureHoldLine), and
+// fails nothing, so the workflow is told the failure once and nothing more, and its architect reads
+// one worker-died.
+func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ctx := context.Background()
+	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.PluginRelaunchable = true
+	sup.deps.Limits = limits
+	facts := &claimFailures{}
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), handlers: []intake.Handler{facts}, log: quietLogger()}
+	w.attach(&supervision{supervisor: sup, log: quietLogger()})
+
+	const issue = "LEGION-208"
+	planner, err := claim.NewToken("legion", issue, claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+		t.Fatalf("spawn the planner: %v", err)
+	}
+	for range 3 {
+		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
+			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
+			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
+		}
+	}
+	if state := machine.Claim().State; state != supervise.StateFailed {
+		t.Fatalf("the planner is %s after its launches failed to the limit, want %s: the case proves nothing", state, supervise.StateFailed)
+	}
+	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
+
+	// The workflow's start of the entry it owes again: its own retry, which no person asked.
+	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: planner}); err != nil {
+		t.Fatalf("the workflow's retry of the failed planner: %v", err)
+	}
+	if wake := machine.WaitingWake(); wake == nil || wake.Kind != supervise.WakeLaunchHeld {
+		t.Fatalf("the retried planner waits on %+v, want its launch held for its failed launches (%s)", wake, supervise.WakeLaunchHeld)
+	}
+	if state := machine.Claim().State; state == supervise.StateFailed {
+		t.Fatalf("the held planner is %s, want it waiting to launch: the hold fails nothing", state)
+	}
+	if got := facts.applied(); len(got) != 1 {
+		t.Fatalf("the workflow was told %d failures of the planner, want one: the hold at the bound tells no one more", len(got))
 	}
 }
