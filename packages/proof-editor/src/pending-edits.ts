@@ -601,11 +601,14 @@ function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey): boolea
 
 /**
  * Keeps each of `rows`, under its key, in this tab's memory as a row of this build's form of
- * document `artifactId` that parks: no page sends it, and the person can read and discard it. A
- * key this tab already keeps is left as it is. Each row names `deleteCount` and what `writer`
- * names, as `openPendingEdits` writes them, and each store of the document reads its rows again.
- * IndexedDB may hold a row under the same key, which the writable admission of a page of this tab
- * parks and does not send (`parkedInMemory`), and which the kept rows list once.
+ * document `artifactId` that parks: no page sends it, the person can read and discard it, and a
+ * reload loses it. A refusal keeps here each refused edit it could not park in IndexedDB, because
+ * the edit's write failed, the store could not be read or the store did not take the park. A key
+ * this tab already keeps is left as it is. Each row names `deleteCount` and what `writer` names,
+ * as `openPendingEdits` writes them, and each store of the document reads its rows again.
+ * IndexedDB may hold a row under the same key, unparked: the writable admission of a page of this
+ * tab parks that row and does not send it (`parkedInMemory`), and until then the kept rows list
+ * the key once, as parked, and a store counts it as kept.
  */
 export function keepInMemory(
   artifactId: string,
