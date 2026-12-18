@@ -608,12 +608,38 @@ go_module_proxy_repository(
 )
 
 # The modules go-licenses links, as tools/pinned/go-licenses pins them: a tree of their own, which
-# //packages/envoy:merge_window_image hands its image build in place of a module proxy, so that
-# build reads no proxy.golang.org or sum.golang.org, and the shared tree every go-tool test holds
-# neither carries their zips nor changes its key when go-licenses is raised.
+# the image targets //packages/envoy:merge_window_image and //packages/envoy:smoke_image hand their
+# builds in place of a module proxy, so those builds read no proxy.golang.org or sum.golang.org,
+# and the shared tree every go-tool test holds neither carries their zips nor changes its key when
+# go-licenses is raised.
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
     srcs = ["@@//tools:pinned_go_licenses"],
+)
+
+# The modules a build of packages/envoy alone reads (GOWORK=off), which //packages/envoy:smoke_image
+# hands the listener image's `go mod download` in place of a module proxy: a tree of its own, a
+# fraction of the shared one, which also holds the other workspace modules'.
+go_module_proxy_repository(
+    name = "go_module_proxy_envoy",
+    srcs = [
+        "@@//packages/envoy:go.mod",
+        "@@//packages/envoy:go.sum",
+    ],
+)
+
+# The modules a build of packages/envoy/infra alone reads (GOWORK=off, with the envoy module its
+# replace names), which //packages/envoy/infra/host/heldportwrapper:heldport_image hands the
+# held-port wrapper's `go build` in place of a module proxy. The action also downloads the envoy
+# module's own, whose go.mod and go.sum the infra build reads through that replace.
+go_module_proxy_repository(
+    name = "go_module_proxy_envoy_infra",
+    srcs = [
+        "@@//packages/envoy:go.mod",
+        "@@//packages/envoy:go.sum",
+        "@@//packages/envoy/infra:go.mod",
+        "@@//packages/envoy/infra:go.sum",
+    ],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
