@@ -48,6 +48,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
 	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
 	case "", "off":
 		boot.MergeBotRetryRecord = "off"
