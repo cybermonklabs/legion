@@ -5,8 +5,8 @@
 # archive is one that the workflow publishing its repository's releases attested, in a run on the
 # ref it publishes from (dispatch://INFRA-8091, R4).
 #
-# A row's pin is the release it names, github:<owner>/<repo>@<version> as github_pin below
-# reads it, and the binary its `digest` holds. Where neither moved from the base commit in either
+# A row's pin is the release it names, github:<owner>/<repo>@<version> as pin_of below
+# prints it, and the binary its `digest` holds. Where neither moved from the base commit in either
 # row, it says so and reads nothing more: no archive and no attestation. Where one moved, the row
 # must name `signer_workflow`, the path of that workflow in <owner>/<repo>, and `source_ref`, the
 # ref its runs publish from; a changed row that names either not at all, or in another shape, fails
@@ -14,13 +14,13 @@
 # address, held to the row's `primary_digest` (ci_tools_fetch_primary), and runs
 #   gh attestation verify <archive> --repo <owner>/<repo> \
 #     --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> \
-#     --source-ref <source_ref>
+#     --source-ref <source_ref> --deny-self-hosted-runners
 # --cert-identity compares the certificate's whole SubjectAlternativeName, the workflow and the ref
 # its run was on, where gh 2.98.0's --signer-workflow accepts any workflow whose path begins with
 # the one named (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb), and
 # --source-ref is the ref the run was started on. A read that fails is followed by one more,
-# `--repo <owner>/<repo> --source-ref <source_ref> --format json`, which says why, so each failure
-# names its cause, naming the row:
+# `--repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`,
+# which says why, so each failure names its cause, naming the row:
 #   - a release with no attestation of that archive: GitHub's attestations API answers 404 for the
 #     archive's digest, and the message names the release and says it has none, for a person to
 #     decide that release;
@@ -38,10 +38,10 @@
 #
 # The base is the commit the run is measured against, the targets job's base.txt
 # (.github/ci-notes/ci-job-targets.md#the-comparison-base). That job has already fetched HEAD's
-# and main's history without files; where the checkout still lacks the base it is fetched from
-# origin without blobs, one commit deep, and the manifest's one blob is fetched when it is read.
-# Both fetches print git's and the server's text inside a stop-commands block (guarded), so a line
-# the server sent is text to the runner and never a workflow command.
+# and main's history without files (fetch-main-history.sh), so the checkout holds the base, and
+# the manifest's one blob is fetched from origin when it is read. That read prints git's and the
+# server's text inside a stop-commands block (guarded), so a line the server sent is text to the
+# runner and never a workflow command.
 # gh reads GH_TOKEN, the job's token, and a read that token is refused fails the step.
 # .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
 # the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
@@ -80,21 +80,15 @@ first_line() {
   printf '%s\n' "${line//$'\r'/ }"
 }
 
-if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  # One commit deep into a shallow checkout; a full clone stays whole.
-  depth=()
-  [ "$(git rev-parse --is-shallow-repository)" = false ] || depth=(--depth=1)
-  guarded git fetch --quiet "${depth[@]}" --filter=blob:none --no-tags origin "$base"
-fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-# A fetch without blobs leaves the manifest's blob for git show, which fetches it from origin.
+# The checkout holds no blobs, so git show fetches the manifest's blob from origin.
 guarded git show "$base:$manifest" > "$scratch/base-ci-tools.yaml"
 
-# github_pin <row>: that row's tool as github:<owner>/<repo>@<version>, the repository of the first
-# of the row's `primary` and `mirror_from` that is a GitHub release-asset address, at the row's
-# version, whose tag is `v` and the version; the worker image's JJ_TOOL names jj the same way.
-github_pin() {
+# github_repo <row>: the <owner>/<repo> of that row's release, from the first of the row's `primary`
+# and `mirror_from` that is a GitHub release-asset address, whose tag must be `v` and the row's
+# version; the worker image's JJ_TOOL names jj by the same repository and version.
+github_repo() {
   local row=$1 version field address
   version=$(ci_tools_field "$row" version) || return 1
   for field in primary mirror_from; do
@@ -104,7 +98,7 @@ github_pin() {
       echo "::error::jj-pin-attestation: $row: the row's $field names the tag ${BASH_REMATCH[2]}, and its version is $version, whose tag is v$version" >&2
       return 1
     fi
-    printf 'github:%s@%s\n' "${BASH_REMATCH[1]}" "$version"
+    printf '%s\n' "${BASH_REMATCH[1]}"
     return 0
   done
   echo "::error::jj-pin-attestation: $row: the row names no GitHub release asset in its primary or mirror_from, so it pins no github:<owner>/<repo>@<version>" >&2
@@ -114,12 +108,13 @@ github_pin() {
 # pin_of <manifest> <row>: that row's pin in that manifest, `github:<owner>/<repo>@<version>` and
 # the binary's sha256, or nothing where the manifest holds no row of that name.
 pin_of() {
-  local file=$1 row=$2 listed tool digest
+  local file=$1 row=$2 listed repo version digest
   listed=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
   grep -qxF -- "$row" <<<"$listed" || return 0
-  tool=$(CI_TOOLS_MANIFEST=$file github_pin "$row")
+  repo=$(CI_TOOLS_MANIFEST=$file github_repo "$row")
+  version=$(CI_TOOLS_MANIFEST=$file ci_tools_field "$row" version)
   digest=$(CI_TOOLS_MANIFEST=$file ci_tools_digest "$row")
-  printf '%s, binary sha256 %s\n' "$tool" "$digest"
+  printf 'github:%s@%s, binary sha256 %s\n' "$repo" "$version" "$digest"
 }
 
 changed=()
@@ -170,10 +165,9 @@ no_attestation() {
 
 failed=0
 for row in "${changed[@]}"; do
-  tool=$(github_pin "$row")
-  repo=${tool#github:}
-  repo=${repo%@*}
-  version=${tool##*@}
+  repo=$(github_repo "$row")
+  version=$(ci_tools_field "$row" version)
+  tool="github:$repo@$version"
   workflow=$(field_of "$row" signer_workflow)
   ref=$(field_of "$row" source_ref)
   identity="https://github.com/$repo/$workflow@$ref"

@@ -1,7 +1,7 @@
 # What `gh attestation verify` answered, for jj-pin-attestation.test.sh
 
 These files hold the shapes of `gh attestation verify` that `.github/scripts/jj-pin-attestation.sh` reads, which the stand-in gh of the harness `.github/scripts/jj-pin-attestation.test.sh` answers with.
-The script makes one read, `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>`, and where that read fails with an attestation present, a second, `gh attestation verify <archive> --repo <owner>/<repo> --source-ref <source_ref> --format json`, which says why.
+The script makes one read, `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref> --deny-self-hosted-runners`, and where that read fails with an attestation present, a second, `gh attestation verify <archive> --repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`, which says why. The captures below were made without `--deny-self-hosted-runners`, which refuses none of them: every captured attestation was made on a GitHub-hosted runner.
 The implementer of INFRA-8091 captured them on 2026-12-07 with gh 2.98.0 (`/usr/local/bin/gh`, the real gh), from a shell whose standard output and standard error were files, as a step's are.
 Each shape is three files: `<shape>.out` is what gh printed on standard output, `<shape>.err` what it printed on standard error, and `<shape>.status` its exit status.
 Where a shape lists more than one command below, each of them printed exactly these bytes (`cmp` of the captures).

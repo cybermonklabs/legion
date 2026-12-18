@@ -3,15 +3,15 @@
 # archive with its attestation: a pin that did not change from the base reads nothing, and a
 # changed one is fetched by its release download address, held to its row and verified with
 # `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity
-# https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>`,
-# the workflow and the ref its row names.
+# https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>
+# --deny-self-hosted-runners`, the workflow and the ref its row names.
 #
-# Each case clones a fixture origin one commit deep at the head (over file://, so git honours
-# --depth), the shallowest checkout the step can find, with a base commit below it whose
-# .github/ci-tools.yaml holds the case's base rows, and runs the real script and the real
-# .github/scripts/ci-tools.sh from that checkout with the base's sha, as the step does. So every
-# case fetches the base from origin
-# first. The rows' release archives are small tarballs this file builds, served over file://
+# Each case clones a fixture origin at the head with its whole history and no blobs
+# (--filter=blob:none), as the targets job's checkout is once fetch-main-history.sh has run, with a
+# base commit below the head whose .github/ci-tools.yaml holds the case's base rows, and runs the
+# real script and the real .github/scripts/ci-tools.sh from that checkout with the base's sha, as
+# the step does. So every case fetches the base's manifest blob from origin first. The rows'
+# release archives are small tarballs this file builds, served over file://
 # through the helper's CI_TOOLS_GITHUB_BASE seam, and a stand-in curl first on PATH records each
 # address it is handed before it runs the real curl.
 # A stand-in `gh` first on PATH answers `gh attestation verify` as gh 2.98.0 answers it for the
@@ -210,18 +210,18 @@ ROW
 }
 
 # run_case <name> <attestation> <base rows: repo version shape workflow ref> <head rows: repo
-# version shape workflow ref>: the origin's base and head commits, the checkout one commit deep at
-# the head, and one run of the script there with the base's sha, the stand-in gh answering for the
-# attestation given. Sets `out`, `status`, `gh_calls` and `curl_calls`.
+# version shape workflow ref>: the origin's base and head commits, the checkout of the head with
+# their whole history and no blobs, and one run of the script there with the base's sha, the
+# stand-in gh answering for the attestation given. Sets `out`, `status`, `gh_calls` and
+# `curl_calls`.
 run_case() {
   local name=$1 attestation=$2 origin checkout base
   shift 2
   origin="$work/$name/origin.git"
   checkout="$work/$name/checkout"
   git_fixture init -q --bare "$origin"
-  # GitHub serves any commit reachable from a ref by its sha, and a blob of it to a fetch without
-  # blobs; a bare repository serves only its tips, and filters nothing, unless told.
-  git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
+  # GitHub serves a blob to a partial clone's lazy fetch; a bare repository filters nothing unless
+  # told.
   git_fixture -C "$origin" config uploadpack.allowFilter true
   git_fixture init -q "$work/$name/author"
   mkdir -p "$work/$name/author/.github"
@@ -232,7 +232,7 @@ run_case() {
   rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
   git_fixture -C "$work/$name/author" commit -q -am head
   git_fixture -C "$work/$name/author" push -q "$origin" HEAD:refs/heads/main
-  git_fixture clone -q --depth 1 --branch main "file://$origin" "$checkout"
+  git_fixture clone -q --filter=blob:none --branch main "file://$origin" "$checkout"
   mkdir -p "$checkout/.github/scripts" "$work/$name/runner-temp"
   cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$checkout/.github/scripts/"
   printf '%s\n' "$attestation" > "$work/stage/attestation"
