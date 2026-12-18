@@ -984,7 +984,7 @@ jobs:
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]
-    if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml

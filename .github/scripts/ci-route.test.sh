@@ -1289,13 +1289,14 @@ class EmptyLegs(unittest.TestCase):
 
 
 class DailyPair(unittest.TestCase):
-    def spellings(self, document, case):
+    def spellings(self, document, case, targets="success"):
         evaluator = Evaluator(case.context(document))
         daily = next(step for step in document["jobs"]["test-arm64"]["steps"]
                      if "ci-leg.sh daily" in str(step.get("run", "")))
+        report = Evaluator({**case.context(document), "needs": {"targets": {"result": targets}}})
         return {"CI_DAILY_PAIR": evaluated_env(document, evaluator)["CI_DAILY_PAIR"] == "true",
                 "the daily step": runs(daily, evaluator, "the daily step"),
-                "daily-report": runs(document["jobs"]["daily-report"], evaluator, "daily-report")}
+                "daily-report": runs(document["jobs"]["daily-report"], report, "daily-report")}
 
     def test_the_three_agree_on_every_case(self):
         document = load(CI_TEXT)
@@ -1310,6 +1311,20 @@ class DailyPair(unittest.TestCase):
         case = next(case for case in CASES if case.name == "train with daily-comparison")
         self.assertEqual(self.spellings(broken, case),
                          {"CI_DAILY_PAIR": True, "the daily step": False, "daily-report": True})
+
+    def test_the_report_needs_a_targets_that_succeeded(self):
+        # A targets that failed or refused the run wrote no selection for the report to compare.
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.event != "schedule" and not case.inputs.get("daily-comparison"):
+                continue
+            for targets in ("failure", "cancelled", "skipped"):
+                with self.subTest(case=case.name, targets=targets):
+                    self.assertFalse(self.spellings(document, case, targets)["daily-report"])
+        broken = mutate((" && needs.targets.result == 'success' && (github.event_name == 'schedule'",
+                         " && (github.event_name == 'schedule'"))
+        case = next(case for case in CASES if case.name == "named test-arm64 with daily-comparison")
+        self.assertTrue(self.spellings(broken, case, "failure")["daily-report"])
 
 
 
