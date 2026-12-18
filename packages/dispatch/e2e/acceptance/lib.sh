@@ -537,9 +537,9 @@ carries() {
 }
 
 # container_log [FLAG...] TERM...: the entries of production's container logs in Dispatch's
-# namespace that each TERM of a Logging filter matches as well, from `gcloud logging read` with each
-# FLAG (each starts with `--`, as `--format=...`) into $work/log. A read that fails ends the look,
-# which cannot measure.
+# namespace, LOGGING_NAMESPACE or else `dispatch`, that each TERM of a Logging filter matches as
+# well, from `gcloud logging read` with each FLAG (each starts with `--`, as `--format=...`) into
+# $work/log. A read that fails ends the look, which cannot measure.
 container_log() {
   local filter
   local -a flags=()
@@ -548,7 +548,7 @@ container_log() {
     shift
   done
   printf -v filter '%s AND ' 'resource.type="k8s_container"' \
-    'resource.labels.namespace_name="dispatch"' "$@"
+    "resource.labels.namespace_name=\"${LOGGING_NAMESPACE:-dispatch}\"" "$@"
   gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" "${flags[@]}" \
     >"$work/log" 2>"$work/gcloud" </dev/null ||
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
