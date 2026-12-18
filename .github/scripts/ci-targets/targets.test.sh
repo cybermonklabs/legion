@@ -615,19 +615,22 @@ class Routes(unittest.TestCase):
     def test_a_change_to_what_the_run_executes_selects_the_tests_no_merge_group_runs(self):
         # A change that touches a file a run of ci.yaml executes selects, on a pull request, the
         # tests the graph says it reaches and the tests tagged merge-group-excluded, which no merge
-        # group runs (e2e_ask_card here): the merge group runs every other test under the change's
-        # own ci.yaml. No other test: not the unreached x86_64, browser and image tests, which the
-        # rule selected before.
+        # group runs (e2e_ask_card here, and dispatch_twobuild_newest_release_test, which the
+        # pull-request route then leaves out as merge-group-placement): the merge group runs every
+        # other test under the change's own ci.yaml. No other test: not the unreached x86_64, browser
+        # and image tests, which the rule selected before.
         ask_card = "//packages/dispatch:e2e_ask_card"
+        newest = "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"
         for path in [*EXECUTED, *EXECUTION_DATA]:
             graph = Graph()
             graph.change(path)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertTrue(any(query.startswith("let t = tests(//...) in") for query in graph.queries()), path)
             population = next(query for query in graph.queries() if query.startswith("let t = tests(set("))
-            self.assertTrue(population.startswith(f'let t = tests(set("//a:arm_test" "{ask_card}"))'), population)
+            self.assertTrue(population.startswith(f'let t = tests(set("//a:arm_test" "{ask_card}" "{newest}"))'),
+                            population)
             self.assertIn(path, graph.stderr, path)
-            self.assertIn(f"1 of them not reached already: {ask_card}", graph.stderr, path)
+            self.assertIn(f"2 of them not reached already: {ask_card}, {newest}", graph.stderr, path)
             self.assertSelected(graph, ["//a:arm_test"], [ask_card], [])
         # Such a test that the change reaches anyway is selected once, and added by nothing.
         reached = Graph()
@@ -635,7 +638,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(reached.select("pull_request", impacted=["//a:arm_test", ask_card]).returncode, 0,
                          reached.stderr)
         self.assertSelected(reached, ["//a:arm_test"], [ask_card], [])
-        self.assertIn("0 of them not reached already", reached.stderr)
+        self.assertIn(f"1 of them not reached already: {newest}", reached.stderr)
         # The added tests are no answer of bazel-diff's: a change to what the run executes whose
         # impacted targets hold no test is still UNKNOWN and refused, as any other change is.
         blind = Graph()
@@ -685,8 +688,8 @@ class Routes(unittest.TestCase):
         self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
         self.assertSelected(graph, ["//a:arm_test", "//d:base_test", "//d:registry_test"],
                             [ask_card, "//d:fuzz_test", "//d:kept_test"], [])
-        self.assertIn("5 of them not reached already: //d:base_test, //d:fuzz_test, //d:kept_test, //d:registry_test, "
-                      f"{ask_card}", graph.stderr)
+        self.assertIn("6 of them not reached already: //d:base_test, //d:fuzz_test, //d:kept_test, //d:registry_test, "
+                      f"{ask_card}, //packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test", graph.stderr)
         other = Graph(fixture)
         other.change("a/a_test.go")
         self.assertEqual(other.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, other.stderr)
