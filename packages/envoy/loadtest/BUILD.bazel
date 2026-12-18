@@ -6,12 +6,15 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
-# The loop seed's database rows (loopTestPG, loopseed_write_test.go): they need a Postgres that no
-# CI configuration gives this package, so loadtest_test skips them and they run only in
-# loadtest_seed_db_test, tagged manual, so no CI run reports their skip as a pass.
+# Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
+# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
+# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
+# and ci-excluded, so no CI run reports their skip as a pass.
 # keep
 LOOPSEED_DB = [
     "TestLoopSeedCheckLive",
+    "TestLoopSeedExportCountsWhatItCouldNotFill",
+    "TestLoopSeedExportFromAWrittenSeed",
     "TestLoopSeedReadsPublicUnderAShadowingUserSchema",
     "TestLoopSeedWriteLiveResume",
     "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
@@ -322,7 +325,10 @@ go_test_part(
     ],
     env = {},
     env_inherit = ["LEGION_TEST_PG_DSN"],
-    tags = ["manual"],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
