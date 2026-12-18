@@ -156,11 +156,11 @@ var rebuildWrongBuilds = []wrongBuild{
 	{"settle-too-short", []substitution{{upkeepConfig,
 		"\tNamedSettle = 10 * time.Minute\n",
 		"\tNamedSettle = Interval\n"}}},
-	// A process stamps only while it makes the passes, so a server whose ticks never come first in a
-	// pass's period never stamps the tables its setting names.
-	{"stamps-only-when-passing", []substitution{{upkeepWorker,
-		"\tgo u.stampEvery(ctx, u.config.Interval)\n\tif u.config.NoPasses {\n\t\treturn\n\t}\n",
-		"\tif u.config.NoPasses {\n\t\treturn\n\t}\n\tgo u.stampEvery(ctx, u.config.Interval)\n"}}},
+	// A process stamps the tables its setting names only at the start of each of its own passes,
+	// so a server whose ticks never come first in a pass's period never stamps them.
+	{"stamps-only-when-passing", []substitution{
+		{upkeepWorker, "\tgo u.stampEvery(ctx, u.config.Interval)\n", ""},
+		{upkeepWorker, "func (u *Upkeep) Pass(ctx context.Context) {\n", "func (u *Upkeep) Pass(ctx context.Context) {\n\t_ = u.stamp(ctx)\n"}}},
 }
 
 // cycleCopyWrongBuilds is cf-cycle-copy's wrong build: the cleanup runs before the rebuilds. With

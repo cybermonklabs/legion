@@ -97,4 +97,4 @@ A wrong build counts as caught only where its test fails with a `--- FAIL` line 
 | `resets-named-elsewhere` | takes a recorded table its setting does not name as named by no server at once, whatever another server's stamp says | (q): `named_elsewhere_kept` |
 | `never-settles` | never takes a recorded table as named by no server | (q): `settled_reset` |
 | `settle-too-short` | takes the settle as the production stamp's one-minute interval, so a table last stamped 9 minutes back is already named by no server | (q): `inside_settle_kept` |
-| `stamps-only-when-passing` | stamps the tables its setting names only in a process that makes the passes | (q): `named_elsewhere_kept` |
+| `stamps-only-when-passing` | stamps the tables its setting names only at the start of each of its own passes, not in every process | (q): `named_elsewhere_kept` |
