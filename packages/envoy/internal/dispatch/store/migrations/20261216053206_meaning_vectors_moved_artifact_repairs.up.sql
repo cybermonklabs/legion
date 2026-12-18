@@ -2,7 +2,7 @@
 -- (20261215200438) also queues the repairs of the comments and asks an artifact owns when an
 -- artifact that is no document on either side moves, which meaning_vectors_artifact_changed,
 -- following documents alone, did not; the move marks the old project's partition dirty as before,
--- and now waits on those repairs.
+-- with the copies of those comments and asks it hides there, and now waits on those repairs.
 --
 -- This replaces one function alone, so it takes no lock on a table and reads, rewrites or refuses
 -- no row. The release before keeps working against this body: the dirty table and its columns are
@@ -14,6 +14,7 @@ declare
   v_old text;
   v_new text;
   v_kind text;
+  v_copies integer;
 begin
   case tg_table_name
     when 'issues' then
@@ -63,12 +64,37 @@ begin
       end if;
   end case;
   if v_old is not null and v_old is distinct from v_new then
-    perform public.meaning_vectors_mark_dirty(v_old);
+    case tg_table_name
+      when 'issues' then
+        v_copies := public.meaning_vectors_hidden_copies(v_old, 'issue', array[old.key])
+          + public.meaning_vectors_hidden_copies(v_old, 'comment_block',
+              array(select c.id::text from public.comments c where c.issue_key = old.key))
+          + public.meaning_vectors_hidden_copies(v_old, 'message_block',
+              array(select m.id::text from public.messages m where m.issue_key = old.key))
+          + public.meaning_vectors_hidden_copies(v_old, 'ask_part',
+              array(select k.id::text from public.asks k where k.issue_key = old.key));
+      when 'artifacts' then
+        v_copies := public.meaning_vectors_hidden_copies(v_old, 'document_block', array[old.id::text]);
+        if tg_op = 'DELETE' or old.project_key is distinct from new.project_key then
+          v_copies := v_copies
+            + public.meaning_vectors_hidden_copies(v_old, 'comment_block', array(
+                select c.id::text from public.comments c left join public.issues i on i.key = c.issue_key
+                 where c.artifact_id = old.id and i.project_key is null))
+            + public.meaning_vectors_hidden_copies(v_old, 'ask_part', array(
+                select k.id::text from public.asks k left join public.issues i on i.key = k.issue_key
+                 where (k.artifact_id = old.id or (k.artifact_id is null and k.block_artifact_id = old.id))
+                   and i.project_key is null));
+        end if;
+      else
+        v_copies := public.meaning_vectors_hidden_copies(v_old, v_kind, array[old.id::text]);
+    end case;
+    perform public.meaning_vectors_mark_dirty(v_old, v_copies);
   elsif v_old is null and tg_op = 'DELETE' and v_kind is not null then
     -- The post's issue or document went first, so its project is no longer read: every partition
-    -- that holds one of its copies is marked.
-    perform public.meaning_vectors_mark_dirty(v.project_key)
-       from (select distinct project_key from public.meaning_vectors where kind = v_kind and owner_id = old.id::text) v;
+    -- that holds one of its copies is marked, with the copies it holds.
+    perform public.meaning_vectors_mark_dirty(v.project_key, v.copies)
+       from (select project_key, count(*)::integer as copies from public.meaning_vectors
+              where kind = v_kind and owner_id = old.id::text group by project_key) v;
   end if;
   return null;
 end;

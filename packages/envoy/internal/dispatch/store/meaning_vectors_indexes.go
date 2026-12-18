@@ -172,6 +172,16 @@ type meaningVectorIndexResult struct {
 // IndexBuild, which writes the statement from its parts rather than reading it with libpg_query:
 // the parser's first call would leave this serving process holding its compiled module, about
 // 60 MiB of heap, for good (pgmigrate.IndexBuild).
+//
+// Just before each try of the statement, the one RetryMaintenanceDeadlocks runs again after a
+// deadlock with a maintenance rebuild among them, it reads, on the build's own connection, the
+// snapshot xmin, the build's horizon; once the try that made the graph valid has ended, it records
+// that try's horizon with the graph's OID and file node in meaning_vectors_graph_builds: a
+// concurrent build indexes the rows live in a snapshot it takes after that read, so the graph holds
+// no entry of a copy whose delete committed before it, and a dirty row whose mark the horizon
+// reaches covers nothing the graph holds (CleanMeaningVectorPartition). A build that outlives ctx
+// records nothing, and a record that fails is logged: either leaves the partition's dirty rows to
+// the index upkeep's horizon.
 func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, part, name string) (meaningVectorIndexResult, error) {
 	conn := pooled.Conn()
 	table := pgx.Identifier{"public", part}.Sanitize()
@@ -196,9 +206,20 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)
 	var outlived bool
+	var horizon string
+	try := 0
 	// A build that meets a maintenance rebuild in a deadlock is tried again, so its watch gives way
 	// (pgmigrate.DeadlockWithMaintenanceError); a build left to outlive ctx ends the retries.
 	err = locking.RetryMaintenanceDeadlocks(ctx, build.Name, func(ctx context.Context) error {
+		try++
+		if err := conn.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&horizon); err != nil {
+			return fmt.Errorf("read the horizon of meaning vector index %s: %w", name, err)
+		}
+		if s.meaningVectorBuildTry != nil {
+			if err := s.meaningVectorBuildTry(try, horizon); err != nil {
+				return err
+			}
+		}
 		var err error
 		outlived, err = s.buildOutlivingContext(ctx, pooled, name, table, func(sent func()) error {
 			return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
@@ -209,5 +230,14 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 		return meaningVectorIndexResult{outlived: outlived}, fmt.Errorf("build meaning vector index %s: %w", name, err)
 	}
 	slog.Info("dispatch: built a meaning vector index", "index", name, "took", time.Since(start).String())
+	if _, err := conn.Exec(ctx, `insert into public.meaning_vectors_graph_builds (partition_oid, graph_oid, graph_filenode, horizon)
+		select i.indrelid, i.indexrelid, pg_relation_filenode(i.indexrelid), $2::text::xid8
+		  from pg_index i where i.indexrelid = to_regclass($1)::oid and i.indisvalid
+		on conflict (partition_oid) do update set graph_oid = excluded.graph_oid, graph_filenode = excluded.graph_filenode,
+		   horizon = excluded.horizon, built_at = excluded.built_at`, pgx.Identifier{"public", name}.Sanitize(), horizon); err != nil {
+		slog.Warn(meaningVectorGraphBuildUnrecordedLine, "index", name, "horizon", horizon, "error", err)
+	}
 	return meaningVectorIndexResult{created: true, outlived: outlived}, nil
 }
+
+const meaningVectorGraphBuildUnrecordedLine = "dispatch: recording a meaning vector index's build horizon failed; its partition's dirty rows wait for the index upkeep's rebuild of it"

@@ -11,30 +11,38 @@ body: |-
   until a pass reads the partitions again. A write that hides an owner from its project's readers
   (a move, a soft or hard delete, a document's deleted mark from a release before) writes a row
   of the logged meaning_vectors_dirty (migration 20261215200438) in its own transaction, under its
-  transaction id, and no search walks that project's graph until the repairs that write queued
-  have swept the owner's copies and a pass's VACUUM of the partition reports a removable cutoff past
-  that transaction and past every transaction that committed before the pass read the dirty rows,
-  whatever login's snapshot was open. That VACUUM runs through the index upkeep's CleanupVacuum
-  (INFRA-8789), under its one maintenance key, its pause and its bounds, and gives way to a
-  release's migration and index builds; a process with no index upkeep leaves every dirty partition
-  out of search. Migration 20261216122529 deletes the copies an earlier
-  write left unreadable and marks every existing partition dirty, in a transaction of its own that
-  takes no lock on the owner tables, only the row locks of the stale copies it deletes, held until
-  it commits, and a move of an artifact that is no document queues its
+  transaction id, counting the owner's copies in that partition, read through the owner index under
+  no row lock; the owner repair's own rows count 0. A search walks the partition while those rows,
+  the hides since a build of its graph last passed them, count fewer than 2,000 copies
+  (store.MeaningVectorHiddenCopiesCap, an absolute count: each hidden copy near a query takes one
+  of the walk's 20,000 visits, and top-100 recall on the seeded INFRA partition held to 16,000
+  copies near one query); below it the walk's live-row re-check keeps every hidden copy out of
+  every answer and count. At or past the cap, or with a row that counts no copies, the graph is
+  out of search until the repairs those writes queued have swept and a rebuild of the graph past
+  the rows' mark (the xmax of the snapshot a pass first marked them in) has run. A pass asks the
+  index upkeep (INFRA-8789) for that rebuild once no transaction with an ID older than the mark
+  runs, and below the cap asks for none: the rows wait for the upkeep's own next rebuild. The
+  store's first build of a graph records its own horizon (meaning_vectors_graph_builds), and each
+  pass marks the rows of a partition with no graph yet, so the first build covers the rows written
+  before it. A process whose partition no upkeep holds leaves it out of search once its rows reach
+  the cap, and warns once. Migration 20261216122529 deletes the copies an earlier write left
+  unreadable and marks dirty, with no count, every partition that has a graph, valid or not, in a transaction
+  of its own that takes no lock on the owner tables, only the row locks of the stale copies it
+  deletes, held until it commits, and a move of an artifact that is no document queues its
   comments' and asks' repairs (migration 20261216053206). An owner repair of this release copies
   at most 100 windows a call (meaning_vectors_repair_owner_batch), keeps its queue row until it
   copies the rest, and goes behind the repairs queued after it after each such call (order_at,
   where seen_at keeps its first observation), so a large owner's move finishes within the repair's
   statement bound without holding the queue; meaning_vectors_repair_owner still copies an owner
   whole, for the release before this one. A repair's wait for older transactions of the dispatch
-  login leaves out the prewarm pass's own sessions (application_name dispatch meaning vector
-  pass), whose prewarms write no copy, and any backend of that login running a
-  VACUUM, a CREATE INDEX CONCURRENTLY or a REINDEX CONCURRENTLY, with its parallel workers, which
+  login leaves out every maintenance backend (application_name dispatch-maintenance:...), the
+  prewarm pass's own among them, whose prewarms write no copy, and any backend of that login running
+  a VACUUM, a CREATE INDEX CONCURRENTLY or a REINDEX CONCURRENTLY, with its parallel workers, which
   PostgreSQL runs outside a transaction block. A
   repair whose work keeps failing is skipped and logged, and warned of after 10 minutes, so the
-  repairs behind it go on. A pass waits for the database's horizon at most once, however many
-  partitions are dirty, and logs a partition it leaves busy or held at INFO, warning of one still
-  held 10 minutes after its oldest dirty row. A project without a recorded clean graph keeps the
+  repairs behind it go on. A pass logs a partition it leaves out of search, held or waiting for its
+  rebuild, at INFO, warning of one still held 10 minutes or still waiting 6 hours after its oldest
+  dirty row. A project whose graph is not walked keeps the
   meaning half it had before, and in a walked project a candidate the walk cannot find yet keeps
   the meaning of its own windows. A search locks each searched partition and its indexes before it
   reads the record, and walks no graph a concurrent rebuild swapped in after that read. The search

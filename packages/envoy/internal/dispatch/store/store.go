@@ -61,6 +61,11 @@ type Store struct {
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
 	locking pgmigrate.Locking
+	// meaningVectorBuildTry, nil in every Store Open returns, is a test's fault on a try of a
+	// meaning vector graph's first build (createMeaningVectorIndex): it runs once the try has read
+	// its horizon, before the build's statement, with the try's number from 1 and that horizon, and
+	// an error it answers ends the try with that error, as the statement's own would.
+	meaningVectorBuildTry func(try int, horizon string) error
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search

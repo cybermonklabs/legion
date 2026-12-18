@@ -457,7 +457,9 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
   meaning_vectors_dirty:
-    "the writes that hid an owner from its project's meaning-vector partition (migration 20261215200438), the reset's own deletes among them: each keeps its partition out of search until a prewarm pass's VACUUM has removed the deleted copies' graph entries, and an emptied table would let a search walk a graph those entries still crowd (internal/dispatch/api/meaning_vectors_residency.go)",
+    "the writes that hid an owner from its project's meaning-vector partition (migration 20261215200438), the reset's own deletes among them: each counts the copies it hid, and the partition is out of search once the copies its rows count reach store.MeaningVectorHiddenCopiesCap, until the index upkeep's rebuild of its graph passes the rows, so an emptied table would let a search walk a graph those entries crowd (internal/dispatch/api/meaning_vectors_residency.go)",
+  meaning_vectors_graph_builds:
+    "the horizon of the store's first build of each meaning-vector partition's graph (migration 20261215200438), keyed by catalog relations, which no scenario writes: emptied, the dirty rows that build covers would wait for the index upkeep's rebuild, and the partition would stay out of search until then (internal/dispatch/store/meaning_vectors_indexes.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   meaning_vectors_residency:

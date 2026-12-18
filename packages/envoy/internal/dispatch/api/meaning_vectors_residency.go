@@ -20,13 +20,14 @@ import (
 // records each partition it read, by its files, in meaning_vectors_residency under the epoch of
 // the server's current start (store.RecordMeaningVectorResidency), and a search walks a
 // project's graph only where the catalog, read in the search's own transaction, still finds that
-// record and no dirty row of the project (meaningVectorProjects). Crash recovery truncates the
-// unlogged record as it empties shared buffers, and a clean restart leaves an epoch of another
-// start, so after either no graph is walked until a pass reads it again. A write that hides an
-// owner from its project's readers writes a dirty row in its own transaction, so the project's
-// graph is not walked again until the index upkeep has rebuilt it, or vacuumed it with index
-// cleanup, past the owner's repair (Prewarm). This process's state is the pass's last reading of
-// it, which a search reads before it takes a meaning slot or a transaction
+// record and the project's dirty rows do not take the graph out of search (meaningVectorProjects).
+// Crash recovery truncates the unlogged record as it empties shared buffers, and a clean restart
+// leaves an epoch of another start, so after either no graph is walked until a pass reads it again.
+// A write that hides an owner from its project's readers writes a dirty row in its own transaction
+// with the copies it hid there, and the project's graph stays walked until the copies counted by the
+// rows no build of it has passed reach store.MeaningVectorHiddenCopiesCap; then it is not walked
+// again until the index upkeep has rebuilt it past them (Prewarm). This process's state is the
+// pass's last reading of it, which a search reads before it takes a meaning slot or a transaction
 // (meaningVectorCandidates).
 //
 // A fully cold walk of the largest partition took 59 s on the production-shaped seeded corpus of
@@ -81,36 +82,39 @@ const (
 	// keeps every row version a snapshot may still read.
 	meaningVectorRowsBatch = 2000
 
-	// meaningVectorWantedWarnAfter is how long after its oldest dirty row a partition still waiting
-	// for the rebuild it asked the index upkeep for (store.MeaningVectorCleanWanted) is warned of.
-	// A wanted rebuild goes before the upkeep's other work but waits for a statement already
-	// running, a rebuild of another graph at worst, and then builds the partition's own graph. The
-	// one rebuild measured, embeddings' main graph of 6.42M rows, took 3,508 s, and a rebuild waits
-	// at most an hour for its table's lock (indexupkeep.RebuildWait), so two rebuilds and their
-	// waits fit in 6 hours; a partition dirty longer than that waits on an upkeep that is paused,
-	// refused by a guard or failing.
+	// meaningVectorWantedWarnAfter is how long after its oldest dirty row a partition out of search
+	// still waiting for the rebuild it asked the index upkeep for (store.MeaningVectorCleanWanted)
+	// is warned of. A wanted rebuild goes before the upkeep's other work but waits for a statement
+	// already running, a rebuild of another graph at worst, and then builds the partition's own
+	// graph. The one rebuild measured, embeddings' main graph of 6.42M rows, took 3,508 s, and a
+	// rebuild waits at most an hour for its table's lock (indexupkeep.RebuildWait), so two rebuilds
+	// and their waits fit in 6 hours; a partition dirty longer than that waits on an upkeep that is
+	// paused, refused by a guard or failing.
 	meaningVectorWantedWarnAfter = 6 * time.Hour
 )
 
 // Log lines of the prewarm, which an operator greps for.
 const (
-	meaningVectorPrewarmStartLine       = "dispatch: prewarming meaning vector partitions"
-	meaningVectorPrewarmDoneLine        = "dispatch: prewarmed meaning vector partitions; a search walks their graphs"
-	meaningVectorPrewarmFailedLine      = "dispatch: prewarming a meaning vector partition failed; a search ranks its documents and comments as before until a later pass reads it"
-	meaningVectorPrewarmUnavailableLine = "dispatch: meaning vector partitions cannot be prewarmed: pg_prewarm is not installed and this login may not create it; a search ranks documents and comments as before"
-	meaningVectorPrewarmReadFailedLine  = "dispatch: reading the meaning vector graphs to prewarm failed"
-	meaningVectorPrewarmStaleLine       = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
-	meaningVectorCleanHeldLine          = "dispatch: a dirty meaning vector partition is not clean yet: a transaction older than its mark is open, so a rebuild begun now could still hold a copy its dirty rows cover; a later pass asks for one once it ends"
-	meaningVectorCleanWantedLine        = "dispatch: a dirty meaning vector partition waits for the rebuild of its graph it asked the index upkeep for; its project's documents and comments are ranked without the graph until then"
-	meaningVectorNoUpkeepLine           = "dispatch: no index upkeep owns a dirty meaning vector partition, so nothing rebuilds its graph past its hidden owners; its project's documents and comments are ranked without the graph"
+	meaningVectorPrewarmStartLine        = "dispatch: prewarming meaning vector partitions"
+	meaningVectorPrewarmDoneLine         = "dispatch: prewarmed meaning vector partitions; a search walks their graphs"
+	meaningVectorPrewarmFailedLine       = "dispatch: prewarming a meaning vector partition failed; a search ranks its documents and comments as before until a later pass reads it"
+	meaningVectorPrewarmUnavailableLine  = "dispatch: meaning vector partitions cannot be prewarmed: pg_prewarm is not installed and this login may not create it; a search ranks documents and comments as before"
+	meaningVectorPrewarmReadFailedLine   = "dispatch: reading the meaning vector graphs to prewarm failed"
+	meaningVectorPrewarmStaleLine        = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
+	meaningVectorSettleFailedLine        = "dispatch: settling the dirty rows of a walked meaning vector partition failed; its graph stays walked and a later pass settles them"
+	meaningVectorMarkGraphlessFailedLine = "dispatch: marking the dirty rows of meaning vector partitions with no graph yet failed; a later pass marks them"
+	meaningVectorCleanCoveredLine        = "dispatch: a rebuild of a meaning vector partition's graph passed some of the hidden copies that took it out of search; a later pass counts the copies the rest hide before it asks for another"
+	meaningVectorCleanHeldLine           = "dispatch: a meaning vector partition out of search is not clean yet: a transaction older than its mark is open, so a rebuild begun now could still hold a copy its dirty rows cover; a later pass asks for one once it ends"
+	meaningVectorCleanWantedLine         = "dispatch: a meaning vector partition out of search waits for the rebuild of its graph it asked the index upkeep for; its project's documents and comments are ranked without the graph until then"
+	meaningVectorNoUpkeepLine            = "dispatch: no index upkeep owns a meaning vector partition out of search, so nothing rebuilds its graph past its hidden owners; its project's documents and comments are ranked without the graph"
 )
 
 // meaningVectorCleanHeldLongLine and meaningVectorCleanWantedLongLine warn of a partition held or
 // waiting longer than its bound.
 var (
-	meaningVectorCleanHeldLongLine = fmt.Sprintf("dispatch: a dirty meaning vector partition is still not clean %d minutes after its oldest dirty row: a transaction older than its mark is open, likely a long one; its project's documents and comments are ranked without the graph until it ends and the index upkeep rebuilds the graph",
+	meaningVectorCleanHeldLongLine = fmt.Sprintf("dispatch: a meaning vector partition out of search is still not clean %d minutes after its oldest dirty row: a transaction older than its mark is open, likely a long one; its project's documents and comments are ranked without the graph until it ends and the index upkeep rebuilds the graph",
 		int(store.MeaningVectorRepairStallBound/time.Minute))
-	meaningVectorCleanWantedLongLine = fmt.Sprintf("dispatch: a dirty meaning vector partition has waited over %d hours after its oldest dirty row for the rebuild it asked the index upkeep for, which is paused, refused by a guard or failing; its project's documents and comments are ranked without the graph until the rebuild",
+	meaningVectorCleanWantedLongLine = fmt.Sprintf("dispatch: a meaning vector partition out of search has waited over %d hours after its oldest dirty row for the rebuild it asked the index upkeep for, which is paused, refused by a guard or failing; its project's documents and comments are ranked without the graph until the rebuild",
 		int(meaningVectorWantedWarnAfter/time.Hour))
 )
 
@@ -128,23 +132,27 @@ func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residen
 
 // Prewarm is one pass of RunMeaningVectorPrewarm, bounded by bound. It reads the epoch of the
 // server's current start (store.MeaningVectorResidencyEpoch) and then the graphs a search may
-// walk, each with whether the database records it as read and no dirty row of its project stands
-// (store.ReadMeaningVectorIndexes), and publishes the ones it does.
+// walk, each with whether the database records it as read and whether its project's dirty rows
+// take it out of search (store.ReadMeaningVectorIndexes), and publishes the ones it may walk.
 //
-// A dirty partition, one whose project a write has hidden an owner of since a pass last cleaned it,
-// waits until each repair the transactions of its dirty rows queued has swept the owner's copies.
-// Then the pass asks whether the index upkeep has rebuilt its graph past them, and asks it to where
-// it has not (store.CleanMeaningVectorPartition); a partition it finds clean is read with the cold
-// ones, and one it does not stays out of search and is logged.
+// A partition whose dirty rows, the hides since a build of its graph last passed them, count fewer
+// copies than the cap (store.MeaningVectorHiddenCopiesCap) is walked as a clean one is. Once each
+// repair the transactions of its rows queued has swept the owner's copies, the pass marks the rows
+// and deletes those the graph's builds have passed, and asks for no rebuild
+// (store.CleanMeaningVectorPartition). A partition whose rows reach the cap is out of search: it
+// waits for those repairs, then the pass asks whether a build of its graph has passed its rows, and
+// asks the index upkeep for a rebuild where none has; a partition it finds clean is read with the
+// cold ones, and one it does not stays out of search and is logged. The pass also marks the rows of
+// a partition with no graph yet (store.MarkGraphlessMeaningVectorDirtyRows), so the graph's first
+// build covers them.
 //
 // The pass then reads into shared buffers, smallest first, each partition not resident, and, at
 // most every meaningVectorRefreshEvery, each resident one after them: the partition and its graph
 // (store.PrewarmMeaningVectorPartition), then every row a search with the arms reads beside it
 // (prewarmMeaningVectorRows). It records each partition under the epoch as soon as it is read,
 // which records nothing where a crash or a restart since the pass began replaced the epoch or a
-// rebuild replaced a file, deletes the dirty rows it read (store.ForgetMeaningVectorDirtyRows), and
-// publishes it. A partition the bound or a failure leaves unread stays out of search until a later
-// pass. Only one goroutine calls Prewarm at a time.
+// rebuild replaced a file, and publishes it. A partition the bound or a failure leaves unread stays
+// out of search until a later pass. Only one goroutine calls Prewarm at a time.
 func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.Store, bound time.Duration) {
 	bounded, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
@@ -162,16 +170,26 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		}
 		return
 	}
+	if _, err := database.MarkGraphlessMeaningVectorDirtyRows(bounded); err != nil && bounded.Err() == nil {
+		slog.Warn(meaningVectorMarkGraphlessFailedLine, "error", err)
+	}
 	warm := map[string]struct{}{}
-	var dirty, cold, again []store.MeaningVectorIndex
+	var out, below, cold, again []store.MeaningVectorIndex
 	var repairing []string
 	refresh := time.Since(r.refreshed) >= meaningVectorRefreshEvery
 	for _, index := range indexes {
+		if index.OutOfSearch {
+			if index.RepairsPending {
+				repairing = append(repairing, index.Project)
+			} else {
+				out = append(out, index)
+			}
+			continue
+		}
+		if len(index.Dirty) > 0 && !index.RepairsPending {
+			below = append(below, index)
+		}
 		switch {
-		case index.RepairsPending:
-			repairing = append(repairing, index.Project)
-		case len(index.Dirty) > 0:
-			dirty = append(dirty, index)
 		case !index.Resident:
 			cold = append(cold, index)
 		case refresh:
@@ -185,8 +203,11 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 	if refresh {
 		r.refreshed = time.Now()
 	}
+	for _, index := range below {
+		r.settle(bounded, database, index)
+	}
 	var cleaned, left []string
-	for _, index := range dirty {
+	for _, index := range out {
 		if r.clean(bounded, database, index) {
 			cleaned = append(cleaned, index.Project)
 			cold = append(cold, index)
@@ -225,10 +246,27 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		"took", time.Since(started).String(), "bound_passed", bounded.Err() != nil)
 }
 
-// clean runs index's clean (store.CleanMeaningVectorPartition) and answers whether it found the
-// partition clean. It logs every other outcome: a held or a wanted partition at INFO, as a warning
-// once its oldest dirty row is older than its bound, and a partition no index upkeep owns as a
-// warning, once a process.
+// settle runs the clean of index, a partition walked with dirty rows below the cap
+// (store.CleanMeaningVectorPartition), which marks its rows and deletes those the index upkeep's
+// rebuilds have passed, asking for no rebuild. It logs a failure alone: the graph stays walked
+// either way.
+func (r *MeaningVectorResidency) settle(ctx context.Context, database *store.Store, index store.MeaningVectorIndex) {
+	clean, err := database.CleanMeaningVectorPartition(ctx, index)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			slog.Warn(meaningVectorSettleFailedLine, "partition", index.Table, "error", err)
+		}
+	case clean.Outcome != store.MeaningVectorCleaned && clean.Outcome != store.MeaningVectorCleanBelowCap:
+		slog.Warn(meaningVectorSettleFailedLine, "partition", index.Table, "error", fmt.Sprintf("the clean of a partition below the cap answered %d", clean.Outcome))
+	}
+}
+
+// clean runs the clean of index, a partition its dirty rows took out of search
+// (store.CleanMeaningVectorPartition), and answers whether it found the partition clean. It logs
+// every other outcome: a covered, a held or a wanted partition at INFO, a held or a wanted one as a
+// warning once its oldest dirty row is older than its bound, and a partition no index upkeep owns
+// as a warning, once a process.
 func (r *MeaningVectorResidency) clean(ctx context.Context, database *store.Store, index store.MeaningVectorIndex) bool {
 	clean, err := database.CleanMeaningVectorPartition(ctx, index)
 	if err != nil {
@@ -238,11 +276,14 @@ func (r *MeaningVectorResidency) clean(ctx context.Context, database *store.Stor
 		return false
 	}
 	dirtyFor := time.Since(index.DirtySince)
-	attrs := []any{"partition", index.Table, "mark", clean.Mark, "horizon", clean.Horizon, "xmin", clean.Xmin,
+	attrs := []any{"partition", index.Table, "hidden_copies", index.HiddenCopies, "uncounted", index.HiddenUncounted,
+		"mark", clean.Mark, "horizon", clean.Horizon, "forgotten", clean.Forgotten, "xmin", clean.Xmin,
 		"dirty_through", index.DirtyThrough, "dirty_since", index.DirtySince}
 	switch clean.Outcome {
 	case store.MeaningVectorCleaned:
 		return true
+	case store.MeaningVectorCleanCovered:
+		slog.Info(meaningVectorCleanCoveredLine, attrs...)
 	case store.MeaningVectorCleanHeld:
 		if dirtyFor > store.MeaningVectorRepairStallBound {
 			slog.Warn(meaningVectorCleanHeldLongLine, attrs...)
@@ -270,9 +311,9 @@ func (r *MeaningVectorResidency) clean(ctx context.Context, database *store.Stor
 }
 
 // read reads index's partition and its graph into shared buffers, then every row a search with the
-// arms reads beside it, records it under epoch, and deletes the dirty rows its read named, all
-// under at. It answers the blocks and windows read and whether it recorded the partition, and
-// unavailable where pg_prewarm is missing and cannot be made, which it logs once.
+// arms reads beside it, and records it under epoch, all under at. It answers the blocks and windows
+// read and whether it recorded the partition, and unavailable where pg_prewarm is missing and cannot
+// be made, which it logs once.
 func (r *MeaningVectorResidency) read(at context.Context, database *store.Store, index store.MeaningVectorIndex, epoch string) (blocks, windows int64, read, unavailable bool) {
 	n, err := database.PrewarmMeaningVectorPartition(at, index)
 	if errors.Is(err, store.ErrMeaningVectorPrewarmUnavailable) {
@@ -289,9 +330,6 @@ func (r *MeaningVectorResidency) read(at context.Context, database *store.Store,
 	var recorded bool
 	if err == nil {
 		recorded, err = database.RecordMeaningVectorResidency(at, index, epoch)
-	}
-	if err == nil && recorded && len(index.Dirty) > 0 {
-		err = database.ForgetMeaningVectorDirtyRows(at, index)
 	}
 	if err != nil || !recorded {
 		if err != nil && at.Err() == nil {

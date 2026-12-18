@@ -13,7 +13,8 @@ drop trigger meaning_vectors_artifact_hidden on public.artifacts;
 drop trigger meaning_vectors_issue_hidden_delete on public.issues;
 drop trigger meaning_vectors_issue_hidden on public.issues;
 drop function public.meaning_vectors_owner_hidden();
-drop function public.meaning_vectors_mark_dirty(text);
+drop function public.meaning_vectors_hidden_copies(text, text, text[]);
+drop function public.meaning_vectors_mark_dirty(text, integer);
 create or replace function public.meaning_vectors_owner(p_kind text, p_id text)
 returns table (owner_id text, project_key text, author_kind text)
 language sql stable as $$
@@ -96,4 +97,5 @@ $$;
 drop function public.meaning_vectors_repair_owner_batch(text, text, integer);
 drop function public.meaning_vectors_window_copied(text, text, text, text, public.vector);
 alter table public.meaning_vectors_owner_repairs drop column queued_xid, drop column swept_at, drop column order_at;
+drop table public.meaning_vectors_graph_builds;
 drop table public.meaning_vectors_dirty;

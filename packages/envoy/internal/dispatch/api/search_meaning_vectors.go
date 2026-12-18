@@ -280,15 +280,18 @@ func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
 // meaningVectorProjects is the projects whose partitions a search's vector arms walk, read on its
 // own transaction tx: of meaningVectorCandidates, each whose graph the catalog still names valid
 // and the database records as read into shared buffers, by the files it holds now, in the epoch of
-// the server's current start, with no dirty row of its project standing
+// the server's current start, whose project's dirty rows do not take the graph out of search
 // (store.MeaningVectorIndex.Resident). A graph rebuilt, dropped or made invalid since, a partition
 // or graph whose file a rewrite replaced, every graph after a crash or a restart, and the graph of
-// a project a write has since hidden an owner of drop out here until a prewarm reads them again, so
-// no search walks a graph no pass has read into shared buffers, nor one that may still hold a hidden
-// owner's copies or their dead entries. tx's snapshot is the walk's: a write it sees has its dirty
-// row seen too, and a write it does not see hid nothing from it. The read runs in a savepoint of
-// its own, as embeddingProjectKeysFilled's does: a failure answers no project, which is the
-// statement the search ran before the arms, and rolls the savepoint back.
+// a project whose hiding writes since a build last passed them count
+// store.MeaningVectorHiddenCopiesCap copies or more, or one that counts none, drop out here until a
+// prewarm reads them again, so no search walks a graph no pass has read into shared buffers, nor
+// one whose hidden copies, live or dead, could use up the walk's visits. Below the cap the walk's
+// live-row re-check keeps each such copy out of every answer (meaningVectorDocumentLive,
+// meaningVectorCommentLive). tx's snapshot is the walk's: a write it sees has its dirty row seen
+// too, and a write it does not see hid nothing from it. The read runs in a savepoint of its own, as
+// embeddingProjectKeysFilled's does: a failure answers no project, which is the statement the search
+// ran before the arms, and rolls the savepoint back.
 //
 // Before the read, the savepoint plans a statement over the candidates' partitions
 // (meaningVectorLocksSQL), which takes ACCESS SHARE on each partition and on each of its indexes,

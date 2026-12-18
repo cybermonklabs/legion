@@ -13,10 +13,11 @@ import (
 // TestAWriteThatHidesAnOwnerMarksItsPartitionDirty holds every write that hides an owner from the
 // readers of its project's partition of meaning_vectors to writing a dirty row of that project in
 // its own transaction (migration 20261215200438), under the xid of the transaction that queued the
-// owner's repair (queued_xid), so the partition is walked by no search until that repair has swept
-// the owner's copies and a pass has VACUUMed it past that xid; and holds the repair to removing the
-// hidden copy. Each case's control runs the
-// same write with the trigger that writes the dirty row disabled, which writes none.
+// owner's repair (queued_xid), counting the hidden owner's copies in that partition (copies, two
+// windows here), so the share a search reads counts them until a rebuild passes the row; and holds
+// the repair to removing the hidden copies and marking the partition again with a count of 0, since
+// the hide counted them. Each case's control runs the same write with the trigger that writes the
+// dirty row disabled, which writes none.
 func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 	t.Parallel()
 	const (
@@ -75,37 +76,44 @@ func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 				exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
 				exec("seed the message", `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, message)
 				exec("seed the ask", `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, ask)
-				exec("embed the source", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-					values ($1, $2, 'text', 'h', 'h', `+vector+`, 'model', now())`, tc.kind, tc.id)
+				exec("embed the source's two windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+					values ($1, $2, 'text', 'h', 'h', `+vector+`, 'model', now()), ($1, $2 || '2', 'text', 'h', 'h', `+vector+`, 'model', now())`, tc.kind, tc.id)
 				copies := func() int {
 					t.Helper()
 					var n int
-					if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and kind = $1 and id = $2`,
+					if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and kind = $1 and id in ($2, $2 || '2')`,
 						tc.kind, tc.id).Scan(&n); err != nil {
 						t.Fatal(err)
 					}
 					return n
 				}
-				if n := copies(); n != 1 {
-					t.Fatalf("before the write LABL holds %d copies of %s %s, want 1", n, tc.kind, tc.id)
+				if n := copies(); n != 2 {
+					t.Fatalf("before the write LABL holds %d copies of %s %s, want 2", n, tc.kind, tc.id)
 				}
 				exec("clear the fixture's repairs and dirty rows", `delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty`)
 				if control {
 					exec("disable "+tc.trigger, `alter table `+tc.table+` disable trigger `+tc.trigger)
 				}
 				exec(tc.name, tc.write)
-				var dirty int
-				var covered bool
-				if err := db.Pool.QueryRow(ctx, `select count(*),
-					coalesce(bool_or(exists (select from meaning_vectors_owner_repairs q where q.queued_xid = d.xid and q.swept_at is null)), false)
-					from meaning_vectors_dirty d where d.project_key = 'LABL'`).Scan(&dirty, &covered); err != nil {
-					t.Fatal(err)
+				// marks reads LABL's dirty rows: how many, the copies they count, whether one counts
+				// none, and whether one was written in a transaction that queued an unswept repair.
+				marks := func() (dirty int, counted int64, uncounted, covered bool) {
+					t.Helper()
+					if err := db.Pool.QueryRow(ctx, `select count(*), coalesce(sum(copies), 0), coalesce(bool_or(copies is null), false),
+						coalesce(bool_or(exists (select from meaning_vectors_owner_repairs q where q.queued_xid = d.xid and q.swept_at is null)), false)
+						from meaning_vectors_dirty d where d.project_key = 'LABL'`).Scan(&dirty, &counted, &uncounted, &covered); err != nil {
+						t.Fatal(err)
+					}
+					return dirty, counted, uncounted, covered
 				}
+				dirty, counted, uncounted, covered := marks()
 				switch {
 				case control && dirty != 0:
 					t.Errorf("with %s disabled the write left %d dirty rows of LABL, want none", tc.trigger, dirty)
 				case !control && (dirty == 0 || !covered):
 					t.Errorf("the write left %d dirty rows of LABL, one written in the transaction that queued an unswept repair: %t; want one", dirty, covered)
+				case !control && (counted != 2 || uncounted):
+					t.Errorf("the write's dirty rows of LABL count %d copies (one counts none: %t), want the hidden owner's 2", counted, uncounted)
 				}
 				if control {
 					return
@@ -115,6 +123,10 @@ func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 				}
 				if n := copies(); n != 0 {
 					t.Errorf("after the write's repair LABL holds %d copies of %s %s, want none", n, tc.kind, tc.id)
+				}
+				if repaired, total, none, _ := marks(); repaired <= dirty || total != 2 || none {
+					t.Errorf("after the repair LABL holds %d dirty rows counting %d copies (one counts none: %t); want the repair's own row beside the write's, counting 0",
+						repaired, total, none)
 				}
 			})
 		}
@@ -243,18 +255,22 @@ func TestADirtyPartitionWaitsOnlyForTheRepairsOfItsOwnWrites(t *testing.T) {
 	}
 }
 
-// TestTheMigrationMarksEveryPartitionDirty holds migration 20261216122529 to marking every named
-// partition dirty: a database at 20261215174226 built LABL's graph, then a comment was soft-deleted
+// TestTheMigrationMarksEveryPartitionThatHasAGraph holds migration 20261216122529 to marking dirty,
+// with no count, every named partition that has a graph, valid or not, and no other: a database at
+// 20261215174226 built the graphs of LABL, NOGR and INVL, then a comment of LABL was soft-deleted
 // and its copy deleted, as the repair of the release before did, leaving a dead graph entry no
-// dirty row covers. After the migration LABL is dirty, and a clean VACUUMs the dead entry away. The
-// control applies the migration without its last statement, the marking of every partition: LABL
-// then has no dirty row, and a pass would record it walkable with the dead entry in its graph.
-func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
+// dirty row covers; NOGR's graph was dropped, and INVL's left invalid, as a build still running or
+// failed leaves it. After the migration LABL and INVL each hold one row counting no copies, LABL is
+// out of search, and once a rebuild is recorded past the row's mark the clean deletes it; NOGR, with
+// no graph, holds none, as its first build will hold no entry of a copy deleted before it. The
+// control applies the migration without its last statement, the marking: LABL then has no dirty
+// row, and a pass would record it walkable with the dead entry in its graph.
+func TestTheMigrationMarksEveryPartitionThatHasAGraph(t *testing.T) {
 	t.Parallel()
 	const (
 		before  = 20261215174226
 		comment = "59595959-5959-4595-8595-595959595959"
-		marking = "-- Every named partition starts dirty"
+		marking = "-- Every named partition that has a graph starts dirty"
 	)
 	for _, control := range []bool{false, true} {
 		name := "the migration"
@@ -266,7 +282,8 @@ func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
 			db := openMigratedTestStore(t, before)
 			ctx := context.Background()
 			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
-			exec("seed the project", `insert into projects (key, name, default_assignee) values ('LABL', 'Label', 'alice@d.example')`)
+			exec("seed the projects", `insert into projects (key, name, default_assignee)
+				values ('LABL', 'Label', 'alice@d.example'), ('NOGR', 'No graph', 'alice@d.example'), ('INVL', 'Invalid graph', 'alice@d.example')`)
 			exec("seed the issue", `insert into issues (key, project_key, number, title, created_by, rank)
 				values ('LABL-1', 'LABL', 1, 'An issue', '{"kind":"user","id":"alice"}', '00000001')`)
 			exec("record the label fill finished", `update embeddings_project_key_backfill set done = true`)
@@ -280,13 +297,10 @@ func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
 			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
 				t.Fatal(err)
 			}
+			exec("drop NOGR's graph and leave INVL's invalid", `drop index meaning_vectors_p_nogr`+MeaningVectorGraphSuffix+`;
+				update pg_index set indisvalid = false where indexrelid = 'meaning_vectors_p_invl`+MeaningVectorGraphSuffix+`'::regclass`)
 			exec("soft-delete the comment", `update comments set deleted_at = now() where id = $1::uuid`, comment)
 			exec("delete its copy, as the release before's repair did", `delete from meaning_vectors where owner_id = $1`, comment)
-			for deadline := time.Now().Add(10 * time.Second); deadRows(t, db) == 0; time.Sleep(100 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Fatal("the statistics never counted the deleted copy as a dead row")
-				}
-			}
 			migrations := slices.Clone(shippedMigrations(t))
 			if control {
 				for i, migration := range migrations {
@@ -301,23 +315,33 @@ func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
 				}
 			}
 			applyAbove(t, db, migrations, before, latestVersion, nil)
-			index := labelIndex(t, db)
+			rows := map[string]int{}
+			uncounted := map[string]int{}
+			for _, project := range []string{"LABL", "NOGR", "INVL"} {
+				var all, none int
+				if err := db.Pool.QueryRow(ctx, `select count(*), count(*) filter (where copies is null) from meaning_vectors_dirty where project_key = $1`,
+					project).Scan(&all, &none); err != nil {
+					t.Fatal(err)
+				}
+				rows[project], uncounted[project] = all, none
+			}
 			if control {
-				if len(index.Dirty) != 0 {
-					t.Errorf("control: without its marking the migration left LABL dirty rows %v", index.Dirty)
+				if rows["LABL"] != 0 {
+					t.Errorf("control: without its marking the migration left LABL %d dirty rows", rows["LABL"])
 				}
 				return
 			}
-			if len(index.Dirty) == 0 || index.Resident {
-				t.Fatalf("after the migration LABL reads dirty rows %v, resident %t; want it dirty", index.Dirty, index.Resident)
+			if rows["LABL"] != 1 || uncounted["LABL"] != 1 || rows["INVL"] != 1 || uncounted["INVL"] != 1 || rows["NOGR"] != 0 {
+				t.Fatalf("after the migration the dirty rows are %v, of which count no copies %v; want one row counting none of LABL and of INVL, and none of NOGR",
+					rows, uncounted)
 			}
-			clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait, directVacuum(t, db))
-			if err != nil || clean.Outcome != MeaningVectorCleaned {
-				t.Fatalf("the clean after the migration answered %+v, %v; want MeaningVectorCleaned", clean, err)
+			if index := labelIndex(t, db); !index.OutOfSearch || index.Resident {
+				t.Fatalf("after the migration LABL reads out of search %t, resident %t; want it out of search", index.OutOfSearch, index.Resident)
 			}
-			if dead := deadRows(t, db); dead != 0 {
-				t.Errorf("after the clean LABL counts %d dead rows, want none", dead)
-			}
+			// The soft delete queued its repair before 20261215200438 gave the queue queued_xid, so
+			// every dirty partition waits for it until it runs.
+			repairAll(t, db)
+			cleanedPast(t, db)
 		})
 	}
 }
@@ -412,10 +436,11 @@ func TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor(t *testing.T) {
 
 // TestAMovedArtifactThatIsNoDocumentQueuesItsCommentsAndAsksRepairs holds the move of an artifact
 // that is no document on either side to queueing the repairs of the comment and the ask it owns
-// (migration 20261216053206), in the transaction that marks the old project's partition dirty, so
-// the repairs take their copies out of LABL. meaning_vectors_artifact_changed follows a document's
-// project alone and queues none for such a move. The control runs the same move with
-// meaning_vectors_artifact_hidden disabled: no repair is queued and LABL keeps both copies.
+// (migration 20261216053206), in the transaction that marks the old project's partition dirty with
+// the two copies it hides there, so the repairs take their copies out of LABL.
+// meaning_vectors_artifact_changed follows a document's project alone and queues none for such a
+// move. The control runs the same move with meaning_vectors_artifact_hidden disabled: no repair is
+// queued and LABL keeps both copies.
 func TestAMovedArtifactThatIsNoDocumentQueuesItsCommentsAndAsksRepairs(t *testing.T) {
 	t.Parallel()
 	const (
@@ -468,10 +493,15 @@ func TestAMovedArtifactThatIsNoDocumentQueuesItsCommentsAndAsksRepairs(t *testin
 			}
 			exec("move the artifact to MVTO", `update artifacts set project_key = 'MVTO' where id = $1::uuid`, artifact)
 			var queued int
-			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs q
+			var counted int64
+			if err := db.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors_owner_repairs q
 				where q.owner_id in ('comment/' || $1, 'ask/' || $2)
-				  and exists (select from meaning_vectors_dirty d where d.project_key = 'LABL' and d.xid = q.queued_xid)`, comment, ask).Scan(&queued); err != nil {
+				  and exists (select from meaning_vectors_dirty d where d.project_key = 'LABL' and d.xid = q.queued_xid)),
+				(select coalesce(sum(copies), -1) from meaning_vectors_dirty where project_key = 'LABL')`, comment, ask).Scan(&queued, &counted); err != nil {
 				t.Fatal(err)
+			}
+			if !control && counted != 2 {
+				t.Errorf("the move's dirty row of LABL counts %d copies, want the comment's and the ask's 2", counted)
 			}
 			repairAll(t, db)
 			if control {
