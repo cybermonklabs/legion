@@ -18,9 +18,7 @@ import (
 
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
-	// objectID is a full commit id as jj and git print one: 40 lower-case hex digits in a SHA-1
-	// repository, 64 in a SHA-256 one.
-	objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	objectID            = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
 // createWorkspace ports workspace.ts's createWorkspace. It resolves a bookmark before deleting a

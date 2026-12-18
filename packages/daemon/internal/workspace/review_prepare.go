@@ -80,9 +80,9 @@ func OriginWithHelper(url string) ReviewOrigin {
 // command it starts, the fetch's among them, runs through run. The fetch owns all of its other Git
 // metadata and never updates a shared ref.
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
-	format := reviewObjectFormat(base, head)
-	if format == "" {
-		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	format, err := baseHeadFormat(base, head)
+	if err != nil {
+		return err
 	}
 	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
@@ -92,6 +92,16 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 	return store.prepare(ctx, base, head, origin)
 }
 
+// baseHeadFormat is the object format of a review's base and head (reviewObjectFormat), and an
+// error naming both where they are not whole commit ids of one format.
+func baseHeadFormat(base, head string) (string, error) {
+	format := reviewObjectFormat(base, head)
+	if format == "" {
+		return "", fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	}
+	return format, nil
+}
+
 // PreparePodReviewObjects uses the pod's existing GitHub helper for the repository in the
 // workspace layout, never a URL from the workspace config. Every Git command it starts runs through
 // run. gitBase is the git base URL the daemon tells the reviewer (GitBaseURLVariable), "" for
@@ -99,13 +109,12 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 // of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps one. A base
 // ParseGitBaseURL refuses is refused, naming the variable.
 func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
-	format := reviewObjectFormat(base, head)
-	if format == "" {
-		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	format, err := baseHeadFormat(base, head)
+	if err != nil {
+		return err
 	}
 	var origin GitOrigin
 	if gitBase != "" {
-		var err error
 		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
 			return fmt.Errorf("%s %w", GitBaseURLVariable, err)
 		}
