@@ -79,6 +79,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.stampBootEntries(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.sweepMerged(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}

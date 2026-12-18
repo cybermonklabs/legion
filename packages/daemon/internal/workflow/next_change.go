@@ -158,8 +158,14 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		started.CloseWaitSince = &since
 	}
 	// The stored wait names the change and each reason it carries, which close-wait.md's next
-	// version says, so the reasons are carried above before it is read.
-	view, err := e.closeWait(ctx, tx, started)
+	// version says, so the reasons are carried above before it is read. The change's start is the
+	// entry of its generation (CL-20): only a read of that generation begun after it counts, so a
+	// read in flight across the start, or of the run before, never ends the change.
+	entering, err := enteredAt(started, now)
+	if err != nil {
+		return nil, err
+	}
+	view, err := e.closeWaitFrom(ctx, tx, started, entering)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +174,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil, err
 	}
 	stored := e.waitOf(started, view, old, now)
+	stored.Entered, stored.EnteredGeneration = now, started.Generation
 	if err := putStoredWait(&started, stored); err != nil {
 		return nil, err
 	}
@@ -489,11 +496,12 @@ const (
 
 // changeUnresolved is why a reason the issue's open change carries is not resolved (D7, B08),
 // changeResolved where each is: only a counted read of the issue's own generation decides
-// (record.CloseWait.Unread: a counted read exists, answered, began after the newest entry into
-// verifying and holds the newest merge for each check), so with none it answers changeUnread. A
-// read begun before the change started is of the generation the change replaced
-// (changeReadOfOtherRun), so even a change whose every reason was withdrawn still waits for a read
-// of its own. A check's reason is resolved by that check passing in that read or no longer being
+// (record.CloseWait.Unread: a counted read exists, answered, is of the issue's generation, began
+// after the entry stamped in it, the change's start among them, and holds the newest merge for
+// each check). A read of another generation, one begun before the change started among them, is
+// of the run the change replaced (changeReadOfOtherRun), so even a change whose every reason was
+// withdrawn still waits for a read of its own; with no counted read otherwise it answers
+// changeUnread. A check's reason is resolved by that check passing in that read or no longer being
 // listed in it (waitsInRead: a check with no result or an unknown answer has not passed, so it
 // resolves nothing), unless a version no person approved removed or reworded the check where the
 // daemon can see it (awaitsApproval: such a version changes no check, R22 and R37).
@@ -504,11 +512,11 @@ const (
 // changeReasonUnresolved. The other terms of the close are not asked: the open change, the
 // superseded check and the check not yet opened hold nothing here.
 func changeUnresolved(issue record.Issue, view closeView) changeCause {
+	if read := view.facts.Read; read != nil && read.Generation != issue.Generation {
+		return changeReadOfOtherRun
+	}
 	if view.wait.Unread {
 		return changeUnread
-	}
-	if view.facts.Read.Generation != issue.Generation {
-		return changeReadOfOtherRun
 	}
 	production := false
 	for _, defect := range view.facts.Defects {
@@ -518,7 +526,7 @@ func changeUnresolved(issue record.Issue, view closeView) changeCause {
 		switch defect.Kind {
 		case record.DefectKindProduction:
 			production = true
-			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
+			if !productionRecovered(issue, defect, view.assessed, view.facts.Read.ReadAt) {
 				return changeReasonUnresolved
 			}
 		case record.DefectKindCheck:
@@ -613,7 +621,11 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err != nil {
 		return err
 	}
-	after, err := e.closeWaitFrom(ctx, tx, ended, now)
+	entering, err := enteredAt(ended, now)
+	if err != nil {
+		return err
+	}
+	after, err := e.closeWaitFrom(ctx, tx, ended, entering)
 	if err != nil {
 		return err
 	}
@@ -622,7 +634,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		return err
 	}
 	stored := e.waitOf(ended, after, old, now)
-	stored.Entered = now
+	stored.Entered, stored.EnteredGeneration = now, ended.Generation
 	stored.Ended = &record.WaitChangeEnd{Generation: issue.NextChange, At: now}
 	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
 	if err := putStoredWait(&ended, stored); err != nil {
@@ -642,7 +654,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if checkHeldBack(after.wait) || e.checkRole() == "" {
 		return nil
 	}
-	return e.openChecksInVerifying(ctx, tx, ended, after.facts.Production)
+	return e.openChecksInVerifying(ctx, tx, ended, after.assessed)
 }
 
 // changeMerged ends the issue's open next change at its merge: issues.next_change is cleared and

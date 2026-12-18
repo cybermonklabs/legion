@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "leancopy",
+    srcs = [
+        "codec.go",
+        "link.go",
+        "stub.go",
+    ],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/daemon/internal/record/leancopy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/record",
+    ],
+)
+
+go_test(
+    name = "leancopy_test",
+    srcs = [
+        "codec_test.go",
+        "compare_test.go",
+        "fields_test.go",
+        "gen_test.go",
+        "lean_test.go",
+        "runes_test.go",
+        "unicode_test.go",
+    ],
+    # TestUnicodeTablesCurrent reads the Lean module of Go's tables.
+    data = ["//packages/daemon/internal/core/lean:Cores/Close/UnicodeTables.lean"] + glob(["testdata/**"]),
+    embed = [":leancopy"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/record",
+    ],
+)
