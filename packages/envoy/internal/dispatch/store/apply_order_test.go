@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -1914,7 +1915,7 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	if revision := os.Getenv("DISPATCH_MIGRATION_HEAD"); revision != "" {
 		headSet, head = migrationsAt("head", revision, false)
 	}
-	t.Logf("apply order: base %s; head %s", base, head)
+	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
 	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
@@ -1924,6 +1925,26 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 // applyOrderPackage is this package's directory below the repository's root, where a commit and
 // the change base's repository hold its migrations/.
 const applyOrderPackage = "packages/envoy/internal/dispatch/store"
+
+// migrationSetDigest is the count of the files of set's migrations/ and the sha256 of the lines
+// `<the file's sha256>  <its name>`, one a file in name order, as sha256sum writes them, so a
+// reader recomputes it with git and sha256sum for the commit it expects the test to have compared.
+func migrationSetDigest(t *testing.T, set fs.FS) string {
+	t.Helper()
+	entries, err := fs.ReadDir(set, "migrations")
+	if err != nil {
+		t.Fatalf("list the migrations whose digest the log names: %v", err)
+	}
+	var lines strings.Builder
+	for _, entry := range entries {
+		data, err := fs.ReadFile(set, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatalf("read migration %s for its digest: %v", entry.Name(), err)
+		}
+		fmt.Fprintf(&lines, "%x  %s\n", sha256.Sum256(data), entry.Name())
+	}
+	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
+}
 
 // dropCensusCompanions leaves out of a base's files the census companions that a base predating
 // their removal still holds, which its loader accepted; the head must satisfy today's loader.
